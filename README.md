@@ -4,6 +4,25 @@ GCA is an independent project using the Game2Player VLM Player, Codex CLI backen
 browser runtime, and evaluator as its V0 baseline. The first benchmark contains the
 bundled Memory Match and Simon Sequence games.
 
+## Architecture progression
+
+Development follows an incremental, experiment-driven roadmap. Each stage builds on
+measured results from the previous baseline.
+
+| Version | Scope | Status |
+|---|---|---|
+| V0 | Game2Player baseline using Codex and GPT-6-Luna | Complete; reproducible results are documented in [`docs/experiments/V0.md`](docs/experiments/V0.md). |
+| V1 | Official GGA integration and performance baseline | **Current stage.** The four practice-game bundles are present; runtime integration and evaluation remain to be implemented. |
+| V2 | Local VLM integration and model comparison | Planned |
+| V3 | Persistent reasoning and visual memory | Planned |
+| V4 | Action macros | Planned |
+| V5 | Runtime-generated Python controllers | Planned |
+| V6 | Asynchronous reasoning and execution | Planned |
+| V7 | Reusable visual algorithms | Planned |
+| V8 | Reusable controllers and mechanics | Planned |
+| V9 | Cross-game skill acquisition | Planned |
+| V10 | Online learning and optimization | Planned |
+
 ## Windows setup
 
 Prerequisites: Python 3.15, Node.js, an authenticated Codex CLI, and FFmpeg (`ffmpeg`
