@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from catalog import list_tasks
+from catalog.games import load_game
+from catalog.tasks import load_task
+from gca.benchmark import build_results, read_decision_metrics, select_cases
+from harnesses.actions import ActionContract
+from harnesses.base import Decision, PublicTaskInstructions
+from tools.session_runner.automated import AutomatedTrajectoryRecorder
+from tools.trajectory_recorder.video_timing import _encoder_attempts
+
+
+GAMES = ("105_memory-match", "107_simon-sequence")
+
+
+def test_catalog_contains_all_bundled_tasks() -> None:
+    assert len(list_tasks(GAMES[0])) == 6
+    assert len(list_tasks(GAMES[1])) == 6
+    cases = select_cases(GAMES)
+    assert len(cases) == 12
+    for game_id, task_id in cases:
+        task = load_task(game_id, task_id)
+        assert task.game_id == game_id
+        assert task.task_prompt
+        assert task.evaluator_id == "game_api_metric"
+
+
+def test_task_selection_supports_exact_ids_and_suffixes() -> None:
+    assert select_cases((GAMES[0],), ("105_01",)) == [(GAMES[0], "105_01")]
+    assert select_cases((GAMES[1],), ("03",)) == [(GAMES[1], "107_03")]
+    with pytest.raises(ValueError, match="Unknown tasks"):
+        select_cases((GAMES[0],), ("107_01",))
+
+
+def test_vlm_context_contains_only_public_game_and_task_fields() -> None:
+    recorder = object.__new__(AutomatedTrajectoryRecorder)
+    recorder.game_id = GAMES[0]
+    recorder.game = load_game(GAMES[0])
+    recorder.task = load_task(GAMES[0], "105_01")
+    recorder.harness = SimpleNamespace(
+        actor_metadata={"kind": "vlm"},
+        action_contract=ActionContract(),
+    )
+    recorder.config = SimpleNamespace(random_seed=67)
+
+    context = recorder._context()
+
+    assert isinstance(context.task, PublicTaskInstructions)
+    assert context.task.task_prompt == recorder.task.task_prompt
+    assert not hasattr(context.task, "evaluator_config")
+    assert context.game.url is None
+    assert context.game.readiness_timeout_s is None
+    assert context.game.game_rules == recorder.game.game_rules
+    assert context.game.player.controls.allow_clicks
+
+
+def test_decision_usage_and_latency_are_summarized(tmp_path: Path) -> None:
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "agent_decision", "usage": {"prompt_tokens": 120, "total_tokens": 130}, "inference_latency_s": 1.25}),
+                json.dumps({"type": "executed_input", "usage": {"total_tokens": 99}}),
+                json.dumps({"type": "agent_decision", "usage": {"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100}, "inference_latency_s": 0.75}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    metrics = read_decision_metrics(inputs)
+    assert metrics["calls"] == 2
+    assert metrics["tokens"] == {"completion_tokens": 20, "prompt_tokens": 200, "total_tokens": 230}
+    assert metrics["inference_latency_s"] == {"count": 2, "mean": 1.0, "p95": 1.25, "total": 2.0}
+
+
+def test_results_use_equal_game_weighting() -> None:
+    rows = [
+        {"game_id": GAMES[0], "task_id": "105_01", "normalized_score": 50.0, "task_completed": False,
+         "outcome": "timeout", "execution_status": "complete", "model_metrics": {"calls": 2, "tokens": {"total_tokens": 20}, "inference_latency_s": {"count": 2, "mean": 1.0, "total": 2.0}}},
+        {"game_id": GAMES[0], "task_id": "105_02", "normalized_score": 100.0, "task_completed": True,
+         "outcome": "success", "execution_status": "complete", "model_metrics": {"calls": 1, "tokens": {"total_tokens": 10}, "inference_latency_s": {"count": 1, "mean": 2.0, "total": 2.0}}},
+        {"game_id": GAMES[1], "task_id": "107_01", "normalized_score": 0.0, "task_completed": False,
+         "outcome": "fail", "execution_status": "complete", "model_metrics": {"calls": 1, "tokens": {"total_tokens": 5}, "inference_latency_s": {"count": 1, "mean": 0.5, "total": 0.5}}},
+    ]
+    results = build_results({"model": "gpt-6-luna"}, rows)
+    assert results["games"][GAMES[0]]["normalized_score"] == 75.0
+    assert results["games"][GAMES[1]]["normalized_score"] == 0.0
+    assert results["aggregate"]["normalized_score"] == 37.5
+    assert results["aggregate"]["model_calls"] == 4
+    assert results["aggregate"]["tokens"]["total_tokens"] == 35
+
+
+def test_decision_exposes_inference_latency_field() -> None:
+    decision = Decision(inference_latency_s=0.125)
+    assert decision.inference_latency_s == 0.125
+
+
+def test_video_encoder_selection_uses_supported_local_codec() -> None:
+    assert _encoder_attempts(" V....D libvpx-vp9") == (
+        ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+         "-crf", "34", "-b:v", "0", "-threads", "2"],
+    )
+    assert _encoder_attempts("V....D libsvtav1") [0][1] == "libsvtav1"

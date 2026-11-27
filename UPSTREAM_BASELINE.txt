@@ -1,0 +1,3 @@
+Game2Player source baseline: commit c6bf01cbb3567c11ec1b3cdfb2ae5fc1b77acc9c
+Required source is vendored in this repository; a separate Game2Player checkout is not a runtime dependency.
+Changes are marked in modified source files and summarized in THIRD_PARTY_NOTICES.md.

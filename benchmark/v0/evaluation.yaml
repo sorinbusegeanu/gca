@@ -1,0 +1,22 @@
+# GCA V0 fixed baseline. gca-benchmark accepts command-line overrides.
+name: gca-v0
+mode: eval
+model: gpt-6-luna
+reasoning_effort: medium
+games:
+  bundled:
+    - 105_memory-match
+    - 107_simon-sequence
+tasks: all
+seeds: [67]
+max_steps: 100
+inference: paused
+harness:
+  history_steps: 50
+  images_max: 6
+history_steps: 50
+history_images: 6
+wall_clock_s: 3600
+workers: 1
+video_backend: playwright
+video_fps: 30

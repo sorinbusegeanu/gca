@@ -1,0 +1,52 @@
+game_name: 105_memory-match
+speed_multiplier: 1.0
+width: 1280
+height: 720
+url: games/benchmark/105_memory-match
+game_rules: 'You are playing Memory Match, a deterministic offline concentration game.
+  The assigned memory file is already loaded and ready to play.
+
+
+  ## Objective
+
+  - Find every matching pair of symbols on the board.
+
+
+  ## Rules
+
+  - Click a face-down card to reveal it, then click a second face-down card.
+
+  - Matching symbols stay face up and count as a pair.
+
+  - A mismatch remains visible until you click either revealed card to hide both,
+  then you may continue.
+
+  - The board is deterministic for each URL level and contains no remote assets.
+
+  - Press R or click Restart to reset the assigned memory file.
+
+  '
+game_roles:
+- name: memory_solver
+  context:
+    role_description: 'You are the memory solver. Reveal cards, remember every visible
+      symbol and its position, then recover all pairs with as few mismatches as possible.
+
+      '
+    control_notes: '- Click the center of any face-down card to reveal it.
+
+      - After a mismatch, click either of the two revealed cards to hide both before
+      selecting another pair.
+
+      - A matched card stays face up and does not need to be clicked again.
+
+      - The assigned level is already open from the URL; do not select another level.
+
+      - R restarts the assigned memory file.
+
+      '
+  controls:
+    allowed_keys:
+    - r
+    allow_clicks: true
+    hold_duration: 0.12
