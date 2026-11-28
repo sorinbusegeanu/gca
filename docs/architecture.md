@@ -1,4 +1,4 @@
-# V0 Architecture
+# GCA Architecture
 
 GCA V0 vendors the Game2Player code needed to run a visual language model player:
 catalog loading, the VLM harness and Codex CLI backend, browser/game lifecycle, action
@@ -32,3 +32,43 @@ the game renders plus permitted instructions and action history. `states.jsonl` 
 task evaluator configuration remain on the recording/evaluation side. The V0 runner
 uses `SessionRunner` directly instead of Game2Player's POSIX-oriented rollout scheduler
 so the same session, browser, agent, and evaluator path works on Windows.
+
+## V1 GGA practice adapter
+
+`gca.gga` loads the four bundled public practice-game definitions and implements the
+organizer's score normalization and unweighted aggregate. `gca.gga_benchmark` adapts
+those browser bundles to the same `GameDefinition`, `HarnessContext`, `VLMHarness`,
+`BrowserGameManager`, `GameLauncher`, and `ActionExecutor` interfaces used by V0. It
+serves locally with external networking blocked, uses the published game viewports,
+and keeps a real-time episode clock independent of model inference. Inputs remain
+active while the model reasons; new action programs replace the prior program and
+release held inputs. Empty action responses leave the current program running,
+matching GGA skip behavior. Decisions are issued on the 200 ms grid and use the
+published 90-second reply deadline. The configured default is ten minutes per game.
+
+The player receives the public brief, controls, current screenshot, recent screenshot
+history, recent interaction history, timestamps and remaining game time. Evaluation
+readers run separately in the browser page and their state is only written to
+`states.jsonl`; it is never placed in `HarnessObservation` or model context. The local
+frame number is derived from elapsed real time and the remaining-program duration is
+estimated from declared action durations; neither is an authoritative lockstep-host
+counter. Score normalization is copied from the public GGA scoring implementation. Asteroid
+Capitalist uses a uniquely anchored local evaluator hook into its bundled JavaScript;
+Blarglike and Off Line read their public game score variables. The public participant
+package withholds official readers. Cavebots is Go/WASM and exposes no battle-clock
+reader, so it is currently recorded as unscored and contributes zero under official
+missing-score handling. Episode wall time is deliberately not substituted for its
+battle survival metric.
+
+The local adapter approximates the host runtime but is not a bit-for-bit gateway
+implementation. Chromium renders in real time rather than in a 20 FPS lockstep; action
+decisions are aligned to 200 ms boundaries, but scheduling jitter can occur. The
+history sampler archives one frame per second (the latest eight may be supplied to the
+agent) rather than the host's full frame stream. The current Codex cloud backend is
+online and suitable for local development only; V1 does not provide an offline
+competition-serving model. The shared V0 action schema emits at most one high-level
+action per model reply; the adapter and `ActionExecutor` can execute ordered action
+lists, but this baseline does not reproduce the official full-input-state program with
+up to 200 precisely timed steps. Per-run `config.json`, `results.json`, `results.md`,
+screenshots, decision/input/state JSONL, and WebM recordings make the local baseline
+inspectable and reproducible.

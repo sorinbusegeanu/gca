@@ -108,8 +108,9 @@ class VLMHarness:
             },
         }
 
-    async def reset(self, context: HarnessContext) -> None:
-        self._clear_state()
+    async def reset(self, context: HarnessContext, *, preserve_history: bool = False) -> None:
+        if not preserve_history:
+            self._clear_state()
         self._client = create_client(
             create_client_config(
                 self._request_profile(context.seed),
@@ -156,6 +157,40 @@ class VLMHarness:
         if feedback:
             self._memory.record_feedback(feedback)
         context_entries = self._memory.entries()
+        public_timing = []
+        if observation.t is not None:
+            public_timing.append(f"Elapsed game time: {max(0.0, observation.t):.2f} seconds.")
+        if observation.remaining_s is not None:
+            public_timing.append(f"Game time remaining: {max(0.0, observation.remaining_s):.1f} seconds.")
+        if observation.frame_number is not None:
+            public_timing.append(f"Current game frame: {observation.frame_number}.")
+        if observation.public_info:
+            for key in ("fps", "grid_frames", "watchdog_frames", "max_keys", "max_steps", "width", "height"):
+                if key in observation.public_info:
+                    public_timing.append(f"{key}: {observation.public_info[key]}.")
+        if public_timing:
+            context_entries.append(ContextEntry(
+                type="text", role="user", field="timing",
+                text=" ".join(public_timing)))
+        if observation.held_state is not None:
+            context_entries.append(ContextEntry(
+                type="text", role="user", field="held_state",
+                text="Inputs currently held: " + json.dumps(observation.held_state, ensure_ascii=False) + "."))
+        if observation.program_left_s is not None:
+            context_entries.append(ContextEntry(
+                type="text", role="user", field="program_left",
+                text=f"Current action program has {max(0.0, observation.program_left_s):.2f} seconds left."))
+        if observation.last_action is not None:
+            context_entries.append(ContextEntry(
+                type="text", role="user", field="last_action",
+                text="Previous action result: " + json.dumps(observation.last_action, ensure_ascii=False) + "."))
+        for timestamp, image_path in observation.frame_history:
+            if image_path != screenshot:
+                context_entries.append(ContextEntry(
+                    type="text", role="user", field="frame_time",
+                    text=f"Recent game frame at {timestamp:.2f} seconds."))
+                context_entries.append(ContextEntry(
+                    type="image", role="user", image_path=image_path, field="frame_history"))
         if feedback and not any(entry.field == "feedback" and entry.text == feedback
                                 for entry in context_entries):
             context_entries.append(ContextEntry(type="text", role="user", text=feedback, field="feedback"))

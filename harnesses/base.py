@@ -39,6 +39,16 @@ class HarnessObservation:
     policy_state: dict[str, Any] | None = None
     screenshot_path: Path | None = None
     previous_result: dict[str, Any] | None = None
+    # Optional real-time benchmark fields. These are public observation metadata;
+    # evaluator state remains outside the harness interface.
+    remaining_s: float | None = None
+    frame_history: tuple[tuple[float, Path], ...] = ()
+    # Public, GGA-style real-time state. Evaluator data must never be placed here.
+    public_info: dict[str, Any] | None = None
+    held_state: dict[str, Any] | None = None
+    program_left_s: float | None = None
+    last_action: dict[str, Any] | None = None
+    frame_number: int | None = None
 
 
 @dataclass(slots=True)

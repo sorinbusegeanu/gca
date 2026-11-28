@@ -264,8 +264,19 @@ async def _run_case(
 
 
 async def _run(args: argparse.Namespace) -> int:
+    if args.suite == "gga-practice":
+        from .gga_benchmark import run_gga_benchmark
+
+        return await run_gga_benchmark(args)
     baseline = load_baseline_config()
-    games = tuple(value.strip() for value in args.games.split(",") if value.strip())
+    configured_games = tuple(
+        game for members in baseline.get("games", {}).values() for game in members
+    )
+    games = tuple(
+        value.strip()
+        for value in (args.games or ",".join(configured_games or DEFAULT_GAMES)).split(",")
+        if value.strip()
+    )
     task_filters = tuple(value.strip() for value in (args.tasks or "").split(",") if value.strip())
     cases = select_cases(games, task_filters)
     run_id = _slug(args.run_id) if args.run_id else (
@@ -350,15 +361,16 @@ def _write_markdown(path: Path, results: dict[str, Any]) -> None:
 
 def parser() -> argparse.ArgumentParser:
     baseline = load_baseline_config()
-    game_groups = baseline.get("games", {})
-    configured_games = tuple(game for members in game_groups.values() for game in members)
     harness = baseline.get("harness", {})
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--games", default=",".join(configured_games or DEFAULT_GAMES), help="comma-separated catalog game ids")
+    result.add_argument("--suite", choices=("v0", "gga-practice"), default="v0", help="benchmark suite; V0 remains the default")
+    result.add_argument("--games", help="comma-separated game ids; defaults to the selected suite")
     result.add_argument("--tasks", help="comma-separated exact task ids or numeric suffixes; defaults to all")
     result.add_argument("--model", default=baseline.get("model", DEFAULT_MODEL), help="GPT model id passed to Codex CLI")
     result.add_argument("--reasoning-effort", choices=("low", "medium", "high", "xhigh"), default=baseline.get("reasoning_effort", DEFAULT_EFFORT))
     result.add_argument("--seed", type=int, default=(baseline.get("seeds") or [DEFAULT_SEED])[0])
+    result.add_argument("--runs", type=int, default=1, help="number of sequential benchmark runs (GGA practice suite)")
+    result.add_argument("--duration-s", type=float, help="per-game real-time duration; GGA default is ten minutes")
     result.add_argument("--max-steps", type=int, default=baseline.get("max_steps", DEFAULT_MAX_STEPS))
     result.add_argument("--wall-clock-s", type=float, default=baseline.get("wall_clock_s", DEFAULT_WALL_CLOCK_S))
     result.add_argument("--workers", type=int, default=baseline.get("workers", 1))
@@ -374,8 +386,10 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    if args.max_steps <= 0 or args.wall_clock_s <= 0 or args.workers <= 0:
-        raise SystemExit("--max-steps, --wall-clock-s, and --workers must be positive")
+    if args.max_steps <= 0 or args.wall_clock_s <= 0 or args.workers <= 0 or args.runs <= 0:
+        raise SystemExit("--max-steps, --wall-clock-s, --workers, and --runs must be positive")
+    if args.duration_s is not None and args.duration_s <= 0:
+        raise SystemExit("--duration-s must be positive")
     try:
         return asyncio.run(_run(args))
     except KeyboardInterrupt:
