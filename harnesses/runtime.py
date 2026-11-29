@@ -55,6 +55,7 @@ class StrategicRequest:
     observation_monotonic_s: float
     deadline_monotonic_s: float
     objective: str
+    source_scene_hash: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +68,9 @@ class StrategicProposal:
     usage: dict[str, Any] = field(default_factory=dict)
     rationale: str | None = None
     max_observation_age_s: float = 1.0
+    guidance: "StrategicGuidance | None" = None
+    immediate_action: dict[str, Any] | None = None
+    guidance_max_age_s: float = 30.0
 
     def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
         if now_monotonic_s > self.request.deadline_monotonic_s:
@@ -81,6 +85,35 @@ class StrategicProposal:
             if observation.captured_at_monotonic_s - self.request.observation_monotonic_s > self.max_observation_age_s:
                 return False
         return True
+
+    def is_guidance_valid_for(self, observation: HarnessObservation, now_monotonic_s: float,
+                              *, scene_changed: bool = False) -> bool:
+        """Strategic context can outlive its source frame, but never its episode/deadline."""
+        if self.guidance is None or scene_changed or now_monotonic_s > self.request.deadline_monotonic_s:
+            return False
+        if self.created_at_monotonic_s > now_monotonic_s:
+            return False
+        if observation.episode_id != self.request.episode_id:
+            return False
+        if observation.captured_at_monotonic_s is not None:
+            age = observation.captured_at_monotonic_s - self.request.observation_monotonic_s
+            if age < 0 or age > self.guidance_max_age_s:
+                return False
+        return True
+
+
+@dataclass(frozen=True, slots=True)
+class StrategicGuidance:
+    """Normalized model-independent strategy produced from public observations."""
+
+    scene_interpretation: str
+    immediate_objective: str
+    discovered_mechanics: tuple[str, ...] = ()
+    preferred_actions: tuple[str, ...] = ()
+    ineffective_actions: tuple[str, ...] = ()
+    recommended_trial_duration_s: float | None = None
+    rationale: str = ""
+    scene_dependent: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,4 +200,5 @@ __all__ = [
     "PerformanceAssessor",
     "StrategicProposal",
     "StrategicRequest",
+    "StrategicGuidance",
 ]

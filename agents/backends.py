@@ -305,6 +305,12 @@ class HttpChatBackend(Backend):
                 current_image_url["detail"] = profile.image_detail
             # The harness puts its notes and a review request after the history.
             tail = {entry.field: entry.text for entry in context_entries if entry.field in ("notes", "review")}
+            history_fields = {"step", "screen", "note", "feedback", "action", "notes", "review"}
+            additional_context = "\n".join(
+                text for entry in context_entries
+                if entry.type == "text" and entry.field not in history_fields
+                if (text := _context_text(entry))
+            )
             user_content = build_qwen_user_content(
                 current_image={
                     "type": "image_url",
@@ -318,6 +324,7 @@ class HttpChatBackend(Backend):
                 ),
                 notes=tail.get("notes"),
                 review=tail.get("review"),
+                context=additional_context or None,
             )
         else:
             user_content = _openai_content(

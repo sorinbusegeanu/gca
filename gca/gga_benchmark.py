@@ -1,4 +1,4 @@
-"""Run the GGA public practice games through the shared V0 VLM player."""
+"""Run the GGA public practice games through shared VLM, CPU, and hybrid agents."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import math
+import os
 import shutil
 import time
 from collections import deque
@@ -14,7 +15,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import yaml
+
 from catalog.games._base import GameDefinition, PlayerRole, RoleContext, RoleControls
+from catalog.models import load_model
 from env.action_executor import ActionExecutor
 from env.browser_manager import BrowserConfig, BrowserGameManager
 from env.game_launcher import GameLauncher
@@ -28,6 +32,7 @@ from harnesses.base import (
 )
 from harnesses.vlm import VLMConfig, VLMHarness
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
+from harnesses.hybrid import HybridHarness
 from harnesses.runtime import GameplayController
 
 from .benchmark import _model_profile, _slug
@@ -45,6 +50,31 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _hybrid_profile(model: str, effort: str, endpoint: str | None = None) -> Path:
+    """Resolve V3 model IDs through catalog profiles; GPT uses the Codex profile."""
+    if model in {"gpt-6-luna", "gpt-6", "gpt-6.1-luna"}:
+        target = _model_profile(model, effort)
+        resolved = yaml.safe_load(target.read_text(encoding="utf-8"))
+        resolved["request_timeout"] = min(float(resolved.get("request_timeout", 180)), 85.0)
+    else:
+        profile = load_model(model)
+        resolved = profile.to_mapping()
+    if resolved.get("backend") == "http_chat":
+        endpoint = endpoint or os.environ.get(
+            f"GCA_{model.upper().replace('-', '_')}_ENDPOINT"
+        ) or os.environ.get("GCA_MODEL_ENDPOINT")
+        if not endpoint:
+            endpoint = "http://127.0.0.1:30000/v1"
+        resolved.pop("base_url", None)
+        resolved["base_url"] = endpoint.rstrip("/")
+    resolved["request_timeout"] = min(float(resolved.get("request_timeout", 180)), 85.0)
+    cache = PROJECT_ROOT / ".cache" / "model_profiles"
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / f"{_slug(model)}-{effort}-hybrid.yaml"
+    target.write_text(yaml.safe_dump(resolved, sort_keys=False), encoding="utf-8")
+    return target
 
 
 SCORE_READ_SCRIPT = r"""({gameId, elapsed}) => {
@@ -449,7 +479,7 @@ async def _run_game(
             stop=stop_score_sampling,
         ))
         context = _game_context(game, seed, harness.action_contract)
-        cpu_controller = isinstance(harness, AdaptiveExplorer)
+        cpu_controller = isinstance(harness, (AdaptiveExplorer, HybridHarness))
         if cpu_controller:
             await harness.activate(context)
         else:
@@ -588,6 +618,8 @@ async def _run_game(
                     decision = proposal.decision
                     proposal_valid = proposal.is_valid_for(observation, time.monotonic())
                     if not proposal_valid:
+                        if isinstance(harness, HybridHarness):
+                            harness.discard_pending_outcome()
                         decision = Decision(plan=decision.plan.empty(), note="stale CPU controller proposal")
                 else:
                     proposal = None
@@ -657,6 +689,7 @@ async def _run_game(
                      "trial_horizon_s": harness.last_trial_horizon_s,
                      "selected_action_index": harness._decision_index - 1} if cpu_controller else None
                 ),
+                "hybrid": (dict(harness.last_trace) if isinstance(harness, HybridHarness) else None),
             })
             if decision.stop or decision.report or not proposal_valid:
                 # GGA episodes run for their fixed real-time budget. The V0
@@ -673,6 +706,8 @@ async def _run_game(
             if cpu_controller:
                 proposal_valid = proposal.is_valid_for(observation, time.monotonic())
                 if not proposal_valid:
+                    if isinstance(harness, HybridHarness):
+                        harness.discard_pending_outcome()
                     previous_result = {"actions": [], "errors": [{"reason": "CPU proposal expired before grid boundary"}]}
                     _write_jsonl(trace_path, {
                         "step": decisions - 1,
@@ -740,6 +775,8 @@ async def _run_game(
         normalized = None if raw_best is None else normalize_gga_score(
             raw_best, game.reference, game.direction, game.floor
         )
+        if isinstance(harness, HybridHarness):
+            await harness.finish_episode()
         return {
             "game_id": game.game_id,
             "title": game.title,
@@ -755,7 +792,9 @@ async def _run_game(
             "score_estimated": reader_estimated,
             "reference": game.reference,
             "reference_floor": game.floor,
-            "model_calls": decisions if not cpu_controller else 0,
+            "model_calls": (int(harness.metrics.get("model_calls", 0))
+                            if isinstance(harness, HybridHarness) else
+                            decisions if not cpu_controller else 0),
             "controller_decisions": decisions,
             "action_failures": action_failures,
             "execution_errors": action_failures,
@@ -767,7 +806,9 @@ async def _run_game(
             "controller_decisions": decisions,
             "scheduling_jitter_s": execution_metrics["scheduling_jitter_s"],
             "missed_decision_boundaries": execution_metrics["missed_boundaries"],
-            "tokens": usage,
+            "tokens": (dict(harness.metrics.get("tokens", {}))
+                       if isinstance(harness, HybridHarness) else usage),
+            "hybrid": (dict(harness.metrics) if isinstance(harness, HybridHarness) else None),
             "latency_s": {
                 "observation_mean": _mean(observation_latency),
                 "observation_p95": _percentile(observation_latency, 0.95),
@@ -779,6 +820,10 @@ async def _run_game(
                 "observation_to_action_p95": _percentile(execution_metrics["observation_to_action_s"], 0.95),
                 "action_mean": _mean(action_latency),
                 "action_p95": _percentile(action_latency, 0.95),
+                "strategic_inference_mean": (_mean(harness.metrics.get("inference_latency_s", []))
+                                              if isinstance(harness, HybridHarness) else None),
+                "strategic_inference_p95": (_percentile(harness.metrics.get("inference_latency_s", []), 0.95)
+                                              if isinstance(harness, HybridHarness) else None),
             },
             "latency_samples": {
                 "screenshot_capture_s": observation_latency,
@@ -867,6 +912,19 @@ async def run_gga_benchmark(args) -> int:
     base_seed = int(args.seed)
     benchmark_version = getattr(args, "benchmark_version", None)
     agent_kind = getattr(args, "agent", "vlm")
+    hybrid_config = getattr(args, "hybrid_config", None)
+    if agent_kind == "hybrid" and hybrid_config:
+        preset = {
+            "V3-A": ("gpt-6-luna", "medium"),
+            "V3-B": ("game2player-4b", "medium"),
+            "V3-C": ("game2player-9b", "medium"),
+        }[hybrid_config]
+        args.model, args.reasoning_effort = preset
+    dry_endpoint = getattr(args, "model_endpoint", None) or os.environ.get(
+        f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT"
+    ) or os.environ.get("GCA_MODEL_ENDPOINT")
+    if agent_kind == "hybrid" and args.model in {"game2player-4b", "game2player-9b"} and not dry_endpoint:
+        dry_endpoint = "http://127.0.0.1:30000/v1"
     if benchmark_version and (
         selected_ids != OFFICIAL_GAME_ORDER
         or duration_s != GGA_DEFAULT_DURATION_S
@@ -888,6 +946,14 @@ async def run_gga_benchmark(args) -> int:
             "seed": base_seed,
             "model": args.model,
             "reasoning_effort": args.reasoning_effort,
+            "model_thinking": (getattr(args, "model_thinking", None) or
+                               ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
+                                else load_model(args.model).resolve_thinking(None)
+                                if agent_kind == "hybrid" else None)),
+            "hybrid_config": hybrid_config,
+            "model_endpoint": dry_endpoint,
+            "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
+            "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
             "agent": agent_kind,
             "benchmark_version": benchmark_version,
             "output": str(output),
@@ -896,7 +962,12 @@ async def run_gga_benchmark(args) -> int:
     if output.exists() and any(output.iterdir()):
         raise SystemExit(f"Output directory already contains a run: {output}")
     output.mkdir(parents=True, exist_ok=True)
-    profile = _model_profile(args.model, args.reasoning_effort)
+    profile = (_hybrid_profile(args.model, args.reasoning_effort,
+                               getattr(args, "model_endpoint", None))
+               if agent_kind == "hybrid" else _model_profile(args.model, args.reasoning_effort))
+    resolved_profile = load_model(str(profile)) if agent_kind == "hybrid" else None
+    selected_thinking = (getattr(args, "model_thinking", None) or resolved_profile.resolve_thinking(None)
+                         if resolved_profile else None)
     config = {
         "suite": "GGA public practice",
         "run_id": run_id,
@@ -905,9 +976,19 @@ async def run_gga_benchmark(args) -> int:
         "runs": run_count,
         "seed": base_seed,
         "agent": agent_kind,
-        "model": args.model if agent_kind == "vlm" else None,
-        "backend": "authenticated Codex CLI" if agent_kind == "vlm" else "CPU-only",
-        "reasoning_effort": args.reasoning_effort if agent_kind == "vlm" else None,
+        "model": args.model if agent_kind in {"vlm", "hybrid"} else None,
+        "backend": (resolved_profile.backend if resolved_profile else
+                    "authenticated Codex CLI" if agent_kind == "vlm" else "CPU-only"),
+        "model_server_engine": (resolved_profile.serve.engine
+                                 if resolved_profile and resolved_profile.serve else None),
+        "hybrid_config": hybrid_config,
+        "model_profile_path": str(profile) if agent_kind == "hybrid" else None,
+        "model_endpoint": getattr(args, "model_endpoint", None),
+        "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
+        "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
+        "reasoning_effort": (args.reasoning_effort if agent_kind == "vlm" or
+                              (resolved_profile and resolved_profile.backend == "codex_cli") else None),
+        "model_thinking": selected_thinking,
         "history_steps": args.history_steps,
         "history_images": args.history_images,
         "official_api_version": "1.3",
@@ -926,14 +1007,21 @@ async def run_gga_benchmark(args) -> int:
             "durations_s": [0.2, 0.4, 0.8],
             "history_size": 8,
             "stagnation_window": 6,
-        } if agent_kind == "cpu-explorer" else None),
+        } if agent_kind in {"cpu-explorer", "hybrid"} else None),
     }
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     all_runs: list[dict[str, Any]] = []
     for run_index in range(run_count):
         current_seed = base_seed + run_index
         current_run_id = f"{run_id}_r{run_index + 1:02d}"
-        harness = (VLMHarness(
+        harness = (HybridHarness(
+            model_id=str(profile),
+            config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images,
+                             thinking=selected_thinking),
+            explorer_config=ExplorerConfig(seed=current_seed),
+            guidance_max_age_s=args.hybrid_guidance_max_age_s,
+            immediate_max_age_s=args.hybrid_immediate_max_age_s,
+        ) if agent_kind == "hybrid" else VLMHarness(
             model_id=str(profile),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images),
         ) if agent_kind == "vlm" else AdaptiveExplorer(ExplorerConfig(seed=current_seed)))
@@ -985,11 +1073,31 @@ async def run_gga_benchmark(args) -> int:
         "aggregate_score": _mean([run["aggregate_score"] for run in all_runs if run["aggregate_score"] is not None]),
         "metrics": aggregate_gga_metrics(all_runs),
     }
+    if agent_kind == "hybrid":
+        rows = [row for run in all_runs for row in run["games"]]
+        hybrid_rows = [row.get("hybrid") or {} for row in rows]
+        strategic_latencies = [value for row in hybrid_rows
+                               for value in row.get("inference_latency_s", [])]
+        results["hybrid_metrics"] = {
+            "proposals_received": sum(int(row.get("proposals_received", 0)) for row in hybrid_rows),
+            "proposals_accepted": sum(int(row.get("proposals_accepted", 0)) for row in hybrid_rows),
+            "proposals_rejected": sum(int(row.get("proposals_rejected", 0)) for row in hybrid_rows),
+            "immediate_overrides": sum(int(row.get("immediate_overrides", 0)) for row in hybrid_rows),
+            "immediate_rejections": sum(int(row.get("immediate_rejections", 0)) for row in hybrid_rows),
+            "cpu_decisions_influenced": sum(int(row.get("decisions_influenced", 0)) for row in hybrid_rows),
+            "background_inference_latency_s": _latency_distribution(strategic_latencies),
+            "missed_decision_boundaries": sum(int(row.get("missed_decision_boundaries", 0)) for row in rows),
+            "inference_errors": [error for row in hybrid_rows for error in row.get("inference_errors", [])],
+        }
     (output / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     lines = [
         "# GGA Practice Benchmark Results", "",
         f"- Status: `{results['status']}`",
-        f"- Agent: `{agent_kind}`" + (f"; model `{args.model}` ({args.reasoning_effort})" if agent_kind == "vlm" else "; zero model calls/tokens"),
+        f"- Agent: `{agent_kind}`" + (
+            f"; model `{args.model}` ({args.reasoning_effort})" if agent_kind == "vlm" else
+            f"; hybrid model `{args.model}` ({config.get('reasoning_effort') or config.get('model_thinking')})" if agent_kind == "hybrid" else
+            "; zero model calls/tokens"
+        ),
         f"- Duration per game: `{duration_s:g}` seconds",
         f"- Runs / base seed: `{run_count}` / `{base_seed}`",
         f"- Aggregate normalized score: `{results['aggregate_score']}` (0–1)",
@@ -1005,9 +1113,25 @@ async def run_gga_benchmark(args) -> int:
         f"- Effective actions/s: `{results['metrics']['effective_actions_per_s']}`; "
         f"execution errors / decision timeouts: `{results['metrics']['execution_errors']}` / "
         f"`{results['metrics']['decision_timeouts']}`",
+        "",
+    ]
+    if agent_kind == "hybrid":
+        hybrid = results["hybrid_metrics"]
+        lines.extend([
+            f"- Hybrid proposals received / accepted / rejected: `{hybrid['proposals_received']}` / `"
+            f"{hybrid['proposals_accepted']}` / `{hybrid['proposals_rejected']}`",
+            f"- CPU decisions influenced: `{hybrid['cpu_decisions_influenced']}`; background inference latency: `"
+            f"{hybrid['background_inference_latency_s']['mean']}` mean / `"
+            f"{hybrid['background_inference_latency_s']['p95']}` p95 seconds",
+            f"- Missed decision boundaries: `{hybrid['missed_decision_boundaries']}`; inference errors: `"
+            f"{len(hybrid['inference_errors'])}`",
+            f"- Immediate model overrides accepted / rejected: `{hybrid['immediate_overrides']}` / `"
+            f"{hybrid['immediate_rejections']}`",
+        ])
+    lines.extend([
         "", "| Run | Game | Status | Raw score | Normalized | Calls | Screenshot ms mean/p95 | Decision s mean/p95 | O2A s mean/p95 | Actions/s | Score reader |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
-    ]
+    ])
     for run in all_runs:
         for row in run["games"]:
             latency = (row.get("latency_s") or {}).get("inference_mean")

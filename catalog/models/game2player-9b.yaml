@@ -11,19 +11,5 @@ thinking:
     max_tokens: 32768
     chat_template_kwargs: {enable_thinking: true}
 serve:
+  engine: sglang
   weights: game2player/Game2Player-9B
-  args:
-    - --dtype
-    - bfloat16
-    - --max-model-len
-    - '65536'
-    - --max-num-seqs
-    - '8'
-    - --max-num-batched-tokens
-    - '4096'
-    - --limit-mm-per-prompt
-    - '{"image":7,"video":0}'
-    - --mm-processor-kwargs
-    - '{"max_pixels":1048576}'
-    - --reasoning-parser
-    - qwen3

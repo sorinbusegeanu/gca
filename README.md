@@ -15,7 +15,7 @@ measured results from the previous baseline.
 | V1 | Official GGA practice integration and evaluation baseline | Implemented and measured; supplemental Cavebots scoring backfill gives 4/4 score coverage. See [`docs/experiments/V1.md`](docs/experiments/V1.md). |
 | V1.1 | Architecture alignment, standard benchmark protocol, and Cavebots rendering/scoring repair | Cavebots repair validated and complete four-game baseline recorded. See [`docs/experiments/V1.1.md`](docs/experiments/V1.1.md). |
 | V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Implemented and benchmarked on GGA practice plus DS-01 smoke; results in [`docs/experiments/V2.md`](docs/experiments/V2.md). |
-| V3 | Asynchronous VLM integration and action arbitration (F5, F7) | Contracts established; runtime planned |
+| V3 | Model-independent asynchronous VLM + CPU hybrid controller (F5, F7) | Implemented; V3-A four-game baseline complete; V3-B/C SGLang profiles configured but local inference not yet validated |
 | V4 | Compact action language and macros (F6, F7) | Planned |
 | V5 | Temporal visual memory and action-effect history (F3, F4, F8) | Planned |
 | V6 | Runtime-generated closed-loop controllers (F6, F7) | Planned |
@@ -128,6 +128,26 @@ later versions. The DS-01 command checks all ten registered games for startup, v
 capture and at least one input; it is an integration smoke, not a normalized performance
 comparison. Controller algorithms and measured limitations are described in
 [`docs/experiments/V2.md`](docs/experiments/V2.md).
+
+V3 keeps this CPU controller running while GPT-6-Luna or a local Game2Player model
+provides structured strategy asynchronously. Run a smoke or the standard V3-A suite:
+
+```bash
+.venv/bin/python -m gca.benchmark --suite gga-practice --agent hybrid \
+  --hybrid-config V3-A --games asteroid_capitalist --duration-s 20 --seed 67
+.venv/bin/python -m gca.benchmark --suite gga-practice --agent hybrid \
+  --hybrid-config V3-A --seed 67 --runs 1 --benchmark-version V3
+```
+
+V3-B/C use existing Game2Player profiles. With SGLang installed in an isolated
+environment and local model weights available, launch one server using
+`python -m tools.serve_model --model game2player-4b` or
+`game2player-9b`, then select `--hybrid-config V3-B` or `V3-C`. The default server
+endpoint is `http://127.0.0.1:30000/v1`; override it with `--model-endpoint`. Profile
+thinking can be selected with `--model-thinking off|on`. No model-serving package is
+installed automatically. See [`docs/experiments/V3.md`](docs/experiments/V3.md).
+The completed V3-A result is recorded in [`docs/benchmark-results.md`](docs/benchmark-results.md),
+with per-game metrics, traces and limitations in [`docs/experiments/V3.md`](docs/experiments/V3.md).
 
 ## Project layout
 

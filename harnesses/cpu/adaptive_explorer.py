@@ -12,7 +12,7 @@ from typing import Any
 
 from harnesses.actions import ActionContract, ActionPlan, normalize_key
 from harnesses.base import Decision, HarnessContext, HarnessObservation
-from harnesses.runtime import AssessmentSignal, ControllerProposal
+from harnesses.runtime import AssessmentSignal, ControllerProposal, StrategicGuidance
 
 from .visual import VisualPerformanceAssessor
 
@@ -75,6 +75,8 @@ class AdaptiveExplorer:
         self._active_trial_action: int | None = None
         self._active_trial_remaining = 0
         self.last_trial_horizon_s = 0.2
+        self._guidance: StrategicGuidance | None = None
+        self._guidance_signature: tuple[Any, ...] | None = None
 
     @staticmethod
     def parse_objectives(text: str) -> tuple[str, ...]:
@@ -140,6 +142,8 @@ class AdaptiveExplorer:
         self.recovery_count = 0
         self._active_trial_action = None
         self._active_trial_remaining = 0
+        self._guidance = None
+        self._guidance_signature = None
         seed = self.config.seed if context.seed is None else context.seed
         self.rng.seed(seed)
         definition = context.game
@@ -159,6 +163,8 @@ class AdaptiveExplorer:
     async def decide(self, observation: HarnessObservation) -> ControllerProposal:
         started = time.monotonic()
         signal = await self.assessor.assess(self._last_observation, observation)
+        if "scene_change" in signal.evidence and self._guidance and self._guidance.scene_dependent:
+            self.set_guidance(None)
         features = self.assessor.last_features
         if features and features.scene_change:
             self.stats.clear()
@@ -166,7 +172,8 @@ class AdaptiveExplorer:
             self._pending = None
             self._active_trial_action = None
             self._active_trial_remaining = 0
-        if self._pending is not None and features is not None:
+        action_completed = not observation.action_outcome or observation.action_outcome.completed
+        if self._pending is not None and features is not None and action_completed:
             action_id, context_key, before = self._pending
             # Reward observable action-associated change relative to recent visual baseline.
             change = max(0.0, features.difference - before * 0.5)
@@ -198,6 +205,13 @@ class AdaptiveExplorer:
                 self._action_id(action_index, self.candidates[action_index]), 0
             )
             self.last_trial_horizon_s = self.config.durations_s[duration_index]
+            if self._guidance and self._action_id(action_index, self.candidates[action_index]) in self._guidance.preferred_actions:
+                requested = self._guidance.recommended_trial_duration_s
+                if requested is not None:
+                    self.last_trial_horizon_s = min(
+                        self.config.durations_s,
+                        key=lambda item: (abs(item - requested), item),
+                    )
             self._active_trial_remaining = max(0, round(self.last_trial_horizon_s / 0.2) - 1)
         action = dict(self.candidates[action_index])
         if action.get("action") in {"click", "click_hold", "mouse_move"}:
@@ -233,11 +247,37 @@ class AdaptiveExplorer:
         self._decision_index += 1
         return proposal
 
+    def set_guidance(self, guidance: StrategicGuidance | None) -> None:
+        """Apply fresh model guidance; reset an incompatible in-flight action trial."""
+        signature = None if guidance is None else (
+            tuple(guidance.preferred_actions), tuple(guidance.ineffective_actions),
+            guidance.recommended_trial_duration_s, guidance.immediate_objective,
+        )
+        if signature != self._guidance_signature:
+            self._active_trial_action = None
+            self._active_trial_remaining = 0
+        self._guidance = guidance
+        self._guidance_signature = signature
+
+    def action_candidates(self) -> tuple[dict[str, Any], ...]:
+        return tuple({"id": self._action_id(index, action), "action": dict(action)}
+                     for index, action in enumerate(self.candidates))
+
+    def discard_pending_outcome(self) -> None:
+        """Do not learn from the CPU proposal when arbitration executed another action."""
+        self._pending = None
+
     def _select(self, context: str, *, force_explore: bool) -> tuple[int, str]:
         counts = [self.stats.get((context, self._action_id(index, action)), [0.0, 0.0])[1]
                   for index, action in enumerate(self.candidates)]
         if force_explore:
             unseen = [index for index, count in enumerate(counts) if count == 0]
+            if self._guidance:
+                preferred = [index for index in unseen or range(len(self.candidates))
+                             if self._action_id(index, self.candidates[index])
+                             in self._guidance.preferred_actions]
+                if preferred:
+                    unseen = preferred
             index = self.rng.choice(unseen or list(range(len(self.candidates))))
             return index, "stagnation recovery: sampled an alternative action"
         total = max(1.0, sum(counts))
@@ -245,12 +285,25 @@ class AdaptiveExplorer:
         for index, action in enumerate(self.candidates):
             action_id = self._action_id(index, action)
             reward, count = self.stats.get((context, action_id), [0.0, 0.0])
-            score = math.inf if count == 0 else reward / count + self.config.exploration_c * math.sqrt(math.log(total + 1.0) / count)
+            score = (
+                1.0 + self.config.exploration_c * math.sqrt(math.log(total + 1.0))
+                if count == 0 and self._guidance else
+                math.inf if count == 0 else
+                reward / count + self.config.exploration_c * math.sqrt(math.log(total + 1.0) / count)
+            )
+            if self._guidance:
+                if action_id in self._guidance.preferred_actions:
+                    score += 0.5
+                if action_id in self._guidance.ineffective_actions:
+                    score -= 0.5
             scores.append(score)
         maximum = max(scores)
         best = [index for index, score in enumerate(scores) if score == maximum]
         index = self.rng.choice(best)
-        return index, "exploration" if math.isinf(maximum) else f"UCB={maximum:.4f} ({'explore' if counts[index] < math.sqrt(total) else 'exploit'})"
+        rationale = "exploration" if math.isinf(maximum) else f"UCB={maximum:.4f} ({'explore' if counts[index] < math.sqrt(total) else 'exploit'})"
+        if self._guidance and self._action_id(index, self.candidates[index]) in self._guidance.preferred_actions:
+            rationale += "; VLM-preferred"
+        return index, rationale
 
     def _update_duration_level(self, action_id: str, reward: float, stagnated: bool) -> None:
         level = self.duration_levels.get(action_id, 0)

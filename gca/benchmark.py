@@ -1,4 +1,4 @@
-"""Run the reproducible GCA V0 browser-game benchmark."""
+"""Run reproducible GCA browser-game benchmarks."""
 
 from __future__ import annotations
 
@@ -452,12 +452,21 @@ def parser() -> argparse.ArgumentParser:
     harness = baseline.get("harness", {})
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset", "cpu-smoke"), default="v0", help="benchmark suite; V0 remains the default")
-    result.add_argument("--agent", choices=("vlm", "cpu-explorer"), default="vlm",
+    result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid"), default="vlm",
                         help="GGA agent implementation (only applies to --suite gga-practice)")
+    result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C"),
+                        help="named hybrid experiment profile; V3-A GPT-6-Luna, V3-B 4B, V3-C 9B")
     result.add_argument("--games", help="comma-separated game ids; defaults to the selected suite")
     result.add_argument("--tasks", help="comma-separated exact task ids or numeric suffixes; defaults to all")
-    result.add_argument("--model", default=baseline.get("model", DEFAULT_MODEL), help="GPT model id passed to Codex CLI")
+    result.add_argument("--model", default=baseline.get("model", DEFAULT_MODEL), help="model id/profile used by the selected agent")
     result.add_argument("--reasoning-effort", choices=("low", "medium", "high", "xhigh"), default=baseline.get("reasoning_effort", DEFAULT_EFFORT))
+    result.add_argument("--model-thinking", choices=("off", "on", "low", "medium", "high"),
+                        help="profile-supported thinking level for hybrid local models")
+    result.add_argument("--model-endpoint", help="OpenAI-compatible local model base URL for a hybrid profile")
+    result.add_argument("--hybrid-guidance-max-age-s", type=float, default=30.0,
+                        help="maximum source-observation age for strategic guidance")
+    result.add_argument("--hybrid-immediate-max-age-s", type=float, default=1.0,
+                        help="maximum source-observation age for one-step model action overrides")
     result.add_argument("--seed", type=int, default=(baseline.get("seeds") or [DEFAULT_SEED])[0])
     result.add_argument("--runs", type=int, default=1, help="number of sequential benchmark runs (GGA practice suite)")
     result.add_argument("--duration-s", type=float, help="per-game real-time duration; GGA default is ten minutes")
@@ -487,8 +496,14 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--duration-s must be positive")
     if args.action_interval_s is not None and args.action_interval_s <= 0:
         raise SystemExit("--action-interval-s must be positive")
-    if args.agent != "vlm" and args.suite not in {"gga-practice", "cpu-smoke"}:
+    if args.hybrid_guidance_max_age_s <= 0 or args.hybrid_immediate_max_age_s <= 0:
+        raise SystemExit("hybrid proposal age limits must be positive")
+    if args.agent == "hybrid" and args.suite != "gga-practice":
+        raise SystemExit("--agent hybrid is supported only with --suite gga-practice")
+    if args.agent == "cpu-explorer" and args.suite not in {"gga-practice", "cpu-smoke"}:
         raise SystemExit("--agent cpu-explorer is supported with --suite gga-practice or cpu-smoke")
+    if args.hybrid_config and args.agent != "hybrid":
+        raise SystemExit("--hybrid-config requires --agent hybrid")
     try:
         return asyncio.run(_run(args))
     except KeyboardInterrupt:

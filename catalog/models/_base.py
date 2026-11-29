@@ -49,7 +49,7 @@ _KNOWN_FIELDS = {
     "thinking",
     "serve",
 }
-_SERVE_FIELDS = {"weights", "revision", "args", "thinking_args"}
+_SERVE_FIELDS = {"engine", "weights", "revision", "args", "thinking_args"}
 
 
 def thinking_level(value: Any) -> str:
@@ -65,9 +65,10 @@ def thinking_level(value: Any) -> str:
 
 @dataclass(slots=True, frozen=True)
 class ModelServe:
-    """How tools.rollout serves a local model with vLLM."""
+    """How a local inference server exposes model weights."""
 
     weights: str
+    engine: str = "vllm"
     revision: str | None = None
     args: tuple[str, ...] = ()
     # Added only when the run thinks (e.g. a reasoning parser that splits the thinking
@@ -83,8 +84,12 @@ class ModelServe:
         weights = as_optional_text(raw.get("weights"))
         if not weights:
             raise ValueError("serve.weights is required")
+        engine = as_text(raw.get("engine"), default="vllm").strip().lower()
+        if engine not in {"vllm", "sglang"}:
+            raise ValueError("serve.engine must be 'vllm' or 'sglang'")
         return cls(
             weights=weights,
+            engine=engine,
             revision=as_optional_text(raw.get("revision")),
             args=tuple(str(item) for item in raw.get("args") or ()),
             thinking_args=tuple(str(item) for item in raw.get("thinking_args") or ()),
@@ -230,7 +235,7 @@ class ModelProfile:
         if self.unsupported_params:
             out["unsupported_params"] = list(self.unsupported_params)
         if self.serve is not None:
-            serve: dict[str, Any] = {"weights": self.serve.weights}
+            serve: dict[str, Any] = {"weights": self.serve.weights, "engine": self.serve.engine}
             if self.serve.revision:
                 serve["revision"] = self.serve.revision
             if self.serve.args:

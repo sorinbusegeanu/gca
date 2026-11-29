@@ -22,6 +22,7 @@ from .runtime import (
     PerformanceAssessor,
     StrategicProposal,
     StrategicRequest,
+    StrategicGuidance,
 )
 
 __all__ = [
@@ -46,4 +47,5 @@ __all__ = [
     "PerformanceAssessor",
     "StrategicProposal",
     "StrategicRequest",
+    "StrategicGuidance",
 ]

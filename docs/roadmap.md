@@ -11,7 +11,7 @@ from completed or experimentally validated capabilities.
 | V1 | GGA integration and synchronous GPT baseline | Implemented and measured locally; supplemental Cavebots score backfill gives 4/4 coverage; official-runtime parity remains limited; `docs/experiments/V1.md` |
 | V1.1 | Architecture alignment, Cavebots rendering/scoring repair, and standard baseline | Corrected Cavebots evaluator and complete standard four-game baseline recorded; `docs/experiments/V1.1.md` |
 | V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Implemented; 83 tests pass; DS-01 smoke 10/10; standard 4×600 s baseline recorded as V2-final in `docs/benchmark-results.md` and analyzed in `docs/experiments/V2.md` |
-| V3 | Asynchronous VLM integration and action arbitration (F5, F7) | Contracts established; runtime planned |
+| V3 | Asynchronous VLM integration and action arbitration (F5, F7) | Shared hybrid runtime implemented; V3-A 4×600 s baseline complete; V3-B/C profiles configured but local inference unvalidated; `docs/experiments/V3.md` |
 | V4 | Compact action language and macros (F6, F7) | Planned |
 | V5 | Temporal visual memory and action-effect history (F3, F4, F8) | Optional observation fields established; memory behavior planned |
 | V6 | Runtime-generated closed-loop controllers (F6, F7) | Controller lifecycle contract established; sandbox/runtime planned |

@@ -155,3 +155,40 @@ bundles; those checks are not normalized performance results.
 Local Chromium remains real-time rather than tournament lockstep. Screenshot stalls can
 cause missed grid boundaries even when CPU decision computation is much faster than
 200 ms.
+
+## V3 asynchronous hybrid controller
+
+`harnesses.hybrid.HybridHarness` composes the unchanged `AdaptiveExplorer` with the
+existing `VLMHarness` and catalog-backed inference clients. CPU decisions continue on
+the 200 ms grid while a single model request per episode runs in the background. The
+model receives the public game brief, screenshots and recent frame/action history,
+remaining time, prior guidance and IDs for the CPU action candidates. It emits the
+normal one-action computer-use response plus a JSON guidance object in the response
+note; a shared parser normalizes canonical-tool and Qwen profile responses.
+
+Guidance biases candidate UCB scores, marks candidates ineffective and can request a
+supported explorer trial duration. Scene-dependent guidance is discarded on a visual
+scene transition and all guidance expires at its configurable source age (30 seconds
+by default). A model action may replace one CPU action only when the response belongs
+to the active episode, remains within the 90-second request deadline and the action is
+compatible with declared controls and the current CPU action space. Input still flows
+only through the episode's `ActionExecutor`. Failed, malformed, late, or incompatible
+model responses leave CPU exploration active. CPU action effects are discarded when a
+model override executes, preventing false attribution.
+
+V3-A uses GPT-6-Luna with medium reasoning through Codex CLI. V3-B and V3-C resolve
+the existing Game2Player-4B/9B Qwen profiles through the same hybrid path. Their
+catalog profiles select SGLang and the `tools.serve_model` launcher; the OpenAI
+compatible endpoint defaults to `http://127.0.0.1:30000/v1` and can be overridden with
+`--model-endpoint` or a profile-specific environment variable. No local model server
+is installed or launched implicitly. The experiment record distinguishes profile and
+parser validation from model inference validation when weights or server dependencies
+are unavailable.
+
+Per-decision traces record guidance validity, immediate overrides, the CPU and
+selected actions, scene invalidation, outstanding inference, visual assessment and
+exploration statistics. Run summaries include proposal counts, CPU decisions with a
+preferred-action selection, background inference latency, model calls/tokens and missed
+decision boundaries. A CPU decision is counted as influenced when its selected
+candidate is explicitly identified as VLM-preferred; executed immediate overrides are
+reported separately.

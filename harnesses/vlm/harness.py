@@ -40,6 +40,7 @@ class VLMConfig:
     report_tool: bool = False
     # Every `review_every` steps the model also rewrites its notes; 0 turns it off.
     review_every: int = 0
+    prompt_suffix: str = ""
 
     def __post_init__(self) -> None:
         if self.thinking is not None:
@@ -124,6 +125,10 @@ class VLMHarness:
                 action_contract=self.action_contract,
             )
         )
+        if self.config.prompt_suffix:
+            self._client.config.system_prompt = (
+                (self._client.config.system_prompt or "") + "\n\n" + self.config.prompt_suffix
+            )
 
     def _request_profile(self, seed: int | None):
         """The profile with the run's sampling and thinking level in its request fields."""

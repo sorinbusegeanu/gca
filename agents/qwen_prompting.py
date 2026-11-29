@@ -183,6 +183,7 @@ def build_qwen_user_content(
     history: Sequence[Mapping[str, Any]] = (),
     notes: str | None = None,
     review: str | None = None,
+    context: str | None = None,
     text_type: str = "text",
 ) -> list[dict[str, Any]]:
     """Serialize visual history and the current screen with stable separators.
@@ -221,6 +222,8 @@ def build_qwen_user_content(
         content.append(text(f"\n# Your notes\n{notes}\n"))
     if review:
         content.append(text(f"\n# Review\n{review}\n"))
+    if context:
+        content.append(text(f"\n# Current agent-visible context\n{context}\n"))
     if content:
         content.append(text("\n" + CURRENT_STEP_PROMPT))
     else:
