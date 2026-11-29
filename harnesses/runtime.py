@@ -72,6 +72,8 @@ class StrategicProposal:
     immediate_action: dict[str, Any] | None = None
     guidance_max_age_s: float = 30.0
     action_program: CompiledActionProgram | None = None
+    response_mode: str = "strategic"
+    response_reason: str | None = None
 
     def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
         if now_monotonic_s > self.request.deadline_monotonic_s:

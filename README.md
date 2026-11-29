@@ -17,6 +17,7 @@ measured results from the previous baseline.
 | V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Implemented and benchmarked on GGA practice plus DS-01 smoke; results in [`docs/experiments/V2.md`](docs/experiments/V2.md). |
 | V3 | Model-independent asynchronous VLM + CPU hybrid controller (F5, F7) | Implemented; V3-A four-game baseline complete; V3-B/C SGLang profiles configured but local inference not yet validated |
 | V4 | Compact action language and macros (F6, F7) | Implemented and measured; standard result in `docs/benchmark-results.md`; live GPT emitted no macros in the standard run |
+| V4.1 | Macro-first contract and discrete-control correction | Implemented and standard benchmark complete at 0.165781; details in [`docs/experiments/V4.1.md`](docs/experiments/V4.1.md) |
 | V5 | Temporal visual memory and action-effect history (F3, F4, F8) | Planned |
 | V6 | Runtime-generated closed-loop controllers (F6, F7) | Planned |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
@@ -165,6 +166,24 @@ See [`docs/experiments/V4.md`](docs/experiments/V4.md) for the standard result, 
 regression from V3-A, macro validation and limitations. V4 scored 0.113274 versus V3-A's
 0.176639; the standard GPT run emitted no action programs, while a deterministic browser
 smoke completed one forced macro.
+
+V4.1 preserves that strategic mode and adds a versioned macro-first contract. Game controls
+now select discrete presses versus continuous holds; Blarglike's repeated arrows are sent
+as separate presses, with a 200 ms default down-to-down interval. The seeded headless
+diagnostic confirms that repeated presses are delivered and `R` restarts a depleted run.
+Run V4.1's standard benchmark with:
+
+```bash
+.venv/bin/python -m gca.benchmark --suite gga-practice --agent hybrid \
+  --hybrid-config V3-A --hybrid-response-mode macro-first \
+  --discrete-key-interval-ms 200 --macro-horizon-s 5 \
+  --seed 67 --runs 1 --benchmark-version V4.1 --run-id v4.1-standard
+```
+
+The measured aggregate is 0.165781, with 82 of 90 generated macros completed and 1.38%
+gameplay time under macro control. Seventy-three model notes failed the JSON contract and
+fell back to CPU control; see the experiment report for per-game scores, latency and
+limitations.
 
 ## Project layout
 

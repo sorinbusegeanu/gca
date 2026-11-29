@@ -83,6 +83,23 @@ def test_action_space_parses_allowed_controls_and_combinations() -> None:
     assert not any(action["action"] == "set_keys" for action in prose_only)
 
 
+def test_documented_discrete_keys_exclude_lifecycle_and_unsupported_mouse() -> None:
+    controls = RoleControls(
+        allowed_keys={"ArrowLeft", "ArrowRight", "r"},
+        input_semantics={"ArrowLeft": "discrete", "ArrowRight": "discrete"},
+        lifecycle_keys={"r"}, allow_clicks=False,
+    )
+    actions = AdaptiveExplorer.build_action_space(
+        controls, "Use arrows for one grid step per press. Press R to restart; mouse not used.",
+    )
+    assert [action for action in actions if action.get("action") == "press_key"] == [
+        {"action": "press_key", "key": "ArrowLeft", "duration": 0.05},
+        {"action": "press_key", "key": "ArrowRight", "duration": 0.05},
+    ]
+    assert not any(action["action"] in {"click", "click_hold", "mouse_move"} for action in actions)
+    assert all("r" not in action.get("keys", []) and action.get("key") != "r" for action in actions)
+
+
 def test_action_space_reserves_mouse_trials_when_keyboard_combinations_are_large() -> None:
     controls = RoleControls(allowed_keys={"a", "b", "c", "d", "e", "f", "g", "h"})
     actions = AdaptiveExplorer.build_action_space(

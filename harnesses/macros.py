@@ -119,6 +119,7 @@ def compile_action_program(
     scene_dependent: bool | None = None,
     strategic_max_age_s: float = 30.0,
     coordinate_max_age_s: float = 1.0,
+    repeat_interval_ms: int = 0,
 ) -> CompiledActionProgram:
     """Compile `tap`/`hold`/mouse/wait commands to canonical executor actions."""
     if not isinstance(source, str) or not source.strip():
@@ -148,8 +149,8 @@ def compile_action_program(
             raise ActionProgramError(f"action program exceeds {MAX_PROGRAM_COMMANDS} commands")
         command, args = parts[0].lower(), parts[1:]
         if command == "tap":
-            if len(args) not in (1, 2):
-                raise ActionProgramError("tap syntax: tap KEY [COUNT]")
+            if len(args) not in (1, 2, 3):
+                raise ActionProgramError("tap syntax: tap KEY [COUNT [INTERVAL_MS]]")
             key = normalize_key(args[0])
             if key not in PLAYWRIGHT_KEYS:
                 raise ActionProgramError(f"tap: unsupported keyboard key: {args[0]}")
@@ -160,11 +161,22 @@ def compile_action_program(
                 if not _DURATION.fullmatch(args[1]):
                     raise ActionProgramError("tap count must be a positive integer")
                 count = int(args[1])
+            interval = repeat_interval_ms
+            if len(args) == 3:
+                if not _DURATION.fullmatch(args[2]):
+                    raise ActionProgramError("tap interval must be a positive integer in milliseconds")
+                interval = int(args[2])
+            if interval and interval < int(TAP_DURATION_S * 1000):
+                raise ActionProgramError("tap interval cannot be shorter than the key-down duration")
             if not 1 <= count <= MAX_TAP_COUNT:
                 raise ActionProgramError(f"tap count must be in 1..{MAX_TAP_COUNT}")
-            actions.extend({"action": "press_key", "key": key, "duration": TAP_DURATION_S}
-                           for _ in range(count))
-            duration_s += count * TAP_DURATION_S
+            for index in range(count):
+                actions.append({"action": "press_key", "key": key, "duration": TAP_DURATION_S})
+                duration_s += TAP_DURATION_S
+                if index + 1 < count and interval:
+                    gap = interval / 1000.0 - TAP_DURATION_S
+                    actions.append({"action": "wait", "duration": gap})
+                    duration_s += gap
         elif command == "hold":
             if len(args) != 2:
                 raise ActionProgramError("hold syntax: hold KEYS DURATION_MS")

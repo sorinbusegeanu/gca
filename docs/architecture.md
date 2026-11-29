@@ -129,7 +129,9 @@ inputs before executing the new proposal. See
 `harnesses.cpu.AdaptiveExplorer` implements the V1.1 `GameplayController` contract
 without inference. Episode activation parses public game rules and control notes,
 limits keyboard candidates to declared controls, and creates a bounded keyboard/mouse
-action space. Objective keywords classify likely task types but never manufacture a
+action space. GGA profiles distinguish discrete key presses from continuous holds,
+separate lifecycle keys from ordinary exploration, and omit mouse candidates where the
+game does not support mouse input. Objective keywords classify likely task types but never manufacture a
 progress score. The same controller and defaults serve all four GGA practice games and
 the DS-01 smoke suite.
 
@@ -187,11 +189,10 @@ validation when weights or server resources are unavailable.
 
 Per-decision traces record guidance validity, immediate overrides, the CPU and
 selected actions, scene invalidation, outstanding inference, visual assessment and
-exploration statistics. Run summaries include proposal counts, CPU decisions with a
-preferred-action selection, background inference latency, model calls/tokens and missed
-decision boundaries. A CPU decision is counted as influenced when its selected
-candidate is explicitly identified as VLM-preferred; executed immediate overrides are
-reported separately.
+exploration statistics. Run summaries include proposal counts, background inference
+latency, model calls/tokens and missed decision boundaries. A CPU decision is counted as
+influenced only when a counterfactual selection with the same controller and random state
+changes its action or trial duration; executed immediate overrides are reported separately.
 
 ## V4 compact action programs
 
@@ -220,3 +221,26 @@ scene; key-only strategic programs may remain valid for up to 30 seconds. Guidan
 fields show whether it actually changed the chosen candidate or trial duration.
 Provider-specific codecs still map the shared JSON response to the existing
 computer-use contract; the DSL compiler and execution semantics are provider-neutral.
+
+## V4.1 macro-first control semantics
+
+V4 retains its strategic response contract. `--hybrid-response-mode macro-first`
+selects V4.1's explicit contract: a response must choose `mode: macro` with a non-empty
+program or `mode: cpu` with a reason and no program; both modes include the same
+structured strategic guidance. The computer-use action is an inert wait. Malformed
+notes, provider failures, expired proposals and unusable programs leave the CPU controller
+active and have separate counters.
+
+The GGA control descriptions map to game-specific input semantics: Blarglike arrows are
+discrete presses and `R` is a lifecycle/restart key; Off Line arrows are continuous and
+Space is a lifecycle key; Cavebots preserves documented mouse controls plus keyboard
+scroll/build semantics; Asteroid Capitalist uses continuous movement and mouse
+aiming/firing. Lifecycle keys stay available to model programs but are excluded from the
+ordinary CPU action pool. Macro `tap KEY COUNT` uses a default 200 ms key-down to next
+key-down cadence (50 ms pressed plus 150 ms released), counts release gaps toward the
+five-second horizon, and accepts an explicit interval override via
+`--discrete-key-interval-ms`.
+
+The V4.1 benchmark and seeded Blarglike control diagnostic are recorded in
+[`docs/experiments/V4.1.md`](experiments/V4.1.md). The diagnostic's evaluator score,
+health and move count remain in evaluator-side files and never reach the agent.

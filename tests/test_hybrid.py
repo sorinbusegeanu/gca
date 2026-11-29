@@ -16,9 +16,12 @@ from agents.types import ContextEntry, Observation
 from harnesses.actions import ActionContract, ActionPlan
 from harnesses.base import Decision, HarnessContext, HarnessObservation
 from harnesses.cpu import AdaptiveExplorer
-from harnesses.hybrid import HybridHarness, parse_guidance, parse_strategic_response
+from harnesses.hybrid import (HybridHarness, parse_guidance,
+                              parse_macro_first_response, parse_strategic_response)
 from harnesses.macros import compile_action_program
 from harnesses.runtime import StrategicGuidance, StrategicProposal, StrategicRequest
+from gca.gga import load_practice_games
+from gca.gga_benchmark import _game_context
 
 
 def test_guidance_parser_normalizes_model_output_and_rejects_bad_fields() -> None:
@@ -53,6 +56,31 @@ def test_model_independent_response_parses_optional_macro_program() -> None:
     assert guidance.immediate_objective == "start"
     assert compiled.actions[0]["action"] == "click"
     assert compiled.scene_dependent
+
+
+def test_macro_first_contract_requires_explicit_macro_or_cpu_mode() -> None:
+    guidance = {"scene_interpretation": "menu", "immediate_objective": "start"}
+    mode, parsed, source, dependent, reason = parse_macro_first_response(json.dumps({
+        "mode": "macro", "action_program": {"source": "tap Space", "scene_dependent": True},
+        "reason": "start the game", "guidance": guidance,
+    }))
+    assert (mode, source, dependent, reason) == ("macro", "tap Space", True, "start the game")
+    assert parsed.immediate_objective == "start"
+    mode, _, source, _, reason = parse_macro_first_response(json.dumps({
+        "mode": "cpu", "action_program": None, "reason": "screen is ambiguous",
+        "guidance": guidance,
+    }))
+    assert mode == "cpu" and source is None and reason == "screen is ambiguous"
+    for invalid in (
+        {"mode": "macro", "action_program": None, "reason": "x", "guidance": guidance},
+        {"mode": "cpu", "action_program": {"source": "tap Space"}, "reason": "x", "guidance": guidance},
+    ):
+        try:
+            parse_macro_first_response(json.dumps(invalid))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("incomplete macro-first response was accepted")
 
 
 def test_qwen_tool_call_decodes_shared_guidance_note() -> None:
@@ -106,6 +134,22 @@ def test_game2player_profiles_are_configured_for_sglang() -> None:
         assert profile.codec == "qwen"
         assert profile.serve is not None
         assert profile.serve.engine == "sglang"
+
+
+def test_official_games_receive_documented_input_semantics_and_lifecycle_keys() -> None:
+    games = load_practice_games()
+    blarg = _game_context(games["blarglike"], 67, ActionContract())
+    blarg_controls = blarg.game.player.controls
+    assert all(blarg_controls.input_semantics[key] == "discrete" for key in
+               ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"))
+    assert blarg_controls.lifecycle_keys == {"r"}
+    assert not blarg_controls.allow_clicks
+    offline = _game_context(games["off_line"], 67, ActionContract()).game.player.controls
+    assert offline.lifecycle_keys == {"Space"}
+    cavebots = _game_context(games["cavebots"], 67, ActionContract()).game.player.controls
+    assert cavebots.input_semantics["ArrowLeft"] == "continuous"
+    assert cavebots.input_semantics["q"] == "discrete"
+    assert cavebots.allow_clicks
 
 
 def test_strategic_guidance_has_longer_age_than_immediate_actions() -> None:

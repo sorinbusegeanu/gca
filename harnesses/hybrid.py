@@ -39,6 +39,14 @@ by the current screen. The runtime validates controls, coordinates, duration and
 Coordinate-based programs must be scene-dependent. Prefer null when no sequence is useful.
 Do not claim objective progress unless it is visibly supported."""
 
+MACRO_FIRST_INSTRUCTIONS = """This is an asynchronous macro-first gameplay request. Inspect the current screenshot, recent visual history, prior executed actions/effects, public game brief and controls, viewport dimensions, remaining time, and supplied CPU action candidates.
+Return JSON in the tool note using exactly this contract:
+{"mode":"macro","action_program":{"source":"tap ArrowRight 2; wait 500","scene_dependent":true},"reason":"...","guidance":{"scene_interpretation":"...","immediate_objective":"...","discovered_mechanics":[],"preferred_actions":[],"ineffective_actions":[],"recommended_trial_duration_s":0.2,"rationale":"...","scene_dependent":true}}
+or {"mode":"cpu","action_program":null,"reason":"why no safe or useful macro is supported","guidance":{...same fields...}}.
+Choose macro mode with a short executable program addressing the visible immediate objective whenever justified. Choose CPU mode only when no safe/helpful program is supported and explain why.
+DSL: tap KEY [COUNT [INTERVAL_MS]]; hold KEYS DURATION_MS; click X Y [BUTTON]; move X Y; drag X1 Y1 X2 Y2 DURATION_MS [BUTTON]; wait DURATION_MS. Commands are semicolon-separated. Keys must be documented controls. Coordinates use current screenshot pixels. Repeated taps default to 200 ms from one key-down to the next; programs are limited to five seconds including repeat intervals. Coordinate actions require scene_dependent=true.
+The computer_use action itself must be wait. Use public controls and visible evidence only; never evaluator-only state."""
+
 
 def parse_guidance(value: Any) -> StrategicGuidance:
     """Normalize the shared JSON-in-note response across canonical and Qwen codecs."""
@@ -113,6 +121,38 @@ def parse_strategic_response(value: Any) -> tuple[StrategicGuidance, str | None,
     return guidance, source, dependent
 
 
+def parse_macro_first_response(value: Any) -> tuple[str, StrategicGuidance, str | None, bool | None, str]:
+    """Validate the explicit V4.1 macro-vs-CPU response contract."""
+    if not isinstance(value, str):
+        raise ValueError("model response did not contain a macro-first note")
+    text = value.strip()
+    if text.startswith("GUIDANCE_JSON:"):
+        text = text[len("GUIDANCE_JSON:"):].strip()
+    if text.startswith("```json") and text.endswith("```"):
+        text = text[7:-3].strip()
+    raw = json.loads(text)
+    if not isinstance(raw, dict) or raw.get("mode") not in {"macro", "cpu"}:
+        raise ValueError("response mode must be macro or cpu")
+    mode, reason, program = raw["mode"], raw.get("reason"), raw.get("action_program")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("response reason must be non-empty")
+    if mode == "macro":
+        if not isinstance(program, dict) or not isinstance(program.get("source"), str) or not program["source"].strip():
+            raise ValueError("macro mode requires a non-empty action_program.source")
+        dependent = program.get("scene_dependent")
+        if not isinstance(dependent, bool):
+            raise ValueError("macro action_program requires boolean scene_dependent")
+        source = program["source"]
+    else:
+        if program is not None:
+            raise ValueError("cpu mode requires action_program=null")
+        source, dependent = None, None
+    guidance = raw.get("guidance")
+    if not isinstance(guidance, dict):
+        raise ValueError("guidance must be an object")
+    return mode, parse_guidance(json.dumps(guidance)), source, dependent, reason.strip()
+
+
 class HybridHarness:
     """GameplayController that never waits for VLM inference on the CPU decision path."""
 
@@ -122,7 +162,9 @@ class HybridHarness:
                  explorer_config: ExplorerConfig | None = None,
                  guidance_max_age_s: float = GUIDANCE_MAX_AGE_S,
                  immediate_max_age_s: float = IMMEDIATE_MAX_AGE_S,
-                 macro_horizon_s: float = 5.0):
+                 macro_horizon_s: float = 5.0,
+                 response_mode: str = "strategic",
+                 discrete_key_interval_ms: int = 200):
         if guidance_max_age_s <= 0 or immediate_max_age_s <= 0:
             raise ValueError("proposal ages must be positive")
         if not 0 < macro_horizon_s <= 5.0:
@@ -131,9 +173,17 @@ class HybridHarness:
         self.guidance_max_age_s = guidance_max_age_s
         self.immediate_max_age_s = immediate_max_age_s
         self.macro_horizon_s = macro_horizon_s
+        if response_mode not in {"strategic", "macro-first"}:
+            raise ValueError("response_mode must be strategic or macro-first")
+        if not 50 <= discrete_key_interval_ms <= 1000:
+            raise ValueError("discrete_key_interval_ms must be in 50..1000")
+        self.response_mode = response_mode
+        self.discrete_key_interval_ms = discrete_key_interval_ms
         self.vlm = VLMHarness(
             model_id=model_id,
-            config=replace(config or VLMConfig(), prompt_suffix=GUIDANCE_INSTRUCTIONS),
+            config=replace(config or VLMConfig(), prompt_suffix=(
+                MACRO_FIRST_INSTRUCTIONS if response_mode == "macro-first" else GUIDANCE_INSTRUCTIONS
+            )),
         )
         self.explorer = AdaptiveExplorer(explorer_config)
         self.action_contract = self.explorer.action_contract
@@ -164,6 +214,8 @@ class HybridHarness:
             "macro_parse_failures": 0, "macro_execution_failures": 0,
             "macro_seconds": 0.0, "macro_duration_samples_s": [],
             "cpu_fallback_decisions": 0, "model_responses_received": 0,
+            "macro_generation_attempts": 0, "raw_model_outputs": [],
+            "response_modes": {"macro": 0, "cpu": 0},
         }
 
     async def activate(self, context: HarnessContext) -> None:
@@ -257,6 +309,8 @@ class HybridHarness:
         immediate_used = False
         selected_plan = cpu.decision.plan
         immediate = completed
+        if completed is not None and completed.response_mode in {"macro", "cpu"}:
+            immediate = None
         if immediate is not None and immediate.immediate_action is not None:
             if immediate.is_valid_for(observation, time.monotonic()) and self._compatible(
                     immediate.immediate_action, observation):
@@ -291,6 +345,12 @@ class HybridHarness:
                     self._record_rejection("macro_scene_or_episode_invalid")
                 self.metrics["macros_rejected"] += 1
 
+        if completed is not None and completed.response_mode == "cpu":
+            self.metrics["cpu_fallback_decisions"] += 1
+        elif (completed is not None and completed.response_mode == "macro" and
+              macro_proposal is None):
+            self.metrics["cpu_fallback_decisions"] += 1
+
         if macro_proposal is not None and immediate_used:
             # An action program is the response's executable intent; do not count or
             # emit the same response's one-step action as if it also took effect.
@@ -301,7 +361,13 @@ class HybridHarness:
             )
 
         guidance = self._proposal.guidance if current_guidance_valid and self._proposal else None
-        influenced = bool(guidance and cpu.decision.thinking and "VLM-preferred" in cpu.decision.thinking)
+        guidance_effect = dict(self.explorer.last_guidance_effect)
+        influenced = bool(
+            guidance and (
+                guidance_effect.get("action_selection_changed") or
+                guidance_effect.get("trial_duration_changed")
+            )
+        )
         if influenced:
             self.metrics["decisions_influenced"] += 1
         decision = replace(
@@ -330,6 +396,8 @@ class HybridHarness:
                  "scene_dependent": macro_proposal.action_program.scene_dependent}
                 if macro_proposal and macro_proposal.action_program else None
             ),
+            "response_mode": completed.response_mode if completed else None,
+            "response_reason": completed.response_reason if completed else None,
             "inference_pending": bool(self._task and not self._task.done()),
         }
         if self._task is None:
@@ -406,7 +474,14 @@ class HybridHarness:
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 self.metrics["tokens"][key] = self.metrics["tokens"].get(key, 0) + int(value)
         try:
-            guidance, program_source, scene_dependent = parse_strategic_response(decision.note)
+            response_mode, response_reason = "strategic", None
+            self.metrics["macro_generation_attempts"] += int(self.response_mode == "macro-first")
+            self.metrics["raw_model_outputs"].append(decision.note)
+            if self.response_mode == "macro-first":
+                response_mode, guidance, program_source, scene_dependent, response_reason = parse_macro_first_response(decision.note)
+                self.metrics["response_modes"][response_mode] += 1
+            else:
+                guidance, program_source, scene_dependent = parse_strategic_response(decision.note)
         except (ValueError, TypeError, json.JSONDecodeError):
             self.metrics["proposal_parsing_failures"] += 1
             raise
@@ -429,6 +504,7 @@ class HybridHarness:
                     height=int(getattr(self._game, "height", 720)),
                     max_horizon_s=self.macro_horizon_s,
                     scene_dependent=scene_dependent,
+                    repeat_interval_ms=self.discrete_key_interval_ms,
                 )
             except (ActionProgramError, TypeError, ValueError) as exc:
                 self.metrics["macro_parse_failures"] += 1
@@ -443,6 +519,8 @@ class HybridHarness:
             guidance=guidance, immediate_action=immediate,
             guidance_max_age_s=self.guidance_max_age_s,
             action_program=action_program,
+            response_mode=response_mode,
+            response_reason=response_reason,
         )
 
     async def cancel(self, request_id: str) -> None:

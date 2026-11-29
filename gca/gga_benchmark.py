@@ -197,14 +197,22 @@ def _adapt_gga_actions(game_id: str, actions: list[dict[str, Any]]) -> list[dict
 
 
 def _game_context(game, seed: int, action_contract) -> HarnessContext:
-    controls = RoleControls(
-        allowed_keys={
-            "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "w", "a", "s", "d",
-            "Space", "Enter", "Escape", "r", "q", "e", "f",
-        },
-        hold_duration=0.2,
-        allow_clicks=True,
-    )
+    # These profiles are transcribed from the public GGA game instructions in
+    # games.json. Lifecycle inputs are valid for model programs but omitted from
+    # ordinary CPU exploration so restarts are deliberate.
+    profiles = {
+        "asteroid_capitalist": ({"ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "w", "a", "s", "d"}, {}, set(), True),
+        "blarglike": ({"ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "r"},
+                       {key: "discrete" for key in ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight")}, {"r"}, False),
+        "cavebots": ({"ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "q", "w", "e", "r"},
+                     {**{key: "continuous" for key in ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight")},
+                      **{key: "discrete" for key in ("q", "w", "e", "r")}}, set(), True),
+        "off_line": ({"ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"},
+                     {key: "continuous" for key in ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight")}, {"Space"}, False),
+    }
+    allowed, semantics, lifecycle, mouse = profiles[game.game_id]
+    controls = RoleControls(allowed_keys=allowed, hold_duration=0.2, allow_clicks=mouse,
+                            input_semantics=semantics, lifecycle_keys=lifecycle)
     definition = GameDefinition(
         game_name=game.game_id,
         game_rules=game.description,
@@ -1134,6 +1142,8 @@ async def run_gga_benchmark(args) -> int:
             "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
             "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
             "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),
+            "hybrid_response_mode": getattr(args, "hybrid_response_mode", "strategic"),
+            "discrete_key_interval_ms": getattr(args, "discrete_key_interval_ms", 200),
             "agent": agent_kind,
             "benchmark_version": benchmark_version,
             "output": str(output),
@@ -1167,6 +1177,8 @@ async def run_gga_benchmark(args) -> int:
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
         "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
         "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),
+        "hybrid_response_mode": getattr(args, "hybrid_response_mode", "strategic"),
+        "discrete_key_interval_ms": getattr(args, "discrete_key_interval_ms", 200),
         "reasoning_effort": (args.reasoning_effort if agent_kind == "vlm" or
                               (resolved_profile and resolved_profile.backend == "codex_cli") else None),
         "model_thinking": selected_thinking,
@@ -1203,6 +1215,8 @@ async def run_gga_benchmark(args) -> int:
             guidance_max_age_s=args.hybrid_guidance_max_age_s,
             immediate_max_age_s=args.hybrid_immediate_max_age_s,
             macro_horizon_s=getattr(args, "macro_horizon_s", 5.0),
+            response_mode=getattr(args, "hybrid_response_mode", "strategic"),
+            discrete_key_interval_ms=getattr(args, "discrete_key_interval_ms", 200),
         ) if agent_kind == "hybrid" else VLMHarness(
             model_id=str(profile),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images),

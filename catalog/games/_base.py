@@ -28,6 +28,12 @@ class RoleControls:
     allowed_keys: set[str] = field(default_factory=set)
     hold_duration: float = DEFAULT_ACTION_DURATION
     allow_clicks: bool = True
+    # Optional public-input semantics used by adaptive GGA controllers.
+    # Values are "discrete" (press/release), "continuous" (persistent hold),
+    # or "ambiguous" (offer both). Lifecycle keys are documented start/restart
+    # controls; they remain valid for macros but are not exploration candidates.
+    input_semantics: dict[str, str] = field(default_factory=dict)
+    lifecycle_keys: set[str] = field(default_factory=set)
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any] | None) -> RoleControls:
@@ -37,6 +43,8 @@ class RoleControls:
             allowed_keys=as_string_set(raw.get("allowed_keys")),
             hold_duration=as_float(raw.get("hold_duration"), default=DEFAULT_ACTION_DURATION),
             allow_clicks=as_bool(raw.get("allow_clicks"), default=True),
+            input_semantics={str(k): str(v) for k, v in (raw.get("input_semantics") or {}).items()},
+            lifecycle_keys=as_string_set(raw.get("lifecycle_keys")),
         )
 
     def copy(self) -> RoleControls:
@@ -45,6 +53,8 @@ class RoleControls:
             allowed_keys=set(self.allowed_keys),
             hold_duration=self.hold_duration,
             allow_clicks=self.allow_clicks,
+            input_semantics=dict(self.input_semantics),
+            lifecycle_keys=set(self.lifecycle_keys),
         )
 
 

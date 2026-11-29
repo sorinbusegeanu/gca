@@ -39,6 +39,18 @@ def test_key_only_program_can_have_strategic_freshness() -> None:
     assert program.duration_s == 0.8
 
 
+def test_repeat_tap_cadence_includes_200ms_keydown_spacing_in_horizon() -> None:
+    program = compile_action_program(
+        "tap ArrowLeft 3", allowed_keys={"ArrowLeft"}, repeat_interval_ms=200,
+    )
+    assert [action["action"] for action in program.actions] == [
+        "press_key", "wait", "press_key", "wait", "press_key",
+    ]
+    assert abs(program.actions[1]["duration"] - 0.15) < 1e-9
+    assert abs(program.duration_s - 0.45) < 1e-9
+    assert program.duration_s <= 5.0
+
+
 def test_action_program_rejects_invalid_controls_coordinates_and_horizon() -> None:
     invalid = (
         ("hold w+notakey 200", {}),

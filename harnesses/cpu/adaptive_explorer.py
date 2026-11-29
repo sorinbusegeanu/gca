@@ -110,19 +110,40 @@ class AdaptiveExplorer:
             parsed.update({"w", "a", "s", "d"})
         parsed = {_KEY_ALIASES.get(key.lower(), key) for key in parsed}
         keys = sorted((allowed & parsed) if allowed else parsed)
+        lifecycle = {_KEY_ALIASES.get(str(key).lower(), normalize_key(str(key)) or str(key))
+                     for key in (getattr(controls, "lifecycle_keys", set()) or set())}
+        keys = [key for key in keys if key not in lifecycle]
+        semantics = getattr(controls, "input_semantics", {}) or {}
+        discrete = {_KEY_ALIASES.get(str(key).lower(), normalize_key(str(key)) or str(key))
+                    for key, kind in semantics.items() if kind == "discrete"}
+        continuous = {_KEY_ALIASES.get(str(key).lower(), normalize_key(str(key)) or str(key))
+                      for key, kind in semantics.items() if kind == "continuous"}
+        ambiguous = {_KEY_ALIASES.get(str(key).lower(), normalize_key(str(key)) or str(key))
+                     for key, kind in semantics.items() if kind == "ambiguous"}
         wants_right_click = bool(re.search(r"right[- ]click|right mouse button", text, re.I))
         # Include a central upper-menu target as well as broad screen coverage.
         # Several games place their primary start control above the screen center.
-        mouse_slots = 23 + int(wants_right_click)
-        actions: list[dict[str, Any]] = [{"action": "set_keys", "keys": [key], "duration": 0.2} for key in keys]
+        mouse_enabled = bool(getattr(controls, "allow_clicks", True))
+        mouse_slots = (15 + int(wants_right_click)) if mouse_enabled else 0
+        actions: list[dict[str, Any]] = []
+        for key in keys:
+            if key in discrete:
+                actions.append({"action": "press_key", "key": key, "duration": 0.05})
+            elif key in continuous:
+                actions.append({"action": "set_keys", "keys": [key], "duration": 0.2})
+            else:
+                # Ambiguous and undocumented documented controls are tested with
+                # discrete pulses first; a separate hold candidate remains available.
+                actions.append({"action": "press_key", "key": key, "duration": 0.05})
+                if key in ambiguous or key not in discrete | continuous:
+                    actions.append({"action": "set_keys", "keys": [key], "duration": 0.2})
         if max_keys_per_action >= 2:
-            combo_budget = max(0, max_actions - len(actions) - (mouse_slots if getattr(controls, "allow_clicks", True) else 0))
+            combo_budget = max(0, max_actions - len(actions) - mouse_slots)
+            holdable = [key for key in keys if key not in discrete]
             actions.extend({"action": "set_keys", "keys": [a, b], "duration": 0.2}
-                           for a, b in itertools.islice(itertools.combinations(keys, 2), combo_budget))
-        if bool(getattr(controls, "allow_clicks", True)):
-            mouse_points = ((0.5, 0.5), (0.5, 0.375), (0.5, 0.625), (0.5, 0.7),
-                            (0.5, 0.85), (0.5, 0.15),
-                            (0.25, 0.75), (0.75, 0.75), (0.25, 0.25))
+                           for a, b in itertools.islice(itertools.combinations(holdable, 2), combo_budget))
+        if mouse_enabled:
+            mouse_points = ((0.5, 0.5), (0.5, 0.375), (0.5, 0.625), (0.5, 0.7), (0.5, 0.85))
             actions.extend({"action": "click", "x": x, "y": y, "button": "left"}
                            for x, y in mouse_points)
             actions.extend({"action": "click_hold", "x": x, "y": y, "button": "left", "duration": 0.2}
@@ -190,6 +211,7 @@ class AdaptiveExplorer:
             self._active_trial_action = None
             self._active_trial_remaining = 0
         action_completed = not observation.action_outcome or observation.action_outcome.completed
+        has_outcome = observation.action_outcome is not None
         if self._pending is not None and features is not None and action_completed:
             action_id, context_key, before = self._pending
             # Reward observable action-associated change relative to recent visual baseline.
@@ -203,6 +225,9 @@ class AdaptiveExplorer:
             values[0] += reward
             values[1] += 1.0
             self._update_duration_level(action_id, reward, bool(signal.stagnated))
+        # Never carry an unverified reward forward to an unrelated subsequent action.
+        if has_outcome:
+            self._pending = None
         context_key = self._context_key(features)
         if features and features.scene_change:
             context_key = f"{context_key}:scene-change"
@@ -218,7 +243,20 @@ class AdaptiveExplorer:
             self.last_guidance_effect = {"action_selection_changed": False,
                                          "trial_duration_changed": False}
         else:
+            guided_rng_state = self.rng.getstate()
+            guided_value = self._guidance
             action_index, rationale = self._select(context_key, force_explore=recovering)
+            guided_rng_after = self.rng.getstate()
+            guidance_active = self._guidance is not None
+            baseline_index = action_index
+            if guidance_active:
+                self._guidance = None
+                self.rng.setstate(guided_rng_state)
+                baseline_index, _ = self._select(context_key, force_explore=recovering)
+                self._guidance = guided_value
+                # Restored below from the saved object; this assignment keeps the
+                # counterfactual from consuming the live controller's randomness.
+                self.rng.setstate(guided_rng_after)
             self._active_trial_action = action_index
             duration_index = self.duration_levels.get(
                 self._action_id(action_index, self.candidates[action_index]), 0
@@ -236,7 +274,11 @@ class AdaptiveExplorer:
                         key=lambda item: (abs(item - requested), item),
                     )
             self.last_guidance_effect = {
-                "action_selection_changed": "VLM-preferred" in rationale,
+                "action_selection_changed": bool(guidance_active and baseline_index != action_index),
+                "counterfactual_action_id": self._action_id(
+                    baseline_index, self.candidates[baseline_index]
+                ),
+                "selected_action_id": self._action_id(action_index, self.candidates[action_index]),
                 "preferred_action": preferred,
                 "requested_trial_duration_s": (
                     self._guidance.recommended_trial_duration_s

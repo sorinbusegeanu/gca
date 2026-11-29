@@ -469,6 +469,10 @@ def parser() -> argparse.ArgumentParser:
                         help="maximum source-observation age for one-step model action overrides")
     result.add_argument("--macro-horizon-s", type=float, default=5.0,
                         help="maximum V4 action-program runtime, capped at five seconds")
+    result.add_argument("--hybrid-response-mode", choices=("strategic", "macro-first"), default="strategic",
+                        help="versioned hybrid response contract; macro-first requires explicit macro or CPU mode")
+    result.add_argument("--discrete-key-interval-ms", type=int, default=200,
+                        help="key-down to next key-down cadence for repeated discrete presses")
     result.add_argument("--seed", type=int, default=(baseline.get("seeds") or [DEFAULT_SEED])[0])
     result.add_argument("--runs", type=int, default=1, help="number of sequential benchmark runs (GGA practice suite)")
     result.add_argument("--duration-s", type=float, help="per-game real-time duration; GGA default is ten minutes")
@@ -502,6 +506,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("hybrid proposal age limits must be positive")
     if not 0 < args.macro_horizon_s <= 5.0:
         raise SystemExit("--macro-horizon-s must be in (0, 5]")
+    if args.discrete_key_interval_ms < 50 or args.discrete_key_interval_ms > 1000:
+        raise SystemExit("--discrete-key-interval-ms must be in 50..1000")
     if args.agent == "hybrid" and args.suite != "gga-practice":
         raise SystemExit("--agent hybrid is supported only with --suite gga-practice")
     if args.agent == "cpu-explorer" and args.suite not in {"gga-practice", "cpu-smoke"}:
