@@ -59,28 +59,28 @@ class _ReportingMouse:
                       "client_x": self._x, "client_y": self._y})
 
     async def move(self, x: float, y: float, **kwargs: Any) -> None:
-        self._moved(float(x), float(y), int(kwargs.get("steps") or 1))
         await self._mouse.move(x, y, **kwargs)
+        self._moved(float(x), float(y), int(kwargs.get("steps") or 1))
 
     async def down(self, **kwargs: Any) -> None:
-        self._button("mousedown", kwargs.get("button", "left"))
         await self._mouse.down(**kwargs)
+        self._button("mousedown", kwargs.get("button", "left"))
 
     async def up(self, **kwargs: Any) -> None:
-        self._button("mouseup", kwargs.get("button", "left"))
         await self._mouse.up(**kwargs)
+        self._button("mouseup", kwargs.get("button", "left"))
 
     async def click(self, x: float, y: float, **kwargs: Any) -> None:
-        self._moved(float(x), float(y))
         button = kwargs.get("button", "left")
+        await self._mouse.click(x, y, **kwargs)
+        self._moved(float(x), float(y))
         self._button("mousedown", button)
         self._button("mouseup", button)
-        await self._mouse.click(x, y, **kwargs)
 
     async def wheel(self, delta_x: float, delta_y: float) -> None:
+        await self._mouse.wheel(delta_x, delta_y)
         self._report({"event": "wheel", "delta_x": float(delta_x), "delta_y": float(delta_y),
                       "client_x": self._x, "client_y": self._y})
-        await self._mouse.wheel(delta_x, delta_y)
 
 
 class _ReportingKeyboard:
@@ -91,23 +91,23 @@ class _ReportingKeyboard:
         self._report = report
 
     async def down(self, key: str, **kwargs: Any) -> None:
-        self._report({"event": "keydown", "key": key})
         await self._keyboard.down(key, **kwargs)
+        self._report({"event": "keydown", "key": key})
 
     async def up(self, key: str, **kwargs: Any) -> None:
-        self._report({"event": "keyup", "key": key})
         await self._keyboard.up(key, **kwargs)
+        self._report({"event": "keyup", "key": key})
 
     async def press(self, key: str, **kwargs: Any) -> None:
+        await self._keyboard.press(key, **kwargs)
         self._report({"event": "keydown", "key": key})
         self._report({"event": "keyup", "key": key})
-        await self._keyboard.press(key, **kwargs)
 
     async def type(self, text: str, **kwargs: Any) -> None:
+        await self._keyboard.type(text, **kwargs)
         for character in text:
             self._report({"event": "keydown", "key": character})
             self._report({"event": "keyup", "key": character})
-        await self._keyboard.type(text, **kwargs)
 
 
 class _ReportingPage:
@@ -155,6 +155,7 @@ class ActionExecutor:
             default=DEFAULT_ACTION_DURATION,
         )
         self._pressed_keys: set[str] = set()
+        self._pressed_mouse_buttons: set[str] = set()
 
     async def _sleep(self, seconds: float) -> None:
         await (self._sleep_override or asyncio.sleep)(seconds)
@@ -525,8 +526,14 @@ class ActionExecutor:
         )
         await self.page.mouse.move(action["x"], action["y"])
         await self.page.mouse.down(button=button)
-        await self._sleep(hold_seconds)
-        await self.page.mouse.up(button=button)
+        self._pressed_mouse_buttons.add(button)
+        try:
+            await self._sleep(hold_seconds)
+        finally:
+            try:
+                await self.page.mouse.up(button=button)
+            finally:
+                self._pressed_mouse_buttons.discard(button)
 
     async def _execute_type(self, action: ActionDict) -> None:
         duration = self._coerce_duration(action.get("duration"), 1.0)
@@ -570,6 +577,17 @@ class ActionExecutor:
             except Exception:
                 LOGGER.debug("Failed to release key %s", key, exc_info=True)
         self._pressed_keys.clear()
+
+    async def release_all_inputs(self) -> None:
+        """Release held mouse buttons and sticky keys through this executor."""
+        await self.release_all_keys()
+        for button in sorted(self._pressed_mouse_buttons):
+            try:
+                await self.page.mouse.up(button=button)
+            except Exception:
+                LOGGER.debug("Failed to release mouse button %s", button, exc_info=True)
+            else:
+                self._pressed_mouse_buttons.discard(button)
 
     async def _transition_keys(self, target_keys: Iterable[str]) -> None:
         target = {str(key) for key in target_keys}
@@ -653,25 +671,29 @@ class ActionExecutor:
         )
         await self.page.mouse.move(x1, y1)
         await self.page.mouse.down(button=button)
-
-        if duration > 0:
-            # Step k is due at k/steps of the duration. A move waits for the page (tens
-            # of ms in a busy game), so a late step skips ahead to where the pointer
-            # should be by now instead of stretching the drag.
-            start = time.monotonic()
-            step = 0
-            while step < steps:
-                due_step = int((time.monotonic() - start) / duration * steps) + 1
-                step = min(steps, max(step + 1, due_step))
-                await self.page.mouse.move(x1 + (x2 - x1) * (step / steps),
-                                           y1 + (y2 - y1) * (step / steps))
-                remaining = start + duration * step / steps - time.monotonic()
-                if remaining > 0:
-                    await self._sleep(remaining)
-        else:
-            await self.page.mouse.move(x2, y2, steps=steps)
-
-        await self.page.mouse.up(button=button)
+        self._pressed_mouse_buttons.add(button)
+        try:
+            if duration > 0:
+                # Step k is due at k/steps of the duration. A move waits for the page
+                # (tens of ms in a busy game), so a late step skips ahead instead of
+                # stretching the drag.
+                start = time.monotonic()
+                step = 0
+                while step < steps:
+                    due_step = int((time.monotonic() - start) / duration * steps) + 1
+                    step = min(steps, max(step + 1, due_step))
+                    await self.page.mouse.move(x1 + (x2 - x1) * (step / steps),
+                                               y1 + (y2 - y1) * (step / steps))
+                    remaining = start + duration * step / steps - time.monotonic()
+                    if remaining > 0:
+                        await self._sleep(remaining)
+            else:
+                await self.page.mouse.move(x2, y2, steps=steps)
+        finally:
+            try:
+                await self.page.mouse.up(button=button)
+            finally:
+                self._pressed_mouse_buttons.discard(button)
 
     async def _execute_wait(self, action: ActionDict) -> None:
         duration = self._coerce_duration(action.get("duration"), self.hold_duration)

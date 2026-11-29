@@ -1,0 +1,34 @@
+task_id: "15058706_02"
+game_id: 15058706_beauty-and-the-beast_e48e924e
+game_url_suffix: '?task_id=15058706_02'
+evaluator_id: game_api_metric
+difficulty: hard
+task_target_score_field: 3
+task_start_score_field: 0
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: >-
+  Start as Beauty outside Rose Castle. Follow the story after obtaining the magic
+  rose, then use the bedroom mirror to contact Beauty’s father and complete the
+  dialogue that activates the mirror. Click destinations and objects to move and
+  interact; click a visible dialogue choice when one appears.
+evaluator_config:
+  terminal_status: fail
+  score_field: metrics.best_score
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.page
+  - game_state.character
+  - game_state.has_rose
+  - game_state.mirror_quest
+  - game_state.story_progress
+  - metrics.score
+  - metrics.best_score
+  - terminal.outcome
+  - terminal.isTerminal
+progress_signal:
+  field: game_state.story_progress
+  granularity: counter
+  coarse_reason: >-
+    The source quest exposes boolean transitions, so the adapter records ordered
+    progress from rose acquisition, through the mirror-help prompt, to mirror activation.

@@ -1,0 +1,22 @@
+task_id: "15076798_04"
+game_id: 15076798_puzzlepuzzle_e4d53e36
+game_url_suffix: ?task=15076798_04
+evaluator_id: game_api_metric
+difficulty: medium
+task_start_score_field: 0
+task_target_score_field: 100
+progress_signal:
+  field: game_state.combined_correct_cells
+  granularity: continuous
+  coarse_reason: ""
+continue_on_fail: true
+pause_during_inference: true
+task_prompt: >-
+  Solve both parts of Level 6: restore the picture and turn on every light. Left-click
+  a tile beside the empty space to slide it; each slide also toggles the destination
+  cell and nearby lights. Press R to restart this puzzle if needed.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.task_score
+  end_field: terminal.isTerminal
+  metrics_fields: [game_state.requested_level, game_state.loaded_level, game_state.task_start_verified, game_state.expected_mode_verified, game_state.combined_correct_cells, game_state.native_complete, game_state.progress_provenance, terminal.outcome]

@@ -1,0 +1,40 @@
+task_id: "7308302_03"
+game_id: 7308302_you-re-the-os_6e4b8ed6
+game_url_suffix: '?difficulty=hard'
+evaluator_id: game_api_metric
+difficulty: hard
+task_target_score_field: 130000
+task_start_score_field: 0
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: 'On Hard, earn at least 130,000 points before the user reboots the computer. Manage processes, memory, and I/O using the visible controls.
+
+  '
+evaluator_config:
+  terminal_status: fail
+  score_field: metrics.best_score
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.mode
+  - game_state.difficulty
+  - game_state.requested_difficulty
+  - game_state.difficulty_match
+  - game_state.stage_state
+  - game_state.started
+  - game_state.score
+  - game_state.uptime_ms
+  - game_state.alive_processes
+  - game_state.active_processes
+  - game_state.user_terminated_process_count
+  - game_state.gracefully_terminated_process_count
+  - game_state.io_events
+  - game_state.defeat_reason
+  - metrics.score
+  - metrics.best_score
+  - metrics.uptime_ms
+  - metrics.user_terminated_processes
+  - metrics.gracefully_terminated_processes
+  - metrics.io_events
+  - terminal.outcome
+  - terminal.reason
+  - terminal.isTerminal

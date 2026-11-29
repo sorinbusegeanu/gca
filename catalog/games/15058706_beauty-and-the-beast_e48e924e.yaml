@@ -1,0 +1,28 @@
+game_name: 15058706_beauty-and-the-beast_e48e924e
+speed_multiplier: 1.0
+width: 1280
+height: 720
+url: games/benchmark/15058706_beauty-and-the-beast_e48e924e
+game_rules: >-
+  Beauty and the Beast is a point-and-click storybook adventure. Begin as Beauty
+  outside Rose Castle, talk with the Beast, and explore connected rooms by clicking
+  a destination hex or an object. The Beast becomes playable when the story introduces
+  him. Objects can trigger dialogue, choices, or story events; some routes require
+  items found elsewhere. Dialogue advances automatically, while visible choices must
+  be clicked. The goal is to escape the angry mob and reach the forest ending.
+  The original game and assets are stated as CC0 on the itch.io page; original
+  creator credit remains on the title page.
+game_roles:
+- name: Beauty and the Beast
+  context:
+    role_description: Explore Rose Castle and help Beauty and the Beast escape to the forest.
+    control_notes: >-
+      - Click a visible hex tile to move the selected character there.
+      - Click an object to move toward it and interact when close enough; blocked routes do not move the character.
+      - Click a character portrait at the lower left to switch characters when the story has unlocked one.
+      - Click a visible dialogue choice to select it. Dialogue lines without choices advance on their own after a short pause.
+      - The title screen begins with “Start a New Adventure”; the episode opens directly into the new adventure as Beauty.
+  controls:
+    allowed_keys: []
+    allow_clicks: true
+    hold_duration: 0.05

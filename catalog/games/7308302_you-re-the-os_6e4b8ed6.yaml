@@ -1,0 +1,48 @@
+game_name: 7308302_you-re-the-os_6e4b8ed6
+speed_multiplier: 1.0
+width: 1280
+height: 720
+url: games/benchmark/7308302_you-re-the-os_6e4b8ed6
+game_rules: 'You are playing You’re the OS!, a real-time computer-management survival game.
+
+  Keep the computer running by assigning idle processes to CPUs and moving processes
+  off a CPU when needed. Processes age through colored starvation states; if the in-game
+  user kills ten, the computer reboots and the run ends. Some processes wait on I/O,
+  and memory pages may need to be moved between RAM and disk. A blinking process/page
+  indicates that it needs attention. The score is shown at the upper right; uptime is
+  shown near the top center.
+
+  '
+game_roles:
+- name: player
+  context:
+    role_description: You manage the computer’s processes, CPUs, memory, and I/O to keep the system running and earn points.
+    control_notes: '- Left-click an idle process to assign it to an available CPU; click a running process to remove it.
+
+      - Click a memory page to request a swap between RAM and disk. Blinking pages need to be in RAM; swaps take time.
+
+      - Click the blinking I/O queue when it has events, or tap Space, to deliver the waiting I/O events.
+
+      - Shift-click a memory row to swap the whole row. After the Sort button appears, S or that button sorts idle processes; Auto-Sort appears later.
+
+      - Escape opens the in-game menu, where Restart Game starts a fresh run.
+
+      '
+  controls:
+    allowed_keys:
+    - space
+    - s
+    - '0'
+    - '1'
+    - '2'
+    - '3'
+    - '4'
+    - '5'
+    - '6'
+    - '7'
+    - '8'
+    - '9'
+    - shift
+    - escape
+    allow_clicks: true
+    hold_duration: 0.05

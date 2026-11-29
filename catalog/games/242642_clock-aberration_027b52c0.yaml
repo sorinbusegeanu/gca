@@ -1,0 +1,31 @@
+game_name: 242642_clock-aberration_027b52c0
+title: Clock Aberration
+url: games/benchmark/242642_clock-aberration_027b52c0
+width: 1366
+height: 768
+speed_multiplier: 1.0
+readiness_timeout_s: 60
+game_rules: >-
+  Clock Aberration is a short point-and-click horror adventure about exploring a
+  frozen world and recovering lost memories. The story begins inside a house and
+  continues through nearby streets and an abandoned factory. Search each scene,
+  collect useful items, and use them on the objects they fit. Some interactions
+  reveal text in several parts; click again to advance. Items are selected from
+  the inventory before being used on a scene. The furnace needs four human remains
+  before it can restore your memories. At the end, choose whether to accept the
+  demon's offer or refuse it.
+game_roles:
+  - name: explorer
+    context:
+      role_description: >-
+        Explore the rooms, inspect objects, collect items, and use them to advance
+        the story toward the assigned goal.
+      control_notes: >-
+        - Move the pointer over a scene or inventory slot and left-click it.
+        - Click an inventory item to select it, then click a scene object to use it.
+        - Text appears automatically; if an interaction pauses after one line, click that same character or object again to continue.
+        - Click the low doorway or passage in a room to move back or leave, when shown.
+        - The game opens directly in the first room; there is no title-menu start button.
+    controls:
+      allowed_keys: []
+      allow_clicks: true

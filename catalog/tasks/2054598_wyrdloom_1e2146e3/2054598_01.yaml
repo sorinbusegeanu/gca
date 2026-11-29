@@ -1,0 +1,42 @@
+task_id: '2054598_01'
+game_id: 2054598_wyrdloom_1e2146e3
+game_url_suffix: ?task=2054598_01
+evaluator_id: game_api_metric
+difficulty: easy
+task_start_score_field: 0
+task_target_score_field: 1
+progress_signal:
+  field: game_state.quests.q-intro-descend.current
+  granularity: counter
+  coarse_reason: >-
+    The source defines this quest as one zone-entry event with count 1; the counter
+    is its native objective measure.
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: >-
+  Your Furyborn is in Whitestone with the quest “Whispers from below” active.
+  Complete it by reaching the Catacombs through the southern courtyard doorway.
+  Left-click a floor tile to move. Use Q to expand the quest tracker and confirm
+  the objective is complete after you enter the Catacombs.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.score
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.started
+  - game_state.started_provenance
+  - game_state.zone_id
+  - game_state.zone_id_provenance
+  - game_state.class_id
+  - game_state.class_id_provenance
+  - game_state.quests.q-intro-descend.current
+  - game_state.quests.q-intro-descend.status
+  - game_state.score
+  - game_state.score_provenance
+  - game_state.ended
+  - game_state.ended_provenance
+  - metrics.score
+  - metrics.task_progress
+  - terminal.isTerminal
+  - terminal.outcome
+  - terminal.reason

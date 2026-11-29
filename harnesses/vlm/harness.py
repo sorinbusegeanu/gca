@@ -184,6 +184,36 @@ class VLMHarness:
             context_entries.append(ContextEntry(
                 type="text", role="user", field="last_action",
                 text="Previous action result: " + json.dumps(observation.last_action, ensure_ascii=False) + "."))
+        if observation.action_outcome is not None:
+            outcome = observation.action_outcome
+            context_entries.append(ContextEntry(
+                type="text", role="user", field="action_outcome",
+                text="Previous input execution: " + json.dumps({
+                    "actions": outcome.actions,
+                    "completed": outcome.completed,
+                    "errors": outcome.errors,
+                }, ensure_ascii=False) + "."))
+        if observation.game_knowledge is not None and observation.game_knowledge.facts:
+            context_entries.append(ContextEntry(
+                type="text", role="user", field="game_knowledge",
+                text="Current agent-observed game knowledge: " + json.dumps([
+                    {
+                        "key": fact.key,
+                        "value": fact.value,
+                        "confidence": fact.confidence,
+                        "source_observation_id": fact.source_observation_id,
+                    }
+                    for fact in observation.game_knowledge.facts
+                ], ensure_ascii=False) + "."))
+        legacy_frame_paths = {path for _timestamp, path in observation.frame_history}
+        for frame in observation.recent_observations:
+            if frame.screenshot_path != screenshot and frame.screenshot_path not in legacy_frame_paths:
+                context_entries.append(ContextEntry(
+                    type="text", role="user", field="frame_time",
+                    text=f"Recent game frame at {frame.t:.2f} seconds."))
+                context_entries.append(ContextEntry(
+                    type="image", role="user", image_path=frame.screenshot_path,
+                    field="recent_observation"))
         for timestamp, image_path in observation.frame_history:
             if image_path != screenshot:
                 context_entries.append(ContextEntry(

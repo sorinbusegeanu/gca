@@ -1,0 +1,33 @@
+task_id: "242642_01"
+game_id: 242642_clock-aberration_027b52c0
+game_url_suffix: '?task=242642_01'
+evaluator_id: game_api_metric
+difficulty: easy
+task_start_score_field: 0
+task_target_score_field: 2
+progress_signal:
+  field: game_state.key_acquired
+  granularity: flag
+  coarse_reason: The task's intermediate milestone is the single key pickup.
+continue_on_fail: true
+pause_during_inference: false
+task_prompt: >-
+  Find the house key and use it to open the front door. In the back room, inspect
+  the clock; it reveals a key beneath it. Click the key to collect it, select its
+  inventory slot, then click the locked front door to open it.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.task_score
+  end_field: terminal.isTerminal
+  metrics_fields:
+    - game_state.taskId
+    - game_state.taskStartVerified
+    - game_state.loadedRoom
+    - game_state.key_acquired
+    - game_state.front_door_opened
+    - game_state.task_score
+    - game_state.player_state_provenance
+    - game_state.key_acquired_provenance
+    - metrics.score
+    - terminal.isTerminal
+    - terminal.outcome

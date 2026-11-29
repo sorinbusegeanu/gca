@@ -1,0 +1,36 @@
+task_id: "11852098_02"
+game_id: 11852098_the-lost-storm_b3a0c2c3
+game_url_suffix: ?task=11852098_02&gcaStart=fresh&gcaFresh=1
+evaluator_id: game_api_metric
+difficulty: medium
+task_start_score_field: 0
+task_target_score_field: 2
+progress_signal:
+  field: game_state.progress.encounter_loot
+  granularity: counter
+  coarse_reason: "The target is the opening single-creature Echo encounter; its named defeat and matched loot pickup are the two discrete stages. Damage fractions were considered but would measure damage dealt rather than the frozen clear-and-collect objective."
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: >-
+  From a fresh save, reach the Hall of Time and defeat the lone Echo in its first
+  hostile pack. Collect a drop from that Echo before leaving the area. Left-click the
+  creature to attack; left-click its dropped item or gold to pick it up. Hold the
+  left mouse button to keep moving or attacking.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.progress.encounter_loot
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.started
+  - game_state.started_provenance
+  - game_state.zone
+  - game_state.progress.encounter_loot
+  - game_state.progress_provenance.encounter_loot
+  - game_state.encounter.target_monster_id
+  - game_state.encounter.kills
+  - game_state.encounter.drop_ids
+  - game_state.encounter.picked_ids
+  - metrics.task_progress
+  - terminal.isTerminal
+  - terminal.outcome
+  - terminal.reason

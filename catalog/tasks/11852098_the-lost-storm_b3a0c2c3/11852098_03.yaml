@@ -1,0 +1,39 @@
+task_id: "11852098_03"
+game_id: 11852098_the-lost-storm_b3a0c2c3
+game_url_suffix: ?task=11852098_03&gcaStart=last-gate&gcaFresh=1
+evaluator_id: game_api_metric
+difficulty: hard
+task_start_score_field: 0
+task_target_score_field: 600
+progress_signal:
+  field: game_state.progress.last_gate_boss
+  granularity: continuous
+  coarse_reason: "Counts cumulative damage from the named Last Gate boss; the source defines its base health as 600 and models its three phases through one health pool."
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: >-
+  Starting as a fresh level-8 character in the Hall of Time, go through its level-8
+  gate and defeat the Timekeeper called the Reckoner in the Last Gate. Left-click
+  the ground to move, the boss to attack, and drops to collect. Hold the left mouse
+  button to keep moving or attacking; use the ability keys shown on the skill bar
+  when available.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.progress.last_gate_boss
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.started
+  - game_state.started_provenance
+  - game_state.level
+  - game_state.level_provenance
+  - game_state.zone
+  - game_state.last_gate_context
+  - game_state.last_gate_context_provenance
+  - game_state.progress.last_gate_boss
+  - game_state.progress_provenance.last_gate_boss
+  - game_state.last_gate_boss_defeated
+  - game_state.last_gate_boss_defeated_provenance
+  - metrics.task_progress
+  - terminal.isTerminal
+  - terminal.outcome
+  - terminal.reason

@@ -1,0 +1,33 @@
+task_id: "242642_05"
+game_id: 242642_clock-aberration_027b52c0
+game_url_suffix: '?task=242642_05'
+evaluator_id: game_api_metric
+difficulty: hard
+task_start_score_field: 0
+task_target_score_field: 5
+progress_signal:
+  field: game_state.refuse_ending_progress
+  granularity: counter
+  coarse_reason: Four distinct component pickups give intermediate progress; the fifth point is the requested ending reached after restoring memories.
+continue_on_fail: true
+pause_during_inference: false
+task_prompt: >-
+  Restore your memories at the factory furnace, then refuse the demon's offer.
+  Follow the story to the creature and choose to remain in the frozen world alone.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.refuse_ending_progress
+  end_field: terminal.isTerminal
+  metrics_fields:
+    - game_state.taskId
+    - game_state.taskStartVerified
+    - game_state.loadedRoom
+    - game_state.furnace_components_collected
+    - game_state.furnace_memories_restored
+    - game_state.refuse_ending_progress
+    - game_state.ending
+    - game_state.player_state_provenance
+    - game_state.refuse_ending_progress_provenance
+    - metrics.score
+    - terminal.isTerminal
+    - terminal.outcome

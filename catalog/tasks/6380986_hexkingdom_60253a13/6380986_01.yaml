@@ -1,0 +1,29 @@
+task_id: '6380986_01'
+game_id: 6380986_hexkingdom_60253a13
+game_url_suffix: ''
+evaluator_id: game_api_metric
+difficulty: easy
+task_start_score_field: 0
+task_target_score_field: 100
+progress_signal:
+  field: metrics.score
+  granularity: continuous
+  coarse_reason: ''
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: >-
+  Earn at least 100 points by placing hex tiles that match edges or extend
+  connected groups. The current score is shown at the top left. Left-click an
+  empty hex beside your kingdom to place the tile in hand; press R to rotate it
+  and V to shuffle its edge pattern.
+evaluator_config:
+  terminal_status: fail
+  score_field: metrics.score
+  end_field: terminal.isTerminal
+  metrics_fields:
+    - game_state.started
+    - game_state.score
+    - game_state.score_provenance
+    - game_state.tiles_placed
+    - metrics.score
+    - terminal.isTerminal

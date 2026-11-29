@@ -1,0 +1,30 @@
+game_name: 15076798_puzzlepuzzle_e4d53e36
+speed_multiplier: 1.0
+width: 960
+height: 600
+readiness_timeout_s: 60
+url: games/benchmark/15076798_puzzlepuzzle_e4d53e36
+game_rules: >-
+  PuzzlePuzzle strings authored logic puzzles together: sliding tiles, Lights Out,
+  pipe routing, and boards that combine mechanics. Solve the visible board to advance
+  to the next puzzle. Sliding puzzles have one empty space; only a neighboring movable
+  tile can slide into it. In Lights Out, clicking a cell toggles it and nearby cells.
+  Pipe pieces carry flow from the pump toward the drains; disconnected or wrongly
+  rotated pieces stay unfilled. Some puzzles combine sliding or pipe routing with
+  Lights Out, so both parts must be solved. After the authored puzzles, the game makes
+  deterministic random boards that grow more complex.
+game_roles:
+- name: player
+  context:
+    role_description: Solve the assigned visible puzzle board and advance it.
+    control_notes: >-
+      - Left-click a tile to slide it into an adjacent empty space, or click a cell to toggle its light in Lights Out.
+      - Right-click a pipe tile to rotate it. Watch the flow from the pump and the drain indicators to see which connections work.
+      - A successful move updates the board after a short animation; give the board a moment before the next click.
+      - Press R to restart the current puzzle. The numbered level label identifies the current puzzle.
+      - In combined boards, sliding a tile also toggles the light at its destination; solve the pipe and light patterns together where both appear.
+  controls:
+    allowed_keys:
+    - r
+    allow_clicks: true
+    hold_duration: 0.05

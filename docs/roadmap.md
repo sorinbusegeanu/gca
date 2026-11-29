@@ -1,25 +1,30 @@
 # GCA Roadmap
 
-This is the initial sequence from `AGENTS.md`. Each stage should begin with a
-reproducible baseline and be evaluated against the previous version.
+This roadmap refines the initial sequence in `AGENTS.md` based on the recorded V0/V1
+results and the V1.1 architecture review. Each stage begins with a reproducible baseline
+and is evaluated against the previous version. Implemented interfaces are distinguished
+from completed or experimentally validated capabilities.
 
 | Version | Capability | Status |
 |---|---|---|
-| V0 | Game2Player VLM baseline, Codex/GPT, two bundled browser games, reproducible evaluation | Implemented in this initiative; results recorded in `docs/experiments/V0.md` |
-| V1 | Four GGA practice games, standardized interface, timing and score baseline | Implemented locally; Cavebots evaluator reader and offline competition backend remain blockers (see `docs/experiments/V1.md`) |
-| V2 | Local VLM integration and model benchmarking | Planned |
-| V3 | Persistent reasoning and visual memory | Planned |
-| V4 | Open-loop action macros | Planned |
-| V5 | Runtime-generated closed-loop visual controllers | Planned |
-| V6 | Asynchronous reasoning and controller execution | Planned |
-| V7 | Reusable visual algorithms | Planned |
-| V8 | Reusable gameplay controllers and mechanics | Planned |
-| V9 | Automated skill acquisition and cross-game transfer | Planned |
-| V10 | Online learning and controller optimization | Planned |
+| V0 | Game2Player baseline | Implemented and measured; `docs/experiments/V0.md` |
+| V1 | GGA integration and synchronous GPT baseline | Implemented and measured locally; Cavebots scoring and official-runtime parity remain limited; `docs/experiments/V1.md` |
+| V1.1 | Architecture alignment and interface contracts | Implemented; interfaces added, V0/V1 loops preserved; `docs/experiments/V1.1.md` |
+| V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Planned |
+| V3 | Asynchronous VLM integration and action arbitration (F5, F7) | Contracts established; runtime planned |
+| V4 | Compact action language and macros (F6, F7) | Planned |
+| V5 | Temporal visual memory and action-effect history (F3, F4, F8) | Optional observation fields established; memory behavior planned |
+| V6 | Runtime-generated closed-loop controllers (F6, F7) | Controller lifecycle contract established; sandbox/runtime planned |
+| V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
+| V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Knowledge types established; algorithms/model planned |
+| V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
+| V10 | Objective-aligned reward extraction (F8) | Planned |
+| V11 | Controller optimization and cross-game skill transfer (F9) | Planned |
 
-Promote capabilities only through explicit initiatives. Preserve V0 configuration and
-recordings so future changes can be compared against the same tasks, model settings,
-seed, and decision budget.
+Keep local VLM benchmarking and dataset acquisition as independent workstreams. Model
+training is outside the current roadmap. Promote capabilities only through explicit
+initiatives. Preserve V0/V1 configurations and recordings so future versions can be
+compared under the same game set, model profile, seeds, budgets and scoring protocol.
 
 The independent acquisition initiative follows DS-01–DS-05 without changing these
 harness milestones. Its status and commands are in `docs/datasets/roadmap.md` and

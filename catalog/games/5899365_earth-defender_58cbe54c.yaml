@@ -1,0 +1,33 @@
+game_name: 5899365_earth-defender_58cbe54c
+speed_multiplier: 1.0
+width: 1024
+height: 576
+url: games/benchmark/5899365_earth-defender_58cbe54c
+readiness_timeout_s: 60
+game_rules: 'Earth Defender is an arcade survival shooter. Fly around the small globe and shoot incoming rocks and the saucer''s bombs before repeated impacts breach the protective dome. Destroying hazards earns score; a breached dome ends the run. Boost gives a burst of speed but overheats, and flying through ice cools it. The shield slowly recharges after a quiet interval. The game has one arcade mode.'
+game_roles:
+- name: player
+  context:
+    role_description: 'Defend Earth by flying around the globe and shooting incoming hazards to earn points.'
+    control_notes: >-
+      - Left and Right, or A and D, turn around the globe; hold to keep turning.
+      - Up, W, or Shift boosts while held; boosting overheats and ice cools it.
+      - Space fires; keep it held to shoot continuously.
+      - Enter, Space, A, or click dismisses the opening safety notice and starts the arcade run from its menu.
+      - Esc pauses or resumes; F toggles fullscreen and M toggles sound.
+  controls:
+    allowed_keys:
+    - left
+    - right
+    - a
+    - d
+    - up
+    - w
+    - shift
+    - space
+    - enter
+    - esc
+    - f
+    - m
+    allow_clicks: true
+    hold_duration: 0.12

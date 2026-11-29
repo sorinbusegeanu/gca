@@ -1,0 +1,36 @@
+task_id: '10999477_03'
+game_id: 10999477_hase_a69e3591
+game_url_suffix: ?task=10999477_03
+evaluator_id: game_api_metric
+difficulty: medium
+task_start_score_field: 0
+task_target_score_field: 4
+progress_signal:
+  field: game_state.level2_collectibles
+  granularity: counter
+  coarse_reason: "The game’s collected event records unique carrot IDs; collection is the smallest native progress unit."
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: "On the jungle course, collect at least four carrots. Hold W or Up to drive, use A/Left and D/Right to adjust the car in the air, and tap Space when the boost meter is ready. A crash automatically retries the course."
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.level2_collectibles
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.phase
+  - game_state.started
+  - game_state.task_id
+  - game_state.level_id
+  - game_state.level_index
+  - game_state.level_progress
+  - game_state.level_progress_provenance
+  - game_state.level1_collectibles
+  - game_state.level1_collectibles_provenance
+  - game_state.level2_collectibles
+  - game_state.level2_collectibles_provenance
+  - game_state.finished_level_id
+  - game_state.level_finished
+  - game_state.crashes
+  - metrics.score
+  - terminal.isTerminal
+  - terminal.outcome

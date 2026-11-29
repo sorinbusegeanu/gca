@@ -1,0 +1,27 @@
+schema_version: 1
+game_id: 15076798_puzzlepuzzle_e4d53e36
+runtime:
+  pointer_size: 4
+  class_static_fields_offset: 92
+  allow_method_calls: true
+  include_diagnostics: false
+state:
+  fields:
+    game_state.instrumentation_ready:
+      kind: constant
+      value: true
+  status:
+    default: loading
+  actionable_statuses:
+  - playing
+  - finished
+capabilities:
+  supports_seed: false
+  supports_level_select: true
+  supports_difficulty: false
+  supports_inplace_reset: true
+  supports_reload_reset: false
+  supports_pause_detection: false
+  supports_menu_detection: true
+  provides_actionable_flag: true
+actions: {}

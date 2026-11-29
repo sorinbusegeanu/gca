@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import math
@@ -26,6 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
+from playwright._impl import transport as playwright_transport
 from playwright.async_api import Error as PlaywrightError
 
 from catalog.games import load_game, resolve_game_id
@@ -46,6 +48,46 @@ from tools.trajectory_recorder.video_timing import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+_PLAYWRIGHT_VIDEO_PATCH_PATH: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
+    "gca_playwright_video_patch_path", default=None
+)
+
+
+def _install_playwright_driver_env_hook() -> None:
+    """Pass video preload options only to the Playwright Node driver.
+
+    The recorder runs multiple benchmark episodes concurrently. Mutating
+    ``os.environ`` around browser startup leaks NODE_OPTIONS into unrelated
+    Node processes (including Codex CLI) and lets workers delete each other's
+    preload scripts. Playwright's transport builds a fresh driver environment
+    for each connection, so a ContextVar can safely scope the override to the
+    current async task.
+    """
+    current = playwright_transport.get_driver_env
+    if getattr(current, "_gca_video_env_hook", False):
+        return
+
+    original = current
+
+    def get_driver_env() -> dict[str, str]:
+        env = original()
+        patch_path = _PLAYWRIGHT_VIDEO_PATCH_PATH.get()
+        if patch_path is not None:
+            require_option = f"--require {json.dumps(str(patch_path))}"
+            old_node_options = env.get("NODE_OPTIONS")
+            env["NODE_OPTIONS"] = (
+                f"{old_node_options} {require_option}"
+                if old_node_options
+                else require_option
+            )
+        return env
+
+    get_driver_env._gca_video_env_hook = True  # type: ignore[attr-defined]
+    playwright_transport.get_driver_env = get_driver_env
+
+
+_install_playwright_driver_env_hook()
 
 PAGE_CLOCK_SCRIPT = """
 () => {
@@ -1111,18 +1153,11 @@ class TrajectoryRecorder:
             ),
             encoding="utf-8",
         )
-        old_node_options = os.environ.get("NODE_OPTIONS")
-        require_option = f"--require {json.dumps(str(patch_path))}"
-        os.environ["NODE_OPTIONS"] = (
-            f"{old_node_options} {require_option}" if old_node_options else require_option
-        )
+        token = _PLAYWRIGHT_VIDEO_PATCH_PATH.set(patch_path)
         try:
             yield
         finally:
-            if old_node_options is None:
-                os.environ.pop("NODE_OPTIONS", None)
-            else:
-                os.environ["NODE_OPTIONS"] = old_node_options
+            _PLAYWRIGHT_VIDEO_PATCH_PATH.reset(token)
             patch_path.unlink(missing_ok=True)
 
     def _elapsed_t(self) -> float:
@@ -1674,6 +1709,31 @@ class TrajectoryRecorder:
         self._raw_input_index += 1
         _append_jsonl(self.inputs_path, [record])
 
+    def _write_decision_timing(
+        self,
+        *,
+        step_index: int,
+        observation_latency_s: float,
+        inference_latency_s: float,
+        action_latency_s: float | None,
+        observation_to_action_latency_s: float | None,
+    ) -> None:
+        """Persist wall-clock timing separately from the paused game-time timeline."""
+        record: dict[str, Any] = {
+            "type": "decision_timing",
+            "index": self._raw_input_index,
+            "t": round(self._elapsed_t(), 6),
+            "step": step_index,
+            "observation_latency_s": round(float(observation_latency_s), 6),
+            "inference_latency_s": round(float(inference_latency_s), 6),
+        }
+        if action_latency_s is not None:
+            record["action_latency_s"] = round(float(action_latency_s), 6)
+        if observation_to_action_latency_s is not None:
+            record["observation_to_action_latency_s"] = round(float(observation_to_action_latency_s), 6)
+        _append_jsonl(self.inputs_path, [record])
+        self._raw_input_index += 1
+
     def _write_executed_input(self, event: dict[str, Any]) -> None:
         """Place one low-level input an automated actor injected on the input timeline.
 
@@ -2177,26 +2237,30 @@ class TrajectoryRecorder:
     def _probe_video(self) -> dict[str, Any] | None:
         if not self.video_path.exists():
             return None
-        result = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-threads",
-                "4",
-                "-count_frames",
-                "-select_streams",
-                "v:0",
-                "-show_entries",
-                "stream=codec_name,width,height,avg_frame_rate,r_frame_rate,bit_rate,nb_frames,nb_read_frames:format=duration,size,bit_rate",
-                "-of",
-                "json",
-                str(self.video_path),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-threads",
+                    "4",
+                    "-count_frames",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=codec_name,width,height,avg_frame_rate,r_frame_rate,bit_rate,nb_frames,nb_read_frames:format=duration,size,bit_rate",
+                    "-of",
+                    "json",
+                    str(self.video_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            LOGGER.warning("ffprobe is unavailable; keeping the recorded video without probe metadata.")
+            return {"error": f"ffprobe_unavailable: {exc}"}
         if result.returncode != 0:
             return {"error": result.stderr.strip()}
         payload = json.loads(result.stdout or "{}")

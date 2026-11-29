@@ -3,7 +3,7 @@ set -euo pipefail
 
 allowed_path() {
     case "$1" in
-        .gitignore|git_push_all.sh|docs/*|src/*|tests/*|scripts/*) return 0 ;;
+        .gitignore|*/.gitignore|AGENTS.md|README.md|pyproject.toml|uv.lock|git_push_all.sh|agents/*|benchmark/*|catalog/*|datasets/*|docs/*|env/*|gca/*|games/*|harnesses/*|src/*|tests/*|tools/*|scripts/*) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -25,9 +25,10 @@ check_outgoing_history() {
 # from the tip, so validate existing outgoing history before making a commit.
 check_outgoing_history
 
-# Only stage the explicitly approved project content.
+# Stage all repository project content accepted by allowed_path().
 stage_paths=()
-for path in .gitignore docs src tests scripts; do
+for path in .gitignore AGENTS.md README.md pyproject.toml uv.lock git_push_all.sh \
+            agents benchmark catalog datasets docs env gca games harnesses src tests tools scripts; do
     if [[ -e "$path" ]]; then
         stage_paths+=("$path")
     fi
@@ -39,7 +40,7 @@ fi
 # Do not accidentally commit already-staged files outside the allowlist.
 while IFS= read -r path; do
     if ! allowed_path "$path"; then
-        printf 'Refusing to commit: staged path is outside docs/, src/, tests/, scripts/, .gitignore, and git_push_all.sh: %s\n' "$path" >&2
+        printf 'Refusing to commit: staged path is outside the approved repository paths: %s\n' "$path" >&2
         exit 1
     fi
 done < <(git diff --cached --name-only)

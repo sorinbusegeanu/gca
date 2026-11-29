@@ -1,0 +1,25 @@
+game_name: 11196000_frantically-generated_a99de0f8
+speed_multiplier: 1.0
+width: 1280
+height: 720
+url: games/benchmark/11196000_frantically-generated_a99de0f8
+readiness_timeout_s: 60
+game_rules: >-
+  Frantically Generated is an endless runner where you build the route for an
+  automatically running character. Place normal platforms to bridge gaps; green
+  boost platforms launch the runner higher. Each tile costs points, while floating
+  pickups restore points. The run ends when the character falls. After the death
+  screen, click once to reload the run.
+game_roles:
+- name: level generator
+  context:
+    role_description: Build platforms ahead of the automatically running character and keep the run going while managing points.
+    control_notes: >-
+      - On the title screen, click Start to begin.
+      - In the run, tap left or right to choose the normal/red or boost/green platform preview. A tap only selects the preview; it does not place tiles. To build, hold that mouse button and drag to the right; release to finish the platform.
+      - Watch the Points display: normal tiles cost 10 points each, boost tiles cost 30, and collected items add 30.
+      - After the character falls and the final score appears, click once to retry.
+  controls:
+    allowed_keys: []
+    allow_clicks: true
+    hold_duration: 0.12

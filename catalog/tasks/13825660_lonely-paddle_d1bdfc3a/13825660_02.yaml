@@ -1,0 +1,37 @@
+task_id: "13825660_02"
+game_id: 13825660_lonely-paddle_d1bdfc3a
+game_url_suffix: ?task=13825660_02
+evaluator_id: game_api_metric
+difficulty: hard
+task_start_score_field: 0
+task_target_score_field: 3000
+progress_signal:
+  field: game_state.score
+  granularity: continuous
+  coarse_reason: ""
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: >-
+  Reach 3,000 points in one run, using the star and buddy bonuses while keeping the
+  ball in play. On the title screen, tap Z, Enter, or Space to start, or hold the left
+  mouse button on the “CLICK to Start” prompt for 0.2 seconds. Move the paddle with
+  Up/Down or W/S, or move the mouse vertically to place it. After Game Over, press a
+  confirm key to try again, or hold the left mouse button on the “CLICK to restart”
+  prompt for 0.2 seconds.
+
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.score
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.started
+  - game_state.started_provenance
+  - game_state.score
+  - game_state.score_provenance
+  - game_state.ended
+  - game_state.ended_provenance
+  - metrics.score
+  - metrics.task_progress
+  - terminal.isTerminal
+  - terminal.outcome
+  - terminal.reason

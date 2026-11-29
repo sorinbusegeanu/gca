@@ -1,0 +1,25 @@
+task_id: "439726_04"
+game_id: 439726_dust_057d2e52
+game_url_suffix: ?task=439726_04
+evaluator_id: game_api_metric
+difficulty: hard
+task_target_score_field: 5
+task_start_score_field: 0
+pause_during_inference: true
+continue_on_fail: true
+task_prompt: >-
+  Start Level 03 through the native level progression, then make at least five
+  legal moves along its connected floor nodes. Do not skip gameplay on the way to
+  this level; follow the glowing direction cues and use the documented controls.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.player_moves
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.scene
+  - game_state.player_moves
+  - game_state.at_final_node
+  - game_state.game_over
+  - terminal.outcome
+  - terminal.reason
+  - terminal.isTerminal

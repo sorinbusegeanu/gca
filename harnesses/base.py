@@ -16,6 +16,58 @@ ObservationMode = Literal["state", "screenshot"]
 
 
 @dataclass(frozen=True, slots=True)
+class ObservationFrame:
+    """A visual frame and its game-clock and host-clock timestamps."""
+
+    t: float
+    screenshot_path: Path
+    captured_at_monotonic_s: float | None = None
+    frame_number: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ActionOutcome:
+    """Player-visible result of the last action program; evaluator data is excluded."""
+
+    actions: tuple[dict[str, Any], ...] = ()
+    completed: bool = True
+    errors: tuple[str, ...] = ()
+
+    @classmethod
+    def from_result(cls, result: dict[str, Any] | None) -> ActionOutcome | None:
+        if not result:
+            return None
+        actions = result.get("actions") or ()
+        errors = result.get("errors") or ()
+        return cls(
+            actions=tuple(dict(action) for action in actions if isinstance(action, dict)),
+            completed=not errors,
+            errors=tuple(
+                str(error.get("reason", error)) if isinstance(error, dict) else str(error)
+                for error in errors
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeFact:
+    """A small, agent-visible claim grounded in an observation."""
+
+    key: str
+    value: str
+    confidence: float = 1.0
+    source_observation_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GameKnowledge:
+    """Structured agent-side world knowledge, separate from evaluator state."""
+
+    facts: tuple[KnowledgeFact, ...] = ()
+    updated_at_monotonic_s: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class HarnessContext:
     game_id: str
     game: Any
@@ -49,6 +101,13 @@ class HarnessObservation:
     program_left_s: float | None = None
     last_action: dict[str, Any] | None = None
     frame_number: int | None = None
+    # Optional V1.1 metadata. `t` remains the episode/game clock for compatibility.
+    episode_id: str | None = None
+    observation_id: str | None = None
+    captured_at_monotonic_s: float | None = None
+    recent_observations: tuple[ObservationFrame, ...] = ()
+    action_outcome: ActionOutcome | None = None
+    game_knowledge: GameKnowledge | None = None
 
 
 @dataclass(slots=True)
@@ -86,10 +145,14 @@ class AgentHarness(Protocol):
 
 
 __all__ = [
+    "ActionOutcome",
     "AgentHarness",
     "Decision",
+    "GameKnowledge",
     "HarnessContext",
     "HarnessObservation",
+    "KnowledgeFact",
+    "ObservationFrame",
     "ObservationMode",
     "PublicTaskInstructions",
 ]

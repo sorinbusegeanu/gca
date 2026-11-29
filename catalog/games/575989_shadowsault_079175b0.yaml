@@ -1,0 +1,33 @@
+game_name: 575989_shadowsault_079175b0
+speed_multiplier: 1.0
+width: 640
+height: 640
+url: games/benchmark/575989_shadowsault_079175b0
+readiness_timeout_s: 60
+game_rules: >-
+  Shadowsault is an endless one-button arcade game. Leap between the left and right
+  walls, earning one point each time you land on the opposite wall. Spikes end the
+  run, and your propulsion gas drains continuously; touching a leaky pipe replenishes
+  some gas. Empty gas also ends the run. After a fall, press a jump key to begin a
+  fresh run.
+game_roles:
+- name: shadow runner
+  context:
+    role_description: Leap between the walls, avoid spikes, and score points by landing safely.
+    control_notes: >-
+      - On the title screen, tap Z to start a run.
+      - During a run, tap any arrow key, Z, or X to leap from a wall. A landing on the opposite wall earns one point.
+      - Watch the gas meter and avoid spikes. A leaky pipe restores some gas when touched.
+      - After the game-over screen appears, tap any arrow key, Z, or X to retry.
+      - Enter opens the WASM-4 options menu; it is not needed for play.
+  controls:
+    allowed_keys:
+    - left
+    - right
+    - up
+    - down
+    - z
+    - x
+    - enter
+    allow_clicks: false
+    hold_duration: 0.05

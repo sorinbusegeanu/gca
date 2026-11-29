@@ -1,0 +1,24 @@
+task_id: '5899365_02'
+game_id: 5899365_earth-defender_58cbe54c
+game_url_suffix: ?task_start=1
+evaluator_id: game_api_metric
+difficulty: medium
+task_target_score_field: 2000
+task_start_score_field: 0
+pause_during_inference: true
+continue_on_fail: true
+task_prompt: 'Shoot hazards and earn at least 2,000 points before the dome is breached. Use the controls to turn around the globe and fire at incoming rocks and bombs.'
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.score
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.score
+  - game_state.shield
+  - game_state.mode
+  - game_state.stage
+  - game_state.game_over
+  - metrics.score
+  - terminal.outcome
+  - terminal.reason
+  - terminal.isTerminal

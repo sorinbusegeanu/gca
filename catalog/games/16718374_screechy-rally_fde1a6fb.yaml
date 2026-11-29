@@ -1,0 +1,35 @@
+game_name: 16718374_screechy-rally_fde1a6fb
+speed_multiplier: 1.0
+width: 1366
+height: 768
+url: games/benchmark/16718374_screechy-rally_fde1a6fb
+readiness_timeout_s: 60
+game_rules: >-
+  Screechy Rally is a top-down rally racer built around controlled skids. Each race is three laps around the selected closed course. A lap counts only after you cross every checkpoint gate on the course and then cross the start line; the checkpoint counter shows how many gates you have crossed out of the total. Crossing a checkpoint saves it as your reset point. Obstacles and the track edge can slow or redirect the car.
+game_roles:
+- name: rally_driver
+  context:
+    role_description: >-
+      Drive Player 1's car around the assigned track and complete the requested lap.
+    control_notes: >-
+      - The assigned track and mode are already active. Wait for the start countdown to finish, then hold W to accelerate.
+      - Hold A or D to steer left or right; hold S to brake or reverse.
+      - Tap R to return to the most recently reached checkpoint, or to the start if none has been reached.
+      - Press Escape or Tab to open the pause menu. Click a visible pause-menu button to resume or choose another menu action.
+      - In the split-screen task, drive the green Player 1 car on the left; the red Player 2 car is not your task car.
+      - Mouse clicks are for visible menu buttons; they do not steer the car.
+  controls:
+    allowed_keys:
+    - w
+    - a
+    - s
+    - d
+    - r
+    - esc
+    - tab
+    - up
+    - down
+    - left
+    - right
+    allow_clicks: true
+    hold_duration: 0.12

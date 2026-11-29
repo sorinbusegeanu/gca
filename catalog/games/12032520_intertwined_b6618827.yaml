@@ -1,0 +1,37 @@
+game_name: 12032520_intertwined_b6618827
+speed_multiplier: 1.0
+width: 1024
+height: 608
+url: games/benchmark/12032520_intertwined_b6618827
+readiness_timeout_s: 60
+game_rules: >-
+  Intertwined is a short platform adventure across four connected stages. Reach each
+  stage's green exit portal. The circular portals switch between Light and Dark when
+  you stand inside and tap E; platforms and movable objects can differ between the
+  dimensions. In Level 3, jump onto a floor button to open its door. Light-side buttons
+  can move linked boxes in Dark, while Dark-side box movement does not move Light boxes.
+  Moving and jumping in Dark drains the visible energy bar, and running out returns you
+  to Light. Light seeds restore energy, stomping enemies can restore it, and hazards
+  send you back to the most recent portal.
+game_roles:
+- name: adventurer
+  context:
+    role_description: >-
+      Guide the character through the assigned stage and reach its green exit portal.
+    control_notes: >-
+      - The assigned stage is already open. Tap A or D for a step; keep it held to continue moving left or right.
+      - Tap Space to jump; holding it gives a higher jump than releasing it early.
+      - Stand inside a circular dimension portal and tap E to switch between Light and Dark.
+      - In Dark, movement and jumps drain the energy bar. Light seeds refill it; stomping an enemy can also restore it.
+      - Press P to restart the current stage. Hazards return you to the latest portal.
+      - On the title screen, click Start or press Enter; benchmark tasks open directly in their assigned stage.
+  controls:
+    allowed_keys:
+    - a
+    - d
+    - space
+    - e
+    - p
+    - enter
+    allow_clicks: true
+    hold_duration: 0.12

@@ -1,0 +1,31 @@
+game_name: 11852098_the-lost-storm_b3a0c2c3
+url: games/benchmark/11852098_the-lost-storm_b3a0c2c3
+width: 1280
+height: 720
+readiness_timeout_s: 60
+game_rules: >-
+  The Lost Storm is an isometric action RPG. Fight creatures, collect their drops,
+  level up, and travel through connected zones toward the Last Gate. Fresh opening
+  tasks begin in the white mist of the In-Between; use the visible journal and weapon
+  prompts to open the route into the Hall of Time. The Hall has a waypoint, a
+  checkpoint, hostile packs, and a gate that opens at level 8. Death returns you to
+  your latest checkpoint or arrival point; Escape opens the in-game menu.
+game_roles:
+- name: wanderer
+  context:
+    role_description: >-
+      Control the hero, fight creatures, collect useful drops, and reach the requested
+      place or encounter.
+    control_notes: >-
+      - Each task starts in its playable area. Fresh opening tasks begin in the white mist; follow the on-screen prompts for the journal and nearby weapon, then use the visible exit toward the Hall of Time.
+      - Left-click ground to move; left-click a creature to attack it, a drop to collect it, or an exit to travel. Hold the left mouse button to keep moving or attacking.
+      - Hold Shift and left-click to attack in place.
+      - Q, W, E, and R use the abilities shown in those skill-bar slots. Slots may be empty until abilities are learned.
+      - Press 1 or 2 to use the life or mana flask; Space dodges after the dodge skill is learned. Enter, Space, or a left-click advances a conversation.
+      - Press I for inventory, C for character, T for the skill tree, M for the world map, and Tab for the minimap. Press Escape to close a panel or open the menu.
+      - Hold Alt to show item names on the ground; use the mouse wheel to zoom.
+  controls:
+    allowed_keys: [q, w, e, r, shift, space, enter, alt, "1", "2", i, c, t, m, tab, esc]
+    allow_clicks: true
+    hold_duration: 0.25
+speed_multiplier: 1.0

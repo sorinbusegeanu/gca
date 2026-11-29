@@ -1,0 +1,34 @@
+task_id: "11852098_01"
+game_id: 11852098_the-lost-storm_b3a0c2c3
+game_url_suffix: ?task=11852098_01&gcaStart=fresh&gcaFresh=1
+evaluator_id: game_api_metric
+difficulty: medium
+task_start_score_field: 0
+task_target_score_field: 1
+progress_signal:
+  field: game_state.progress.hall_of_time_route
+  granularity: continuous
+  coarse_reason: "Uses the source-owned player position and Hall waypoint coordinates to measure approach to the waypoint."
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: >-
+  From the fresh opening, make your way out of the white mist and reach the lit
+  waypoint in the Hall of Time. Left-click the journal and nearby weapon when their
+  prompts appear, then left-click the exit to enter the Hall. Left-click the ground
+  to move and the waypoint when you reach it. Hold the left mouse button to continue
+  moving.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.progress.hall_of_time_route
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.started
+  - game_state.started_provenance
+  - game_state.zone
+  - game_state.zone_provenance
+  - game_state.progress.hall_of_time_route
+  - game_state.progress_provenance.hall_of_time_route
+  - metrics.task_progress
+  - terminal.isTerminal
+  - terminal.outcome
+  - terminal.reason

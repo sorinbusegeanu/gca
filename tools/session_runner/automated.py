@@ -16,7 +16,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from env.action_executor import ActionExecutor
 from env.game_state_tracker import build_policy_state_bundle_tracker
-from harnesses.base import AgentHarness, HarnessContext, HarnessObservation, PublicTaskInstructions
+from harnesses.base import ActionOutcome, AgentHarness, HarnessContext, HarnessObservation, PublicTaskInstructions
 from harnesses.policy.policies import is_terminal
 from tools.trajectory_recorder.recorder import TrajectoryRecorder, RecordingConfig
 
@@ -48,6 +48,8 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
             "inference_mode": self.inference_mode,
         }
         self._executor: ActionExecutor | None = None
+        self._active_action_started_s: float | None = None
+        self._first_action_input_s: float | None = None
         self._policy_state_bundle_tracker = (
             build_policy_state_bundle_tracker()
             if self.harness.actor_metadata.get("kind") == "policy"
@@ -55,9 +57,15 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
         )
         self._step_index = 0
         self._previous_result: dict[str, Any] | None = None
+        self._last_observation_latency_s = 0.0
         # (screen digest, task progress) of the latest observations, newest last: the
         # evidence attached to a report that the game is broken.
         self._recent: deque[tuple[str | None, Any]] = deque(maxlen=50)
+
+    def _write_executed_input(self, event: dict[str, Any]) -> None:
+        if self._active_action_started_s is not None and self._first_action_input_s is None:
+            self._first_action_input_s = asyncio.get_running_loop().time()
+        super()._write_executed_input(event)
 
     def _resolve_inference_mode(self, requested: InferenceMode | None) -> InferenceMode:
         if requested is not None:
@@ -148,6 +156,10 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                 policy_state=policy_state,
                 screenshot_path=screenshot,
                 previous_result=self._previous_result,
+                episode_id=self.config.episode_id,
+                observation_id=f"{self.config.episode_id or 'episode'}:{self._step_index}",
+                captured_at_monotonic_s=asyncio.get_running_loop().time(),
+                action_outcome=ActionOutcome.from_result(self._previous_result),
             ),
             trusted_state,
         )
@@ -181,11 +193,18 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
         )
         paused = pause_before_image and await self._begin_inference_pause()
         try:
+            observation_started = asyncio.get_running_loop().time()
             try:
                 observation, state = await self._observe(page)
             except PlaywrightError as exc:
+                self._last_observation_latency_s = max(
+                    0.0, asyncio.get_running_loop().time() - observation_started
+                )
                 observation_error = exc
             else:
+                self._last_observation_latency_s = max(
+                    0.0, asyncio.get_running_loop().time() - observation_started
+                )
                 if is_terminal(state):
                     return observation, state, None
                 if pause_for_inference and not pause_before_image:
@@ -207,7 +226,7 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
 
     async def _after_task_reset(self) -> None:
         if self._executor is not None:
-            await self._executor.release_all_keys()
+            await self._executor.release_all_inputs()
         self._previous_result = None
         await self.harness.reset(self._context())
 
@@ -253,6 +272,7 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                 if self._wall_clock_spent():
                     await self._stop_at_limit("wall_clock")
                     break
+                turn_started = asyncio.get_running_loop().time()
                 result = await self._observe_and_decide(page)
                 if result is None:
                     continue
@@ -260,7 +280,7 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                 # A finished game waits for the recorder to stop or reset the task.
                 # Failed resets now raise an interface report instead of resuming play.
                 if decision is None:
-                    await self._executor.release_all_keys()
+                    await self._executor.release_all_inputs()
                     if self.task is not None:
                         await asyncio.sleep(0.05)
                         continue
@@ -288,6 +308,13 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                     continue
                 if decision.stop:
                     self._request_stop("stopped", "agent_stop")
+                    self._write_decision_timing(
+                        step_index=self._step_index,
+                        observation_latency_s=self._last_observation_latency_s,
+                        inference_latency_s=decision.inference_latency_s,
+                        action_latency_s=None,
+                        observation_to_action_latency_s=asyncio.get_running_loop().time() - turn_started,
+                    )
                     break
 
                 inspections = [self._executor.inspect_action(action) for action in decision.plan.actions]
@@ -311,8 +338,36 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                 if decision.report is not None:
                     self._report = self._report_evidence(decision.report, observation.t)
                     self._request_stop("env_reported", "agent_report")
+                    self._write_decision_timing(
+                        step_index=self._step_index,
+                        observation_latency_s=self._last_observation_latency_s,
+                        inference_latency_s=decision.inference_latency_s,
+                        action_latency_s=None,
+                        observation_to_action_latency_s=asyncio.get_running_loop().time() - turn_started,
+                    )
                     break
-                await self._executor.execute_actions(decision.plan.actions)
+                action_started = asyncio.get_running_loop().time()
+                self._active_action_started_s = action_started
+                self._first_action_input_s = None
+                try:
+                    await self._executor.execute_actions(decision.plan.actions)
+                finally:
+                    self._active_action_started_s = None
+                first_action_input = self._first_action_input_s
+                action_latency = (first_action_input - action_started
+                                  if first_action_input is not None else None)
+                observation_to_action = (
+                    first_action_input - turn_started if first_action_input is not None
+                    else action_started - turn_started if decision.plan.actions
+                    else None
+                )
+                self._write_decision_timing(
+                    step_index=self._step_index,
+                    observation_latency_s=self._last_observation_latency_s,
+                    inference_latency_s=decision.inference_latency_s,
+                    action_latency_s=action_latency,
+                    observation_to_action_latency_s=observation_to_action,
+                )
                 if decision.counts_as_step:
                     self._step_index += 1
                     self._actor_steps = self._step_index
@@ -334,7 +389,7 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                     await asyncio.sleep(0)
         finally:
             if self._page_alive():
-                await self._executor.release_all_keys()
+                await self._executor.release_all_inputs()
             await self.harness.close()
 
 

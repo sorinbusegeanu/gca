@@ -26,6 +26,7 @@ test = ["pytest==9.2.0"]
 
 [project.scripts]
 gca-benchmark = "gca.benchmark:main"
+gca-dataset = "tools.dataset.pipeline:main"
 
 [tool.setuptools]
 py-modules = ["play", "logging_setup"]

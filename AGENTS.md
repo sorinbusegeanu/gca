@@ -174,25 +174,29 @@ Preserve held-out games for independent generalization assessment.
 - Maintain backward compatibility where practical.
 - Update relevant documentation when functionality changes.
 
-## 11. Initial development roadmap
+## 11. Incremental development roadmap
 
 Implement the project incrementally:
 
 | Version | Capability |
 |---|---|
-| V0 | Reproducible Game2Player baseline with Codex and GPT |
-| V1 | GGA environment integration and standardized evaluation |
-| V2 | Local VLM integration and model benchmarking |
-| V3 | Persistent reasoning and visual memory |
-| V4 | Open-loop action macros |
-| V5 | Runtime-generated closed-loop visual controllers |
-| V6 | Asynchronous reasoning and controller execution |
-| V7 | Reusable visual algorithms |
-| V8 | Reusable gameplay controllers and mechanics |
-| V9 | Automated skill acquisition and cross-game transfer |
-| V10 | Online learning and controller optimization |
+| V0 | Game2Player baseline |
+| V1 | GGA integration and synchronous GPT baseline |
+| V1.1 | Architecture alignment and interface contracts |
+| V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) |
+| V3 | Asynchronous VLM integration and action arbitration (F5, F7) |
+| V4 | Compact action language and macros (F6, F7) |
+| V5 | Temporal visual memory and action-effect history (F3, F4, F8) |
+| V6 | Runtime-generated closed-loop controllers (F6, F7) |
+| V7 | Strategic coaching and event-driven reflection (F5, F8, F9) |
+| V8 | Reusable visual algorithms and structured world modelling (F2, F3) |
+| V9 | Mechanics discovery and reusable controller library (F4, F6) |
+| V10 | Objective-aligned reward extraction (F8) |
+| V11 | Controller optimization and cross-game skill transfer (F9) |
 
-Treat this roadmap as an initial architectural direction. Refine priorities based on experimental results.
+Treat this roadmap as an initial architectural direction. Refine priorities based on
+experimental results. Local VLM benchmarking and dataset acquisition remain independent
+workstreams. Model training is outside the current development roadmap.
 
 ## 12. Working instructions
 

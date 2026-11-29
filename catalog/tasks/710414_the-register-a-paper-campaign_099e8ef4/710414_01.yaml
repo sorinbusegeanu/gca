@@ -1,0 +1,46 @@
+task_id: '710414_01'
+game_id: 710414_the-register-a-paper-campaign_099e8ef4
+game_url_suffix: '?scenario=shunchang&seed=710414&lang=en&quality=low&terrain=classic&mat=0&units=0&capitals=0&trees=0&ground=0&city=0&mute=1'
+evaluator_id: game_api_metric
+difficulty: medium
+task_target_score_field: 18
+task_start_score_field: 0
+pause_during_inference: false
+continue_on_fail: true
+progress_signal:
+  field: progress.shunchang_defense_turns
+  granularity: counter
+  coarse_reason: >-
+    Progress advances at completed turn boundaries only while both required
+    prefectures remain Song-held; action counts and elapsed time do not measure
+    sustained defense.
+task_prompt: >-
+  Defend Shouchun and Chuzhou through the nine-turn Shouchun Siege scenario.
+  Keep both prefectures under Song control as the turns resolve. The red-circled
+  prefectures and the military-order card mark the required holdings. Use the
+  city panels and available orders to prepare the defense; press Space or click
+  End Turn to let the Northern Court act. Resolve any event card that appears.
+evaluator_config:
+  terminal_status: fail
+  aggregate_score_fields:
+  - progress.shunchang_defense_turns
+  - metrics.native_success_award
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.started
+  - game_state.scenario
+  - game_state.seed
+  - game_state.turn
+  - game_state.max_turns
+  - game_state.objective_complete
+  - game_state.terminal_title
+  - game_state.required_cities.shouchun
+  - game_state.required_cities.chuzhou
+  - progress.shunchang_defense_turns
+  - metrics.score
+  - metrics.task_progress
+  - metrics.native_success_award
+  - metrics.shunchang_defense_turns
+  - terminal.isTerminal
+  - terminal.outcome
+  - terminal.reason

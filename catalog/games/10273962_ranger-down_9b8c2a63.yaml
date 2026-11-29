@@ -1,0 +1,36 @@
+game_name: 10273962_ranger-down_9b8c2a63
+speed_multiplier: 1.0
+width: 720
+height: 720
+url: games/benchmark/10273962_ranger-down_9b8c2a63
+readiness_timeout_s: 60
+game_rules: >-
+  Ranger Down is an island survival and exploration game. Find huts and ruins,
+  gather food, keycards, chips and backup disks, and use working computers to
+  recover information and restore systems. Movement advances the in-game clock;
+  darkness brings monsters, and lack of food or combat can cost health. The map
+  is procedurally generated. Native end screens follow death or the rescue signal.
+game_roles:
+- name: ranger
+  context:
+    role_description: Explore the island, investigate the missing RANGER, and restore the hut computer.
+    control_notes: >-
+      - Press WASD or the arrow keys to move one tile; blocked moves still advance time.
+      - Bumping into a hut, ruin, or other landmark triggers its interaction when available.
+      - On choice screens, use Up/Down or W/S to select and Space/Enter to confirm; Escape cancels.
+      - Space, Enter, or Escape dismisses message screens. You can also click/tap the canvas to move or select.
+  controls:
+    allowed_keys:
+    - w
+    - a
+    - s
+    - d
+    - up
+    - down
+    - left
+    - right
+    - space
+    - enter
+    - esc
+    allow_clicks: true
+    hold_duration: 0.05

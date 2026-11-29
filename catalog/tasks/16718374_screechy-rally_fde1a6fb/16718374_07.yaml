@@ -1,0 +1,40 @@
+task_id: '16718374_07'
+game_id: 16718374_screechy-rally_fde1a6fb
+game_url_suffix: ?task=16718374_07
+evaluator_id: game_api_metric
+difficulty: easy
+task_start_score_field: 0
+task_target_score_field: 1
+pause_during_inference: true
+continue_on_fail: true
+task_prompt: Complete the first lap on Nascar. The assigned course is open in split-screen;
+  Player 1 is the green car. Wait for the countdown, then use WASD to drive through
+  each checkpoint gate and cross the start line. Hold W to accelerate, hold A/D to
+  steer, hold S to brake or reverse, and tap R to return to your latest checkpoint.
+  You do not need to finish all three laps.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.player1RouteProgress
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.taskId
+  - game_state.requestedMapPath
+  - game_state.requestedPlayerCount
+  - game_state.taskStartVerified
+  - game_state.mapPath
+  - game_state.playerCount
+  - game_state.racePhase
+  - game_state.started
+  - game_state.score
+  - game_state.player1Laps
+  - game_state.player1Checkpoints
+  - game_state.checkpointTotal
+  - game_state.player1RouteProgress
+  - game_state.player1RouteProgress_provenance
+  - metrics.score
+  - metrics.laps
+  - metrics.checkpoints
+  - metrics.checkpointTotal
+  - metrics.player1RouteProgress
+  - terminal.isTerminal
+  - terminal.outcome

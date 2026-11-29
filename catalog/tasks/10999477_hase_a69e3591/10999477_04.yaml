@@ -1,0 +1,36 @@
+task_id: '10999477_04'
+game_id: 10999477_hase_a69e3591
+game_url_suffix: ?task=10999477_04
+evaluator_id: game_api_metric
+difficulty: hard
+task_start_score_field: 0
+task_target_score_field: 1
+progress_signal:
+  field: game_state.level_progress
+  granularity: continuous
+  coarse_reason: ""
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: "Finish the jungle course by driving through its finish portal. Hold W or Up to drive, adjust the car in the air with A/Left and D/Right, and tap Space when the boost meter is ready. A crash automatically retries the course."
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.level_progress
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.phase
+  - game_state.started
+  - game_state.task_id
+  - game_state.level_id
+  - game_state.level_index
+  - game_state.level_progress
+  - game_state.level_progress_provenance
+  - game_state.level1_collectibles
+  - game_state.level1_collectibles_provenance
+  - game_state.level2_collectibles
+  - game_state.level2_collectibles_provenance
+  - game_state.finished_level_id
+  - game_state.level_finished
+  - game_state.crashes
+  - metrics.score
+  - terminal.isTerminal
+  - terminal.outcome

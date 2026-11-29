@@ -1,0 +1,22 @@
+game_name: 5903629_split_58dc8db6
+speed_multiplier: 1.0
+width: 960
+height: 540
+readiness_timeout_s: 60
+url: games/benchmark/5903629_split_58dc8db6
+game_rules: >-
+  Split! is an endless arcade survival game. Two spacecraft move vertically in opposite
+  directions while asteroids scroll in from the right. They reverse at the screen edges;
+  any collision ends the run. The score at the top center rises during active play.
+game_roles:
+- name: pilot
+  context:
+    role_description: Guide both spacecraft around asteroids and build the score.
+    control_notes: >-
+      - Each benchmark run begins active. The two ships move automatically in opposite vertical directions and reverse at screen edges.
+      - Tap any key other than Escape to switch their direction. The score is shown at the top center.
+      - Click the round pause icon in the upper-left to open the menu. Click Resume to continue or Restart to begin a fresh run; after a collision, choose Restart.
+  controls:
+    allowed_keys: [a, space, up, down, enter, n, esc]
+    allow_clicks: true
+    hold_duration: 0.05

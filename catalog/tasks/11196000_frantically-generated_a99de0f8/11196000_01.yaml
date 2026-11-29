@@ -1,0 +1,31 @@
+task_id: '11196000_01'
+game_id: 11196000_frantically-generated_a99de0f8
+game_url_suffix: ?task=11196000_01
+evaluator_id: game_api_metric
+difficulty: hard
+task_start_score_field: 600
+task_target_score_field: 650
+progress_signal:
+  field: game_state.best_points
+  granularity: continuous
+  coarse_reason: ""
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: >-
+  In one endless run, finish with at least 650 points. The runner moves on its own.
+  Place platforms ahead of it, collect floating items to gain 30 points, and retry
+  with a click after the character falls.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.best_points
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.phase
+  - game_state.started
+  - game_state.points
+  - game_state.best_points
+  - game_state.best_points_provenance
+  - game_state.game_over
+  - metrics.score
+  - terminal.isTerminal
+  - terminal.outcome

@@ -1,0 +1,32 @@
+task_id: "242642_02"
+game_id: 242642_clock-aberration_027b52c0
+game_url_suffix: '?task=242642_02'
+evaluator_id: game_api_metric
+difficulty: medium
+task_start_score_field: 0
+task_target_score_field: 1
+progress_signal:
+  field: game_state.code_revealed
+  granularity: flag
+  coarse_reason: The task asks for one discrete story clue revealed at the fireplace.
+continue_on_fail: true
+pause_during_inference: false
+task_prompt: >-
+  Find the faded letter outdoors, select it from your inventory, and use it on the
+  fireplace. Read the newly revealed writing to discover the factory code.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.task_score
+  end_field: terminal.isTerminal
+  metrics_fields:
+    - game_state.taskId
+    - game_state.taskStartVerified
+    - game_state.loadedRoom
+    - game_state.code_revealed
+    - game_state.inventory
+    - game_state.task_score
+    - game_state.player_state_provenance
+    - game_state.code_revealed_provenance
+    - metrics.score
+    - terminal.isTerminal
+    - terminal.outcome

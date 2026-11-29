@@ -1,0 +1,42 @@
+game_name: 710414_the-register-a-paper-campaign_099e8ef4
+speed_multiplier: 1.0
+width: 1280
+height: 800
+url: games/benchmark/710414_the-register-a-paper-campaign_099e8ef4
+game_rules: >-
+  The Register · A Paper Campaign is a turn-based strategy game played on a map
+  of prefectures. Each turn gives you a limited number of decrees for mustering,
+  gathering grain, appointing commanders, or marching between connected cities.
+  A march can move troops between your cities or attack a neighboring enemy city;
+  the battle preview shows estimated odds, but combat has random variation. End a
+  turn to settle supplies and income, let the Northern Court act, and resolve any
+  event card. Low grain, weak morale, and lost supply lines can undo a campaign.
+  In the short scenarios, the red-circled map locations and the military-order
+  card show required holdings and targets. A scenario ends in victory or defeat
+  when its conditions or turn limit are reached.
+game_roles:
+- name: player
+  context:
+    role_description: >-
+      You are the regent directing the Song court and its armies. Read the map,
+      manage limited decrees and supplies, and carry out the assigned scenario's
+      military order.
+    control_notes: >-
+      Click a prefecture on the map or use the prefecture index to select it; its
+      panel lists troops, linked cities, and available orders. To attack, select
+      a friendly city, choose March, then choose an adjacent enemy city from the
+      route list. The battle preview gives an estimated chance, not a guaranteed
+      result. Choose an event card option when one appears. Press Space to end a
+      turn, H to open the in-game instructions, R to reset the map view, Z to undo
+      the previous order, and Escape to cancel a pending march. Drag the map to
+      rotate it, use the wheel to zoom, and right-drag to pan. Use the visible
+      End Turn button if keyboard input is unavailable.
+  controls:
+    allowed_keys:
+    - space
+    - h
+    - r
+    - z
+    - escape
+    allow_clicks: true
+    hold_duration: 0.05

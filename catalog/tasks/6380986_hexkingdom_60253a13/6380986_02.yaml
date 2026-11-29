@@ -1,0 +1,41 @@
+task_id: '6380986_02'
+game_id: 6380986_hexkingdom_60253a13
+game_url_suffix: ''
+evaluator_id: game_api_metric
+difficulty: hard
+task_start_score_field: 0
+task_target_score_field: 1
+progress_signal:
+  field: game_state.kingdom_tier
+  granularity: counter
+  coarse_reason: >-
+    This field intentionally remains the native current-tier index: it changes
+    only on the actual Settlement-to-Village completion. The adapter also
+    records cumulative work on the native timed upgrade for finer diagnostics,
+    while keeping the frozen tier signal's meaning unchanged.
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: >-
+  Grow your Settlement into a Village. Place tiles until you control at least
+  eight, keep stability above the requirement shown in the Kingdom panel, and
+  build the listed resources. Click Upgrade when it becomes available and let
+  the upgrade finish. The Kingdom panel shows the current tier and requirements.
+evaluator_config:
+  terminal_status: fail
+  score_field: metrics.kingdom_growth_progress
+  end_field: terminal.isTerminal
+  metrics_fields:
+    - game_state.started
+    - game_state.kingdom_tier
+    - game_state.kingdom_tier_name
+    - game_state.tiles_placed
+    - game_state.upgrade_in_progress
+    - game_state.upgrade_work_seconds
+    - game_state.upgrade_progress
+    - game_state.resources
+    - game_state.stability
+    - metrics.prerequisite_progress
+    - metrics.prerequisite_progress_best
+    - metrics.upgrade_progress
+    - metrics.kingdom_growth_progress
+    - terminal.isTerminal

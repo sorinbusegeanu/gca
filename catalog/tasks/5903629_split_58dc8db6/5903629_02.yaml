@@ -1,0 +1,38 @@
+task_id: '5903629_02'
+game_id: 5903629_split_58dc8db6
+game_url_suffix: ?task=5903629_02
+evaluator_id: game_api_metric
+difficulty: medium
+task_start_score_field: 0
+task_target_score_field: 3000
+progress_signal:
+  field: game_state.score
+  granularity: continuous
+  coarse_reason: ""
+pause_during_inference: false
+continue_on_fail: true
+task_prompt: >-
+  Your endless run has begun. Reach a score of 3,000 by steering both spacecraft around
+  the incoming asteroids. The score is shown at the top center. Tap any key other than
+  Escape to switch their vertical direction. If a collision ends the run, click Restart to try again.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.score
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.started
+  - game_state.started_provenance
+  - game_state.active
+  - game_state.ended
+  - game_state.ended_provenance
+  - game_state.mode
+  - game_state.mode_provenance
+  - game_state.taskStartVerified
+  - game_state.taskStartVerified_provenance
+  - game_state.score
+  - game_state.score_provenance
+  - metrics.score
+  - metrics.score_provenance
+  - terminal.isTerminal
+  - terminal.outcome
+  - terminal.reason

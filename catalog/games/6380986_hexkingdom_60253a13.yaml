@@ -1,0 +1,32 @@
+game_name: 6380986_hexkingdom_60253a13
+speed_multiplier: 1.0
+width: 1024
+height: 576
+url: games/benchmark/6380986_hexkingdom_60253a13
+readiness_timeout_s: 60
+game_rules: >-
+  Hexkingdom is a turn based hex-tile kingdom builder. Place the tile in hand on
+  an empty cell beside your realm; matching terrain edges and connected groups
+  earn points. Tiles evolve and resources accumulate automatically. The realm
+  begins as a Settlement; use the Kingdom panel's Upgrade button when its tile,
+  stability, and resource requirements are met. The game has no timed loss state.
+game_roles:
+  - name: player
+    context:
+      role_description: Build a growing kingdom by placing tiles, matching edges, and improving your settlement.
+      control_notes: >-
+        - Left-click an empty hex beside your kingdom to place the tile in hand;
+          click an existing hex to select it.
+        - Press R or right-click to rotate the tile in hand. Press V or click
+          Shuffle to reroll its edge pattern.
+        - Drag with the left mouse button to pan. Right-drag to rotate the view;
+          use the mouse wheel to zoom. WASD or arrow keys pan, and Q/E rotate
+          the view in 60-degree steps.
+        - Choose tile types in Buy Tile when available. Click Upgrade in the
+          Kingdom panel after its listed requirements are met.
+        - Click Restart and confirm to begin a new kingdom. Each episode opens
+          directly into a fresh Settlement.
+    controls:
+      allowed_keys: [r, v, w, a, s, d, q, e, up, down, left, right, escape]
+      allow_clicks: true
+      hold_duration: 0.12

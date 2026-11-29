@@ -1,0 +1,32 @@
+game_name: 13825660_lonely-paddle_d1bdfc3a
+speed_multiplier: 1.0
+width: 720
+height: 405
+url: games/benchmark/13825660_lonely-paddle_d1bdfc3a
+game_rules: >-
+  Lonely Paddle is a one-paddle Pong game. Keep the ball in play by moving your paddle
+  along the left edge; the ball bounces off the field walls and the center barrier.
+  Hit floating buddies for 200 points and the star for 1,000 points. Each lost ball
+  disappears, and the run ends when none remain. After the Game Over screen, confirm
+  to begin a fresh run.
+game_roles:
+- name: player
+  context:
+    role_description: Keep the ball bouncing in the field and collect bonus targets to raise your score.
+    control_notes: >-
+      - On the title screen, tap Z, Enter, or Space to start. Or hold the left mouse button on the “CLICK to Start” prompt for 0.2 seconds.
+      - Move the paddle with Up/Down or W/S; moving the mouse also places it vertically.
+      - Aim the paddle at the incoming ball to return it across the center barrier.
+      - Touching a buddy adds 200 points; touching the star adds 1,000.
+      - After Game Over, press a confirm key to restart. Or hold the left mouse button on the “CLICK to restart” prompt for 0.2 seconds.
+  controls:
+    allowed_keys:
+    - up
+    - down
+    - w
+    - s
+    - z
+    - enter
+    - space
+    allow_clicks: true
+    hold_duration: 0.12

@@ -1,0 +1,27 @@
+game_name: 2054598_wyrdloom_1e2146e3
+speed_multiplier: 1.0
+width: 1280
+height: 720
+readiness_timeout_s: 60
+url: games/benchmark/2054598_wyrdloom_1e2146e3
+game_rules: >-
+  WYRDLOOM is a single-player isometric action RPG. The first quest, “Whispers from
+  below,” begins active in Whitestone and asks you to enter the Catacombs through
+  the southern courtyard doorway. Left-clicking a floor tile sends your character
+  along a path; enemies attack automatically when nearby. A zone changes after
+  your character reaches its doorway. Death returns a non-Hardcore character from
+  its save. The game starts this task as a Furyborn in Whitestone.
+game_roles:
+- name: player
+  context:
+    role_description: Guide the Furyborn through Whitestone and into the Catacombs to complete the first quest.
+    control_notes: >-
+      - Left-click an empty floor tile to walk there; clicking the southern Catacombs doorway sends you toward it and changes zones when you arrive.
+      - Left-click an enemy to attack it, a ground item to pick it up, or a Whitestone NPC to interact.
+      - Press Q to expand the quest tracker and check “Whispers from below.”
+      - Press I for inventory, C for character, M for the Imbuer, E for the Echo portal, and O for settings. To bind a skill, click an empty hotbar slot and choose an enabled skill; B opens the Bind Skill panel too.
+      - Press 1–4 to use the corresponding bound skill. Press Esc to close an open panel. Press S to save while in a hub.
+  controls:
+    allowed_keys: [i, c, b, m, e, q, o, s, "1", "2", "3", "4", esc]
+    allow_clicks: true
+    hold_duration: 0.05

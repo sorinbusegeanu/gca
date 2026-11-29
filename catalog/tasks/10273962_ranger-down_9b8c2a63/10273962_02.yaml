@@ -1,0 +1,34 @@
+task_id: "10273962_02"
+game_id: 10273962_ranger-down_9b8c2a63
+game_url_suffix: ""
+evaluator_id: game_api_metric
+difficulty: hard
+task_start_score_field: 0
+task_target_score_field: 1
+progress_signal:
+  field: game_state.computers_restored
+  granularity: counter
+  coarse_reason: >-
+    A computer repair is the requested discrete milestone; reaching the hut,
+    gathering chips and exploring are reflected in the supporting state.
+pause_during_inference: true
+continue_on_fail: true
+task_prompt: >-
+  Explore the island, gather at least six chips, and use them to repair a hut
+  computer. Move with WASD or the arrow keys, choose Fix Chips on the computer
+  screen, and confirm with Space or Enter. Escape cancels a choice or dismisses
+  a message.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.computers_restored
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.computers_restored
+  - game_state.computer_functions_restored
+  - game_state.chips
+  - game_state.hut_count
+  - game_state.scene
+  - game_state.map_island
+  - metrics.score
+  - terminal.isTerminal
+  - terminal.outcome

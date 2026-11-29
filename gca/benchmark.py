@@ -93,6 +93,9 @@ def read_decision_metrics(inputs_path: Path) -> dict[str, Any]:
     """Summarize model usage and measured agent-turn latency from recorded decisions."""
     usage: dict[str, float] = defaultdict(float)
     latencies: list[float] = []
+    observation_latencies: list[float] = []
+    action_latencies: list[float] = []
+    observation_to_action_latencies: list[float] = []
     calls = 0
     if inputs_path.is_file():
         with inputs_path.open(encoding="utf-8") as lines:
@@ -100,6 +103,16 @@ def read_decision_metrics(inputs_path: Path) -> dict[str, Any]:
                 try:
                     event = json.loads(line)
                 except ValueError:
+                    continue
+                if event.get("type") == "decision_timing":
+                    for field, values in (
+                        ("observation_latency_s", observation_latencies),
+                        ("action_latency_s", action_latencies),
+                        ("observation_to_action_latency_s", observation_to_action_latencies),
+                    ):
+                        value = event.get(field)
+                        if isinstance(value, (int, float)) and math.isfinite(value):
+                            values.append(float(value))
                     continue
                 if event.get("type") != "agent_decision":
                     continue
@@ -113,13 +126,21 @@ def read_decision_metrics(inputs_path: Path) -> dict[str, Any]:
     return {
         "calls": calls,
         "tokens": {key: int(value) for key, value in sorted(usage.items())},
-        "inference_latency_s": {
-            "count": len(latencies),
-            "mean": round(sum(latencies) / len(latencies), 6) if latencies else None,
-            "p95": round(latencies[min(len(latencies) - 1, math.ceil(len(latencies) * 0.95) - 1)], 6)
-            if latencies else None,
-            "total": round(sum(latencies), 6) if latencies else None,
-        },
+        "inference_latency_s": _latency_summary(latencies),
+        "observation_latency_s": _latency_summary(observation_latencies),
+        "action_latency_s": _latency_summary(action_latencies),
+        "observation_to_action_latency_s": _latency_summary(observation_to_action_latencies),
+    }
+
+
+def _latency_summary(values: list[float]) -> dict[str, Any]:
+    values.sort()
+    return {
+        "count": len(values),
+        "mean": round(sum(values) / len(values), 6) if values else None,
+        "p95": round(values[min(len(values) - 1, math.ceil(len(values) * 0.95) - 1)], 6)
+        if values else None,
+        "total": round(sum(values), 6) if values else None,
     }
 
 
@@ -157,6 +178,9 @@ def build_results(config: dict[str, Any], task_results: list[dict[str, Any]]) ->
     total_calls = 0
     all_latency_count = 0
     all_latency_total = 0.0
+    timing_counts = {"observation_latency_s": 0, "action_latency_s": 0,
+                     "observation_to_action_latency_s": 0}
+    timing_totals = {key: 0.0 for key in timing_counts}
     for row in task_results:
         metrics = row.get("model_metrics") or {}
         total_calls += int(metrics.get("calls") or 0)
@@ -166,6 +190,11 @@ def build_results(config: dict[str, Any], task_results: list[dict[str, Any]]) ->
         if latency.get("total") is not None:
             all_latency_count += int(latency.get("count") or 0)
             all_latency_total += float(latency["total"])
+        for key in timing_counts:
+            stat = metrics.get(key) or {}
+            if stat.get("total") is not None:
+                timing_counts[key] += int(stat.get("count") or 0)
+                timing_totals[key] += float(stat["total"])
     aggregate_latency = {
         "count": all_latency_count,
         "mean": round(all_latency_total / all_latency_count, 6) if all_latency_count else None,
@@ -173,7 +202,7 @@ def build_results(config: dict[str, Any], task_results: list[dict[str, Any]]) ->
     }
     return {
         "schema_version": 1,
-        "experiment": "V0",
+        "experiment": config.get("experiment", "V0"),
         "status": "complete" if all(row.get("execution_status") == "complete" for row in task_results) else "partial",
         "config": config,
         "games": games,
@@ -185,6 +214,10 @@ def build_results(config: dict[str, Any], task_results: list[dict[str, Any]]) ->
             "model_calls": total_calls,
             "tokens": dict(sorted(total_usage.items())),
             "inference_latency_s": aggregate_latency,
+            **{key: {"count": timing_counts[key],
+                     "mean": round(timing_totals[key] / timing_counts[key], 6) if timing_counts[key] else None,
+                     "total": round(timing_totals[key], 6) if timing_counts[key] else None}
+               for key in timing_counts},
         },
         "tasks": task_results,
     }
@@ -201,6 +234,7 @@ async def _run_case(
     *, game_id: str, task_id: str, seed: int, max_steps: int, wall_clock_s: float,
     profile_path: Path, output_root: Path, port: int, control_port: int,
     history_steps: int, history_images: int, video_backend: str, video_fps: int,
+    duration_s: float | None = None, action_interval_s: float | None = None,
 ) -> dict[str, Any]:
     episode_id = f"{game_id}_{task_id}_s{seed}"
     config = SessionConfig(
@@ -217,6 +251,8 @@ async def _run_case(
         headless=True,
         max_steps=max_steps,
         wall_clock_s=wall_clock_s,
+        duration_s=duration_s,
+        action_interval_s=action_interval_s,
         video_backend=video_backend,
         video_fps=video_fps,
         random_seed=seed,
@@ -269,34 +305,61 @@ async def _run(args: argparse.Namespace) -> int:
 
         return await run_gga_benchmark(args)
     baseline = load_baseline_config()
-    configured_games = tuple(
-        game for members in baseline.get("games", {}).values() for game in members
-    )
-    games = tuple(
-        value.strip()
-        for value in (args.games or ",".join(configured_games or DEFAULT_GAMES)).split(",")
-        if value.strip()
-    )
-    task_filters = tuple(value.strip() for value in (args.tasks or "").split(",") if value.strip())
-    cases = select_cases(games, task_filters)
+    dataset_suite = args.suite == "browser-dataset"
+    if dataset_suite:
+        from tools.dataset.pipeline import DATASET, _read_json
+
+        prepared = [r for r in _read_json(DATASET / "candidates.json", [])
+                    if r.get("status") in {"prepared", "validated"}]
+        available = {r["candidate_id"] for r in prepared}
+        if not available:
+            raise ValueError("No prepared games are registered in the browser dataset")
+        games = tuple(value.strip() for value in (args.games or ",".join(sorted(available))).split(",") if value.strip())
+        missing = set(games) - available
+        if missing:
+            raise ValueError(f"Browser-dataset games are not prepared: {', '.join(sorted(missing))}")
+        cases = []
+        for game_id in games:
+            known = list_tasks(game_id)
+            if not known:
+                raise ValueError(f"No catalog tasks found for prepared game {game_id!r}.")
+            task_id = sorted(known)[0]
+            cases.extend((game_id, task_id, run_index) for run_index in range(args.runs))
+    else:
+        configured_games = tuple(
+            game for members in baseline.get("games", {}).values() for game in members
+        )
+        games = tuple(
+            value.strip()
+            for value in (args.games or ",".join(configured_games or DEFAULT_GAMES)).split(",")
+            if value.strip()
+        )
+        task_filters = tuple(value.strip() for value in (args.tasks or "").split(",") if value.strip())
+        cases = [(game_id, task_id, 0) for game_id, task_id in select_cases(games, task_filters)]
     run_id = _slug(args.run_id) if args.run_id else (
         f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-"
         f"{_slug(args.model)}-{args.reasoning_effort}-s{args.seed}-n{args.max_steps}"
     )
-    output_root = (args.output or ROOT / "data" / "experiments" / "V0" / run_id).resolve()
+    experiment = "DS-01" if dataset_suite else "V0"
+    duration_s = args.duration_s if args.duration_s is not None else (600.0 if dataset_suite else None)
+    action_interval_s = (args.action_interval_s if args.action_interval_s is not None
+                         else 0.2 if dataset_suite else None)
+    output_root = (args.output or ROOT / "data" / "experiments" / experiment / run_id).resolve()
     if output_root.exists() and any(output_root.iterdir()):
         raise SystemExit(f"Output directory already contains a run: {output_root}; choose another --run-id or --output.")
     if args.dry_run:
-        print(json.dumps({"run_id": run_id, "games": games, "tasks": cases, "model": args.model,
+        print(json.dumps({"run_id": run_id, "suite": args.suite, "games": games, "tasks": cases, "model": args.model,
                           "reasoning_effort": args.reasoning_effort, "seed": args.seed,
-                          "max_steps": args.max_steps, "output": str(output_root)}, indent=2))
+                          "max_steps": None if dataset_suite else args.max_steps,
+                          "duration_s": duration_s, "action_interval_s": action_interval_s,
+                          "output": str(output_root)}, indent=2))
         return 0
     output_root.mkdir(parents=True, exist_ok=True)
     profile_path = _model_profile(args.model, args.reasoning_effort)
     config = {
-        "run_id": run_id,
+        "run_id": run_id, "experiment": experiment, "suite": args.suite,
         "games": list(games),
-        "tasks": [task_id for _, task_id in cases],
+        "tasks": [task_id for _, task_id, _run_index in cases],
         "model": args.model,
         "backend": "authenticated Codex CLI",
         "reasoning_effort": args.reasoning_effort,
@@ -305,7 +368,9 @@ async def _run(args: argparse.Namespace) -> int:
         "history_images": args.history_images,
         "inference_mode": "paused",
         "seed": args.seed,
-        "max_steps": args.max_steps,
+        "max_steps": None if dataset_suite else args.max_steps,
+        "duration_s": duration_s,
+        "action_interval_s": action_interval_s,
         "wall_clock_s": args.wall_clock_s,
         "workers": args.workers,
         "video_backend": args.video_backend,
@@ -314,16 +379,20 @@ async def _run(args: argparse.Namespace) -> int:
     (output_root / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     semaphore = asyncio.Semaphore(args.workers)
 
-    async def run_one(index: int, game_id: str, task_id: str) -> dict[str, Any]:
+    async def run_one(index: int, game_id: str, task_id: str, run_index: int) -> dict[str, Any]:
         async with semaphore:
-            print(f"[{index + 1}/{len(cases)}] {game_id}/{task_id}", flush=True)
+            case_seed = args.seed + run_index if dataset_suite else args.seed
+            print(f"[{index + 1}/{len(cases)}] {game_id}/{task_id} seed={case_seed}", flush=True)
             return await _run_case(
-                game_id=game_id, task_id=task_id, seed=args.seed,
-                max_steps=args.max_steps, wall_clock_s=args.wall_clock_s,
+                game_id=game_id, task_id=task_id, seed=case_seed,
+                max_steps=1_000_000 if dataset_suite else args.max_steps,
+                wall_clock_s=args.wall_clock_s,
                 profile_path=profile_path, output_root=output_root,
                 port=8110 + index * 4, control_port=8770 + index * 4,
                 history_steps=args.history_steps, history_images=args.history_images,
                 video_backend=args.video_backend, video_fps=args.video_fps,
+                duration_s=duration_s,
+                action_interval_s=action_interval_s,
             )
 
     task_results = await asyncio.gather(*(run_one(index, *case) for index, case in enumerate(cases)))
@@ -337,12 +406,13 @@ async def _run(args: argparse.Namespace) -> int:
 def _write_markdown(path: Path, results: dict[str, Any]) -> None:
     aggregate = results["aggregate"]
     lines = [
-        "# GCA V0 Benchmark Results", "",
+        f"# GCA {results['experiment']} Benchmark Results", "",
         f"- Status: `{results['status']}`",
         f"- Model: `{results['config']['model']}` via authenticated Codex CLI ({results['config']['reasoning_effort']} reasoning)",
         f"- Seed / step limit: `{results['config']['seed']}` / `{results['config']['max_steps']}`",
         f"- Equal-game-weighted normalized score: `{aggregate['normalized_score']}` (0–100)",
         f"- Success rate: `{aggregate['success_rate']}`",
+        f"- Mean latencies (observation / inference / action / observation-to-action): `{aggregate['observation_latency_s']['mean']}` / `{aggregate['inference_latency_s']['mean']}` / `{aggregate['action_latency_s']['mean']}` / `{aggregate['observation_to_action_latency_s']['mean']}` seconds",
         f"- Model calls / tokens: `{aggregate['model_calls']}` / `{aggregate['tokens']}`", "",
         "## Games", "", "| Game | Tasks | Scored | Normalized score | Success rate | Outcomes |", "|---|---:|---:|---:|---:|---|",
     ]
@@ -363,7 +433,7 @@ def parser() -> argparse.ArgumentParser:
     baseline = load_baseline_config()
     harness = baseline.get("harness", {})
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--suite", choices=("v0", "gga-practice"), default="v0", help="benchmark suite; V0 remains the default")
+    result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset"), default="v0", help="benchmark suite; V0 remains the default")
     result.add_argument("--games", help="comma-separated game ids; defaults to the selected suite")
     result.add_argument("--tasks", help="comma-separated exact task ids or numeric suffixes; defaults to all")
     result.add_argument("--model", default=baseline.get("model", DEFAULT_MODEL), help="GPT model id passed to Codex CLI")
@@ -371,6 +441,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--seed", type=int, default=(baseline.get("seeds") or [DEFAULT_SEED])[0])
     result.add_argument("--runs", type=int, default=1, help="number of sequential benchmark runs (GGA practice suite)")
     result.add_argument("--duration-s", type=float, help="per-game real-time duration; GGA default is ten minutes")
+    result.add_argument("--action-interval-s", type=float,
+                        help="delay between agent action plans; browser-dataset defaults to 0.2 seconds")
     result.add_argument("--max-steps", type=int, default=baseline.get("max_steps", DEFAULT_MAX_STEPS))
     result.add_argument("--wall-clock-s", type=float, default=baseline.get("wall_clock_s", DEFAULT_WALL_CLOCK_S))
     result.add_argument("--workers", type=int, default=baseline.get("workers", 1))
@@ -390,6 +462,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--max-steps, --wall-clock-s, --workers, and --runs must be positive")
     if args.duration_s is not None and args.duration_s <= 0:
         raise SystemExit("--duration-s must be positive")
+    if args.action_interval_s is not None and args.action_interval_s <= 0:
+        raise SystemExit("--action-interval-s must be positive")
     try:
         return asyncio.run(_run(args))
     except KeyboardInterrupt:

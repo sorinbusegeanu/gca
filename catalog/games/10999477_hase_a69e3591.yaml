@@ -1,0 +1,37 @@
+game_name: 10999477_hase_a69e3591
+speed_multiplier: 1.0
+width: 1280
+height: 720
+url: games/benchmark/10999477_hase_a69e3591
+readiness_timeout_s: 60
+game_rules: >-
+  Hase is a side-view physics driving game with two courses, desert and jungle.
+  Drive the car along the route, collect carrots, and reach the finish portal.
+  The car can crash on hazards or off the road; it automatically retries the
+  current course after a short pause. Finishing desert advances to jungle.
+game_roles:
+- name: driver
+  context:
+    role_description: Drive the Hase car through the course, collect carrots, and reach its finish.
+    control_notes: >-
+      - Hold W or Up to drive forward; hold S or Down to reverse.
+      - In the air, hold A or Left to tilt backward and D or Right to tilt forward.
+      - Tap Space to use the boost when its on-screen meter is ready; time in the air and flips charge it.
+      - Click visible menu buttons; Left/Right changes menu choices and Enter or Space selects the focused choice.
+      - A crash automatically retries the current course after a short pause. After finishing desert, the game advances to jungle.
+      - The game is silent in this build because its soundtrack rights were not established.
+  controls:
+    allowed_keys:
+    - w
+    - a
+    - s
+    - d
+    - up
+    - left
+    - down
+    - right
+    - space
+    - enter
+    - esc
+    allow_clicks: true
+    hold_duration: 0.12

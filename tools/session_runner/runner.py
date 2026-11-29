@@ -33,6 +33,7 @@ class SessionConfig:
     suffix: str | None = None
     headless: bool = False
     duration_s: float | None = None
+    action_interval_s: float | None = None
     max_steps: int | None = None
     wall_clock_s: float | None = None
     video_backend: str = "extension"
@@ -95,6 +96,8 @@ class SessionRunner:
 
         if self.config.inference_mode not in {None, "realtime", "paused"}:
             raise ValueError(f"Unsupported inference mode: {self.config.inference_mode}")
+        if self.config.action_interval_s is not None and self.config.action_interval_s <= 0:
+            raise ValueError("action_interval_s must be positive when configured")
         if (
             self.config.actor != "human"
             and self.config.duration_s is None
@@ -158,6 +161,8 @@ class SessionRunner:
                 policy_spec=self.config.policy_spec,
                 actor_config=self.config.actor_config,
             )
+            if self.config.action_interval_s is not None:
+                harness.step_interval_s = self.config.action_interval_s
             return AutomatedTrajectoryRecorder(
                 recording,
                 harness=harness,

@@ -1,0 +1,23 @@
+task_id: "15076798_05"
+game_id: 15076798_puzzlepuzzle_e4d53e36
+game_url_suffix: ?task=15076798_05
+evaluator_id: game_api_metric
+difficulty: hard
+task_start_score_field: 0
+task_target_score_field: 100
+progress_signal:
+  field: game_state.combined_pipe_lit_cells
+  granularity: counter
+  coarse_reason: "The signal counts individual cells meeting both source-state conditions; native completion alone would be only a 0-to-1 measure."
+continue_on_fail: true
+pause_during_inference: true
+task_prompt: >-
+  Complete both systems in Level 11: route water through the pipes and turn on every
+  light. Right-click pipe tiles to rotate them and left-click cells to change the light
+  pattern. The board is solved when the pipe flow reaches the drains and every cell is
+  lit. Press R to restart if needed.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.task_score
+  end_field: terminal.isTerminal
+  metrics_fields: [game_state.requested_level, game_state.loaded_level, game_state.task_start_verified, game_state.expected_mode_verified, game_state.combined_pipe_lit_cells, game_state.lights_on_cells, game_state.filled_pipe_cells, game_state.native_complete, game_state.progress_provenance, terminal.outcome]

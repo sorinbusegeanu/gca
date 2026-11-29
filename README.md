@@ -13,15 +13,29 @@ measured results from the previous baseline.
 |---|---|---|
 | V0 | Game2Player baseline using Codex and GPT-6-Luna | Complete; reproducible results are documented in [`docs/experiments/V0.md`](docs/experiments/V0.md). |
 | V1 | Official GGA practice integration and evaluation baseline | Implemented locally; Cavebots score reading remains unavailable because the public package withholds its reader. See [`docs/experiments/V1.md`](docs/experiments/V1.md). |
-| V2 | Local VLM integration and model comparison | Planned |
-| V3 | Persistent reasoning and visual memory | Planned |
-| V4 | Action macros | Planned |
-| V5 | Runtime-generated Python controllers | Planned |
-| V6 | Asynchronous reasoning and execution | Planned |
-| V7 | Reusable visual algorithms | Planned |
-| V8 | Reusable controllers and mechanics | Planned |
-| V9 | Cross-game skill acquisition | Planned |
-| V10 | Online learning and optimization | Planned |
+| V1.1 | Architecture alignment and interface contracts | Implemented; see [`docs/experiments/V1.1.md`](docs/experiments/V1.1.md). |
+| V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Planned |
+| V3 | Asynchronous VLM integration and action arbitration (F5, F7) | Contracts established; runtime planned |
+| V4 | Compact action language and macros (F6, F7) | Planned |
+| V5 | Temporal visual memory and action-effect history (F3, F4, F8) | Planned |
+| V6 | Runtime-generated closed-loop controllers (F6, F7) | Planned |
+| V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
+| V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
+| V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
+| V10 | Objective-aligned reward extraction (F8) | Planned |
+| V11 | Controller optimization and cross-game skill transfer (F9) | Planned |
+
+The V1.1 F1–F9 implementation map and design decisions are in
+[`docs/design/functional-mapping.md`](docs/design/functional-mapping.md) and
+[`docs/design/architecture-decisions.md`](docs/design/architecture-decisions.md).
+Local VLM benchmarking and browser-game dataset acquisition remain independent
+workstreams; model training is outside the current roadmap.
+
+The independent browser-game dataset workstream is tracked separately from the agent
+roadmap. It uses Game2Player Scout/Builder and is documented in
+[`docs/datasets/README.md`](docs/datasets/README.md). DS-01 targets one validated
+game per genre; the 200-game quotas and commands are in
+[`datasets/browser_games_v1/README.md`](datasets/browser_games_v1/README.md).
 
 ## Windows setup
 

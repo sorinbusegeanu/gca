@@ -1,0 +1,170 @@
+"""Optional V1.1 contracts for controllers and asynchronous strategic reasoning.
+
+These interfaces describe proposals only. Browser input remains the responsibility
+of the episode orchestrator and its single ActionExecutor.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from .actions import ActionPlan
+from .base import Decision, HarnessContext, HarnessObservation
+
+
+@dataclass(frozen=True, slots=True)
+class ControllerProposal:
+    """A controller decision tied to the episode and observation that produced it."""
+
+    controller_id: str
+    decision: Decision
+    episode_id: str | None
+    observation_id: str | None
+    source_observation_monotonic_s: float | None
+    created_at_monotonic_s: float
+    valid_until_monotonic_s: float
+    priority: int = 0
+    max_observation_age_s: float = 1.0
+
+    def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
+        """Reject expired, future-dated, cross-episode, or stale observations."""
+        if self.valid_until_monotonic_s < now_monotonic_s:
+            return False
+        if self.created_at_monotonic_s > now_monotonic_s:
+            return False
+        if self.episode_id is not None and observation.episode_id is not None:
+            if self.episode_id != observation.episode_id:
+                return False
+        current_time = observation.captured_at_monotonic_s
+        if self.source_observation_monotonic_s is not None and current_time is not None:
+            if current_time < self.source_observation_monotonic_s:
+                return False
+            if current_time - self.source_observation_monotonic_s > self.max_observation_age_s:
+                return False
+        return True
+
+
+@dataclass(frozen=True, slots=True)
+class StrategicRequest:
+    """Immutable provenance and deadline for one background model request."""
+
+    request_id: str
+    episode_id: str
+    observation_id: str
+    observation_monotonic_s: float
+    deadline_monotonic_s: float
+    objective: str
+
+
+@dataclass(frozen=True, slots=True)
+class StrategicProposal:
+    """A model proposal that must be freshness-checked before arbitration."""
+
+    request: StrategicRequest
+    plan: ActionPlan
+    created_at_monotonic_s: float
+    usage: dict[str, Any] = field(default_factory=dict)
+    rationale: str | None = None
+    max_observation_age_s: float = 1.0
+
+    def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
+        if now_monotonic_s > self.request.deadline_monotonic_s:
+            return False
+        if self.created_at_monotonic_s > now_monotonic_s:
+            return False
+        if observation.episode_id != self.request.episode_id:
+            return False
+        if observation.captured_at_monotonic_s is not None:
+            if observation.captured_at_monotonic_s < self.request.observation_monotonic_s:
+                return False
+            if observation.captured_at_monotonic_s - self.request.observation_monotonic_s > self.max_observation_age_s:
+                return False
+        return True
+
+
+@dataclass(frozen=True, slots=True)
+class AssessmentSignal:
+    """Agent-visible progress evidence; trusted evaluator scores are not represented."""
+
+    observation_id: str
+    measured_at_monotonic_s: float
+    progress: float | None = None
+    visual_change: float | None = None
+    stagnated: bool | None = None
+    evidence: tuple[str, ...] = ()
+    confidence: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class ControllerFeedback:
+    """A per-episode learning signal derived from permitted assessment evidence."""
+
+    episode_id: str
+    controller_id: str
+    assessment: AssessmentSignal
+    context_features: dict[str, float] = field(default_factory=dict)
+
+
+class PerformanceAssessor(Protocol):
+    """Compare public observations and action outcomes for progress/stagnation."""
+
+    async def assess(
+        self,
+        previous: HarnessObservation | None,
+        current: HarnessObservation,
+    ) -> AssessmentSignal: ...
+
+
+class ControllerSelector(Protocol):
+    """Future UCB/contextual-bandit boundary; not active in V0/V1/V1.1."""
+
+    def select(self, context_features: dict[str, float], controller_ids: tuple[str, ...]) -> str: ...
+
+    def update(self, feedback: ControllerFeedback) -> None: ...
+
+
+class GameplayController(Protocol):
+    """Common lifecycle for CPU explorers, VLMs, macros and closed-loop code."""
+
+    controller_id: str
+
+    async def activate(self, context: HarnessContext) -> None: ...
+
+    async def decide(self, observation: HarnessObservation) -> ControllerProposal: ...
+
+    async def interrupt(self, reason: str) -> None: ...
+
+    async def close(self) -> None: ...
+
+
+class AsyncStrategicReasoner(Protocol):
+    """Provider-neutral background reasoning interface; implementations own transport."""
+
+    async def propose(
+        self, request: StrategicRequest, observation: HarnessObservation
+    ) -> StrategicProposal: ...
+
+    async def cancel(self, request_id: str) -> None: ...
+
+
+class ActionAuthority(Protocol):
+    """The sole runtime capability permitted to mutate browser input state."""
+
+    async def execute_actions(self, actions: list[dict[str, Any]]) -> None: ...
+
+    async def release_all_inputs(self) -> None: ...
+
+
+__all__ = [
+    "ActionAuthority",
+    "AsyncStrategicReasoner",
+    "AssessmentSignal",
+    "ControllerFeedback",
+    "ControllerProposal",
+    "ControllerSelector",
+    "GameplayController",
+    "PerformanceAssessor",
+    "StrategicProposal",
+    "StrategicRequest",
+]

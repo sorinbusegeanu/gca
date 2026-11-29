@@ -1,0 +1,34 @@
+game_name: 439726_dust_057d2e52
+speed_multiplier: 1.0
+width: 934
+height: 525
+url: games/benchmark/439726_dust_057d2e52
+readiness_timeout_s: 60
+game_rules: >-
+  DUST is a turn-based graph puzzle: move between connected floor nodes, avoid or
+  outmaneuver patrolling enemies, and use switches, doors, and moving platforms to
+  reach the green exit node. Enemies react to the player's moves. A collision can
+  end the attempt; use the game's on-screen retry control to restart that level.
+  The interactive title scene is itself a short tutorial; the packaged starts enter
+  one of the three numbered levels directly through its native New Game control.
+game_roles:
+- name: player
+  context:
+    role_description: Guide the blue character along the connected nodes to the green exit.
+    control_notes: >-
+      - Hold W/A/S/D or the matching arrow key for about 0.25 seconds in an adjacent glowing direction; release between moves.
+      - Stepping onto a switch or movable object activates it automatically; enemies move in response to your turns.
+      - Click the round pause icon at the top-right to pause. Continue resumes play; Restart begins the current level again.
+      - If caught, use the on-screen retry option to restart the current level.
+  controls:
+    allowed_keys:
+    - w
+    - a
+    - s
+    - d
+    - up
+    - down
+    - left
+    - right
+    allow_clicks: true
+    hold_duration: 0.2

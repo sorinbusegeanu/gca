@@ -14,3 +14,8 @@ data/
 results/
 build/
 dist/
+
+# Acquired numeric-ID game bundles and DS-01 data are local assets.
+/games/benchmark/[0-9][0-9][0-9][0-9][0-9][0-9]*_*
+/datasets/
+/assets/

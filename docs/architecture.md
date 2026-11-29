@@ -89,3 +89,24 @@ manifests, and reports under `datasets/`. Validation uses the same launcher, hea
 browser, action executor and evaluator as existing environments. Evaluator state
 remains isolated from visual-only player observations. See
 `docs/datasets/architecture.md` for the stage contracts and provenance boundaries.
+
+## V1.1 contracts and ownership
+
+`HarnessObservation` keeps the legacy game-clock field and adds optional host-clock
+capture timestamps, episode/observation IDs, recent typed frames, player-visible
+`ActionOutcome`, and structured agent-authored `GameKnowledge`. These values do not
+include evaluator state. Existing V0/V1 harness constructors remain valid. The VLM can
+consume the optional action outcome, recent frames and knowledge; existing VLM history
+and prompt behavior is unchanged when those fields are absent.
+
+`harnesses.runtime` defines common lifecycle and proposal contracts for CPU, VLM, macro
+and closed-loop controllers, plus freshness/deadline-bearing strategic model requests.
+It also defines agent-visible assessment signals and a future controller-selection
+feedback boundary for V2/V11.
+They are interfaces for later work: the current V0 `AgentHarness.step` and V1 GGA loop
+remain synchronous and retain their existing schedules. Episode orchestration owns
+observation timing and proposal arbitration; `ActionExecutor` remains the single
+browser-input authority. A replacement must interrupt prior work and release held
+inputs before executing the new proposal. See
+[`docs/design/architecture-decisions.md`](design/architecture-decisions.md) and the
+[`F1–F9 mapping`](design/functional-mapping.md).

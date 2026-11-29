@@ -17,7 +17,13 @@ from catalog.games._base import GameDefinition, PlayerRole, RoleContext, RoleCon
 from env.action_executor import ActionExecutor
 from env.browser_manager import BrowserConfig, BrowserGameManager
 from env.game_launcher import GameLauncher
-from harnesses.base import HarnessContext, HarnessObservation, PublicTaskInstructions
+from harnesses.base import (
+    ActionOutcome,
+    HarnessContext,
+    HarnessObservation,
+    ObservationFrame,
+    PublicTaskInstructions,
+)
 from harnesses.vlm import VLMConfig, VLMHarness
 
 from .benchmark import _model_profile, _slug
@@ -217,13 +223,8 @@ async def _sample_scores(
             pass
 
 
-async def _release_inputs(executor: ActionExecutor, manager: BrowserGameManager) -> None:
-    await executor.release_all_keys()
-    if manager.page is None:
-        return
-    for button in ("left", "middle", "right"):
-        with contextlib.suppress(Exception):
-            await manager.page.mouse.up(button=button)
+async def _release_inputs(executor: ActionExecutor) -> None:
+    await executor.release_all_inputs()
 
 
 async def _execute_program(executor: ActionExecutor, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -247,7 +248,7 @@ async def _replace_program(
         running.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await running
-    await _release_inputs(executor, manager)
+    await _release_inputs(executor)
     return asyncio.create_task(_execute_program(executor, actions))
 
 
@@ -391,7 +392,15 @@ async def _run_game(
                 screenshot_path=agent_shot,
                 previous_result=previous_result,
                 remaining_s=remaining,
+                episode_id=episode_id,
+                observation_id=f"{episode_id}:{observations}",
+                captured_at_monotonic_s=time.monotonic(),
+                action_outcome=ActionOutcome.from_result(previous_result),
                 frame_history=tuple((t, path) for t, path in frames if path != saved_shot),
+                recent_observations=tuple(
+                    ObservationFrame(t=frame_t, screenshot_path=path)
+                    for frame_t, path in frames if path != saved_shot
+                ),
                 public_info={
                     "fps": 20,
                     "grid_frames": 4,
@@ -520,7 +529,7 @@ async def _run_game(
                 program.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await program
-            await _release_inputs(executor, manager)
+            await _release_inputs(executor)
         normalized = None if raw_best is None else normalize_gga_score(
             raw_best, game.reference, game.direction, game.floor
         )
@@ -571,7 +580,7 @@ async def _run_game(
                 await program
         if executor is not None and manager is not None:
             with contextlib.suppress(Exception):
-                await _release_inputs(executor, manager)
+                await _release_inputs(executor)
         if manager is not None:
             await manager.close()
         launcher.stop()
