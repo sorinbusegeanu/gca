@@ -11,12 +11,18 @@ action commands per episode second. Errors/timeouts counts execution errors and
 
 | Version | Agent / model configuration | Asteroid Capitalist (raw / norm) | Blarglike (raw / norm) | Cavebots (raw / norm) | Off Line (raw / norm) | Aggregate normalized | Scoring coverage | Screenshot latency mean/p95 (ms) | Decision latency mean/p95 (s) | Observation-to-action mean/p95 (s) | Actions/s | Model calls | Total tokens | Errors/timeouts |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| V1 | GPT-6-Luna / medium | 300 / 0.052083 | 5 / 0.004440 | N/A / 0.000000 | 46 / 0.058899 | 0.028855 | 3/4 | 64.639 / N/A | 9.339 / 14.489 | N/A / N/A | N/A | 250 | 12342363 | 0 errors / 0 timeouts; Cavebots unscored |
+| V1 | GPT-6-Luna / medium (Cavebots scoring backfill) | 300 / 0.052083 | 5 / 0.004440 | 132 / 0.220000 | 46 / 0.058899 | 0.083855 | 4/4 | 64.639 / N/A | 9.339 / 14.489 | N/A / N/A | N/A | 305 | 15555280 | 0 errors / 0 timeouts; Cavebots from supplemental 600 s rerun |
+| V1.1 | gpt-6-luna / medium | 590.000 / 0.102431 | 4.000 / 0.003330 | 121.000 / 0.201667 | 53.000 / 0.067862 | 0.093822 | 4/4 | 64.839 / 126.996 | 9.470 / 15.643 | 9.560 / 15.800 | 0.0938 | 247 | 12277385 | 0 errors / 0 timeouts |
 
-The V1.1 standard run started on 2026-11-29 but was stopped during Blarglike at the
-user's request. It is not a completed benchmark and is therefore not entered as a
-comparison row. Its retained partial artifacts and status are documented in
-`docs/experiments/V1.1.md`.
+V1's Cavebots score and four-game aggregate include a supplemental 600-second rerun
+using the V1 model, reasoning effort and seed; its original full-suite Cavebots episode
+had no usable score. V1 calls and tokens include both the original suite and this
+supplemental episode. V1 latency fields remain from the original full-suite run because
+its historical latency summary was not recomputed with the supplemental samples.
+
+An earlier V1.1 attempt was stopped during Blarglike at the user's request. The later
+completed V1.1 run is the comparison row above; both runs' artifacts and chronology are
+documented in `docs/experiments/V1.1.md`.
 
 ## Metric definitions and historical availability
 

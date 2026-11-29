@@ -8,8 +8,8 @@ from completed or experimentally validated capabilities.
 | Version | Capability | Status |
 |---|---|---|
 | V0 | Game2Player baseline | Implemented and measured; `docs/experiments/V0.md` |
-| V1 | GGA integration and synchronous GPT baseline | Implemented and measured locally; Cavebots scoring and official-runtime parity remain limited; `docs/experiments/V1.md` |
-| V1.1 | Architecture alignment, Cavebots rendering/scoring repair, and standard baseline | Interfaces and local Cavebots evaluator implemented and smoke-validated; standard four-game run is still outstanding; `docs/experiments/V1.1.md` |
+| V1 | GGA integration and synchronous GPT baseline | Implemented and measured locally; supplemental Cavebots score backfill gives 4/4 coverage; official-runtime parity remains limited; `docs/experiments/V1.md` |
+| V1.1 | Architecture alignment, Cavebots rendering/scoring repair, and standard baseline | Corrected Cavebots evaluator and complete standard four-game baseline recorded; `docs/experiments/V1.1.md` |
 | V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Planned |
 | V3 | Asynchronous VLM integration and action arbitration (F5, F7) | Contracts established; runtime planned |
 | V4 | Compact action language and macros (F6, F7) | Planned |
