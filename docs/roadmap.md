@@ -20,3 +20,7 @@ reproducible baseline and be evaluated against the previous version.
 Promote capabilities only through explicit initiatives. Preserve V0 configuration and
 recordings so future changes can be compared against the same tasks, model settings,
 seed, and decision budget.
+
+The independent acquisition initiative follows DS-01–DS-05 without changing these
+harness milestones. Its status and commands are in `docs/datasets/roadmap.md` and
+`datasets/browser_games_v1/README.md`.

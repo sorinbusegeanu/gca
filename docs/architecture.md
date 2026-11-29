@@ -20,9 +20,16 @@ separate and is not a runtime dependency.
    the trajectory. The player-facing context omits task evaluator fields and local
    runtime paths; VLM observations do not contain policy state.
 5. The recorder stores `video.webm`, `inputs.jsonl`, `states.jsonl`, and `summary.json`.
-   GCA's benchmark runner adds measured inference duration to each decision and
-   aggregates normalized task/game scores, token usage, latency, and failures into
-   `results.json` and `results.md`.
+   Each VLM decision has a separate wall-clock timing record for observation capture,
+   model inference, first input dispatch and observation-to-input latency. GCA's
+   benchmark runner aggregates these metrics with normalized task/game scores, token
+   use and failures into `results.json` and `results.md`.
+
+Playwright video tuning is passed only to the driver process through its generated
+environment. It does not mutate process-wide `NODE_OPTIONS`, so parallel benchmark
+workers cannot leak or remove one another's preload scripts or affect Codex CLI child
+processes. Video probing is optional metadata: if `ffprobe` is unavailable, the
+recording and gameplay score are retained and the probe error is recorded.
 
 ## Ownership and boundaries
 
@@ -72,3 +79,13 @@ lists, but this baseline does not reproduce the official full-input-state progra
 up to 200 precisely timed steps. Per-run `config.json`, `results.json`, `results.md`,
 screenshots, decision/input/state JSONL, and WebM recordings make the local baseline
 inspectable and reproducible.
+
+## Independent browser-game dataset pipeline
+
+`tools.dataset.pipeline` calls the checked out Game2Player Scout and Builder as
+subprocesses, writes their game/task output into existing catalog and benchmark
+paths, and owns campaign state, qualification, GCA browser validation, grouped split
+manifests, and reports under `datasets/`. Validation uses the same launcher, headless
+browser, action executor and evaluator as existing environments. Evaluator state
+remains isolated from visual-only player observations. See
+`docs/datasets/architecture.md` for the stage contracts and provenance boundaries.

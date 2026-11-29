@@ -9,10 +9,12 @@ import pytest
 from catalog import list_tasks
 from catalog.games import load_game
 from catalog.tasks import load_task
-from gca.benchmark import build_results, read_decision_metrics, select_cases
+from gca.benchmark import build_results, parser, read_decision_metrics, select_cases
 from harnesses.actions import ActionContract
 from harnesses.base import Decision, PublicTaskInstructions
 from tools.session_runner.automated import AutomatedTrajectoryRecorder
+from tools.session_runner import runner as session_runner_module
+from tools.session_runner.runner import SessionConfig, SessionRunner
 from tools.trajectory_recorder.video_timing import _encoder_attempts
 
 
@@ -68,6 +70,8 @@ def test_decision_usage_and_latency_are_summarized(tmp_path: Path) -> None:
                 json.dumps({"type": "agent_decision", "usage": {"prompt_tokens": 120, "total_tokens": 130}, "inference_latency_s": 1.25}),
                 json.dumps({"type": "executed_input", "usage": {"total_tokens": 99}}),
                 json.dumps({"type": "agent_decision", "usage": {"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100}, "inference_latency_s": 0.75}),
+                json.dumps({"type": "decision_timing", "observation_latency_s": 0.02,
+                            "action_latency_s": 0.01, "observation_to_action_latency_s": 0.80}),
             ]
         )
         + "\n",
@@ -77,6 +81,9 @@ def test_decision_usage_and_latency_are_summarized(tmp_path: Path) -> None:
     assert metrics["calls"] == 2
     assert metrics["tokens"] == {"completion_tokens": 20, "prompt_tokens": 200, "total_tokens": 230}
     assert metrics["inference_latency_s"] == {"count": 2, "mean": 1.0, "p95": 1.25, "total": 2.0}
+    assert metrics["observation_latency_s"]["mean"] == 0.02
+    assert metrics["action_latency_s"]["mean"] == 0.01
+    assert metrics["observation_to_action_latency_s"]["mean"] == 0.8
 
 
 def test_results_use_equal_game_weighting() -> None:
@@ -96,9 +103,42 @@ def test_results_use_equal_game_weighting() -> None:
     assert results["aggregate"]["tokens"]["total_tokens"] == 35
 
 
+def test_browser_dataset_suite_is_configurable_and_tags_ds_results() -> None:
+    args = parser().parse_args([
+        "--suite", "browser-dataset", "--games", "example_game",
+        "--duration-s", "600", "--model", "gpt-6-luna",
+        "--reasoning-effort", "medium", "--action-interval-s", "0.2",
+    ])
+    assert args.suite == "browser-dataset"
+    assert args.duration_s == 600
+    assert args.action_interval_s == 0.2
+    result = build_results({"experiment": "DS-01", "model": "gpt-6-luna"}, [{
+        "game_id": "example_game", "task_id": "example_01", "normalized_score": 50,
+        "task_completed": False, "outcome": "timeout", "execution_status": "complete",
+        "model_metrics": {"calls": 0, "tokens": {}, "inference_latency_s": {"count": 0, "mean": None, "total": None}},
+    }])
+    assert result["experiment"] == "DS-01"
+
+
 def test_decision_exposes_inference_latency_field() -> None:
     decision = Decision(inference_latency_s=0.125)
     assert decision.inference_latency_s == 0.125
+
+
+def test_session_config_applies_competition_action_interval(monkeypatch) -> None:
+    harness = SimpleNamespace(actor_metadata={"kind": "vlm"}, step_interval_s=0.05)
+    captured = {}
+
+    class FakeRecorder:
+        def __init__(self, recording, *, harness, inference_mode):
+            captured["interval"] = harness.step_interval_s
+
+    monkeypatch.setattr(session_runner_module, "create_harness", lambda *args, **kwargs: harness)
+    monkeypatch.setattr(session_runner_module, "AutomatedTrajectoryRecorder", FakeRecorder)
+    session = SessionRunner(SessionConfig(game_id="example", actor="vlm", model_id="profile",
+                                          action_interval_s=0.2))
+    session._build_session()
+    assert captured["interval"] == 0.2
 
 
 def test_video_encoder_selection_uses_supported_local_codec() -> None:
