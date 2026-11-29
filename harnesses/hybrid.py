@@ -10,18 +10,21 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 import time
 import uuid
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
-from harnesses.actions import ActionContract, ActionPlan
+from harnesses.actions import ActionContract, ActionPlan, PLAYWRIGHT_KEYS
 from harnesses.base import Decision, GameKnowledge, HarnessContext, HarnessObservation, KnowledgeFact
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.runtime import (ControllerProposal, StrategicGuidance,
                                StrategicProposal, StrategicRequest)
 from harnesses.vlm import VLMConfig, VLMHarness
 from harnesses.macros import ActionProgramError, CompiledActionProgram, compile_action_program
+from harnesses.vlm.temporal_memory import TemporalVisualMemory
 
 
 GUIDANCE_MAX_AGE_S = 30.0
@@ -46,6 +49,34 @@ or {"mode":"cpu","action_program":null,"reason":"why no safe or useful macro is 
 Choose macro mode with a short executable program addressing the visible immediate objective whenever justified. Choose CPU mode only when no safe/helpful program is supported and explain why.
 DSL: tap KEY [COUNT [INTERVAL_MS]]; hold KEYS DURATION_MS; click X Y [BUTTON]; move X Y; drag X1 Y1 X2 Y2 DURATION_MS [BUTTON]; wait DURATION_MS. Commands are semicolon-separated. Keys must be documented controls. Coordinates use current screenshot pixels. Repeated taps default to 200 ms from one key-down to the next; programs are limited to five seconds including repeat intervals. Coordinate actions require scene_dependent=true.
 The computer_use action itself must be wait. Use public controls and visible evidence only; never evaluator-only state."""
+
+V5_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "action": {"type": "string", "enum": ["wait"]},
+        "mode": {"type": "string", "enum": ["macro", "cpu"]},
+        "scene_interpretation": {"type": "string"},
+        "objective": {"type": "string"},
+        "sub_objective": {"type": "string"},
+        "progress_evidence": {"type": "string"},
+        "mechanics": {"type": "array", "items": {"type": "string"}},
+        "landmarks": {"type": "array", "items": {"type": "string"}},
+        "action_assessment": {"type": "string"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "provenance": {"type": "string"},
+        "program": {"type": "object", "additionalProperties": False,
+            "properties": {
+                "source": {"type": "string"}, "scene_dependent": {"type": "boolean"},
+                "applicability": {"type": "string"},
+                "max_age_s": {"type": "number", "minimum": 0, "maximum": 30},
+            }, "required": ["source", "scene_dependent", "applicability", "max_age_s"]},
+        "reason": {"type": "string"},
+    }, "required": ["action", "mode", "scene_interpretation", "objective", "sub_objective",
+        "progress_evidence", "mechanics", "landmarks", "action_assessment", "confidence",
+        "provenance", "program", "reason"],
+}
+
+V5_INSTRUCTIONS = """Maintain a persistent strategy from supplied history. Update objective, current sub-objective, mechanics, landmarks and progress only from visible evidence; state uncertainty with confidence and provenance. Assess actual prior inputs and consequences, never proposed-but-unexecuted actions. Return mode=macro with an executable program only when it advances the sub-objective and remains applicable to this visual context. Otherwise return mode=cpu with an empty program source and explain why. Output one object matching this dedicated response shape (not in note): {"action":"wait","mode":"macro|cpu","scene_interpretation":"...","objective":"...","sub_objective":"...","progress_evidence":"...","mechanics":["..."],"landmarks":["..."],"action_assessment":"...","confidence":0.0,"provenance":"...","program":{"source":"tap ArrowRight 2","scene_dependent":true,"applicability":"...","max_age_s":30},"reason":"..."}. Include every field. Use mode=cpu with program.source="" when no macro is warranted. DSL: tap KEY [COUNT [INTERVAL_MS]], hold KEYS DURATION_MS, click X Y [BUTTON], move X Y, drag X1 Y1 X2 Y2 DURATION_MS [BUTTON], wait DURATION_MS. Separate commands with semicolons. Maximum five seconds including repeat intervals. Use documented controls and current-screen coordinates. Choose max_age_s with inference latency in mind: keyboard-only programs that remain safe across the same scene should normally allow up to 30 seconds; coordinate programs should use a short limit and are invalidated by relevant scene changes. Use the five-second horizon for a coherent sequence when justified by game mechanics. Never use evaluator-only state."""
 
 
 def parse_guidance(value: Any) -> StrategicGuidance:
@@ -153,6 +184,44 @@ def parse_macro_first_response(value: Any) -> tuple[str, StrategicGuidance, str 
     return mode, parse_guidance(json.dumps(guidance)), source, dependent, reason.strip()
 
 
+def validate_v5_response(value: Any) -> dict[str, Any]:
+    """Deterministic validation shared by all provider encodings for V5 responses."""
+    if not isinstance(value, dict):
+        raise ValueError("structured response is missing")
+    required = set(V5_RESPONSE_SCHEMA["required"])
+    if set(value) != required:
+        raise ValueError("structured response fields do not match V5 contract")
+    if value["action"] != "wait" or value["mode"] not in {"macro", "cpu"}:
+        raise ValueError("response must select wait and macro or cpu mode")
+    for key in ("scene_interpretation", "objective", "sub_objective", "progress_evidence",
+                "action_assessment", "provenance", "reason"):
+        if not isinstance(value[key], str):
+            raise ValueError(f"{key} must be a string")
+    for key in ("mechanics", "landmarks"):
+        if not isinstance(value[key], list) or any(not isinstance(x, str) for x in value[key]):
+            raise ValueError(f"{key} must be a string list")
+    confidence = value["confidence"]
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
+        raise ValueError("confidence must be between zero and one")
+    program = value["program"]
+    if not isinstance(program, dict) or set(program) != {"source", "scene_dependent", "applicability", "max_age_s"}:
+        raise ValueError("program must match the V5 program contract")
+    if not isinstance(program["source"], str) or not isinstance(program["scene_dependent"], bool):
+        raise ValueError("program source and scene_dependent have invalid types")
+    if not isinstance(program["applicability"], str):
+        raise ValueError("program applicability must be a string")
+    age = program["max_age_s"]
+    if isinstance(age, bool) or not isinstance(age, (int, float)) or not 0 <= age <= 30:
+        raise ValueError("program max_age_s must be in [0, 30]")
+    if value["mode"] == "macro" and not program["source"].strip():
+        raise ValueError("macro mode requires a non-empty program")
+    if value["mode"] == "macro" and not program["applicability"].strip():
+        raise ValueError("macro mode requires an applicability condition")
+    if value["mode"] == "cpu" and program["source"].strip():
+        raise ValueError("cpu mode requires an empty program")
+    return value
+
+
 class HybridHarness:
     """GameplayController that never waits for VLM inference on the CPU decision path."""
 
@@ -173,18 +242,30 @@ class HybridHarness:
         self.guidance_max_age_s = guidance_max_age_s
         self.immediate_max_age_s = immediate_max_age_s
         self.macro_horizon_s = macro_horizon_s
-        if response_mode not in {"strategic", "macro-first"}:
-            raise ValueError("response_mode must be strategic or macro-first")
+        if response_mode not in {"strategic", "macro-first", "v5-structured"}:
+            raise ValueError("response_mode must be strategic, macro-first or v5-structured")
         if not 50 <= discrete_key_interval_ms <= 1000:
             raise ValueError("discrete_key_interval_ms must be in 50..1000")
         self.response_mode = response_mode
         self.discrete_key_interval_ms = discrete_key_interval_ms
+        vlm_config = config or VLMConfig()
+        if response_mode == "v5-structured":
+            # V5's selector owns the image budget; avoid double-sending overlapping
+            # VLMHistory screenshots and retain a compact textual interaction tail.
+            vlm_config = replace(vlm_config, images_max=0,
+                                 history_steps=min(vlm_config.history_steps, 12))
         self.vlm = VLMHarness(
             model_id=model_id,
-            config=replace(config or VLMConfig(), prompt_suffix=(
+            config=replace(vlm_config, prompt_suffix=(
+                V5_INSTRUCTIONS if response_mode == "v5-structured" else
                 MACRO_FIRST_INSTRUCTIONS if response_mode == "macro-first" else GUIDANCE_INSTRUCTIONS
             )),
         )
+        if response_mode == "v5-structured":
+            self.vlm.action_contract = replace(
+                self.vlm.action_contract, structured_schema=V5_RESPONSE_SCHEMA,
+                structured_name="gameplay_response", note=False,
+            )
         self.explorer = AdaptiveExplorer(explorer_config)
         self.action_contract = self.explorer.action_contract
         self._task: asyncio.Task | None = None
@@ -198,6 +279,8 @@ class HybridHarness:
         self.last_trace: dict[str, Any] = {}
         self.scene_id = "episode:0"
         self.rejection_reasons: dict[str, int] = {}
+        self.temporal_memory = TemporalVisualMemory()
+        self.strategic_state: dict[str, Any] = {}
 
     @staticmethod
     def _new_metrics() -> dict[str, Any]:
@@ -216,6 +299,13 @@ class HybridHarness:
             "cpu_fallback_decisions": 0, "model_responses_received": 0,
             "macro_generation_attempts": 0, "raw_model_outputs": [],
             "response_modes": {"macro": 0, "cpu": 0},
+            "structured_response_attempts": 0, "structured_response_valid": 0,
+            "structured_response_invalid": 0, "structured_response_received": 0,
+            "context_image_counts": [],
+            "context_text_chars": [], "temporal_memory_bytes": [],
+            "strategic_objective_updates": 0, "same_objective_continuations": 0,
+            "action_effect_samples": 0, "unchanged_action_effects": 0,
+            "repeated_ineffective_action_effects": 0,
         }
 
     async def activate(self, context: HarnessContext) -> None:
@@ -237,6 +327,9 @@ class HybridHarness:
         self.metrics = self._new_metrics()
         self.scene_id = "episode:0"
         self.rejection_reasons = {}
+        self.temporal_memory.clear()
+        self._stagnation_by_action: dict[str, int] = {}
+        self.strategic_state = {}
 
     @property
     def _last_signal(self):
@@ -282,6 +375,10 @@ class HybridHarness:
                 )
                 if current_guidance_valid:
                     guidance = candidate.guidance
+                    learned_ineffective = self._ineffective_candidate_ids()
+                    if learned_ineffective:
+                        guidance = replace(guidance, ineffective_actions=tuple(dict.fromkeys(
+                            (*guidance.ineffective_actions, *learned_ineffective))))
                     request_id = candidate.request.request_id
                     if request_id not in self._accepted_guidance_ids:
                         self._accepted_guidance_ids.add(request_id)
@@ -305,6 +402,17 @@ class HybridHarness:
         scene_changed = bool(self.explorer._last_signal and
                              "scene_change" in self.explorer._last_signal.evidence)
         self.scene_id = current_scene_id
+        action_effect = self.temporal_memory.observe(replace(observation, scene_id=current_scene_id))
+        if action_effect is not None and action_effect.actions:
+            self.metrics["action_effect_samples"] += 1
+            signature = json.dumps(action_effect.actions, sort_keys=True)
+            if action_effect.assessment == "stagnant":
+                self.metrics["unchanged_action_effects"] += 1
+                self._stagnation_by_action[signature] = self._stagnation_by_action.get(signature, 0) + 1
+                if self._stagnation_by_action[signature] >= 3:
+                    self.metrics["repeated_ineffective_action_effects"] += 1
+            else:
+                self._stagnation_by_action[signature] = 0
 
         immediate_used = False
         selected_plan = cpu.decision.plan
@@ -398,7 +506,9 @@ class HybridHarness:
             ),
             "response_mode": completed.response_mode if completed else None,
             "response_reason": completed.response_reason if completed else None,
+            "program_applicability": completed.program_applicability if completed else None,
             "inference_pending": bool(self._task and not self._task.done()),
+            "temporal_memory": self.temporal_memory.summary(),
         }
         if self._task is None:
             self._schedule(observation)
@@ -418,6 +528,8 @@ class HybridHarness:
             self._proposal = None
             self.metrics["proposals_rejected"] += 1
             self._record_rejection(f"response_parse_error:{exc}")
+            if self.response_mode == "v5-structured":
+                self.metrics["structured_response_invalid"] += 1
             return None
         except Exception as exc:
             self.metrics["inference_errors"].append(f"{type(exc).__name__}: {exc}")
@@ -434,11 +546,29 @@ class HybridHarness:
         reasons = self.metrics.setdefault("rejection_reasons", {})
         reasons[reason] = int(reasons.get(reason, 0)) + 1
 
+    def _ineffective_candidate_ids(self) -> tuple[str, ...]:
+        """Repeated stagnating effects demote matching CPU actions in this episode."""
+        counts: dict[str, int] = {}
+        for effect in self.temporal_memory._effects:
+            if effect.assessment != "stagnant" or not effect.actions:
+                continue
+            signature = json.dumps(effect.actions[0], sort_keys=True)
+            counts[signature] = counts.get(signature, 0) + 1
+        ids = []
+        for candidate in self.explorer.action_candidates():
+            signature = json.dumps(candidate["action"], sort_keys=True)
+            if counts.get(signature, 0) >= 3:
+                ids.append(candidate["id"])
+        return tuple(ids)
+
     def _schedule(self, observation: HarnessObservation) -> None:
         if not observation.episode_id or not observation.observation_id or not observation.screenshot_path:
             self.metrics["inference_errors"].append("observation lacks episode, id, or screenshot provenance")
             return
         source_time = observation.captured_at_monotonic_s or time.monotonic()
+        self.temporal_memory.mark_strategically_relevant(
+            observation.observation_id or f"step:{observation.step_index}"
+        )
         candidates = self.explorer.action_candidates()
         facts = list(observation.game_knowledge.facts if observation.game_knowledge else ())
         facts.append(KnowledgeFact("cpu_action_candidates", json.dumps(candidates), 1.0,
@@ -448,7 +578,26 @@ class HybridHarness:
                                        json.dumps({name: getattr(self._proposal.guidance, name)
                                                    for name in self._proposal.guidance.__dataclass_fields__}),
                                        1.0, self._proposal.request.observation_id))
-        augmented = replace(observation, game_knowledge=GameKnowledge(tuple(facts), source_time))
+        if self.strategic_state:
+            facts.append(KnowledgeFact("persistent_strategic_state",
+                                       json.dumps(self.strategic_state, ensure_ascii=False),
+                                       float(self.strategic_state.get("confidence", 0.5)),
+                                       observation.observation_id))
+        memory_context = tuple(self.temporal_memory.historical_context(
+            Path(observation.screenshot_path),
+            current_archive_path=observation.screenshot_archive_path,
+            max_images=6, max_effects=12
+        )) if observation.screenshot_path else ()
+        all_context = tuple(memory_context)
+        self.metrics["context_image_counts"].append(
+            1 + sum(e.type == "image" for e in all_context))  # plus current screenshot
+        self.metrics["context_text_chars"].append(sum(len(e.text or "") for e in all_context))
+        self.metrics["temporal_memory_bytes"].append(sum(
+            item.screenshot.stat().st_size for item in self.temporal_memory.selected(max_images=6)
+            if item.screenshot.is_file()))
+        augmented = replace(observation, game_knowledge=GameKnowledge(tuple(facts), source_time),
+                            memory_context=memory_context, scene_id=self.scene_id,
+                            recent_observations=(), frame_history=())
         request = StrategicRequest(
             request_id=uuid.uuid4().hex,
             episode_id=observation.episode_id,
@@ -466,7 +615,11 @@ class HybridHarness:
         """AsyncStrategicReasoner implementation using the selected profile/backend."""
         started = time.monotonic()
         self.metrics["model_calls"] += 1
+        if self.response_mode == "v5-structured":
+            self.metrics["structured_response_attempts"] += 1
         decision = await self.vlm.step(observation)
+        if self.response_mode == "v5-structured":
+            self.metrics["structured_response_received"] += 1
         self.metrics["model_responses_received"] = int(
             self.metrics.get("model_responses_received", 0)
         ) + 1
@@ -475,9 +628,44 @@ class HybridHarness:
                 self.metrics["tokens"][key] = self.metrics["tokens"].get(key, 0) + int(value)
         try:
             response_mode, response_reason = "strategic", None
-            self.metrics["macro_generation_attempts"] += int(self.response_mode == "macro-first")
-            self.metrics["raw_model_outputs"].append(decision.note)
-            if self.response_mode == "macro-first":
+            self.metrics["macro_generation_attempts"] += int(self.response_mode in {"macro-first", "v5-structured"})
+            self.metrics["raw_model_outputs"].append(
+                decision.structured_response if self.response_mode == "v5-structured" else decision.note)
+            applicability = ""
+            max_program_age_s = self.immediate_max_age_s
+            if self.response_mode == "v5-structured":
+                response = validate_v5_response(decision.structured_response)
+                response_mode = response["mode"]
+                response_reason = response["reason"]
+                guidance = StrategicGuidance(
+                    scene_interpretation=response["scene_interpretation"],
+                    immediate_objective=response["sub_objective"] or response["objective"],
+                    discovered_mechanics=tuple(response["mechanics"][:16]),
+                    preferred_actions=(), ineffective_actions=(),
+                    rationale=response["action_assessment"], scene_dependent=True,
+                )
+                old_objective = self.strategic_state.get("objective")
+                if old_objective:
+                    self.metrics["strategic_objective_updates"] += 1
+                    if old_objective == response["objective"]:
+                        self.metrics["same_objective_continuations"] += 1
+                self.strategic_state = {
+                    "objective": response["objective"], "sub_objective": response["sub_objective"],
+                    "progress_evidence": response["progress_evidence"],
+                    "mechanics": response["mechanics"][:16], "landmarks": response["landmarks"][:16],
+                    "last_action_assessment": response["action_assessment"],
+                    "previous_intended_program": response["program"]["source"],
+                    "previous_program_applicability": response["program"]["applicability"],
+                    "confidence": response["confidence"], "provenance": response["provenance"],
+                    "updated_from_observation": request.observation_id,
+                }
+                applicability = response["program"]["applicability"]
+                program_source = response["program"]["source"] or None
+                scene_dependent = response["program"]["scene_dependent"]
+                max_program_age_s = min(30.0, response["program"]["max_age_s"] or 30.0)
+                self.metrics["structured_response_valid"] += 1
+                self.metrics["response_modes"][response_mode] += 1
+            elif self.response_mode == "macro-first":
                 response_mode, guidance, program_source, scene_dependent, response_reason = parse_macro_first_response(decision.note)
                 self.metrics["response_modes"][response_mode] += 1
             else:
@@ -495,6 +683,13 @@ class HybridHarness:
             self.metrics["macros_generated"] += 1
             controls = getattr(getattr(self._game, "player", None), "controls", None)
             allowed_keys = set(getattr(controls, "allowed_keys", ()) or ())
+            if self.response_mode == "v5-structured":
+                # Lifecycle/restart controls are public controls but are intentionally
+                # absent from the explorer's ordinary action candidates.
+                allowed_keys.update(getattr(controls, "lifecycle_keys", ()) or ())
+                public_controls = str(getattr(self.explorer, "public_brief", ""))
+                if re.search(r"\bany\s+key\b", public_controls, re.IGNORECASE):
+                    allowed_keys.update(PLAYWRIGHT_KEYS)
             try:
                 action_program = compile_action_program(
                     program_source,
@@ -506,6 +701,10 @@ class HybridHarness:
                     scene_dependent=scene_dependent,
                     repeat_interval_ms=self.discrete_key_interval_ms,
                 )
+                if self.response_mode == "v5-structured":
+                    action_program = replace(action_program,
+                        max_observation_age_s=min(action_program.max_observation_age_s,
+                                                  max_program_age_s))
             except (ActionProgramError, TypeError, ValueError) as exc:
                 self.metrics["macro_parse_failures"] += 1
                 self.metrics["macros_rejected"] += 1
@@ -521,6 +720,7 @@ class HybridHarness:
             action_program=action_program,
             response_mode=response_mode,
             response_reason=response_reason,
+            program_applicability=applicability or None,
         )
 
     async def cancel(self, request_id: str) -> None:

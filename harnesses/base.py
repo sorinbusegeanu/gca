@@ -32,6 +32,9 @@ class ActionOutcome:
     actions: tuple[dict[str, Any], ...] = ()
     completed: bool = True
     errors: tuple[str, ...] = ()
+    program_status: str | None = None
+    program_reason: str | None = None
+    input_events: tuple[dict[str, Any], ...] = ()
 
     @classmethod
     def from_result(cls, result: dict[str, Any] | None) -> ActionOutcome | None:
@@ -39,6 +42,7 @@ class ActionOutcome:
             return None
         actions = result.get("actions") or ()
         errors = result.get("errors") or ()
+        macro_event = result.get("macro_event") if isinstance(result.get("macro_event"), dict) else {}
         return cls(
             actions=tuple(dict(action) for action in actions if isinstance(action, dict)),
             completed=not errors,
@@ -46,6 +50,10 @@ class ActionOutcome:
                 str(error.get("reason", error)) if isinstance(error, dict) else str(error)
                 for error in errors
             ),
+            program_status=str(macro_event.get("status")) if macro_event.get("status") else None,
+            program_reason=str(macro_event.get("reason")) if macro_event.get("reason") else None,
+            input_events=tuple(dict(item) for item in result.get("actual_inputs", ())
+                               if isinstance(item, dict)),
         )
 
 
@@ -110,6 +118,10 @@ class HarnessObservation:
     game_knowledge: GameKnowledge | None = None
     # Incremented by the visual controller when a significant scene transition occurs.
     scene_id: str | None = None
+    # Bounded, episode-local model context selected by a memory-owning harness.
+    memory_context: tuple[Any, ...] = ()
+    # Benchmark-owned persistent copy, for memory that outlives VLM scratch cleanup.
+    screenshot_archive_path: Path | None = None
 
 
 @dataclass(slots=True)
@@ -124,6 +136,8 @@ class Decision:
     report: str | None = None
     # The provider's token usage for this decision, as it reported it.
     usage: dict[str, Any] | None = None
+    # Dedicated structured provider response, kept separate from explanatory notes.
+    structured_response: dict[str, Any] | None = None
     # GCA addition: wall-clock time spent obtaining this agent decision.
     inference_latency_s: float | None = None
     stop: bool = False

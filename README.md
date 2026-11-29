@@ -18,7 +18,7 @@ measured results from the previous baseline.
 | V3 | Model-independent asynchronous VLM + CPU hybrid controller (F5, F7) | Implemented; V3-A four-game baseline complete; V3-B/C SGLang profiles configured but local inference not yet validated |
 | V4 | Compact action language and macros (F6, F7) | Implemented and measured; standard result in `docs/benchmark-results.md`; live GPT emitted no macros in the standard run |
 | V4.1 | Macro-first contract and discrete-control correction | Implemented and standard benchmark complete at 0.165781; details in [`docs/experiments/V4.1.md`](docs/experiments/V4.1.md) |
-| V5 | Temporal visual memory and action-effect history (F3, F4, F8) | Planned |
+| V5 | Temporal visual memory, action effects and persistent strategy | Implemented; 96.76% structured response validity; standard 4×600 s aggregate 0.094033 in [`docs/experiments/V5.md`](docs/experiments/V5.md). |
 | V6 | Runtime-generated closed-loop controllers (F6, F7) | Planned |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
@@ -184,6 +184,22 @@ The measured aggregate is 0.165781, with 82 of 90 generated macros completed and
 gameplay time under macro control. Seventy-three model notes failed the JSON contract and
 fell back to CPU control; see the experiment report for per-game scores, latency and
 limitations.
+
+V5 adds bounded episode-local temporal screenshots, actual action-effect history and
+persistent strategic objectives. GPT uses Codex CLI strict JSON Schema output through a
+dedicated `gameplay_response` tool; the shared contract also has provider-specific
+decoding for OpenAI-compatible and Qwen response envelopes. Run the standard V5 baseline:
+
+```bash
+.venv/bin/python -m gca.benchmark --suite gga-practice --agent hybrid \
+  --hybrid-response-mode v5-structured --model gpt-6-luna \
+  --reasoning-effort medium --seed 67 --runs 1 \
+  --benchmark-version V5 --run-id v5-standard
+```
+
+Use `--games <comma-separated-ids> --duration-s 30` for a short integration run.
+V5 limits each request to six images total, including the current frame (up to five
+historical images); memory resets between games and never includes evaluator state.
 
 ## Project layout
 

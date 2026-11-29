@@ -87,7 +87,7 @@ def build_prompt_for_game(
             "as chronological short-term context; act on the labelled current step."
         )
     output_format = None
-    if codec == "qwen":
+    if codec == "qwen" and contract.structured_schema is None:
         output_format = build_qwen_action_instruction(
             width=int(width or game.width),
             height=int(height or game.height),
@@ -108,7 +108,7 @@ def build_prompt_for_game(
                 memory_note,
             ),
             model_output_format_block=(
-                output_format if codec == "qwen" else _join(
+                output_format if codec == "qwen" and contract.structured_schema is None else _join(
                     contract.instructions(),
                     canonical_call_rule(
                         contract=contract,
@@ -116,7 +116,7 @@ def build_prompt_for_game(
                         allow_clicks=bool(player.controls.allow_clicks),
                         width=int(width or game.width),
                         height=int(height or game.height),
-                    ),
+                    ) if contract.structured_schema is None else None,
                 )
             ),
         )

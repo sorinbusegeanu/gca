@@ -19,6 +19,7 @@ action commands per episode second. Errors/timeouts counts execution errors and
 | V3 | hybrid CPU explorer + gpt-6-luna / medium | 570.000 / 0.098958 | 1.000 / 0.000000 | 320.000 / 0.533333 | 58.000 / 0.074264 | 0.176639 | 4/4 | 73.359 / 125.344 | 0.016 / 0.024 | 0.200 / 0.212 | 1.2896 | 189 | 8222044 | 0 errors / 0 timeouts |
 | V4 | hybrid CPU explorer + gpt-6-luna / medium | 900.000 / 0.156250 | 1.000 / 0.000000 | 142.000 / 0.236667 | 47.000 / 0.060179 | 0.113274 | 4/4 | 64.099 / 121.914 | 0.015 / 0.023 | 0.200 / 0.214 | 0.7996 | 207 | 8736157 | 0 errors / 0 timeouts |
 | V4.1 | hybrid CPU explorer + gpt-6-luna / medium | 220.000 / 0.038194 | 2.000 / 0.001110 | 362.000 / 0.603333 | 16.000 / 0.020487 | 0.165781 | 4/4 | 72.164 / 123.400 | 0.016 / 0.023 | 0.201 / 0.213 | 4.2292 | 163 | 6420106 | 0 errors / 0 timeouts |
+| V5 | hybrid CPU explorer + gpt-6-luna / medium | 340.000 / 0.059028 | 2.000 / 0.001110 | 175.000 / 0.291667 | 19.000 / 0.024328 | 0.094033 | 4/4 | 68.954 / 120.447 | 0.031 / 0.043 | 0.200 / 0.213 | 4.2142 | 248 | 4673615 | 0 errors / 0 timeouts |
 
 V1's Cavebots score and four-game aggregate include a supplemental 600-second rerun
 using the V1 model, reasoning effort and seed; its original full-suite Cavebots episode
@@ -57,7 +58,7 @@ Run the standard benchmark once for each version with the configuration in
 `AGENTS.md`. Supply `--benchmark-version <label>` to the GGA benchmark runner; after
 it writes the run artifacts, the runner appends one row here. The append refuses a
 duplicate version label to protect historical results. Retain detailed raw scores,
-metric samples, traces, screenshots and recordings under the run's
-`data/experiments/V1/<run-id>/` directory. Compare the new row with the prior version
+metric samples, traces, screenshots and recordings under the version-specific
+`data/experiments/<version>/<run-id>/` directory. Compare the new row with the prior version
 and document configuration/scoring changes and limitations in the version's
 experiment record.

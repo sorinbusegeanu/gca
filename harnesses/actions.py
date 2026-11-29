@@ -195,6 +195,10 @@ class ActionContract:
     note: bool = False
     # Whether the call carries review `notes` (see NOTES_RULE).
     notes: bool = False
+    # Optional provider-neutral structured response schema. When supplied, the model
+    # returns this object directly as tool arguments rather than embedding JSON in note.
+    structured_schema: Mapping[str, Any] | None = None
+    structured_name: str | None = None
 
     def __post_init__(self) -> None:
         if self.max_actions <= 0:
@@ -262,6 +266,8 @@ class ActionContract:
 
     def instructions(self) -> str:
         """Return the model-facing part of this contract."""
+        if self.structured_schema is not None:
+            return "Return exactly one response matching the required structured response schema."
         cardinality = (
             "Return exactly one action."
             if self.max_actions == 1
@@ -291,6 +297,8 @@ class ActionContract:
 
     def schema(self, action_schema: Mapping[str, Any]) -> dict[str, Any]:
         """Wrap one canonical action schema with this contract's cardinality."""
+        if self.structured_schema is not None:
+            return _copy_schema(self.structured_schema)
         item_schema = _copy_schema(action_schema)
         properties = item_schema.get("properties")
         if isinstance(properties, dict) and isinstance(properties.get("duration"), dict):

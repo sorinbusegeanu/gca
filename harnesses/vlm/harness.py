@@ -162,6 +162,7 @@ class VLMHarness:
         if feedback:
             self._memory.record_feedback(feedback)
         context_entries = self._memory.entries()
+        context_entries.extend(observation.memory_context)
         public_timing = []
         if observation.t is not None:
             public_timing.append(f"Elapsed game time: {max(0.0, observation.t):.2f} seconds.")
@@ -197,6 +198,9 @@ class VLMHarness:
                     "actions": outcome.actions,
                     "completed": outcome.completed,
                     "errors": outcome.errors,
+                    "program_status": outcome.program_status,
+                    "program_reason": outcome.program_reason,
+                    "input_events": outcome.input_events,
                 }, ensure_ascii=False) + "."))
         if observation.game_knowledge is not None and observation.game_knowledge.facts:
             context_entries.append(ContextEntry(
@@ -263,9 +267,13 @@ class VLMHarness:
                     usage=usage,
                 )
             note = arguments.get("note")
+            structured = None
+            if self.action_contract.structured_schema is not None:
+                raw_structured = trace.get("structured_response")
+                structured = dict(raw_structured) if isinstance(raw_structured, Mapping) else None
             self._memory.record(
                 screenshot=screenshot,
-                actions=actions,
+                actions=[] if structured is not None else actions,
                 note=note.strip() if isinstance(note, str) and note.strip() else None,
             )
             return Decision(
@@ -273,6 +281,7 @@ class VLMHarness:
                 thinking=thinking,
                 note=arguments.get("note"),
                 model_output=str(trace.get("response_text") or ""),
+                structured_response=structured,
                 finish_reason=finish_reason,
                 usage=usage,
             )

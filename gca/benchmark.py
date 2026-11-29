@@ -469,8 +469,8 @@ def parser() -> argparse.ArgumentParser:
                         help="maximum source-observation age for one-step model action overrides")
     result.add_argument("--macro-horizon-s", type=float, default=5.0,
                         help="maximum V4 action-program runtime, capped at five seconds")
-    result.add_argument("--hybrid-response-mode", choices=("strategic", "macro-first"), default="strategic",
-                        help="versioned hybrid response contract; macro-first requires explicit macro or CPU mode")
+    result.add_argument("--hybrid-response-mode", choices=("strategic", "macro-first", "v5-structured"), default="strategic",
+                        help="versioned hybrid response contract; v5-structured uses a dedicated schema tool response")
     result.add_argument("--discrete-key-interval-ms", type=int, default=200,
                         help="key-down to next key-down cadence for repeated discrete presses")
     result.add_argument("--seed", type=int, default=(baseline.get("seeds") or [DEFAULT_SEED])[0])

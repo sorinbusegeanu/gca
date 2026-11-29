@@ -150,7 +150,7 @@ class CodexCliBackend(Backend):
             arguments = None
         if isinstance(arguments, dict):
             reply["tool_calls"].append({"type": "function", "function": {
-                "name": "computer_use",
+                "name": tool["name"],
                 "arguments": json.dumps(_without_nulls(arguments), ensure_ascii=False)}})
         else:
             reply["content"] = answer.read_text()

@@ -14,7 +14,7 @@ from typing import Any
 from PIL import Image
 
 from .backends import Backend
-from .codecs import chat_tool_arguments
+from .codecs import chat_tool_arguments, structured_response_arguments
 from .types import Action, ContextEntry, CUAClientConfig, ModelRateLimitError, ModelRequestError, ModelUsageLimitError, Observation
 
 
@@ -142,6 +142,7 @@ class CUAClient:
         error: str | None,
         context_entries: list[ContextEntry],
         finish_reason: str | None = None,
+        structured_response: dict[str, Any] | None = None,
     ) -> None:
         response_text = ""
         usage = response.get("usage") if isinstance(response, Mapping) else None
@@ -176,6 +177,7 @@ class CUAClient:
             # The computer_use call's own arguments (its short note, review
             # `notes`), which parsing strips from the action.
             "tool_arguments": arguments,
+            "structured_response": structured_response,
             "usage": self._plain(usage) if isinstance(usage, Mapping) else None,
         }
 
@@ -216,11 +218,21 @@ class CUAClient:
 
         error = turn.error
         actions: list[Action] = []
-        if not error and not turn.actions:
+        structured_response = None
+        if self.config.action_contract.structured_schema is not None:
+            structured_response = structured_response_arguments(
+                turn.response, self.config.action_contract.structured_name or "gameplay_response"
+            )
+            if structured_response is not None:
+                # The structured object is not an action; this sentinel keeps the
+                # existing one-plan lifecycle alive while the harness consumes the
+                # dedicated response field from the interaction trace.
+                actions = [{"action": "wait"}]
+        if not error and not actions and not turn.actions:
             error = "Expected at least one action, received none" + _no_action_hint(
                 turn.response
             )
-        elif not error:
+        elif not error and not actions:
             try:
                 actions = self.config.action_contract.normalize(turn.actions).actions
             except ValueError as exc:
@@ -235,6 +247,7 @@ class CUAClient:
             error=error,
             context_entries=context,
             finish_reason=turn.finish_reason,
+            structured_response=structured_response,
         )
         if error:
             self._logger.warning("%s", error)

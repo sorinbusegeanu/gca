@@ -244,3 +244,39 @@ five-second horizon, and accepts an explicit interval override via
 The V4.1 benchmark and seeded Blarglike control diagnostic are recorded in
 [`docs/experiments/V4.1.md`](experiments/V4.1.md). The diagnostic's evaluator score,
 health and move count remain in evaluator-side files and never reach the agent.
+
+## V5 temporal memory and structured strategy
+
+V5 keeps the same `HybridHarness`, `AdaptiveExplorer`, proposal arbitration and single
+`ActionExecutor` path. `TemporalVisualMemory` observes each 200 ms decision, maintains a
+bounded recent window plus scene/novelty representatives, and sends at most six selected
+images per request including the current screenshot (up to five historical images). It
+marks each strategy-request source as strategically relevant; selection retains relevant
+screens alongside recent frames and temporally spaced representatives. It uses persistent archived
+observation images so VLM scratch-history cleanup cannot invalidate memory paths. Recent
+actual executor input events, action outcomes, perceptual frame changes, scene changes,
+and macro completion/interruption reasons form a bounded action-effect history.
+Repeated visually stagnant effects demote matching CPU action candidates.
+
+Episode-local strategic state retains objective, sub-objective, visible progress evidence,
+mechanics, landmarks, confidence/provenance, last action assessment, and the previous
+intended program. The next request receives this state together with historical screenshots,
+actual executed inputs/effects, prior guidance, public instructions, and current timing.
+All memory clears on episode activation. Evaluator state and trusted score readers remain
+outside these types and paths.
+
+`--hybrid-response-mode v5-structured` uses the dedicated `gameplay_response` function
+contract. GPT through Codex CLI receives its strict JSON Schema via the CLI's
+`--output-schema`, and OpenAI-compatible function-call profiles receive the same schema.
+Provider decoders also extract the provider-neutral response from Qwen-style tool-call
+text; deterministic shared validation checks field sets, mode, confidence, program source,
+freshness request and applicability. The gameplay action is an inert `wait`, never a JSON
+container in `note`. V3 strategic and V4.1 macro-first modes remain selectable.
+
+V5 context limits are configurable through the existing VLM history settings, with V5
+reserving image selection for temporal memory. Selected screenshot bytes, image count,
+context text size, response validity, objective continuations, model usage, and actual
+input effects are included in episode traces and run metrics. The 30-second strategic
+source-age ceiling remains bounded by tighter coordinate freshness and scene checks.
+See [`docs/experiments/V5.md`](experiments/V5.md) for live validation and the standard
+benchmark record.

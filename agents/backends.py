@@ -350,7 +350,7 @@ class HttpChatBackend(Backend):
             ]
             payload["tool_choice"] = {
                 "type": "function",
-                "function": {"name": "computer_use"},
+                "function": {"name": action_contract.structured_name or "computer_use"},
             }
         for name in profile.unsupported_params:
             payload.pop(name, None)

@@ -1,22 +1,25 @@
 # Functional mapping to F1–F9
 
-This map records implemented and experimentally measured behavior through V4.1.
+This map records implemented and experimentally measured behavior through V5.
 Planned work is not reported as implemented merely because compatible interfaces exist.
 
 | Function | Implemented behavior | Current limitation | Next extension |
 |---|---|---|---|
-| **F1 — Objective understanding** | `AdaptiveExplorer` classifies public brief cues into survival, collection, navigation, combat and puzzle categories, and limits candidates to documented controls. | No subgoal parser or reliable visual objective-progress detector; `AssessmentSignal.progress` remains unset. | V8 structured world state; V10 objective-aligned reward extraction. |
+| **F1 — Objective understanding** | V5 retains the VLM's episode objective and sub-objective, visible progress evidence, confidence and provenance across requests. | Progress remains a visual/model inference, not trusted scoring; no calibrated objective-progress detector. | Evaluate strategy persistence against game-specific progress signals without exposing evaluator state. |
 | **F2 — Visual perception** | `VisualFeatureExtractor` computes bounded grayscale frame differences, coarse translation, changed-pixel fraction, average-hash novelty, scene transitions, static screens and repetitions. | No object detection, semantic recognition or robust optical flow; translation and thresholds are generic. | V8 reusable visual algorithms and structured world state. |
-| **F3 — World modelling** | VLM history and optional typed observations remain available; V2 keeps a bounded episode-local image/action-effect history. | No persistent structured world model or cross-episode memory. | V5 temporal memory; V8 structured world modelling. |
-| **F4 — Mechanics discovery** | V2 conducts bounded action trials and updates per-context UCB estimates from visual change, novelty and coarse controllability. V4.1 maps public controls to discrete presses or continuous holds. | Autonomous motion may be attributed to an action; exploration reward is not objective progress. Blarglike reached only 2/902. | Improve screenshot-grounded navigation and measure repeat-run scores. |
-| **F5 — Strategic planning** | V3/V4.1 run model reasoning asynchronously beside the CPU explorer. V4.1 accepts explicit macro or CPU choices and structured strategic guidance. | V4.1 had 73 non-JSON/invalid notes; all valid mode responses chose macro, none chose explicit CPU. Counterfactual guidance influence was zero. | Improve structured-output adherence and strategic grounding. |
-| **F6 — Controller development** | V4.1 activates bounded action programs; 82/90 programs were accepted and completed through the shared `ActionExecutor`. Discrete taps default to a 200 ms down-to-down cadence. | Macro control covered 1.38% of standard gameplay; the five-second open-loop limit remains, and objective scores did not improve in Asteroid or Off Line. | Improve freshness-compatible macro generation, navigation and objective alignment; then advance memory and closed-loop controllers. |
+| **F3 — World modelling** | V5 keeps bounded 200 ms visual history, representative scene images, landmarks, mechanics and episode-local strategy. | No cross-episode retention; scene labels depend on generic visual change. | V8 structured world modelling and reusable visual algorithms. |
+| **F4 — Mechanics discovery** | V2 runs bounded trials; V5 associates actual inputs/macros with before/after visual changes, failure, stagnation and terminal macro events; repeated stagnant actions demote matching CPU candidates. | Environmental motion can still coincide with action effects; the effect signal is visual, not objective reward. | Test contextual action-effect quality and navigation on repeated seeds. |
+| **F5 — Strategic planning** | V5 sends persistent objective/sub-objective, prior intent, actual outcomes and selected historical screenshots through a dedicated structured response contract. | VLM progress and applicability claims are uncalibrated; only GPT-6-Luna live integration has been exercised so far. | Compare structured strategic quality and model portability across V3-B/C. |
+| **F6 — Controller development** | V5 keeps V4.1 action programs and CPU fallback; macros compile through the same input authority and carry a visual applicability condition. | Five-second open-loop ceiling remains; source-age expiry limits macro use when model latency is long. | Use memory to improve coherent macro utility; V6 remains closed-loop generated controllers. |
 | **F7 — Real-time execution** | The standard run kept observations, asynchronous inference and CPU decisions on the 200 ms grid; freshness, scene, episode, control and coordinate validity are checked at execution. | Ten missed decision boundaries and eight source-age expirations; Chromium is real-time, not lockstep. | Reduce missed boundaries and background inference stalls. |
-| **F8 — Performance assessment** | `VisualPerformanceAssessor` emits screenshot-derived change, stagnation, evidence and confidence; trusted score readers remain outside the agent path. | No reliable visual objective-progress detector; quiet gameplay can look stagnant. | V10 objective-aligned reward extraction. |
-| **F9 — Learning and adaptation** | Episode-local contextual UCB balances exploration/exploitation, adjusts trial horizons, recovers from stagnation, and resets between games. | No persistent policy or cross-game transfer; visual action-effect estimates are noisy. | V11 controller optimization and cross-game skill transfer. |
+| **F8 — Performance assessment** | V5 action-effect history records action completion/errors, screenshot change, input events, scene transitions and macro end reasons; model response validity and usage are counted. | Screen change is not proof of task progress; valid schema does not guarantee useful strategy. | Correlate public visual progress evidence with outcomes while preserving evaluator isolation. |
+| **F9 — Learning and adaptation** | Episode-local UCB uses repeated observed stagnation to reduce matched candidate priority; strategy facts persist across VLM requests and clear between episodes. | No cross-episode learning; action matching is exact-shape and visual effects are noisy. | Develop robust generalized effects and transfer in later milestones. |
 
 V4.1 measurements and the evaluator-isolated Blarglike input diagnostic are in
 [`../experiments/V4.1.md`](../experiments/V4.1.md).
+
+V5 live structured-response validation, temporal memory budgets and the standard
+four-game results are in [`../experiments/V5.md`](../experiments/V5.md).
 
 ## Source boundaries
 

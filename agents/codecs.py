@@ -123,8 +123,10 @@ def canonical_tool(
 ) -> dict[str, Any]:
     resolved_contract = contract or ActionContract()
     function = {
-        "name": "computer_use",
+        "name": resolved_contract.structured_name or "computer_use",
         "description": (
+            f"Return one structured {resolved_contract.structured_name} response matching the schema. "
+            if resolved_contract.structured_schema is not None else
             f"{resolved_contract.instructions()} Coordinates are absolute CSS pixels in a "
             f"{width}x{height} browser viewport. For drag use x1,y1,x2,y2. Every call must "
             "include `action`."
@@ -174,7 +176,7 @@ def chat_message_thinking(message: Any) -> str | None:
 
 
 def chat_tool_arguments(response: Any) -> dict[str, Any] | None:
-    """The arguments of the response's computer_use call as the model wrote them,
+    """The arguments of the response's function call as the model wrote them,
     including its action `note` and review `notes`; None without such a call."""
     choices = _value(response, "choices") or []
     message = _value(choices[0], "message") if choices else None
@@ -182,7 +184,7 @@ def chat_tool_arguments(response: Any) -> dict[str, Any] | None:
         return None
     for call in _value(message, "tool_calls") or []:
         function = _value(call, "function") or call
-        if str(_value(function, "name") or "") == "computer_use":
+        if _value(function, "name"):
             return parse_json_arguments(_value(function, "arguments"))
     # Without a forced tool_choice a model may write the call into its text instead.
     for match in _TOOL_CALL_RE.finditer(str(_value(message, "content") or "")):
@@ -190,21 +192,51 @@ def chat_tool_arguments(response: Any) -> dict[str, Any] | None:
             call = json.loads(match.group(1))
         except json.JSONDecodeError:
             continue
-        if isinstance(call, Mapping) and str(call.get("name") or "computer_use") == "computer_use":
+        if isinstance(call, Mapping) and call.get("name"):
             return parse_json_arguments(call.get("arguments"))
     # The Qwen action decoder also accepts a whole JSON final answer.
     final = str(_value(message, "content") or "").strip()
     if final.startswith("```json") and final.endswith("```"):
         final = final[len("```json"):-3].strip()
     payload = parse_json_arguments(final)
-    if payload.get("name", "computer_use") == "computer_use":
+    if payload.get("name", "computer_use"):
         if isinstance(payload.get("arguments"), Mapping):
             return dict(payload["arguments"])
         if isinstance(payload.get("action"), str):
             return payload
         if isinstance(payload.get("action"), Mapping):
             return dict(payload["action"])
+    # Some providers omit the function name in their normalized response.
+    if isinstance(payload.get("arguments"), Mapping):
+        return dict(payload["arguments"])
     return None
+
+
+def structured_response_arguments(response: Any, name: str) -> dict[str, Any] | None:
+    """Decode dedicated structured function arguments across chat and Qwen encodings."""
+    choices = _value(response, "choices") or []
+    message = _value(choices[0], "message") if choices else None
+    for call in _value(message, "tool_calls") or []:
+        function = _value(call, "function") or call
+        if str(_value(function, "name") or "") == name:
+            args = parse_json_arguments(_value(function, "arguments"))
+            return args or None
+    content = str(_value(message, "content") or "").strip()
+    for match in _TOOL_CALL_RE.finditer(content):
+        try:
+            call = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(call, Mapping) and call.get("name") == name:
+            args = parse_json_arguments(call.get("arguments"))
+            return args or None
+    if content.startswith("```json") and content.endswith("```"):
+        content = content[7:-3].strip()
+    parsed = parse_json_arguments(content)
+    if parsed.get("name") == name:
+        args = parse_json_arguments(parsed.get("arguments"))
+        return args or None
+    return parsed if parsed else None
 
 
 def parse_chat_tool_action(response: Any) -> tuple[list[Action], str | None]:
@@ -415,4 +447,5 @@ __all__ = [
     "chat_tool_arguments",
     "parse_chat_tool_action",
     "parse_qwen_action",
+    "structured_response_arguments",
 ]

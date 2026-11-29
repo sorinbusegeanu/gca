@@ -460,6 +460,7 @@ async def _run_game(
     held_buttons: set[str] = set()
     pointer: list[float] | None = None
     previous_result: dict[str, Any] | None = None
+    actual_inputs_since_observation: list[dict[str, Any]] = []
     frames: deque[tuple[float, Path]] = deque(maxlen=8)
     frame_counter = [0]
     try:
@@ -501,6 +502,9 @@ async def _run_game(
             await harness.reset(context, preserve_history=game_index > 0)
         def record_input(event: dict[str, Any]) -> None:
             nonlocal action_reply_at, pointer
+            actual_inputs_since_observation.append(dict(event))
+            if len(actual_inputs_since_observation) > 128:
+                del actual_inputs_since_observation[:-128]
             event_at = time.monotonic()
             _write_jsonl(episode_dir / "inputs.jsonl", {
                 "t": round(event_at - started, 6),
@@ -559,8 +563,17 @@ async def _run_game(
                     harness.metrics["macros_interrupted"] += 1
                     reasons = harness.metrics.setdefault("macro_interrupt_reasons", {})
                     reasons["execution_failure"] = int(reasons.get("execution_failure", 0)) + 1
+                    macro_status = "interrupted"
+                    macro_reason = "execution_failure"
                 else:
                     harness.metrics["macros_completed"] += 1
+                    macro_status = "completed"
+                    macro_reason = None
+                previous_result = {
+                    **(previous_result or {}),
+                    "macro_event": {"status": macro_status, "reason": macro_reason,
+                                    "source": active_macro.source, "duration_s": duration},
+                }
                 _write_jsonl(macro_events_path, {
                     "status": "failed" if completed_errors else "completed",
                     "elapsed_s": round((now - started) if started else 0.0, 4),
@@ -579,7 +592,7 @@ async def _run_game(
                 }
 
         async def interrupt_active_macro(reason: str) -> None:
-            nonlocal active_macro, active_macro_started_at, program, program_started_at
+            nonlocal active_macro, active_macro_started_at, program, program_started_at, previous_result
             if active_macro is None:
                 return
             if program is not None and program.done():
@@ -595,6 +608,11 @@ async def _run_game(
             harness.metrics["macros_interrupted"] += 1
             reasons = harness.metrics.setdefault("macro_interrupt_reasons", {})
             reasons[reason] = int(reasons.get(reason, 0)) + 1
+            previous_result = {
+                **(previous_result or {}),
+                "macro_event": {"status": "interrupted", "reason": reason,
+                                "source": active_macro.source, "duration_s": duration},
+            }
             _write_jsonl(macro_events_path, {
                 "status": "interrupted",
                 "elapsed_s": round((now - started) if started else 0.0, 4),
@@ -653,16 +671,22 @@ async def _run_game(
             obs_t = time.monotonic() - started
             screenshot_latency = time.monotonic() - capture_start
             observation_latency.append(screenshot_latency)
+            current_input_events = tuple(actual_inputs_since_observation)
+            actual_inputs_since_observation.clear()
+            observation_result = dict(previous_result or {})
+            if current_input_events:
+                observation_result["actual_inputs"] = current_input_events
             observation = HarnessObservation(
                 step_index=decisions,
                 t=obs_t,
                 screenshot_path=agent_shot,
-                previous_result=previous_result,
+                screenshot_archive_path=saved_shot,
+                previous_result=observation_result,
                 remaining_s=remaining,
                 episode_id=episode_id,
                 observation_id=f"{episode_id}:{observations}",
                 captured_at_monotonic_s=time.monotonic(),
-                action_outcome=ActionOutcome.from_result(previous_result),
+                action_outcome=ActionOutcome.from_result(observation_result),
                 frame_history=tuple((t, path) for t, path in frames if path != saved_shot),
                 recent_observations=tuple(
                     ObservationFrame(t=frame_t, screenshot_path=path)
@@ -1274,6 +1298,9 @@ async def run_gga_benchmark(args) -> int:
         hybrid_rows = [row.get("hybrid") or {} for row in rows]
         strategic_latencies = [value for row in hybrid_rows
                                for value in row.get("inference_latency_s", [])]
+        structured_received = sum(int(row.get("structured_response_received", 0)) for row in hybrid_rows)
+        structured_valid = sum(int(row.get("structured_response_valid", 0)) for row in hybrid_rows)
+        structured_invalid = sum(int(row.get("structured_response_invalid", 0)) for row in hybrid_rows)
         cpu_fallbacks = sum(int(row.get("cpu_fallback_decisions", 0)) for row in hybrid_rows)
         controller_decisions = sum(int(row.get("controller_decisions", 0)) for row in rows)
         results["hybrid_metrics"] = {
@@ -1316,6 +1343,24 @@ async def run_gga_benchmark(args) -> int:
             },
             "missed_decision_boundaries": sum(int(row.get("missed_decision_boundaries", 0)) for row in rows),
             "inference_errors": [error for row in hybrid_rows for error in row.get("inference_errors", [])],
+            "structured_response_attempts": sum(int(row.get("structured_response_attempts", 0)) for row in hybrid_rows),
+            "structured_response_received": structured_received,
+            "structured_response_valid": structured_valid,
+            "structured_response_invalid": structured_invalid,
+            "structured_response_validity_rate": round(
+                structured_valid / max(1, structured_valid + structured_invalid), 6),
+            "strategic_objective_updates": sum(int(row.get("strategic_objective_updates", 0)) for row in hybrid_rows),
+            "same_objective_continuations": sum(int(row.get("same_objective_continuations", 0)) for row in hybrid_rows),
+            "context_images_per_request": _latency_distribution([
+                float(value) for row in hybrid_rows for value in row.get("context_image_counts", [])]),
+            "context_text_chars_per_request": _latency_distribution([
+                float(value) for row in hybrid_rows for value in row.get("context_text_chars", [])]),
+            "temporal_memory_bytes": _latency_distribution([
+                float(value) for row in hybrid_rows for value in row.get("temporal_memory_bytes", [])]),
+            "action_effect_samples": sum(int(row.get("action_effect_samples", 0)) for row in hybrid_rows),
+            "unchanged_action_effects": sum(int(row.get("unchanged_action_effects", 0)) for row in hybrid_rows),
+            "repeated_ineffective_action_effects": sum(
+                int(row.get("repeated_ineffective_action_effects", 0)) for row in hybrid_rows),
         }
     (output / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     lines = [
@@ -1366,6 +1411,22 @@ async def run_gga_benchmark(args) -> int:
             f"{hybrid['macros_rejected']} / {hybrid['macros_expired']} / "
             f"{hybrid['macro_parse_failures']} / {hybrid['macro_execution_failures']}",
         ])
+        if hybrid.get("structured_response_attempts"):
+            lines.extend([
+                f"- Structured responses valid/received: {hybrid['structured_response_valid']}/"
+                f"{hybrid['structured_response_received']} ({hybrid['structured_response_validity_rate']:.1%}); "
+                f"persistent objective continuations: {hybrid['same_objective_continuations']}/"
+                f"{hybrid['strategic_objective_updates']}",
+                f"- V5 images/request mean/p95 (including current): "
+                f"{hybrid['context_images_per_request']['mean']} / {hybrid['context_images_per_request']['p95']}; "
+                f"selected context text chars mean/p95: {hybrid['context_text_chars_per_request']['mean']} / "
+                f"{hybrid['context_text_chars_per_request']['p95']}; temporal image bytes mean/p95: "
+                f"{hybrid['temporal_memory_bytes']['mean']} / {hybrid['temporal_memory_bytes']['p95']}",
+                f"- Repeated visually unchanged action effects: "
+                f"{hybrid['repeated_ineffective_action_effects']} of "
+                f"{hybrid['action_effect_samples']} action-effect samples; "
+                f"unchanged effects: {hybrid['unchanged_action_effects']}",
+            ])
     lines.extend([
         "", "| Run | Game | Status | Raw score | Normalized | Calls | Screenshot ms mean/p95 | Decision s mean/p95 | O2A s mean/p95 | Actions/s | Score reader |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
