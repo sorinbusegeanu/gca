@@ -32,9 +32,10 @@ browser server or action abstraction.
 6. **Baselines:** `validate --no-action-s 600` runs the configured real-time no-action
    episode. `reference` calls the existing V0 benchmark path with the same screenshot-
    only agent configuration, applies the configured 200 ms minimum interval between
-   action plans, and stores model usage, wall-clock latency and policy scores. Scores
-   are normalized only when the policy reference exceeds the no-action score. V0 runs
-   without an explicit interval retain their established harness default.
+   action plans, and stores model usage, wall-clock latency and policy scores. Browser-
+   dataset runs use real-time inference, so gameplay continues while the model reasons;
+   legacy V0 runs keep their paused-inference default. Scores are normalized only when
+   the policy reference exceeds the no-action score.
 
 ## Agent/evaluator separation
 

@@ -270,7 +270,7 @@ def test_report_includes_validation_runs_without_requiring_registration(tmp_path
         {"candidate_id": "two", "status": "validation_failed"},
     ]))
     (dataset / "reference_policy_runs.json").write_text(json.dumps([{
-        "results": [{"candidate_id": "one", "seed": 7, "score": 5,
+        "results": [{"candidate_id": "one", "seed": 7, "score": 5, "outcome": "success",
                      "model_metrics": {
                          "observation_latency_s": {"count": 1, "mean": 0.02, "total": 0.02},
                          "inference_latency_s": {"count": 1, "mean": 0.5, "total": 0.5},
@@ -291,6 +291,34 @@ def test_report_includes_validation_runs_without_requiring_registration(tmp_path
     assert report["validation_metrics"]["observation_latency_s"]["median"] == 0.1
     assert report["reference_policy"]["latest_episodes"] == 1
     assert report["reference_policy"]["latency"]["observation_to_action_latency_s"]["mean"] == 0.6
+    markdown = (dataset / "report.md").read_text()
+    assert "Seed(s)" in markdown
+    assert "| 7 | 5.0 |" in markdown
+    assert '"success": 1' in markdown
+
+
+def test_report_reads_validation_history_from_candidate_ledger(tmp_path, monkeypatch, capsys) -> None:
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    monkeypatch.setattr(pipeline, "DATASET", dataset)
+    monkeypatch.setattr(pipeline, "ROOT", tmp_path)
+    monkeypatch.setattr(pipeline, "_all_usage", lambda: None)
+    run = {"candidate_id": "one", "status": "validated", "observation_latency_s": 0.12,
+           "action_latency_s": 0.03, "no_action_duration_s": 600.0,
+           "validation_wall_s": 612.0, "seed": 7, "no_action_end_score": 2.0}
+    (dataset / "candidates.json").write_text(json.dumps([
+        {"candidate_id": "one", "title": "One", "category": "puzzle", "status": "validated",
+         "dataset_eligible": True, "validation_runs": [run], "validation": run},
+    ]))
+    (dataset / "reference_policy_runs.json").write_text("[]")
+
+    assert pipeline.report(SimpleNamespace()) == 0
+    report = json.loads((dataset / "report.json").read_text())
+    capsys.readouterr()
+    assert report["validation_run_count"] == 1
+    assert report["successful_validation_runs"] == 1
+    assert report["validation_metrics"]["observation_latency_s"]["median"] == 0.12
+    assert report["validation_seconds"]["one"] == 612.0
 
 
 def test_pipeline_reference_duration_can_be_overridden_for_smoke() -> None:

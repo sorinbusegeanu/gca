@@ -1329,7 +1329,11 @@ def _eligible_validated(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def report(args: argparse.Namespace) -> int:
     rows = _read_json(DATASET / "candidates.json", [])
-    run_rows = _read_json(DATASET / "validation.json", [])
+    # The ledger stores each candidate's validation history, while validation.json
+    # may be a legacy flat run list (or a synchronized candidate snapshot).
+    run_rows = [run for candidate in rows for run in candidate.get("validation_runs", [])]
+    if not run_rows:
+        run_rows = _read_json(DATASET / "validation.json", [])
     successful_runs = [run for run in run_rows if run.get("status") == "validated"]
     all_validated = [r for r in rows if r.get("status") == "validated"]
     valid = _eligible_validated(rows)
@@ -1452,10 +1456,10 @@ def report(args: argparse.Namespace) -> int:
              f"{reference['latency']['action_latency_s']['mean']} / "
              f"{reference['latency']['observation_to_action_latency_s']['mean']} s", "",
              "## Latest per-game reference scores", "",
-             "| Game | Seed | Score | Task progress | Outcome |",
+             "| Game | Seed(s) | Score | Task progress | Outcome(s) |",
              "|---|---:|---:|---:|---|"]
-    lines += [f"| {game_id} | {episode.get('seed')} | {episode.get('score')} | "
-              f"{episode.get('task_progress_percent')}% | {episode.get('outcome')} |"
+    lines += [f"| {game_id} | {', '.join(str(seed) for seed in episode.get('seeds', []))} | {episode.get('score')} | "
+              f"{episode.get('task_progress_percent')}% | {json.dumps(episode.get('outcomes', {}), sort_keys=True)} |"
               for game_id, episode in sorted(reference["latest_by_game"].items())] or ["| None | | | | |"]
     lines += [
              "## Genre distribution", ""]

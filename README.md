@@ -12,8 +12,8 @@ measured results from the previous baseline.
 | Version | Scope | Status |
 |---|---|---|
 | V0 | Game2Player baseline using Codex and GPT-6-Luna | Complete; reproducible results are documented in [`docs/experiments/V0.md`](docs/experiments/V0.md). |
-| V1 | Official GGA practice integration and evaluation baseline | Implemented locally; Cavebots score reading remains unavailable because the public package withholds its reader. See [`docs/experiments/V1.md`](docs/experiments/V1.md). |
-| V1.1 | Architecture alignment and interface contracts | Implemented; see [`docs/experiments/V1.1.md`](docs/experiments/V1.1.md). |
+| V1 | Official GGA practice integration and evaluation baseline | Implemented and measured; original run has 3/4 scoring coverage. See [`docs/experiments/V1.md`](docs/experiments/V1.md). |
+| V1.1 | Architecture alignment, standard benchmark protocol, and Cavebots rendering/scoring repair | Cavebots repair validated; complete standard benchmark is in progress. See [`docs/experiments/V1.1.md`](docs/experiments/V1.1.md). |
 | V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Planned |
 | V3 | Asynchronous VLM integration and action arbitration (F5, F7) | Contracts established; runtime planned |
 | V4 | Compact action language and macros (F6, F7) | Planned |
@@ -36,6 +36,9 @@ roadmap. It uses Game2Player Scout/Builder and is documented in
 [`docs/datasets/README.md`](docs/datasets/README.md). DS-01 targets one validated
 game per genre; the 200-game quotas and commands are in
 [`datasets/browser_games_v1/README.md`](datasets/browser_games_v1/README.md).
+The DS-01 pilot has ten validated games and a completed realtime GPT-6-Luna/medium
+baseline (47.128/100 mean task progress, 3/10 completed); see
+[`docs/datasets/DS-01.md`](docs/datasets/DS-01.md) for per-game scores and latency.
 
 ## Windows setup
 
@@ -97,9 +100,10 @@ Omit `--duration-s` for the official 600-second duration per game. Select indivi
 games with `--games asteroid_capitalist,blarglike,cavebots,off_line`. GGA results and
 episode recordings are written to `data/experiments/V1/<run-id>/`. Codex cloud
 inference is used for this development baseline and is not an offline competition
-submission runtime. Cavebots is currently unscored (zero in the aggregate), because its
-official reader is withheld and the bundled Go/WASM build does not expose the battle
-clock to the evaluator.
+submission runtime. The historical V1 run left Cavebots unscored. V1.1 preserves the
+official bundle and adds a separate evaluator-instrumented Go/WASM runtime; the local
+reader now measures the official battle clock. See the Cavebots build notes and the
+current standard benchmark status in [`docs/experiments/V1.1.md`](docs/experiments/V1.1.md).
 
 ## Project layout
 

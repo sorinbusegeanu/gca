@@ -1,0 +1,248 @@
+diff --git a/battle/evaluator_js.go b/battle/evaluator_js.go
+new file mode 100644
+index 0000000..a70ac0e
+--- /dev/null
++++ b/battle/evaluator_js.go
+@@ -0,0 +1,58 @@
++//go:build js && wasm
++
++package battle
++
++import (
++	"syscall/js"
++
++	"github.com/quasilyte/cavebots-game/evaluation"
++)
++
++var cavebotsEvaluatorBattleID int
++
++func nextCavebotsEvaluatorBattleID() int {
++	cavebotsEvaluatorBattleID++
++	return cavebotsEvaluatorBattleID
++}
++
++func finishCavebotsEvaluatorState(r *Runner, victory bool) {
++	r.evaluatorEnded = true
++	r.evaluatorVictory = victory
++	r.evaluatorFinalScore = evaluation.CavebotsSurvivalSeconds(
++		r.world.creepBaseLevel, r.world.creepsEvolutionRate, victory,
++	)
++	r.evaluatorFinalLevel = r.world.creepBaseLevel
++	publishCavebotsEvaluatorState(r)
++}
++
++// publishCavebotsEvaluatorState exposes scoring data only to the local evaluator.
++// The player receives screenshots and never receives this value through the harness.
++func publishCavebotsEvaluatorState(r *Runner) {
++	if r == nil || r.world == nil {
++		return
++	}
++	w := r.world
++	victory := r.evaluatorEnded && r.evaluatorVictory
++	defeat := r.evaluatorEnded && !r.evaluatorVictory
++	active := !r.evaluatorEnded
++	survivalSeconds := r.evaluatorFinalScore
++	creepBaseLevel := w.creepBaseLevel
++	if !r.evaluatorEnded {
++		survivalSeconds = evaluation.CavebotsSurvivalSeconds(
++			w.creepBaseLevel, w.creepsEvolutionRate, false,
++		)
++	} else {
++		creepBaseLevel = r.evaluatorFinalLevel
++	}
++	state := js.Global().Get("Object").New()
++	state.Set("battle_id", r.evaluatorBattleID)
++	state.Set("started", true)
++	state.Set("active", active)
++	state.Set("victory", victory)
++	state.Set("defeat", defeat)
++	state.Set("difficulty", w.difficulty)
++	state.Set("creep_base_level", creepBaseLevel)
++	state.Set("evolution_rate", w.creepsEvolutionRate)
++	state.Set("survival_seconds", survivalSeconds)
++	js.Global().Set("__gcaCavebotsEvaluator", state)
++}
+diff --git a/battle/evaluator_stub.go b/battle/evaluator_stub.go
+new file mode 100644
+index 0000000..570afe9
+--- /dev/null
++++ b/battle/evaluator_stub.go
+@@ -0,0 +1,14 @@
++//go:build !js || !wasm
++
++package battle
++
++var cavebotsEvaluatorBattleID int
++
++func nextCavebotsEvaluatorBattleID() int {
++	cavebotsEvaluatorBattleID++
++	return cavebotsEvaluatorBattleID
++}
++
++func finishCavebotsEvaluatorState(*Runner, bool) {}
++
++func publishCavebotsEvaluatorState(*Runner) {}
+diff --git a/battle/runner.go b/battle/runner.go
+index c029295..32e2e3f 100644
+--- a/battle/runner.go
++++ b/battle/runner.go
+@@ -47,6 +47,11 @@ type Runner struct {
+ 	cellSelector *ge.Sprite
+ 
+ 	EventBattleCompleted gsignal.Event[*Results]
++	evaluatorBattleID    int
++	evaluatorEnded       bool
++	evaluatorVictory     bool
++	evaluatorFinalScore  int
++	evaluatorFinalLevel  float64
+ }
+ 
+ type Results struct {
+@@ -70,6 +75,7 @@ func NewRunner(state *session.State) *Runner {
+ 
+ func (r *Runner) Init(scene *ge.Scene) {
+ 	r.scene = scene
++	r.evaluatorBattleID = nextCavebotsEvaluatorBattleID()
+ 
+ 	r.startTime = time.Now()
+ 
+@@ -93,6 +99,7 @@ func (r *Runner) Init(scene *ge.Scene) {
+ 		r.world.results.Victory = false
+ 		r.world.results.Duration = time.Since(r.startTime)
+ 		r.world.results.Difficulty = r.world.difficulty
++		finishCavebotsEvaluatorState(r, false)
+ 		r.EventBattleCompleted.Emit(r.world.results)
+ 	})
+ 
+@@ -101,6 +108,7 @@ func (r *Runner) Init(scene *ge.Scene) {
+ 		r.world.results.Victory = true
+ 		r.world.results.Duration = time.Since(r.startTime)
+ 		r.world.results.Difficulty = r.world.difficulty
++		finishCavebotsEvaluatorState(r, true)
+ 		r.EventBattleCompleted.Emit(r.world.results)
+ 	})
+ 
+@@ -181,6 +189,7 @@ func (r *Runner) Init(scene *ge.Scene) {
+ 		r.tutorial = newTutorialManager(r.world)
+ 		r.tutorial.Init(scene)
+ 	}
++	publishCavebotsEvaluatorState(r)
+ }
+ 
+ func (r *Runner) placeCreeps() {
+@@ -305,6 +314,7 @@ func (r *Runner) Update(delta float64) {
+ 		r.energyRegenDelay = 10
+ 		r.world.AddEnergy(r.world.CalcEnergyRegen())
+ 	}
++	publishCavebotsEvaluatorState(r)
+ }
+ 
+ func (r *Runner) updateLabels() {
+diff --git a/cmd/game/evaluator_js.go b/cmd/game/evaluator_js.go
+new file mode 100644
+index 0000000..c09e577
+--- /dev/null
++++ b/cmd/game/evaluator_js.go
+@@ -0,0 +1,25 @@
++//go:build js && wasm
++
++package main
++
++import "syscall/js"
++
++func initCavebotsEvaluator(difficulty int) {
++	rate := 0.8
++	if difficulty == 1 {
++		rate = 1
++	} else if difficulty == 2 {
++		rate = 1.25
++	}
++	state := js.Global().Get("Object").New()
++	state.Set("battle_id", 0)
++	state.Set("started", false)
++	state.Set("active", false)
++	state.Set("victory", false)
++	state.Set("defeat", false)
++	state.Set("difficulty", difficulty)
++	state.Set("creep_base_level", 0)
++	state.Set("evolution_rate", rate)
++	state.Set("survival_seconds", 0)
++	js.Global().Set("__gcaCavebotsEvaluator", state)
++}
+diff --git a/cmd/game/evaluator_stub.go b/cmd/game/evaluator_stub.go
+new file mode 100644
+index 0000000..b0c73fb
+--- /dev/null
++++ b/cmd/game/evaluator_stub.go
+@@ -0,0 +1,5 @@
++//go:build !js || !wasm
++
++package main
++
++func initCavebotsEvaluator(int) {}
+diff --git a/cmd/game/main.go b/cmd/game/main.go
+index 464fb56..ef54b31 100644
+--- a/cmd/game/main.go
++++ b/cmd/game/main.go
+@@ -50,6 +50,7 @@ func main() {
+ 		state.Settings = getDefaultSettings()
+ 		ctx.SaveGameData("save", state.Settings)
+ 	}
++	initCavebotsEvaluator(state.Settings.Difficulty)
+ 
+ 	// Uncomment to test the tutorial.
+ 	// state.Settings.FirstTime = true
+diff --git a/evaluation/scoring.go b/evaluation/scoring.go
+new file mode 100644
+index 0000000..9346362
+--- /dev/null
++++ b/evaluation/scoring.go
+@@ -0,0 +1,16 @@
++package evaluation
++
++import "math"
++
++// CavebotsSurvivalSeconds implements the practice-game scoring rule from the
++// authoritative creep-base evolution level and difficulty rate.
++func CavebotsSurvivalSeconds(creepBaseLevel, evolutionRate float64, victory bool) int {
++	if victory {
++		return 600
++	}
++	if math.IsNaN(creepBaseLevel) || math.IsInf(creepBaseLevel, 0) ||
++		math.IsNaN(evolutionRate) || math.IsInf(evolutionRate, 0) || evolutionRate <= 0 {
++		return 0
++	}
++	return int(math.Floor(creepBaseLevel / evolutionRate))
++}
+diff --git a/evaluation/scoring_test.go b/evaluation/scoring_test.go
+new file mode 100644
+index 0000000..2e07875
+--- /dev/null
++++ b/evaluation/scoring_test.go
+@@ -0,0 +1,26 @@
++package evaluation
++
++import "testing"
++
++func TestCavebotsSurvivalSeconds(t *testing.T) {
++	tests := []struct {
++		name        string
++		level, rate float64
++		victory     bool
++		want        int
++	}{
++		{name: "before one second", level: 0.79, rate: 0.8, want: 0},
++		{name: "easy", level: 8.79, rate: 0.8, want: 10},
++		{name: "normal", level: 8.99, rate: 1.0, want: 8},
++		{name: "hard", level: 8.99, rate: 1.25, want: 7},
++		{name: "victory", level: 2, rate: 1.25, victory: true, want: 600},
++		{name: "invalid rate", level: 2, rate: 0, want: 0},
++	}
++	for _, test := range tests {
++		t.Run(test.name, func(t *testing.T) {
++			if got := CavebotsSurvivalSeconds(test.level, test.rate, test.victory); got != test.want {
++				t.Fatalf("survival score = %d, want %d", got, test.want)
++			}
++		})
++	}
++}

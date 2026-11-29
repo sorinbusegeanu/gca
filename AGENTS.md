@@ -158,6 +158,39 @@ Record at minimum:
 - Failures and recovery events.
 - Gameplay recordings and experiment configurations.
 
+### Standard GGA version benchmark
+
+Every GCA version must run the four official practice games once for 600 seconds
+each, seed 67, headless. V1.1 uses GPT-6-Luna with medium reasoning; later versions
+record the actual agent/model configuration used and explain any deviation. Keep the
+game set, duration, seed, run count and scoring protocol fixed for version comparisons.
+
+The mandatory per-version record is `docs/benchmark-results.md`. Add one cumulative
+row after each standard run with per-game raw/normalized score, official unweighted
+aggregate, scoring coverage, screenshot-capture mean/p95, decision mean/p95,
+observation-to-action mean/p95, effective actions/second, model-call count, total
+tokens, and execution-error/decision-timeout counts. Record times in seconds except
+screenshot latency in milliseconds. Use `N/A` when historical or backend data is not
+available; do not estimate missing measurements. Keep per-game traces and recordings
+under `data/experiments/V1/<run-id>/`, preserve all prior table rows, and compare the
+new version with its predecessor.
+
+Use the shared metric definitions: screenshot latency spans capture request through
+persisted agent-available image; decision latency spans agent decision start to
+decision result; observation-to-action spans screenshot capture start to scheduling
+the first successful high-level action; effective actions/second counts successfully
+completed high-level action commands divided by episode duration. Skipped decisions
+have no observation-to-action sample. CPU-only agents report zero model calls/tokens;
+unavailable token accounting is `N/A`. Scoring coverage is finite evaluator raw
+scores / attempted game episodes. Missing game scores contribute zero to the official
+unweighted aggregate, and must remain explicitly uncovered. Episode-duration expiry
+is expected; report decision deadline timeouts and execution errors separately.
+
+Run the standard GGA suite with `--benchmark-version Vx.y` to append the generated
+row to the cumulative table. The writer rejects duplicate version labels so prior
+results cannot be silently replaced. Document configuration changes, scoring limits
+and comparison with the previous version in the corresponding experiment record.
+
 Evaluate generalist capabilities using the same agent execution path across games.
 
 Preserve held-out games for independent generalization assessment.

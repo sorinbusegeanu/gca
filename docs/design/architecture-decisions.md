@@ -100,9 +100,15 @@ scheduling jitter, samples history at 1 Hz (up to eight frames), estimates frame
 from elapsed time and estimates program duration from declared actions. Official GGA
 uses a 20 FPS lockstep stream, a watchdog and up to 200 frame-timed steps. V1's
 single-action GPT response, local score readers and external Codex CLI are not official
-runtime semantics. Cavebots is currently black after its PLAY transition in recorded
-frames and has no public browser survival-clock reader; keep it explicitly unscored and
-do not treat elapsed episode time as game score.
+runtime semantics. The black Cavebots captures were traced to frame-polled input:
+the shared `click` executor emitted mouse-down and mouse-up almost simultaneously, so
+the Go game could miss PLAY. The GGA adapter now holds Cavebots clicks for 200 ms;
+headless screenshots then show the active battle. Its local build exposes the official
+creep-base score formula to the evaluator and freezes the value at battle defeat or
+victory. This is isolated from the player observation path. The original participant
+bundle is retained unchanged; see the Cavebots local evaluator build record for source
+revision, checksums, tests and remaining parity limits. The historical V1 benchmark
+still correctly reports Cavebots as unscored because it predates that fix.
 
 DS-01 remains an independent acquisition workstream. The current local report records
 six acquired, prepared and validated games; campaign reports and artifacts remain under

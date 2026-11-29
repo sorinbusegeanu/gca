@@ -8,10 +8,12 @@
 | DS-04 | 100 | Expanded mechanics and engine coverage |
 | DS-05 | 200 | 14 development + 3 validation + 3 held-out in every category |
 
-DS-01 is in progress: the live campaign currently reports 72 candidates, 12
-qualified, six prepared and six validated. It has not met the ten-game exit
-criteria, and full-duration baselines remain outstanding. Refresh this status from
-`datasets/browser_games_v1/report.json` after each campaign run.
+DS-01 is complete: ten validated and registered games, one per category, with
+600-second no-action episodes and a completed real-time GPT-6-Luna/medium baseline
+(47.128/100 equal-game task progress; 3/10 task successes). The roughly 300-candidate
+discovery target and 200-game dataset are later expansion work, not DS-01 exit
+criteria. Detailed results are in `docs/datasets/DS-01.md` and
+`datasets/browser_games_v1/report.json`.
 
 Raise candidate/game targets and quotas in `datasets/browser_games_v1/config.yaml`;
 reuse the same stage runner. Never split related versions of one implementation

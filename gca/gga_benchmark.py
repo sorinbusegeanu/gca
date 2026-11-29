@@ -27,6 +27,7 @@ from harnesses.base import (
 from harnesses.vlm import VLMConfig, VLMHarness
 
 from .benchmark import _model_profile, _slug
+from .benchmark_results import aggregate_gga_metrics, append_gga_result_row
 from .gga import (
     GGA_DECISION_INTERVAL_S,
     GGA_DECISION_LIMIT_S,
@@ -69,10 +70,21 @@ SCORE_READ_SCRIPT = r"""({gameId, elapsed}) => {
     }
   }
   if (gameId === 'cavebots') {
-    // The public Go/WASM build exposes neither the battle clock nor a score
-    // reader. Episode elapsed time is not a valid proxy: PLAY can be delayed and
-    // a battle can end before the episode. Leave it unscored rather than invent
-    // an evaluator value.
+    const state = globalThis.__gcaCavebotsEvaluator;
+    if (state && finite(state.survival_seconds)) {
+      return {
+        value: state.survival_seconds,
+        source: 'local Go/WASM evaluator: floor(creepBaseLevel / creepsEvolutionRate)',
+        battle_id: state.battle_id,
+        started: state.started,
+        active: state.active,
+        victory: state.victory,
+        defeat: state.defeat,
+        difficulty: state.difficulty,
+        creep_base_level: state.creep_base_level,
+        evolution_rate: state.evolution_rate,
+      };
+    }
     return null;
   }
   return null;
@@ -84,23 +96,67 @@ def _write_jsonl(path: Path, event: dict[str, Any]) -> None:
         stream.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
 
 
+def _score_improves(current: float | None, candidate: float, direction: str) -> bool:
+    if not math.isfinite(candidate):
+        return False
+    if current is None:
+        return True
+    return candidate < current if direction == "minimize" else candidate > current
+
+
 def _prepare_game_directory(game_id: str, source: Path) -> Path:
     """Serve a patched copy only where a public bundle exposes a useful closure."""
-    if game_id != "asteroid_capitalist":
+    if game_id not in {"asteroid_capitalist", "cavebots"}:
         return source
     target = Path(__file__).resolve().parents[1] / ".cache" / "gga_runtime" / game_id
     target.parent.mkdir(parents=True, exist_ok=True)
-    app = source / "app.js"
-    original = app.read_text(encoding="utf-8")
-    anchor = "x.game=Et,x.app=Ct"
-    if original.count(anchor) != 1:
-        raise RuntimeError("Asteroid Capitalist score hook no longer matches the pinned app.js build")
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(source, target)
-    patched = original.replace(anchor, anchor + ",globalThis.__gcaAsteroidState=x", 1)
-    (target / "app.js").write_text(patched, encoding="utf-8")
+    if game_id == "asteroid_capitalist":
+        app = source / "app.js"
+        original = app.read_text(encoding="utf-8")
+        anchor = "x.game=Et,x.app=Ct"
+        if original.count(anchor) != 1:
+            raise RuntimeError("Asteroid Capitalist score hook no longer matches the pinned app.js build")
+        patched = original.replace(anchor, anchor + ",globalThis.__gcaAsteroidState=x", 1)
+        (target / "app.js").write_text(patched, encoding="utf-8")
+    else:
+        instrumentation = source / "local_evaluator"
+        # Keep build inputs out of the served game directory; only the runtime copy
+        # at the expected main.wasm path is reachable by the browser.
+        evaluator_copy = target / "local_evaluator"
+        if evaluator_copy.exists():
+            shutil.rmtree(evaluator_copy)
+        for name in ("main.wasm", "wasm_exec.js"):
+            artifact = instrumentation / name
+            if not artifact.is_file():
+                raise RuntimeError(
+                    f"Cavebots local evaluator artifact missing: {artifact}; "
+                    "build it with tools/cavebots/build_local.sh"
+                )
+            shutil.copy2(artifact, target / name)
     return target
+
+
+def _adapt_gga_actions(game_id: str, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep Cavebots taps down long enough for its frame-polled Go input loop."""
+    if game_id != "cavebots":
+        return actions
+    adapted: list[dict[str, Any]] = []
+    for action in actions:
+        if action.get("action") != "click":
+            adapted.append(action)
+            continue
+        click_hold = dict(action)
+        click_hold["action"] = "click_hold"
+        try:
+            duration = float(click_hold.get("duration", 0.2))
+        except (TypeError, ValueError):
+            duration = 0.2
+        click_hold["duration"] = max(0.2, duration)
+        adapted.append(click_hold)
+    return adapted
 
 
 def _game_context(game, seed: int, action_contract) -> HarnessContext:
@@ -208,7 +264,7 @@ async def _sample_scores(
         value = reading.get("value") if isinstance(reading, dict) else None
         if isinstance(value, (int, float)) and math.isfinite(float(value)):
             current = float(value)
-            if best[0] is None or (current < best[0] if game.direction == "minimize" else current > best[0]):
+            if _score_improves(best[0], current, game.direction):
                 best[0] = current
             source[0] = str(reading.get("source") or "unknown")
             estimated[0] = bool(reading.get("estimated"))
@@ -227,12 +283,22 @@ async def _release_inputs(executor: ActionExecutor) -> None:
     await executor.release_all_inputs()
 
 
-async def _execute_program(executor: ActionExecutor, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def _execute_program(
+    executor: ActionExecutor,
+    actions: list[dict[str, Any]],
+    execution_metrics: dict[str, Any],
+    observation_capture_started_at: float,
+) -> list[dict[str, Any]]:
     for action in actions:
+        action_started_at = time.monotonic()
         try:
             await executor.execute(action)
         except Exception as exc:
             return [{"action": action, "reason": f"{type(exc).__name__}: {exc}"}]
+        execution_metrics["effective_actions"] = execution_metrics.get("effective_actions", 0) + 1
+        execution_metrics.setdefault("observation_to_action_s", []).append(
+            max(0.0, action_started_at - observation_capture_started_at)
+        )
     return []
 
 
@@ -241,6 +307,8 @@ async def _replace_program(
     manager: BrowserGameManager,
     running: asyncio.Task | None,
     actions: list[dict[str, Any]],
+    execution_metrics: dict[str, Any],
+    observation_capture_started_at: float,
 ) -> asyncio.Task | None:
     if not actions:
         return running
@@ -249,7 +317,9 @@ async def _replace_program(
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await running
     await _release_inputs(executor)
-    return asyncio.create_task(_execute_program(executor, actions))
+    return asyncio.create_task(_execute_program(
+        executor, actions, execution_metrics, observation_capture_started_at
+    ))
 
 
 async def _run_game(
@@ -291,6 +361,11 @@ async def _run_game(
     inference: list[float] = []
     observation_latency: list[float] = []
     action_latency: list[float] = []
+    decision_timeouts = 0
+    execution_metrics: dict[str, Any] = {
+        "effective_actions": 0,
+        "observation_to_action_s": [],
+    }
     action_failures = 0
     action_reply_at: float | None = None
     last_decision_at: float | None = None
@@ -336,8 +411,9 @@ async def _run_game(
         await harness.reset(context, preserve_history=game_index > 0)
         def record_input(event: dict[str, Any]) -> None:
             nonlocal action_reply_at, pointer
+            event_at = time.monotonic()
             _write_jsonl(episode_dir / "inputs.jsonl", {
-                "t": round(time.monotonic() - started, 6), **event,
+                "t": round(event_at - started, 6), **event,
             })
             if event.get("event") == "mousemove":
                 pointer = [float(event["client_x"]), float(event["client_y"])]
@@ -350,7 +426,7 @@ async def _run_game(
                     0: "left", 1: "middle", 2: "right",
                 }.get(event.get("button"), "left")))
             if action_reply_at is not None:
-                action_latency.append(round(max(0.0, time.monotonic() - action_reply_at), 6))
+                action_latency.append(round(max(0.0, event_at - action_reply_at), 6))
                 action_reply_at = None
 
         executor = ActionExecutor(
@@ -359,19 +435,26 @@ async def _run_game(
         trace_path = episode_dir / "decisions.jsonl"
         observation_path = episode_dir / "observations.jsonl"
 
+        def collect_program_outcome() -> None:
+            nonlocal program, previous_result, action_failures
+            if program is None or not program.done() or program.cancelled():
+                return
+            finished_program = program
+            program = None
+            try:
+                completed_errors = finished_program.result()
+            except Exception as exc:
+                completed_errors = [{"reason": f"{type(exc).__name__}: {exc}"}]
+            if completed_errors:
+                action_failures += len(completed_errors)
+                previous_result = {
+                    **(previous_result or {}),
+                    "errors": completed_errors,
+                }
+
         while time.monotonic() - started < duration_s:
             await _until_boundary(started)
-            if program is not None and program.done() and not program.cancelled():
-                try:
-                    completed_errors = program.result()
-                except Exception as exc:
-                    completed_errors = [{"reason": f"{type(exc).__name__}: {exc}"}]
-                if completed_errors:
-                    action_failures += len(completed_errors)
-                    previous_result = {
-                        **(previous_result or {}),
-                        "errors": completed_errors,
-                    }
+            collect_program_outcome()
             remaining = max(0.0, duration_s - (time.monotonic() - started))
             capture_start = time.monotonic()
             shot = await manager.capture_screenshot(f"gga_obs_{observations:06d}.png")
@@ -385,7 +468,8 @@ async def _run_game(
             agent_shot.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(saved_shot, agent_shot)
             obs_t = time.monotonic() - started
-            observation_latency.append(time.monotonic() - capture_start)
+            screenshot_latency = time.monotonic() - capture_start
+            observation_latency.append(screenshot_latency)
             observation = HarnessObservation(
                 step_index=decisions,
                 t=obs_t,
@@ -430,6 +514,7 @@ async def _run_game(
                 "remaining_s": round(remaining, 4),
                 "screenshot": str(saved_shot.relative_to(episode_dir)),
                 "history_frames": len(observation.frame_history),
+                "screenshot_capture_latency_s": round(screenshot_latency, 6),
             })
 
             stop_sampling = asyncio.Event()
@@ -443,14 +528,19 @@ async def _run_game(
                     harness.step(observation), timeout=GGA_DECISION_LIMIT_S
                 )
             except asyncio.TimeoutError:
+                decision_timeouts += 1
                 stop_sampling.set()
                 await sampler
+                timed_out_decision_s = time.monotonic() - call_started
+                inference.append(timed_out_decision_s)
                 previous_result = {"errors": [{"reason": "official 90 second decision deadline exceeded"}]}
                 decisions += 1
                 _write_jsonl(trace_path, {
                     "step": decisions - 1,
                     "elapsed_s": round(obs_t, 4),
-                    "inference_latency_s": time.monotonic() - call_started,
+                    "inference_latency_s": timed_out_decision_s,
+                    "decision_latency_s": timed_out_decision_s,
+                    "screenshot_capture_latency_s": round(screenshot_latency, 6),
                     "timeout": True,
                     "action": None,
                 })
@@ -466,11 +556,15 @@ async def _run_game(
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
                         usage[key] = usage.get(key, 0) + int(value)
             action = decision.plan.actions[0] if decision.plan.actions else None
+            executed_actions = _adapt_gga_actions(game.game_id, decision.plan.actions)
             _write_jsonl(trace_path, {
                 "step": decisions - 1,
                 "elapsed_s": round(obs_t, 4),
                 "inference_latency_s": round(inference_s, 6),
+                "decision_latency_s": round(inference_s, 6),
+                "screenshot_capture_latency_s": round(screenshot_latency, 6),
                 "action": action,
+                "executed_actions": executed_actions,
                 "usage": decision.usage,
                 "previous_action_result": previous_result,
                 "finish_reason": decision.finish_reason,
@@ -486,21 +580,26 @@ async def _run_game(
             if time.monotonic() - started >= duration_s:
                 break
             await _until_boundary(started)
-            if decision.plan.actions:
+            if executed_actions:
                 action_reply_at = time.monotonic()
-                program = await _replace_program(executor, manager, program, decision.plan.actions)
+                program = await _replace_program(
+                    executor, manager, program, executed_actions,
+                    execution_metrics, capture_start,
+                )
                 held_buttons.clear()
                 program_started_at = time.monotonic()
                 program_duration_s = sum(
                     float(action.get("duration", 0.05 if action.get("action") in {"click", "press_key", "press_keys"} else 0.2))
-                    for action in decision.plan.actions
+                    for action in executed_actions
                     if isinstance(action, dict)
                 )
-                previous_result = {"actions": decision.plan.actions, "errors": []}
-            elif not decision.plan.actions:
+                previous_result = {"actions": executed_actions, "errors": []}
+            elif not executed_actions:
                 # Empty response corresponds to the official `skip` action: leave the
                 # currently running input program untouched.
                 previous_result = {"actions": [], "errors": []}
+
+        collect_program_outcome()
 
         if started is None:
             raise RuntimeError("episode clock did not start")
@@ -550,12 +649,30 @@ async def _run_game(
             "reference_floor": game.floor,
             "model_calls": decisions,
             "action_failures": action_failures,
+            "execution_errors": action_failures,
+            "decision_timeouts": decision_timeouts,
+            "effective_actions": execution_metrics["effective_actions"],
+            "effective_actions_per_s": round(
+                execution_metrics["effective_actions"] / elapsed, 6
+            ) if elapsed else None,
             "tokens": usage,
             "latency_s": {
                 "observation_mean": _mean(observation_latency),
+                "observation_p95": _percentile(observation_latency, 0.95),
                 "inference_mean": _mean(inference),
                 "inference_p95": _percentile(inference, 0.95),
+                "decision_mean": _mean(inference),
+                "decision_p95": _percentile(inference, 0.95),
+                "observation_to_action_mean": _mean(execution_metrics["observation_to_action_s"]),
+                "observation_to_action_p95": _percentile(execution_metrics["observation_to_action_s"], 0.95),
                 "action_mean": _mean(action_latency),
+                "action_p95": _percentile(action_latency, 0.95),
+            },
+            "latency_samples": {
+                "screenshot_capture_s": observation_latency,
+                "decision_s": inference,
+                "observation_to_action_s": execution_metrics["observation_to_action_s"],
+                "action_dispatch_s": action_latency,
             },
             "artifacts": {
                 "directory": str(episode_dir),
@@ -614,6 +731,17 @@ async def run_gga_benchmark(args) -> int:
     duration_s = float(args.duration_s or GGA_DEFAULT_DURATION_S)
     run_count = int(args.runs or 1)
     base_seed = int(args.seed)
+    benchmark_version = getattr(args, "benchmark_version", None)
+    if benchmark_version and (
+        selected_ids != OFFICIAL_GAME_ORDER
+        or duration_s != GGA_DEFAULT_DURATION_S
+        or run_count != 1
+        or base_seed != 67
+    ):
+        raise SystemExit(
+            "version-table runs require all four official games, 600 seconds per game, "
+            "one run, and seed 67"
+        )
     run_id = _slug(args.run_id) if args.run_id else datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     output = (args.output or Path("data/experiments/V1") / run_id).resolve()
     if args.dry_run:
@@ -625,6 +753,7 @@ async def run_gga_benchmark(args) -> int:
             "seed": base_seed,
             "model": args.model,
             "reasoning_effort": args.reasoning_effort,
+            "benchmark_version": benchmark_version,
             "output": str(output),
         }, indent=2))
         return 0
@@ -650,6 +779,8 @@ async def run_gga_benchmark(args) -> int:
         "official_decision_deadline_s": GGA_DECISION_LIMIT_S,
         "inference_mode": "realtime",
         "score_source": "local evaluator-only state readers; official game readers withheld",
+        "benchmark_version": benchmark_version,
+        "headless": True,
     }
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     all_runs: list[dict[str, Any]] = []
@@ -683,15 +814,21 @@ async def run_gga_benchmark(args) -> int:
                     "normalized_score": None,
                     "model_calls": 0,
                     "tokens": {},
+                    "duration_s": 0.0,
+                    "execution_errors": 1,
+                    "decision_timeouts": 0,
+                    "effective_actions": 0,
+                    "latency_samples": {},
                 }
             game_results.append(result)
             print(f"[{run_index + 1}/{run_count}] {game_id}: {result.get('status')} score={result.get('normalized_score')}", flush=True)
         with contextlib.suppress(Exception):
             await harness.close()
         run_score = aggregate_gga_scores({row["game_id"]: row.get("normalized_score") for row in game_results})
-        all_runs.append({"run_id": current_run_id, "seed": current_seed, "aggregate_score": run_score, "games": game_results})
+        all_runs.append({"run_id": current_run_id, "seed": current_seed,
+                         "aggregate_score": run_score, "games": game_results})
     results = {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "complete" if all(
             len(run["games"]) == len(selected_ids)
             and all(row.get("status") == "complete" and not row.get("score_estimated") for row in run["games"])
@@ -700,6 +837,7 @@ async def run_gga_benchmark(args) -> int:
         "config": config,
         "runs": all_runs,
         "aggregate_score": _mean([run["aggregate_score"] for run in all_runs if run["aggregate_score"] is not None]),
+        "metrics": aggregate_gga_metrics(all_runs),
     }
     (output / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     lines = [
@@ -709,18 +847,37 @@ async def run_gga_benchmark(args) -> int:
         f"- Duration per game: `{duration_s:g}` seconds",
         f"- Runs / base seed: `{run_count}` / `{base_seed}`",
         f"- Aggregate normalized score: `{results['aggregate_score']}` (0–1)",
+        f"- Scoring coverage: `{results['metrics']['scoring_coverage']['scored']}/{results['metrics']['scoring_coverage']['total']}`",
         "- Scores use the official reference normalization, with local evaluator readers.", "",
-        "| Run | Game | Status | Raw score | Normalized | Calls | Inference mean (s) | Score reader |",
-        "|---|---|---|---:|---:|---:|---:|---|",
+        "- Latency mean/p95 (screenshot ms; decision s; observation-to-action s): "
+        f"`{results['metrics']['latency_s']['screenshot_capture_latency_s']['mean']}` / "
+        f"`{results['metrics']['latency_s']['screenshot_capture_latency_s']['p95']}`; "
+        f"`{results['metrics']['latency_s']['decision_latency_s']['mean']}` / "
+        f"`{results['metrics']['latency_s']['decision_latency_s']['p95']}`; "
+        f"`{results['metrics']['latency_s']['observation_to_action_latency_s']['mean']}` / "
+        f"`{results['metrics']['latency_s']['observation_to_action_latency_s']['p95']}`",
+        f"- Effective actions/s: `{results['metrics']['effective_actions_per_s']}`; "
+        f"execution errors / decision timeouts: `{results['metrics']['execution_errors']}` / "
+        f"`{results['metrics']['decision_timeouts']}`",
+        "", "| Run | Game | Status | Raw score | Normalized | Calls | Screenshot ms mean/p95 | Decision s mean/p95 | O2A s mean/p95 | Actions/s | Score reader |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for run in all_runs:
         for row in run["games"]:
             latency = (row.get("latency_s") or {}).get("inference_mean")
+            metrics = row.get("latency_s") or {}
+            actions_per_s = row.get("effective_actions_per_s")
             lines.append(
                 f"| {run['run_id']} | {row['game_id']} | {row.get('status')} | {row.get('raw_score')} | "
-                f"{row.get('normalized_score')} | {row.get('model_calls', 0)} | {latency} | {row.get('score_reader', '—')} |"
+                f"{row.get('normalized_score')} | {row.get('model_calls', 0)} | "
+                f"{metrics.get('observation_mean')} / {metrics.get('observation_p95')} | "
+                f"{metrics.get('decision_mean', latency)} / {metrics.get('decision_p95', metrics.get('inference_p95'))} | "
+                f"{metrics.get('observation_to_action_mean')} / {metrics.get('observation_to_action_p95')} | "
+                f"{actions_per_s} | {row.get('score_reader', '—')} |"
             )
     (output / "results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if benchmark_version:
+        append_gga_result_row(results, benchmark_version)
     print(json.dumps({"status": results["status"], "aggregate_score": results["aggregate_score"], "output": str(output)}, indent=2))
     return 0 if results["status"] == "complete" else 2
 

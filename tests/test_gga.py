@@ -5,6 +5,12 @@ import math
 import pytest
 
 from gca.benchmark import parser
+from gca.benchmark_results import (
+    aggregate_gga_metrics,
+    append_gga_result_row,
+    format_gga_result_row,
+    metric_summary,
+)
 from gca.gga import (
     GGA_DECISION_INTERVAL_S,
     OFFICIAL_GAME_ORDER,
@@ -14,7 +20,7 @@ from gca.gga import (
     next_decision_boundary,
     normalize_gga_score,
 )
-from gca.gga_benchmark import _game_context
+from gca.gga_benchmark import _adapt_gga_actions, _game_context, _score_improves
 from harnesses.actions import ActionContract
 
 
@@ -61,6 +67,24 @@ def test_game_seed_is_stable_and_game_specific() -> None:
     assert game_seed(67, "blarglike") != game_seed(68, "blarglike")
 
 
+def test_cavebots_clicks_are_held_across_frame_polled_input() -> None:
+    original = [{"action": "click", "x": 800, "y": 335}]
+    adapted = _adapt_gga_actions("cavebots", original)
+    assert adapted == [{"action": "click_hold", "x": 800, "y": 335, "duration": 0.2}]
+    assert original == [{"action": "click", "x": 800, "y": 335}]
+    assert _adapt_gga_actions("off_line", original) is original
+
+
+def test_best_battle_score_survives_a_battle_clock_reset() -> None:
+    best = None
+    for battle_score in (12, 19, 0, 3):
+        if _score_improves(best, battle_score, "maximize"):
+            best = battle_score
+    assert best == 19
+    assert _score_improves(None, 600, "maximize")
+    assert not _score_improves(600, 0, "maximize")
+
+
 def test_decision_clock_uses_next_200ms_grid_point() -> None:
     assert GGA_DECISION_INTERVAL_S == pytest.approx(0.2)
     assert next_decision_boundary(0.0) == pytest.approx(0.2)
@@ -84,3 +108,63 @@ def test_benchmark_keeps_v0_default_and_exposes_gga_suite() -> None:
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V1.1"])
+    assert args.benchmark_version == "V1.1"
+
+
+def test_standard_metric_aggregation_defines_coverage_latency_and_actions() -> None:
+    runs = [{"games": [
+        {"game_id": "asteroid_capitalist", "raw_score": 5, "duration_s": 10,
+         "effective_actions": 2, "model_calls": 2, "tokens": {"total_tokens": 20},
+         "latency_samples": {"screenshot_capture_s": [0.1, 0.3], "decision_s": [1, 3],
+                             "observation_to_action_s": [1.2], "action_dispatch_s": [0.02]},
+         "decision_timeouts": 0, "execution_errors": 0},
+        {"game_id": "cavebots", "raw_score": None, "duration_s": 10,
+         "effective_actions": 1, "model_calls": 1, "tokens": {"total_tokens": 10},
+         "latency_samples": {"screenshot_capture_s": [0.2], "decision_s": [2],
+                             "observation_to_action_s": [], "action_dispatch_s": [0.01]},
+         "decision_timeouts": 1, "execution_errors": 0},
+    ]}]
+    result = aggregate_gga_metrics(runs)
+    assert result["scoring_coverage"] == {"scored": 1, "total": 2}
+    assert result["latency_s"]["screenshot_capture_latency_s"] == {"count": 3, "mean": 0.2, "p95": 0.3}
+    assert result["latency_s"]["decision_latency_s"] == {"count": 3, "mean": 2.0, "p95": 3.0}
+    assert result["effective_actions_per_s"] == 0.15
+    assert result["model_calls"] == 3
+    assert result["tokens"]["total_tokens"] == 30
+    assert result["decision_timeouts"] == 1
+    assert metric_summary([]) == {"count": 0, "mean": None, "p95": None}
+
+
+def test_standard_results_table_appends_once_without_rewriting_history(tmp_path: Path) -> None:
+    table = tmp_path / "benchmark-results.md"
+    table.write_text(
+        "# Results\n\n| Version | Agent / model configuration | Asteroid Capitalist (raw / norm) | "
+        "Blarglike (raw / norm) | Cavebots (raw / norm) | Off Line (raw / norm) | "
+        "Aggregate normalized | Scoring coverage | Screenshot latency mean/p95 (ms) | "
+        "Decision latency mean/p95 (s) | Observation-to-action mean/p95 (s) | Actions/s | "
+        "Model calls | Total tokens | Errors/timeouts |\n"
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
+        "| V1 | historical | 1 / 0.1 | 1 / 0.1 | N/A / 0 | 1 / 0.1 | 0.075 | 3/4 | "
+        "N/A / N/A | N/A / N/A | N/A / N/A | N/A | 3 | 30 | N/A |\n",
+        encoding="utf-8",
+    )
+    results = {
+        "config": {"model": "test-model", "reasoning_effort": "medium", "games": ["asteroid_capitalist", "cavebots"]},
+        "aggregate_score": 0.5,
+        "runs": [{"games": [
+            {"game_id": "asteroid_capitalist", "raw_score": 5, "normalized_score": 1,
+             "duration_s": 10, "effective_actions": 2, "model_calls": 1,
+             "tokens": {"total_tokens": 20}, "latency_samples": {"screenshot_capture_s": [0.1], "decision_s": [1], "observation_to_action_s": [0.2], "action_dispatch_s": [0.01]}},
+            {"game_id": "cavebots", "raw_score": None, "normalized_score": None,
+             "duration_s": 10, "effective_actions": 1, "model_calls": 1,
+             "tokens": {"total_tokens": 10}, "latency_samples": {}, "decision_timeouts": 1},
+        ]}],
+    }
+    append_gga_result_row(results, "V1.1", table)
+    text = table.read_text(encoding="utf-8")
+    assert text.count("| V1.1 |") == 1
+    assert "N/A / 0.000000" in text
+    with pytest.raises(ValueError, match="already exists"):
+        append_gga_result_row(results, "V1.1", table)
+    assert text.count("| V1 | historical") == 1

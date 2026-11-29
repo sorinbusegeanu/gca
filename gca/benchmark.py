@@ -313,6 +313,8 @@ async def _run(args: argparse.Namespace) -> int:
         from .gga_benchmark import run_gga_benchmark
 
         return await run_gga_benchmark(args)
+    if args.benchmark_version:
+        raise SystemExit("--benchmark-version is only supported for --suite gga-practice")
     baseline = load_baseline_config()
     dataset_suite = args.suite == "browser-dataset"
     if dataset_suite:
@@ -465,6 +467,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--video-backend", choices=("playwright",), default=baseline.get("video_backend", "playwright"))
     result.add_argument("--video-fps", type=int, default=baseline.get("video_fps", 30))
     result.add_argument("--run-id", help="stable run directory name; defaults to a timestamped ID")
+    result.add_argument("--benchmark-version", help="append a completed GGA run to docs/benchmark-results.md with this version label")
     result.add_argument("--output", type=Path, help="explicit output directory")
     result.add_argument("--dry-run", action="store_true", help="list selected cases/configuration without running games")
     return result

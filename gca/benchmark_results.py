@@ -1,0 +1,144 @@
+"""Shared metric summaries and cumulative project benchmark table writer."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+
+RESULTS_TABLE = Path(__file__).resolve().parents[1] / "docs" / "benchmark-results.md"
+
+
+def metric_summary(samples: list[float]) -> dict[str, float | int | None]:
+    values = sorted(float(value) for value in samples if math.isfinite(float(value)))
+    if not values:
+        return {"count": 0, "mean": None, "p95": None}
+    return {
+        "count": len(values),
+        "mean": round(sum(values) / len(values), 6),
+        "p95": round(values[math.ceil(len(values) * 0.95) - 1], 6),
+    }
+
+
+def aggregate_gga_metrics(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    rows = [row for run in runs for row in run.get("games", [])]
+    names = {
+        "screenshot_capture_s": "screenshot_capture_latency_s",
+        "decision_s": "decision_latency_s",
+        "observation_to_action_s": "observation_to_action_latency_s",
+        "action_dispatch_s": "action_dispatch_latency_s",
+    }
+    latency = {
+        name: metric_summary([
+            float(sample)
+            for row in rows
+            for sample in (row.get("latency_samples") or {}).get(sample_key, [])
+        ])
+        for sample_key, name in names.items()
+    }
+    scored = sum(row.get("raw_score") is not None for row in rows)
+    duration = sum(float(row.get("duration_s") or 0.0) for row in rows)
+    actions = sum(int(row.get("effective_actions") or 0) for row in rows)
+    return {
+        "scoring_coverage": {"scored": scored, "total": len(rows)},
+        "latency_s": latency,
+        "effective_actions": actions,
+        "effective_actions_per_s": round(actions / duration, 6) if duration else None,
+        "model_calls": sum(int(row.get("model_calls") or 0) for row in rows),
+        "tokens": {
+            key: sum(int((row.get("tokens") or {}).get(key) or 0) for row in rows)
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+        },
+        "execution_errors": sum(
+            int(row.get("action_failures") or 0) + int(row.get("execution_errors") or 0)
+            for row in rows
+        ),
+        "decision_timeouts": sum(int(row.get("decision_timeouts") or 0) for row in rows),
+        "unscored_episodes": sum(row.get("raw_score") is None for row in rows),
+        "episodes": len(rows),
+        "duration_s": round(duration, 3),
+    }
+
+
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def _fmt(value: float | None, places: int = 6) -> str:
+    return "N/A" if value is None else f"{value:.{places}f}"
+
+
+def _score_cell(rows: list[dict[str, Any]], game_id: str) -> str:
+    game_rows = [row for row in rows if row.get("game_id") == game_id]
+    raw = [float(row["raw_score"]) for row in game_rows if row.get("raw_score") is not None]
+    norm = [float(row.get("normalized_score") or 0.0) for row in game_rows]
+    raw_text = _fmt(_mean(raw), 3)
+    norm_text = _fmt(_mean(norm), 6) if game_rows else "N/A"
+    return f"{raw_text} / {norm_text}"
+
+
+def format_gga_result_row(version: str, results: dict[str, Any]) -> str:
+    """Format an aggregate GGA result for docs/benchmark-results.md."""
+    config = results["config"]
+    runs = results.get("runs", [])
+    rows = [row for run in runs for row in run.get("games", [])]
+    metrics = aggregate_gga_metrics(runs)
+    games = config.get("games", [])
+    coverage = metrics["scoring_coverage"]
+    model = f"{config.get('model', 'N/A')} / {config.get('reasoning_effort', 'N/A')}"
+
+    def latency(label: str, multiplier: float = 1.0, digits: int = 3) -> str:
+        summary = metrics["latency_s"][label]
+        return f"{_fmt(summary['mean'] * multiplier if summary['mean'] is not None else None, digits)} / " \
+            f"{_fmt(summary['p95'] * multiplier if summary['p95'] is not None else None, digits)}"
+
+    score_cells = [_score_cell(rows, game_id) for game_id in (
+        "asteroid_capitalist", "blarglike", "cavebots", "off_line"
+    )]
+    aggregate = results.get("aggregate_score")
+    actions_rate = metrics.get("effective_actions_per_s")
+    errors = metrics["execution_errors"]
+    timeouts = metrics["decision_timeouts"]
+    unscored = metrics["unscored_episodes"]
+    error_text = f"{errors} errors / {timeouts} timeouts"
+    if unscored:
+        error_text += f"; {unscored} unscored"
+    fields = [
+        version, model, *score_cells, _fmt(aggregate),
+        f"{coverage['scored']}/{coverage['total']}",
+        latency("screenshot_capture_latency_s", 1000),
+        latency("decision_latency_s"),
+        latency("observation_to_action_latency_s"),
+        _fmt(actions_rate, 4),
+        str(metrics["model_calls"]),
+        str(metrics["tokens"]["total_tokens"]),
+        error_text,
+    ]
+    return "| " + " | ".join(fields) + " |"
+
+
+def append_gga_result_row(
+    results: dict[str, Any], version: str, path: Path = RESULTS_TABLE
+) -> None:
+    """Append one version row, refusing duplicates so history is never overwritten."""
+    if not version.strip():
+        raise ValueError("benchmark version must be non-empty")
+    if not path.is_file():
+        raise FileNotFoundError(f"benchmark results table is missing: {path}")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    header = next((i for i, line in enumerate(lines) if line.startswith("| Version |")), None)
+    if header is None or header + 1 >= len(lines) or not lines[header + 1].startswith("|---"):
+        raise ValueError("benchmark results table has no recognized header")
+    end = header + 2
+    versions: set[str] = set()
+    while end < len(lines) and lines[end].startswith("|"):
+        versions.add(lines[end].split("|", 2)[1].strip())
+        end += 1
+    if version in versions:
+        raise ValueError(f"benchmark version {version!r} already exists in {path}")
+    lines.insert(end, format_gga_result_row(version, results))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+__all__ = ["RESULTS_TABLE", "aggregate_gga_metrics", "append_gga_result_row", "format_gga_result_row", "metric_summary"]

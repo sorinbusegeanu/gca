@@ -61,11 +61,24 @@ frame number is derived from elapsed real time and the remaining-program duratio
 estimated from declared action durations; neither is an authoritative lockstep-host
 counter. Score normalization is copied from the public GGA scoring implementation. Asteroid
 Capitalist uses a uniquely anchored local evaluator hook into its bundled JavaScript;
-Blarglike and Off Line read their public game score variables. The public participant
-package withholds official readers. Cavebots is Go/WASM and exposes no battle-clock
-reader, so it is currently recorded as unscored and contributes zero under official
-missing-score handling. Episode wall time is deliberately not substituted for its
-battle survival metric.
+Blarglike and Off Line read their public game score variables. Cavebots keeps the
+original competition WASM bundle intact and runs a separate, MIT-licensed local
+rebuild with minimal Go/WASM evaluator instrumentation. The isolated reader exposes
+battle ID, difficulty, terminal outcome and `floor(creepBaseLevel /
+creepsEvolutionRate)`; victory scores 600. The sampler retains the best battle and
+freezes its clock at defeat/victory, so time spent in the results transition cannot
+raise the score. The four-game V1 run predates this reader and remains historically
+unscored for Cavebots; its missing value contributes zero to that historical
+aggregate.
+
+Cavebots also polls mouse input once per game frame. A zero-duration Playwright click
+can deliver mouse-down and mouse-up between polls, leaving the battle unopened and
+producing a black/stale capture that looked like a render failure. The GGA adapter
+now maps Cavebots `click` actions to 200 ms `click_hold` actions. That gives the game
+at least one frame to observe the press; normal battle rendering then appears. This
+game-specific input adaptation does not change V0 or the other three GGA games.
+Source revision, build procedure, hashes, and local/official differences are recorded
+in [`cavebots/local_evaluator/README.md`](../games/benchmark/gga-practice/cavebots/local_evaluator/README.md).
 
 The local adapter approximates the host runtime but is not a bit-for-bit gateway
 implementation. Chromium renders in real time rather than in a 20 FPS lockstep; action
