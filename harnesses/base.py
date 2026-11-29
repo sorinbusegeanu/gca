@@ -108,6 +108,8 @@ class HarnessObservation:
     recent_observations: tuple[ObservationFrame, ...] = ()
     action_outcome: ActionOutcome | None = None
     game_knowledge: GameKnowledge | None = None
+    # Incremented by the visual controller when a significant scene transition occurs.
+    scene_id: str | None = None
 
 
 @dataclass(slots=True)

@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from .actions import ActionPlan
+from .actions import ActionPlan, CompiledActionProgram
 from .base import Decision, HarnessContext, HarnessObservation
 
 
@@ -26,6 +26,7 @@ class ControllerProposal:
     valid_until_monotonic_s: float
     priority: int = 0
     max_observation_age_s: float = 1.0
+    macro_proposal: "StrategicProposal | None" = None
 
     def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
         """Reject expired, future-dated, cross-episode, or stale observations."""
@@ -36,11 +37,9 @@ class ControllerProposal:
         if self.episode_id is not None and observation.episode_id is not None:
             if self.episode_id != observation.episode_id:
                 return False
-        current_time = observation.captured_at_monotonic_s
-        if self.source_observation_monotonic_s is not None and current_time is not None:
-            if current_time < self.source_observation_monotonic_s:
-                return False
-            if current_time - self.source_observation_monotonic_s > self.max_observation_age_s:
+        if self.source_observation_monotonic_s is not None:
+            age = now_monotonic_s - self.source_observation_monotonic_s
+            if age < 0 or age > self.max_observation_age_s:
                 return False
         return True
 
@@ -56,6 +55,7 @@ class StrategicRequest:
     deadline_monotonic_s: float
     objective: str
     source_scene_hash: str | None = None
+    source_scene_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +71,7 @@ class StrategicProposal:
     guidance: "StrategicGuidance | None" = None
     immediate_action: dict[str, Any] | None = None
     guidance_max_age_s: float = 30.0
+    action_program: CompiledActionProgram | None = None
 
     def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
         if now_monotonic_s > self.request.deadline_monotonic_s:
@@ -79,15 +80,14 @@ class StrategicProposal:
             return False
         if observation.episode_id != self.request.episode_id:
             return False
-        if observation.captured_at_monotonic_s is not None:
-            if observation.captured_at_monotonic_s < self.request.observation_monotonic_s:
-                return False
-            if observation.captured_at_monotonic_s - self.request.observation_monotonic_s > self.max_observation_age_s:
-                return False
+        age = now_monotonic_s - self.request.observation_monotonic_s
+        if age < 0 or age > self.max_observation_age_s:
+            return False
         return True
 
     def is_guidance_valid_for(self, observation: HarnessObservation, now_monotonic_s: float,
-                              *, scene_changed: bool = False) -> bool:
+                              *, scene_changed: bool = False,
+                              scene_id: str | None = None) -> bool:
         """Strategic context can outlive its source frame, but never its episode/deadline."""
         if self.guidance is None or scene_changed or now_monotonic_s > self.request.deadline_monotonic_s:
             return False
@@ -95,10 +95,34 @@ class StrategicProposal:
             return False
         if observation.episode_id != self.request.episode_id:
             return False
-        if observation.captured_at_monotonic_s is not None:
-            age = observation.captured_at_monotonic_s - self.request.observation_monotonic_s
-            if age < 0 or age > self.guidance_max_age_s:
-                return False
+        age = now_monotonic_s - self.request.observation_monotonic_s
+        if age < 0 or age > self.guidance_max_age_s:
+            return False
+        if (self.guidance.scene_dependent and scene_id is not None and
+                self.request.source_scene_id is not None and
+                scene_id != self.request.source_scene_id):
+            return False
+        return True
+
+    def is_action_program_valid_for(
+        self, observation: HarnessObservation, now_monotonic_s: float,
+        *, scene_id: str | None = None,
+    ) -> bool:
+        """Check program provenance at actual arbitration/execution time."""
+        program = self.action_program
+        if program is None or now_monotonic_s > self.request.deadline_monotonic_s:
+            return False
+        if self.created_at_monotonic_s > now_monotonic_s:
+            return False
+        if observation.episode_id != self.request.episode_id:
+            return False
+        age = now_monotonic_s - self.request.observation_monotonic_s
+        if age < 0 or age > program.max_observation_age_s:
+            return False
+        if (program.scene_dependent and scene_id is not None and
+                self.request.source_scene_id is not None and
+                scene_id != self.request.source_scene_id):
+            return False
         return True
 
 

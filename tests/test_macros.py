@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from harnesses.actions import ActionPlan
+from harnesses.base import Decision, HarnessContext, HarnessObservation
+from harnesses.macros import ActionProgramError, MacroExecutor, compile_action_program
+from harnesses.runtime import StrategicGuidance, StrategicProposal, StrategicRequest
+
+
+def test_compile_action_language_to_canonical_actions() -> None:
+    program = compile_action_program(
+        "tap ArrowRight 2; hold w+d 800; click 500 300 right; move 10 20; "
+        "drag 10 20 30 40 200; wait 100",
+        allowed_keys={"ArrowRight", "w", "d"}, width=640, height=480,
+    )
+    assert [action["action"] for action in program.actions] == [
+        "press_key", "press_key", "key_chunk", "click", "mouse_move", "drag", "wait",
+    ]
+    assert program.actions[2] == {
+        "action": "key_chunk", "steps": [{"keys": ["w", "d"], "duration": 0.8}],
+        "release_after": True,
+    }
+    assert program.actions[3]["button"] == "right"
+    assert program.actions[4]["duration"] == 0.0
+    assert program.duration_s == 1.25
+    assert program.coordinate_sensitive and program.scene_dependent
+    assert program.max_observation_age_s == 1.0
+
+
+def test_key_only_program_can_have_strategic_freshness() -> None:
+    program = compile_action_program(
+        "hold Space+ArrowUp 700; tap Enter 2", allowed_keys={"Space", "ArrowUp", "Enter"}
+    )
+    assert not program.coordinate_sensitive
+    assert not program.scene_dependent
+    assert program.max_observation_age_s == 30.0
+    assert program.duration_s == 0.8
+
+
+def test_action_program_rejects_invalid_controls_coordinates_and_horizon() -> None:
+    invalid = (
+        ("hold w+notakey 200", {}),
+        ("hold w+d 200", {"allowed_keys": {"w"}}),
+        ("click 640 10", {"width": 640}),
+        ("move 1 1", {"allow_mouse": False}),
+        ("wait 5001", {}),
+        ("hold w 3000; wait 2500", {}),
+        ("fly ArrowUp", {}),
+        ("tap ArrowUp 0", {}),
+        ("wait 2.5", {}),
+    )
+    for source, options in invalid:
+        try:
+            compile_action_program(source, **options)
+        except ActionProgramError:
+            pass
+        else:
+            raise AssertionError(f"invalid action program was accepted: {source}")
+
+
+def test_action_program_never_allows_non_scene_dependent_coordinates() -> None:
+    program = compile_action_program("click 20 30", scene_dependent=False)
+    assert program.coordinate_sensitive
+    assert program.scene_dependent
+
+
+def test_macro_executor_sequences_actions_and_releases_inputs() -> None:
+    class Authority:
+        def __init__(self):
+            self.executed = []
+            self.released = 0
+
+        async def execute_actions(self, actions):
+            self.executed.extend(actions)
+
+        async def release_all_inputs(self):
+            self.released += 1
+
+    async def run():
+        authority = Authority()
+        program = compile_action_program("hold w 200; tap Space 2")
+        runner = MacroExecutor(authority)
+        await runner.run(program)
+        assert len(authority.executed) == 3
+        assert authority.released == 1
+        assert not runner.active
+
+    asyncio.run(run())
+
+
+def test_macro_executor_cancellation_releases_inputs() -> None:
+    class Authority:
+        def __init__(self):
+            self.entered = asyncio.Event()
+            self.released = 0
+
+        async def execute_actions(self, _actions):
+            self.entered.set()
+            await asyncio.Event().wait()
+
+        async def release_all_inputs(self):
+            self.released += 1
+
+    async def run():
+        authority = Authority()
+        runner = MacroExecutor(authority)
+        program = compile_action_program("hold ArrowLeft 5000")
+        task = asyncio.create_task(runner.run(program))
+        await authority.entered.wait()
+        await runner.interrupt()
+        assert task.cancelled()
+        assert authority.released >= 1
+        assert not runner.active
+
+    asyncio.run(run())
+
+
+def test_macro_executor_enforces_wall_clock_horizon_and_releases_inputs() -> None:
+    class Authority:
+        def __init__(self):
+            self.released = 0
+
+        async def execute_actions(self, _actions):
+            await asyncio.Event().wait()
+
+        async def release_all_inputs(self):
+            self.released += 1
+
+    async def run():
+        authority = Authority()
+        runner = MacroExecutor(authority, max_horizon_s=0.01)
+        try:
+            await runner.run(compile_action_program("wait 5000"))
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("macro executor did not enforce its runtime horizon")
+        assert authority.released == 1
+
+    asyncio.run(run())
+
+
+def test_strategy_proposal_uses_actual_monotonic_age_and_scene_id() -> None:
+    request = StrategicRequest(
+        "r", "episode", "episode:0", 10.0, 100.0, "reach target", source_scene_id="episode:0",
+    )
+    guidance = StrategicGuidance("scene", "reach target")
+    proposal = StrategicProposal(
+        request, ActionPlan.empty(), 11.0, guidance=guidance, guidance_max_age_s=30.0,
+    )
+    observation = HarnessObservation(1, 2.0, episode_id="episode", captured_at_monotonic_s=10.1)
+    assert proposal.is_guidance_valid_for(observation, 20.0, scene_id="episode:0")
+    assert not proposal.is_guidance_valid_for(observation, 20.0, scene_id="episode:1")
+    assert not proposal.is_guidance_valid_for(observation, 41.0, scene_id="episode:0")
+
+
+def test_macro_proposal_checks_scene_and_execution_time_freshness() -> None:
+    request = StrategicRequest(
+        "r", "episode", "episode:0", 10.0, 100.0, "click target", source_scene_id="episode:2",
+    )
+    from harnesses.runtime import StrategicGuidance
+    from harnesses.actions import ActionPlan
+    from harnesses.runtime import StrategicProposal
+
+    compiled = compile_action_program("click 50 50", width=100, height=100)
+    proposal = StrategicProposal(
+        request, ActionPlan.empty(), 10.5, guidance=StrategicGuidance("target", "click"),
+        action_program=compiled,
+    )
+    observation = HarnessObservation(1, 2.0, episode_id="episode", captured_at_monotonic_s=10.1)
+    assert proposal.is_action_program_valid_for(observation, 10.9, scene_id="episode:2")
+    assert not proposal.is_action_program_valid_for(observation, 11.1, scene_id="episode:2")
+    assert not proposal.is_action_program_valid_for(observation, 10.9, scene_id="episode:3")

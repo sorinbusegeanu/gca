@@ -16,7 +16,7 @@ measured results from the previous baseline.
 | V1.1 | Architecture alignment, standard benchmark protocol, and Cavebots rendering/scoring repair | Cavebots repair validated and complete four-game baseline recorded. See [`docs/experiments/V1.1.md`](docs/experiments/V1.1.md). |
 | V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Implemented and benchmarked on GGA practice plus DS-01 smoke; results in [`docs/experiments/V2.md`](docs/experiments/V2.md). |
 | V3 | Model-independent asynchronous VLM + CPU hybrid controller (F5, F7) | Implemented; V3-A four-game baseline complete; V3-B/C SGLang profiles configured but local inference not yet validated |
-| V4 | Compact action language and macros (F6, F7) | Planned |
+| V4 | Compact action language and macros (F6, F7) | Implemented and measured; standard result in `docs/benchmark-results.md`; live GPT emitted no macros in the standard run |
 | V5 | Temporal visual memory and action-effect history (F3, F4, F8) | Planned |
 | V6 | Runtime-generated closed-loop controllers (F6, F7) | Planned |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
@@ -139,15 +139,32 @@ provides structured strategy asynchronously. Run a smoke or the standard V3-A su
   --hybrid-config V3-A --seed 67 --runs 1 --benchmark-version V3
 ```
 
-V3-B/C use existing Game2Player profiles. With SGLang installed in an isolated
-environment and local model weights available, launch one server using
-`python -m tools.serve_model --model game2player-4b` or
-`game2player-9b`, then select `--hybrid-config V3-B` or `V3-C`. The default server
+V3-B/C use existing Game2Player profiles. SGLang is installed in the isolated
+`.venv-sglang` environment. With local model weights and free GPU memory available,
+launch one server using `.venv-sglang/bin/python -m tools.serve_model --model game2player-4b`
+or `game2player-9b`, then select `--hybrid-config V3-B` or `V3-C`. The default server
 endpoint is `http://127.0.0.1:30000/v1`; override it with `--model-endpoint`. Profile
 thinking can be selected with `--model-thinking off|on`. No model-serving package is
 installed automatically. See [`docs/experiments/V3.md`](docs/experiments/V3.md).
 The completed V3-A result is recorded in [`docs/benchmark-results.md`](docs/benchmark-results.md),
 with per-game metrics, traces and limitations in [`docs/experiments/V3.md`](docs/experiments/V3.md).
+
+V4 adds optional action programs to V3-A. They use a bounded DSL (`tap`, `hold`, `click`,
+`move`, `drag`, `wait`) and run through the same `ActionExecutor` while the CPU explorer
+and visual loop continue. The default program horizon is five seconds and can be reduced
+with `--macro-horizon-s`:
+
+```bash
+.venv/bin/python -m gca.benchmark --suite gga-practice --agent hybrid \
+  --hybrid-config V3-A --macro-horizon-s 5 --games off_line --duration-s 20 --seed 67
+.venv/bin/python -m gca.benchmark --suite gga-practice --agent hybrid \
+  --hybrid-config V3-A --macro-horizon-s 5 --seed 67 --runs 1 --benchmark-version V4
+```
+
+See [`docs/experiments/V4.md`](docs/experiments/V4.md) for the standard result, observed
+regression from V3-A, macro validation and limitations. V4 scored 0.113274 versus V3-A's
+0.176639; the standard GPT run emitted no action programs, while a deterministic browser
+smoke completed one forced macro.
 
 ## Project layout
 

@@ -16,7 +16,8 @@ from agents.types import ContextEntry, Observation
 from harnesses.actions import ActionContract, ActionPlan
 from harnesses.base import Decision, HarnessContext, HarnessObservation
 from harnesses.cpu import AdaptiveExplorer
-from harnesses.hybrid import HybridHarness, parse_guidance
+from harnesses.hybrid import HybridHarness, parse_guidance, parse_strategic_response
+from harnesses.macros import compile_action_program
 from harnesses.runtime import StrategicGuidance, StrategicProposal, StrategicRequest
 
 
@@ -40,6 +41,18 @@ def test_guidance_parser_normalizes_model_output_and_rejects_bad_fields() -> Non
         assert "list of strings" in str(exc)
     else:
         raise AssertionError("malformed guidance was accepted")
+
+
+def test_model_independent_response_parses_optional_macro_program() -> None:
+    guidance, source, dependent = parse_strategic_response(json.dumps({
+        "guidance": {"scene_interpretation": "menu", "immediate_objective": "start"},
+        "action_program": {"source": "click 50 80", "scene_dependent": True},
+    }))
+    compiled = compile_action_program(source or "", width=100, height=100,
+                                      scene_dependent=dependent)
+    assert guidance.immediate_objective == "start"
+    assert compiled.actions[0]["action"] == "click"
+    assert compiled.scene_dependent
 
 
 def test_qwen_tool_call_decodes_shared_guidance_note() -> None:
@@ -165,6 +178,29 @@ class _GuidingVLM:
         return None
 
 
+class _MacroVLM:
+    def __init__(self, source: str = "tap Space 2", scene_dependent: bool = False):
+        self.source = source
+        self.scene_dependent = scene_dependent
+
+    async def reset(self, _context):
+        return None
+
+    async def step(self, _observation):
+        return Decision(
+            plan=ActionPlan([{"action": "wait"}]),
+            note=json.dumps({
+                "guidance": {"scene_interpretation": "active game",
+                             "immediate_objective": "move forward"},
+                "action_program": {"source": self.source,
+                                   "scene_dependent": self.scene_dependent},
+            }),
+        )
+
+    async def close(self):
+        return None
+
+
 def test_cpu_decision_does_not_wait_for_background_inference() -> None:
     async def run() -> None:
         game = SimpleNamespace(
@@ -226,6 +262,76 @@ def test_structured_guidance_is_applied_on_shared_cpu_path() -> None:
             assert "VLM-preferred" in (proposal.decision.thinking or "")
             assert controller.metrics["decisions_influenced"] == 1
             assert controller.last_trace["selected_action"] == proposal.decision.plan.actions[0]
+            await controller.close()
+
+    asyncio.run(run())
+
+
+def test_fresh_macro_proposal_appears_on_the_controller_contract() -> None:
+    async def run() -> None:
+        game = SimpleNamespace(
+            game_rules="Use Space to jump.", width=320, height=240,
+            player=SimpleNamespace(
+                controls=SimpleNamespace(allowed_keys={"Space"}, allow_clicks=False),
+                context=SimpleNamespace(control_notes="Press Space to jump."),
+            ),
+        )
+        controller = HybridHarness(model_id=str(Path("catalog/models/codex-player.yaml")))
+        controller.vlm = _MacroVLM()
+        await controller.activate(HarnessContext("game", game, None, ActionContract(), seed=67))
+        with TemporaryDirectory() as temporary:
+            frame = Path(temporary) / "frame.png"
+            Image.new("RGB", (64, 64), "black").save(frame)
+            first = HarnessObservation(0, 0.0, screenshot_path=frame, remaining_s=100,
+                                      episode_id="ep", observation_id="ep:0",
+                                      captured_at_monotonic_s=time.monotonic())
+            await controller.decide(first)
+            assert controller._task is not None
+            await controller._task
+            second = HarnessObservation(1, 0.2, screenshot_path=frame, remaining_s=99.8,
+                                        episode_id="ep", observation_id="ep:1",
+                                        captured_at_monotonic_s=time.monotonic())
+            proposal = await controller.decide(second)
+            assert proposal.macro_proposal is not None
+            assert proposal.macro_proposal.action_program is not None
+            assert proposal.macro_proposal.action_program.source == "tap Space 2"
+            assert proposal.macro_proposal.request.source_scene_id == controller.scene_id
+            await controller.close()
+
+    asyncio.run(run())
+
+
+def test_scene_change_during_inference_rejects_coordinate_macro() -> None:
+    async def run() -> None:
+        game = SimpleNamespace(
+            game_rules="Click the visible target.", width=320, height=240,
+            player=SimpleNamespace(
+                controls=SimpleNamespace(allowed_keys=set(), allow_clicks=True),
+                context=SimpleNamespace(control_notes="Click target."),
+            ),
+        )
+        controller = HybridHarness(model_id=str(Path("catalog/models/codex-player.yaml")))
+        controller.vlm = _MacroVLM("click 50 50", True)
+        await controller.activate(HarnessContext("game", game, None, ActionContract(), seed=67))
+        with TemporaryDirectory() as temporary:
+            dark = Path(temporary) / "dark.png"
+            bright = Path(temporary) / "bright.png"
+            Image.new("RGB", (64, 64), "black").save(dark)
+            Image.new("RGB", (64, 64), "white").save(bright)
+            first = HarnessObservation(0, 0.0, screenshot_path=dark, remaining_s=100,
+                                      episode_id="ep", observation_id="ep:0",
+                                      captured_at_monotonic_s=time.monotonic())
+            await controller.decide(first)
+            assert controller._task is not None
+            await controller._task
+            changed = HarnessObservation(1, 0.2, screenshot_path=bright, remaining_s=99.8,
+                                         episode_id="ep", observation_id="ep:1",
+                                         captured_at_monotonic_s=time.monotonic())
+            proposal = await controller.decide(changed)
+            assert controller.last_trace["scene_changed"]
+            assert proposal.macro_proposal is None
+            assert controller.metrics["proposal_scene_invalidations"] == 1
+            assert controller.metrics["macro_scene_invalidations"] == 1
             await controller.close()
 
     asyncio.run(run())

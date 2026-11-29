@@ -8,7 +8,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from harnesses.actions import ActionContract, ActionPlan, normalize_key
 from harnesses.base import Decision, HarnessContext, HarnessObservation
@@ -77,6 +77,10 @@ class AdaptiveExplorer:
         self.last_trial_horizon_s = 0.2
         self._guidance: StrategicGuidance | None = None
         self._guidance_signature: tuple[Any, ...] | None = None
+        self._episode_id: str | None = None
+        self._scene_generation = 0
+        self.scene_id = "episode:0"
+        self.last_guidance_effect: dict[str, Any] = {}
 
     @staticmethod
     def parse_objectives(text: str) -> tuple[str, ...]:
@@ -144,6 +148,10 @@ class AdaptiveExplorer:
         self._active_trial_remaining = 0
         self._guidance = None
         self._guidance_signature = None
+        self._episode_id = None
+        self._scene_generation = 0
+        self.scene_id = "episode:0"
+        self.last_guidance_effect = {}
         seed = self.config.seed if context.seed is None else context.seed
         self.rng.seed(seed)
         definition = context.game
@@ -152,6 +160,7 @@ class AdaptiveExplorer:
         controls = definition.player.controls
         notes = definition.player.context.control_notes
         self.public_brief = " ".join((brief, notes))
+        self._episode_id = str(context.game_id)
         self.viewport = (int(getattr(definition, "width", 1280)),
                          int(getattr(definition, "height", 720)))
         self.objective_categories = self.parse_objectives(self.public_brief)
@@ -160,12 +169,20 @@ class AdaptiveExplorer:
                                                   max_keys_per_action=self.config.max_keys_per_action)
         self.assessor.reset()
 
-    async def decide(self, observation: HarnessObservation) -> ControllerProposal:
+    async def decide(
+        self, observation: HarnessObservation,
+        *, before_select: Callable[[AssessmentSignal, str], None] | None = None,
+    ) -> ControllerProposal:
         started = time.monotonic()
         signal = await self.assessor.assess(self._last_observation, observation)
+        features = self.assessor.last_features
+        if features and features.scene_change:
+            self._scene_generation += 1
+        self.scene_id = f"{observation.episode_id or self._episode_id or 'episode'}:{self._scene_generation}"
+        if before_select is not None:
+            before_select(signal, self.scene_id)
         if "scene_change" in signal.evidence and self._guidance and self._guidance.scene_dependent:
             self.set_guidance(None)
-        features = self.assessor.last_features
         if features and features.scene_change:
             self.stats.clear()
             self.duration_levels.clear()
@@ -198,6 +215,8 @@ class AdaptiveExplorer:
             action_index = self._active_trial_action
             self._active_trial_remaining -= 1
             rationale = "continuing the current closed-loop action trial"
+            self.last_guidance_effect = {"action_selection_changed": False,
+                                         "trial_duration_changed": False}
         else:
             action_index, rationale = self._select(context_key, force_explore=recovering)
             self._active_trial_action = action_index
@@ -205,13 +224,28 @@ class AdaptiveExplorer:
                 self._action_id(action_index, self.candidates[action_index]), 0
             )
             self.last_trial_horizon_s = self.config.durations_s[duration_index]
-            if self._guidance and self._action_id(action_index, self.candidates[action_index]) in self._guidance.preferred_actions:
+            base_duration = self.last_trial_horizon_s
+            preferred = bool(self._guidance and
+                             self._action_id(action_index, self.candidates[action_index])
+                             in self._guidance.preferred_actions)
+            if preferred:
                 requested = self._guidance.recommended_trial_duration_s
                 if requested is not None:
                     self.last_trial_horizon_s = min(
                         self.config.durations_s,
                         key=lambda item: (abs(item - requested), item),
                     )
+            self.last_guidance_effect = {
+                "action_selection_changed": "VLM-preferred" in rationale,
+                "preferred_action": preferred,
+                "requested_trial_duration_s": (
+                    self._guidance.recommended_trial_duration_s
+                    if preferred and self._guidance else None
+                ),
+                "base_trial_duration_s": base_duration,
+                "selected_trial_duration_s": self.last_trial_horizon_s,
+                "trial_duration_changed": self.last_trial_horizon_s != base_duration,
+            }
             self._active_trial_remaining = max(0, round(self.last_trial_horizon_s / 0.2) - 1)
         action = dict(self.candidates[action_index])
         if action.get("action") in {"click", "click_hold", "mouse_move"}:

@@ -172,6 +172,18 @@ class ActionPlan:
 
 
 @dataclass(frozen=True, slots=True)
+class CompiledActionProgram:
+    """Validated, bounded sequence of canonical input actions."""
+
+    source: str
+    actions: tuple[Action, ...]
+    duration_s: float
+    coordinate_sensitive: bool
+    scene_dependent: bool
+    max_observation_age_s: float
+
+
+@dataclass(frozen=True, slots=True)
 class ActionContract:
     """Prompt, schema, and validation constraints for one harness."""
 

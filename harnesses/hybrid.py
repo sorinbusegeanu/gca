@@ -21,6 +21,7 @@ from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.runtime import (ControllerProposal, StrategicGuidance,
                                StrategicProposal, StrategicRequest)
 from harnesses.vlm import VLMConfig, VLMHarness
+from harnesses.macros import ActionProgramError, CompiledActionProgram, compile_action_program
 
 
 GUIDANCE_MAX_AGE_S = 30.0
@@ -29,11 +30,14 @@ REQUEST_DEADLINE_S = 90.0
 
 GUIDANCE_INSTRUCTIONS = """This is an asynchronous strategy request. Keep playing from the current screen.
 Choose the immediate action using the normal computer_use action. In its required `note`
-field, return only compact JSON with this shape:
-{"scene_interpretation":"...","immediate_objective":"...","discovered_mechanics":["..."],"preferred_actions":["candidate-id"],"ineffective_actions":["candidate-id"],"recommended_trial_duration_s":0.2,"rationale":"...","scene_dependent":true}
+field, return compact JSON with this model-independent shape:
+{"guidance":{"scene_interpretation":"...","immediate_objective":"...","discovered_mechanics":["..."],"preferred_actions":["candidate-id"],"ineffective_actions":["candidate-id"],"recommended_trial_duration_s":0.2,"rationale":"...","scene_dependent":true},"action_program":null}
+You may instead set action_program to {"source":"tap ArrowRight 2; hold ArrowUp+Space 600","scene_dependent":true}.
 Use only candidate IDs supplied in the user context. The note must be JSON, not prose.
-Prefer an empty immediate action by using wait when no action is safe; CPU control continues
-between model responses. Do not claim objective progress unless it is visibly supported."""
+Action programs are optional. Use them only for a short coherent sequence directly supported
+by the current screen. The runtime validates controls, coordinates, duration and freshness.
+Coordinate-based programs must be scene-dependent. Prefer null when no sequence is useful.
+Do not claim objective progress unless it is visibly supported."""
 
 
 def parse_guidance(value: Any) -> StrategicGuidance:
@@ -46,6 +50,8 @@ def parse_guidance(value: Any) -> StrategicGuidance:
     if text.startswith("```json") and text.endswith("```"):
         text = text[7:-3].strip()
     raw = json.loads(text)
+    if isinstance(raw, dict) and isinstance(raw.get("guidance"), dict):
+        raw = raw["guidance"]
     if not isinstance(raw, dict):
         raise ValueError("guidance must be a JSON object")
     def strings(name: str) -> tuple[str, ...]:
@@ -78,6 +84,35 @@ def parse_guidance(value: Any) -> StrategicGuidance:
     )
 
 
+def parse_strategic_response(value: Any) -> tuple[StrategicGuidance, str | None, bool | None]:
+    """Decode shared guidance plus optional DSL source from the provider-neutral note."""
+    if not isinstance(value, str):
+        raise ValueError("model response did not contain a strategic response note")
+    text = value.strip()
+    if text.startswith("GUIDANCE_JSON:"):
+        text = text[len("GUIDANCE_JSON:"):].strip()
+    if text.startswith("```json") and text.endswith("```"):
+        text = text[7:-3].strip()
+    raw = json.loads(text)
+    if not isinstance(raw, dict):
+        raise ValueError("strategic response must be a JSON object")
+    guidance = parse_guidance(json.dumps(raw.get("guidance", raw)))
+    program = raw.get("action_program")
+    if program is None:
+        return guidance, None, None
+    if isinstance(program, str):
+        return guidance, program, None
+    if not isinstance(program, dict):
+        raise ValueError("action_program must be null, a source string, or an object")
+    source = program.get("source", program.get("program"))
+    if not isinstance(source, str):
+        raise ValueError("action_program.source must be a string")
+    dependent = program.get("scene_dependent")
+    if dependent is not None and not isinstance(dependent, bool):
+        raise ValueError("action_program.scene_dependent must be a boolean")
+    return guidance, source, dependent
+
+
 class HybridHarness:
     """GameplayController that never waits for VLM inference on the CPU decision path."""
 
@@ -86,12 +121,16 @@ class HybridHarness:
     def __init__(self, *, model_id: str, config: VLMConfig | None = None,
                  explorer_config: ExplorerConfig | None = None,
                  guidance_max_age_s: float = GUIDANCE_MAX_AGE_S,
-                 immediate_max_age_s: float = IMMEDIATE_MAX_AGE_S):
+                 immediate_max_age_s: float = IMMEDIATE_MAX_AGE_S,
+                 macro_horizon_s: float = 5.0):
         if guidance_max_age_s <= 0 or immediate_max_age_s <= 0:
             raise ValueError("proposal ages must be positive")
+        if not 0 < macro_horizon_s <= 5.0:
+            raise ValueError("macro_horizon_s must be in (0, 5]")
         self.model_id = model_id
         self.guidance_max_age_s = guidance_max_age_s
         self.immediate_max_age_s = immediate_max_age_s
+        self.macro_horizon_s = macro_horizon_s
         self.vlm = VLMHarness(
             model_id=model_id,
             config=replace(config or VLMConfig(), prompt_suffix=GUIDANCE_INSTRUCTIONS),
@@ -105,13 +144,27 @@ class HybridHarness:
         self._game: Any | None = None
         self._contract = ActionContract(max_actions=1, duration_policy="optional")
         self._closed = False
-        self.metrics: dict[str, Any] = {
+        self.metrics: dict[str, Any] = self._new_metrics()
+        self.last_trace: dict[str, Any] = {}
+        self.scene_id = "episode:0"
+        self.rejection_reasons: dict[str, int] = {}
+
+    @staticmethod
+    def _new_metrics() -> dict[str, Any]:
+        return {
             "proposals_received": 0, "proposals_accepted": 0, "proposals_rejected": 0,
+            "proposal_expirations": 0, "proposal_scene_invalidations": 0,
+            "proposal_parsing_failures": 0, "proposal_execution_failures": 0,
             "immediate_overrides": 0, "immediate_rejections": 0,
             "decisions_influenced": 0, "model_calls": 0, "tokens": {},
-            "inference_latency_s": [], "inference_errors": [],
+            "inference_latency_s": [], "inference_errors": [], "rejection_reasons": {},
+            "macros_generated": 0, "macros_accepted": 0, "macros_completed": 0,
+            "macros_interrupted": 0, "macros_rejected": 0, "macros_expired": 0,
+            "macro_scene_invalidations": 0,
+            "macro_parse_failures": 0, "macro_execution_failures": 0,
+            "macro_seconds": 0.0, "macro_duration_samples_s": [],
+            "cpu_fallback_decisions": 0, "model_responses_received": 0,
         }
-        self.last_trace: dict[str, Any] = {}
 
     async def activate(self, context: HarnessContext) -> None:
         if self._task is not None and not self._task.done():
@@ -129,11 +182,9 @@ class HybridHarness:
         self._accepted_guidance_ids: set[str] = set()
         self._task = None
         self._task_request_id = None
-        self.metrics = {"proposals_received": 0, "proposals_accepted": 0,
-                        "proposals_rejected": 0, "immediate_overrides": 0,
-                        "immediate_rejections": 0, "decisions_influenced": 0,
-                        "model_calls": 0, "tokens": {}, "inference_latency_s": [],
-                        "inference_errors": []}
+        self.metrics = self._new_metrics()
+        self.scene_id = "episode:0"
+        self.rejection_reasons = {}
 
     @property
     def _last_signal(self):
@@ -162,34 +213,52 @@ class HybridHarness:
     async def decide(self, observation: HarnessObservation) -> ControllerProposal:
         if self._closed:
             raise RuntimeError("hybrid harness is closed")
-        now = time.monotonic()
-        completed = self._collect_completed(observation, now)
-        guidance_proposal = self._proposal
-        guidance_valid = bool(guidance_proposal and guidance_proposal.is_guidance_valid_for(
-            observation, now, scene_changed=False))
-        guidance = guidance_proposal.guidance if guidance_valid and guidance_proposal else None
-        if guidance_valid and guidance_proposal and guidance_proposal.request.request_id not in self._accepted_guidance_ids:
-            self._accepted_guidance_ids.add(guidance_proposal.request.request_id)
-            self.metrics["proposals_accepted"] += 1
-        elif guidance_proposal and not guidance_valid:
-            self.metrics["proposals_rejected"] += 1
-            self._proposal = None
-        self.explorer.set_guidance(guidance)
-        cpu = await self.explorer.decide(observation)
+        completed = self._collect_completed()
+        current_guidance_valid = False
+        current_scene_id = self.scene_id
+
+        def apply_current_context(_signal, scene_id: str) -> None:
+            nonlocal current_guidance_valid, current_scene_id
+            current_scene_id = scene_id
+            self.scene_id = scene_id
+            candidate = self._proposal
+            guidance = None
+            if candidate is not None:
+                now = time.monotonic()
+                current_guidance_valid = candidate.is_guidance_valid_for(
+                    observation, now, scene_id=scene_id,
+                )
+                if current_guidance_valid:
+                    guidance = candidate.guidance
+                    request_id = candidate.request.request_id
+                    if request_id not in self._accepted_guidance_ids:
+                        self._accepted_guidance_ids.add(request_id)
+                        self.metrics["proposals_accepted"] += 1
+                else:
+                    age = now - candidate.request.observation_monotonic_s
+                    if age > candidate.guidance_max_age_s or now > candidate.request.deadline_monotonic_s:
+                        self.metrics["proposal_expirations"] += 1
+                        self._record_rejection("expired")
+                    elif (candidate.guidance and candidate.guidance.scene_dependent and
+                          candidate.request.source_scene_id not in (None, scene_id)):
+                        self.metrics["proposal_scene_invalidations"] += 1
+                        self._record_rejection("scene_changed_during_inference")
+                    else:
+                        self._record_rejection("invalid_provenance")
+                    self.metrics["proposals_rejected"] += 1
+                    self._proposal = None
+            self.explorer.set_guidance(guidance)
+
+        cpu = await self.explorer.decide(observation, before_select=apply_current_context)
         scene_changed = bool(self.explorer._last_signal and
                              "scene_change" in self.explorer._last_signal.evidence)
-        if scene_changed and guidance and guidance.scene_dependent:
-            self._proposal = None
-            guidance_valid = False
-            self.explorer.set_guidance(None)
+        self.scene_id = current_scene_id
 
         immediate_used = False
         selected_plan = cpu.decision.plan
         immediate = completed
         if immediate is not None and immediate.immediate_action is not None:
-            context_valid = not (scene_changed and immediate.guidance and
-                                 immediate.guidance.scene_dependent)
-            if context_valid and immediate.is_valid_for(observation, time.monotonic()) and self._compatible(
+            if immediate.is_valid_for(observation, time.monotonic()) and self._compatible(
                     immediate.immediate_action, observation):
                 selected_plan = ActionPlan([immediate.immediate_action])
                 self.explorer.discard_pending_outcome()
@@ -198,7 +267,41 @@ class HybridHarness:
             else:
                 self.metrics["proposals_rejected"] += 1
                 self.metrics["immediate_rejections"] += 1
-        influenced = bool(guidance_valid and cpu.decision.thinking and "VLM-preferred" in cpu.decision.thinking)
+                age = time.monotonic() - immediate.request.observation_monotonic_s
+                if (age > immediate.max_observation_age_s or
+                        time.monotonic() > immediate.request.deadline_monotonic_s):
+                    self.metrics["proposal_expirations"] += 1
+                    self._record_rejection("immediate_action_expired")
+                else:
+                    self._record_rejection("immediate_action_incompatible")
+
+        macro_proposal = None
+        if completed is not None and completed.action_program is not None:
+            if completed.is_action_program_valid_for(
+                observation, time.monotonic(), scene_id=current_scene_id,
+            ):
+                macro_proposal = completed
+            else:
+                age = time.monotonic() - completed.request.observation_monotonic_s
+                if age > completed.action_program.max_observation_age_s:
+                    self.metrics["macros_expired"] += 1
+                    self._record_rejection("macro_expired")
+                else:
+                    self.metrics["macro_scene_invalidations"] += 1
+                    self._record_rejection("macro_scene_or_episode_invalid")
+                self.metrics["macros_rejected"] += 1
+
+        if macro_proposal is not None and immediate_used:
+            # An action program is the response's executable intent; do not count or
+            # emit the same response's one-step action as if it also took effect.
+            selected_plan = cpu.decision.plan
+            immediate_used = False
+            self.metrics["immediate_overrides"] = max(
+                0, int(self.metrics["immediate_overrides"]) - 1
+            )
+
+        guidance = self._proposal.guidance if current_guidance_valid and self._proposal else None
+        influenced = bool(guidance and cpu.decision.thinking and "VLM-preferred" in cpu.decision.thinking)
         if influenced:
             self.metrics["decisions_influenced"] += 1
         decision = replace(
@@ -206,23 +309,34 @@ class HybridHarness:
             note=(f"hybrid immediate override; {immediate.rationale or ''}" if immediate_used
                   else cpu.decision.note),
         )
-        result = replace(cpu, controller_id=self.controller_id, decision=decision)
+        result = replace(cpu, controller_id=self.controller_id, decision=decision,
+                         macro_proposal=macro_proposal)
         self.last_trace = {
-            "guidance_valid": guidance_valid,
+            "guidance_valid": current_guidance_valid,
             "guidance": guidance.__dict__ if guidance and hasattr(guidance, "__dict__") else (
                 {name: getattr(guidance, name) for name in guidance.__dataclass_fields__} if guidance else None),
             "immediate_proposal_used": immediate_used,
             "cpu_action": cpu.decision.plan.actions[0] if cpu.decision.plan.actions else None,
             "selected_action": selected_plan.actions[0] if selected_plan.actions else None,
             "guidance_influenced_cpu": influenced,
+            "guidance_effect": dict(self.explorer.last_guidance_effect),
             "scene_changed": scene_changed,
+            "scene_id": current_scene_id,
+            "action_program": (
+                {"source": macro_proposal.action_program.source,
+                 "actions": list(macro_proposal.action_program.actions),
+                 "duration_s": macro_proposal.action_program.duration_s,
+                 "coordinate_sensitive": macro_proposal.action_program.coordinate_sensitive,
+                 "scene_dependent": macro_proposal.action_program.scene_dependent}
+                if macro_proposal and macro_proposal.action_program else None
+            ),
             "inference_pending": bool(self._task and not self._task.done()),
         }
         if self._task is None:
             self._schedule(observation)
         return result
 
-    def _collect_completed(self, current: HarnessObservation, now: float) -> StrategicProposal | None:
+    def _collect_completed(self) -> StrategicProposal | None:
         task = self._task
         if task is None or not task.done():
             return None
@@ -231,6 +345,11 @@ class HybridHarness:
         try:
             proposal = task.result()
         except asyncio.CancelledError:
+            return None
+        except ValueError as exc:
+            self._proposal = None
+            self.metrics["proposals_rejected"] += 1
+            self._record_rejection(f"response_parse_error:{exc}")
             return None
         except Exception as exc:
             self.metrics["inference_errors"].append(f"{type(exc).__name__}: {exc}")
@@ -242,6 +361,10 @@ class HybridHarness:
                                                        proposal.request.observation_monotonic_s))
         self._proposal = proposal
         return proposal
+
+    def _record_rejection(self, reason: str) -> None:
+        reasons = self.metrics.setdefault("rejection_reasons", {})
+        reasons[reason] = int(reasons.get(reason, 0)) + 1
 
     def _schedule(self, observation: HarnessObservation) -> None:
         if not observation.episode_id or not observation.observation_id or not observation.screenshot_path:
@@ -265,6 +388,7 @@ class HybridHarness:
             observation_monotonic_s=source_time,
             deadline_monotonic_s=source_time + REQUEST_DEADLINE_S,
             objective="maximize visible progress while sustaining autonomous CPU control",
+            source_scene_id=self.scene_id,
         )
         self._task_request_id = request.request_id
         self._task = asyncio.create_task(self.propose(request, augmented))
@@ -275,15 +399,41 @@ class HybridHarness:
         started = time.monotonic()
         self.metrics["model_calls"] += 1
         decision = await self.vlm.step(observation)
+        self.metrics["model_responses_received"] = int(
+            self.metrics.get("model_responses_received", 0)
+        ) + 1
         for key, value in (decision.usage or {}).items():
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 self.metrics["tokens"][key] = self.metrics["tokens"].get(key, 0) + int(value)
-        guidance = parse_guidance(decision.note)
+        try:
+            guidance, program_source, scene_dependent = parse_strategic_response(decision.note)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            self.metrics["proposal_parsing_failures"] += 1
+            raise
         immediate = None
         if decision.plan.actions:
             normalized = self._contract.normalize(decision.plan.actions)
             if normalized.actions and normalized.actions[0].get("action") != "wait":
                 immediate = normalized.actions[0]
+        action_program: CompiledActionProgram | None = None
+        if program_source is not None:
+            self.metrics["macros_generated"] += 1
+            controls = getattr(getattr(self._game, "player", None), "controls", None)
+            allowed_keys = set(getattr(controls, "allowed_keys", ()) or ())
+            try:
+                action_program = compile_action_program(
+                    program_source,
+                    allowed_keys=allowed_keys or None,
+                    allow_mouse=bool(getattr(controls, "allow_clicks", True)),
+                    width=int(getattr(self._game, "width", 1280)),
+                    height=int(getattr(self._game, "height", 720)),
+                    max_horizon_s=self.macro_horizon_s,
+                    scene_dependent=scene_dependent,
+                )
+            except (ActionProgramError, TypeError, ValueError) as exc:
+                self.metrics["macro_parse_failures"] += 1
+                self.metrics["macros_rejected"] += 1
+                self._record_rejection(f"macro_parse_error:{exc}")
         return StrategicProposal(
             request=request,
             plan=ActionPlan([immediate] if immediate else []),
@@ -292,6 +442,7 @@ class HybridHarness:
             max_observation_age_s=self.immediate_max_age_s,
             guidance=guidance, immediate_action=immediate,
             guidance_max_age_s=self.guidance_max_age_s,
+            action_program=action_program,
         )
 
     async def cancel(self, request_id: str) -> None:

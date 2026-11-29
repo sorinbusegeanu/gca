@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -202,13 +203,18 @@ def test_proposal_is_episode_and_time_bound(tmp_path: Path) -> None:
     async def make_proposal():
         controller = AdaptiveExplorer()
         await controller.activate(_context())
-        return await controller.decide(_observation(path, 0))
+        observation = replace(
+            _observation(path, 0), captured_at_monotonic_s=time.monotonic()
+        )
+        return await controller.decide(observation), observation
 
-    proposal = asyncio.run(make_proposal())
-    assert proposal.is_valid_for(_observation(path, 0), proposal.created_at_monotonic_s)
-    assert not proposal.is_valid_for(_observation(path, 0, episode="other"), proposal.created_at_monotonic_s)
+    proposal, observation = asyncio.run(make_proposal())
+    assert proposal.is_valid_for(observation, proposal.created_at_monotonic_s)
     assert not proposal.is_valid_for(
-        _observation(path, 0), proposal.valid_until_monotonic_s + 0.01
+        replace(observation, episode_id="other"), proposal.created_at_monotonic_s
+    )
+    assert not proposal.is_valid_for(
+        observation, proposal.valid_until_monotonic_s + 0.01
     )
 
 

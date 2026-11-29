@@ -33,6 +33,7 @@ from harnesses.base import (
 from harnesses.vlm import VLMConfig, VLMHarness
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.hybrid import HybridHarness
+from harnesses.macros import CompiledActionProgram, MacroExecutor
 from harnesses.runtime import GameplayController
 
 from .benchmark import _model_profile, _slug
@@ -326,6 +327,8 @@ async def _execute_program(
     observation_capture_started_at: float,
     action_events_path: Path | None = None,
     decision_index: int | None = None,
+    *,
+    record_observation_to_action: bool = True,
 ) -> list[dict[str, Any]]:
     for action in actions:
         action_started_at = time.monotonic()
@@ -360,9 +363,10 @@ async def _execute_program(
                                               "decision_index": decision_index,
                                               "status": "complete"})
         execution_metrics["effective_actions"] = execution_metrics.get("effective_actions", 0) + 1
-        execution_metrics.setdefault("observation_to_action_s", []).append(
-            max(0.0, action_started_at - observation_capture_started_at)
-        )
+        if record_observation_to_action:
+            execution_metrics.setdefault("observation_to_action_s", []).append(
+                max(0.0, action_started_at - observation_capture_started_at)
+            )
     return []
 
 
@@ -412,7 +416,10 @@ async def _run_game(
     )
     manager: BrowserGameManager | None = None
     executor: ActionExecutor | None = None
+    macro_executor: MacroExecutor | None = None
     program: asyncio.Task | None = None
+    active_macro: CompiledActionProgram | None = None
+    active_macro_started_at: float | None = None
     video_obj = None
     started: float | None = None
     raw_best: float | None = None
@@ -510,26 +517,107 @@ async def _run_game(
         executor = ActionExecutor(
             manager.page, RoleControls(allow_clicks=True), on_input=record_input
         )
+        macro_executor = MacroExecutor(
+            executor, max_horizon_s=getattr(harness, "macro_horizon_s", 5.0)
+        )
         trace_path = episode_dir / "decisions.jsonl"
         observation_path = episode_dir / "observations.jsonl"
         action_events_path = episode_dir / "actions.jsonl"
+        macro_events_path = episode_dir / "macros.jsonl"
+        macro_events_path.touch()
 
         def collect_program_outcome() -> None:
             nonlocal program, previous_result, action_failures
+            nonlocal active_macro, active_macro_started_at, program_started_at
             if program is None or not program.done() or program.cancelled():
                 return
             finished_program = program
             program = None
+            completed_errors: list[dict[str, Any]] = []
             try:
-                completed_errors = finished_program.result()
+                result = finished_program.result()
+                if isinstance(result, list):
+                    completed_errors = result
             except Exception as exc:
                 completed_errors = [{"reason": f"{type(exc).__name__}: {exc}"}]
+            if active_macro is not None:
+                now = time.monotonic()
+                duration = max(0.0, now - (active_macro_started_at or now))
+                harness.metrics["macro_seconds"] += duration
+                harness.metrics["macro_duration_samples_s"].append(duration)
+                if completed_errors:
+                    harness.metrics["macro_execution_failures"] += 1
+                    harness.metrics["proposal_execution_failures"] += 1
+                    harness.metrics["macros_interrupted"] += 1
+                    reasons = harness.metrics.setdefault("macro_interrupt_reasons", {})
+                    reasons["execution_failure"] = int(reasons.get("execution_failure", 0)) + 1
+                else:
+                    harness.metrics["macros_completed"] += 1
+                _write_jsonl(macro_events_path, {
+                    "status": "failed" if completed_errors else "completed",
+                    "elapsed_s": round((now - started) if started else 0.0, 4),
+                    "duration_s": round(duration, 6),
+                    "error": completed_errors[0] if completed_errors else None,
+                    "source": active_macro.source,
+                })
+                active_macro = None
+                active_macro_started_at = None
+                program_started_at = None
             if completed_errors:
                 action_failures += len(completed_errors)
                 previous_result = {
                     **(previous_result or {}),
                     "errors": completed_errors,
                 }
+
+        async def interrupt_active_macro(reason: str) -> None:
+            nonlocal active_macro, active_macro_started_at, program, program_started_at
+            if active_macro is None:
+                return
+            if program is not None and program.done():
+                collect_program_outcome()
+            if active_macro is None:
+                return
+            if macro_executor is not None:
+                await macro_executor.interrupt()
+            now = time.monotonic()
+            duration = max(0.0, now - (active_macro_started_at or now))
+            harness.metrics["macro_seconds"] += duration
+            harness.metrics["macro_duration_samples_s"].append(duration)
+            harness.metrics["macros_interrupted"] += 1
+            reasons = harness.metrics.setdefault("macro_interrupt_reasons", {})
+            reasons[reason] = int(reasons.get(reason, 0)) + 1
+            _write_jsonl(macro_events_path, {
+                "status": "interrupted",
+                "elapsed_s": round((now - started) if started else 0.0, 4),
+                "duration_s": round(duration, 6),
+                "reason": reason,
+                "source": active_macro.source,
+            })
+            active_macro = None
+            active_macro_started_at = None
+            program = None
+            program_started_at = None
+
+        async def execute_compiled_macro(
+            compiled: CompiledActionProgram, *, capture_started_at: float,
+            decision_index: int,
+        ) -> None:
+            assert macro_executor is not None
+            first_action = True
+
+            async def execute_one(action: dict[str, Any]) -> None:
+                nonlocal first_action
+                errors = await _execute_program(
+                    executor, [action], execution_metrics, capture_started_at,
+                    action_events_path, decision_index,
+                    record_observation_to_action=first_action,
+                )
+                first_action = False
+                if errors:
+                    raise RuntimeError(str(errors[0].get("reason", "macro action failed")))
+
+            await macro_executor.run(compiled, execute_one)
 
         while time.monotonic() - started < duration_s:
             if not cpu_controller or observations == 0:
@@ -648,6 +736,14 @@ async def _run_game(
             finally:
                 stop_sampling.set()
                 await sampler
+            macro_proposal = (
+                proposal.macro_proposal
+                if proposal is not None and isinstance(harness, HybridHarness)
+                else None
+            )
+            if (isinstance(harness, HybridHarness) and active_macro is not None and
+                    harness.last_trace.get("scene_changed")):
+                await interrupt_active_macro("scene_change")
             inference_s = time.monotonic() - call_started
             inference.append(inference_s)
             decisions += 1
@@ -690,6 +786,11 @@ async def _run_game(
                      "selected_action_index": harness._decision_index - 1} if cpu_controller else None
                 ),
                 "hybrid": (dict(harness.last_trace) if isinstance(harness, HybridHarness) else None),
+                "macro_runtime": ({
+                    "active": active_macro is not None,
+                    "source": active_macro.source if active_macro else None,
+                    "scene_id": getattr(harness, "scene_id", None),
+                } if isinstance(harness, HybridHarness) else None),
             })
             if decision.stop or decision.report or not proposal_valid:
                 # GGA episodes run for their fixed real-time budget. The V0
@@ -703,6 +804,7 @@ async def _run_game(
             if time.monotonic() - started >= duration_s:
                 break
             await _until_boundary(started)
+            collect_program_outcome()
             if cpu_controller:
                 proposal_valid = proposal.is_valid_for(observation, time.monotonic())
                 if not proposal_valid:
@@ -717,6 +819,70 @@ async def _run_game(
                         "execution_error": "proposal expired before grid boundary",
                     })
                     continue
+            if (isinstance(harness, HybridHarness) and macro_proposal is not None and
+                    macro_proposal.action_program is not None):
+                macro = macro_proposal.action_program
+                current_scene_id = harness.scene_id
+                valid_macro = macro_proposal.is_action_program_valid_for(
+                    observation, time.monotonic(), scene_id=current_scene_id,
+                )
+                if not valid_macro:
+                    age = time.monotonic() - macro_proposal.request.observation_monotonic_s
+                    if age > macro.max_observation_age_s:
+                        harness.metrics["macros_expired"] += 1
+                        reason = "expired_before_execution"
+                    else:
+                        harness.metrics["macros_rejected"] += 1
+                        harness.metrics["macro_scene_invalidations"] += 1
+                        reason = "scene_or_episode_changed_before_execution"
+                    harness._record_rejection(reason)
+                    _write_jsonl(macro_events_path, {
+                        "status": "rejected", "reason": reason,
+                        "elapsed_s": round(time.monotonic() - started, 4),
+                        "source": macro.source,
+                    })
+                else:
+                    if active_macro is not None:
+                        await interrupt_active_macro("replaced_by_new_macro")
+                    if program is not None and not program.done():
+                        program.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await program
+                    await _release_inputs(executor)
+                    active_macro = macro
+                    active_macro_started_at = time.monotonic()
+                    action_reply_at = active_macro_started_at
+                    program_started_at = active_macro_started_at
+                    program_duration_s = macro.duration_s
+                    program = asyncio.create_task(execute_compiled_macro(
+                        macro, capture_started_at=capture_start,
+                        decision_index=decisions - 1,
+                    ))
+                    held_buttons.clear()
+                    harness.metrics["macros_accepted"] += 1
+                    harness.discard_pending_outcome()
+                    previous_result = {
+                        "actions": [{"action": "macro_step", **action} for action in macro.actions],
+                        "errors": [], "macro_active": True,
+                    }
+                    _write_jsonl(macro_events_path, {
+                        "status": "started", "elapsed_s": round(time.monotonic() - started, 4),
+                        "source": macro.source, "actions": list(macro.actions),
+                        "duration_s": macro.duration_s,
+                        "scene_id": current_scene_id,
+                        "coordinate_sensitive": macro.coordinate_sensitive,
+                    })
+            if (isinstance(harness, HybridHarness) and active_macro is not None and
+                    program is not None and not program.done()):
+                harness.discard_pending_outcome()
+                harness.metrics["cpu_decisions_suppressed"] = int(
+                    harness.metrics.get("cpu_decisions_suppressed", 0)
+                ) + 1
+                previous_result = {
+                    "actions": [], "errors": [], "macro_active": True,
+                    "macro_source": active_macro.source,
+                }
+                continue
             if executed_actions:
                 repeated_held_keys = (
                     cpu_controller and len(executed_actions) == 1
@@ -736,6 +902,8 @@ async def _run_game(
                         for action in executed_actions
                         if isinstance(action, dict)
                     )
+                    if isinstance(harness, HybridHarness):
+                        harness.metrics["cpu_fallback_decisions"] += 1
                 previous_result = {"actions": executed_actions, "errors": []}
             elif not executed_actions:
                 # Empty response corresponds to the official `skip` action: leave the
@@ -767,7 +935,9 @@ async def _run_game(
             reader_source = sampled_source[0]
             reader_estimated = sampled_estimated[0]
         if executor is not None and manager is not None:
-            if program is not None and not program.done():
+            if active_macro is not None:
+                await interrupt_active_macro("episode_end")
+            elif program is not None and not program.done():
                 program.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await program
@@ -777,6 +947,15 @@ async def _run_game(
         )
         if isinstance(harness, HybridHarness):
             await harness.finish_episode()
+            harness.metrics["macro_gameplay_fraction"] = round(
+                min(1.0, float(harness.metrics.get("macro_seconds", 0.0)) / duration_s), 6
+            )
+            harness.metrics["macro_duration_mean_s"] = _mean(
+                harness.metrics.get("macro_duration_samples_s", [])
+            )
+            harness.metrics["macro_duration_p95_s"] = _percentile(
+                harness.metrics.get("macro_duration_samples_s", []), 0.95
+            )
         return {
             "game_id": game.game_id,
             "title": game.title,
@@ -954,6 +1133,7 @@ async def run_gga_benchmark(args) -> int:
             "model_endpoint": dry_endpoint,
             "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
             "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
+            "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),
             "agent": agent_kind,
             "benchmark_version": benchmark_version,
             "output": str(output),
@@ -986,6 +1166,7 @@ async def run_gga_benchmark(args) -> int:
         "model_endpoint": getattr(args, "model_endpoint", None),
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
         "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
+        "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),
         "reasoning_effort": (args.reasoning_effort if agent_kind == "vlm" or
                               (resolved_profile and resolved_profile.backend == "codex_cli") else None),
         "model_thinking": selected_thinking,
@@ -1021,6 +1202,7 @@ async def run_gga_benchmark(args) -> int:
             explorer_config=ExplorerConfig(seed=current_seed),
             guidance_max_age_s=args.hybrid_guidance_max_age_s,
             immediate_max_age_s=args.hybrid_immediate_max_age_s,
+            macro_horizon_s=getattr(args, "macro_horizon_s", 5.0),
         ) if agent_kind == "hybrid" else VLMHarness(
             model_id=str(profile),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images),
@@ -1078,6 +1260,8 @@ async def run_gga_benchmark(args) -> int:
         hybrid_rows = [row.get("hybrid") or {} for row in rows]
         strategic_latencies = [value for row in hybrid_rows
                                for value in row.get("inference_latency_s", [])]
+        cpu_fallbacks = sum(int(row.get("cpu_fallback_decisions", 0)) for row in hybrid_rows)
+        controller_decisions = sum(int(row.get("controller_decisions", 0)) for row in rows)
         results["hybrid_metrics"] = {
             "proposals_received": sum(int(row.get("proposals_received", 0)) for row in hybrid_rows),
             "proposals_accepted": sum(int(row.get("proposals_accepted", 0)) for row in hybrid_rows),
@@ -1086,6 +1270,36 @@ async def run_gga_benchmark(args) -> int:
             "immediate_rejections": sum(int(row.get("immediate_rejections", 0)) for row in hybrid_rows),
             "cpu_decisions_influenced": sum(int(row.get("decisions_influenced", 0)) for row in hybrid_rows),
             "background_inference_latency_s": _latency_distribution(strategic_latencies),
+            "macros_generated": sum(int(row.get("macros_generated", 0)) for row in hybrid_rows),
+            "macros_accepted": sum(int(row.get("macros_accepted", 0)) for row in hybrid_rows),
+            "macros_completed": sum(int(row.get("macros_completed", 0)) for row in hybrid_rows),
+            "macros_interrupted": sum(int(row.get("macros_interrupted", 0)) for row in hybrid_rows),
+            "macros_rejected": sum(int(row.get("macros_rejected", 0)) for row in hybrid_rows),
+            "macros_expired": sum(int(row.get("macros_expired", 0)) for row in hybrid_rows),
+            "macro_parse_failures": sum(int(row.get("macro_parse_failures", 0)) for row in hybrid_rows),
+            "macro_execution_failures": sum(int(row.get("macro_execution_failures", 0)) for row in hybrid_rows),
+            "macro_scene_invalidations": sum(int(row.get("macro_scene_invalidations", 0)) for row in hybrid_rows),
+            "macro_seconds": round(sum(float(row.get("macro_seconds", 0.0)) for row in hybrid_rows), 6),
+            "macro_gameplay_fraction": round(
+                sum(float(row.get("macro_seconds", 0.0)) for row in hybrid_rows) /
+                max(1.0, sum(float(row.get("duration_s", duration_s)) for row in rows)), 6
+            ),
+            "macro_duration_s": _latency_distribution([
+                float(value) for row in hybrid_rows
+                for value in row.get("macro_duration_samples_s", [])
+            ]),
+            "cpu_fallback_decisions": cpu_fallbacks,
+            "cpu_fallback_frequency": round(cpu_fallbacks / max(1, controller_decisions), 6),
+            "cpu_decisions_suppressed": sum(int(row.get("cpu_decisions_suppressed", 0)) for row in hybrid_rows),
+            "proposal_expirations": sum(int(row.get("proposal_expirations", 0)) for row in hybrid_rows),
+            "proposal_scene_invalidations": sum(int(row.get("proposal_scene_invalidations", 0)) for row in hybrid_rows),
+            "proposal_parsing_failures": sum(int(row.get("proposal_parsing_failures", 0)) for row in hybrid_rows),
+            "proposal_execution_failures": sum(int(row.get("proposal_execution_failures", 0)) for row in hybrid_rows),
+            "rejection_reasons": {
+                reason: sum(int((row.get("rejection_reasons") or {}).get(reason, 0)) for row in hybrid_rows)
+                for reason in sorted({reason for row in hybrid_rows
+                                      for reason in (row.get("rejection_reasons") or {})})
+            },
             "missed_decision_boundaries": sum(int(row.get("missed_decision_boundaries", 0)) for row in rows),
             "inference_errors": [error for row in hybrid_rows for error in row.get("inference_errors", [])],
         }
@@ -1127,6 +1341,16 @@ async def run_gga_benchmark(args) -> int:
             f"{len(hybrid['inference_errors'])}`",
             f"- Immediate model overrides accepted / rejected: `{hybrid['immediate_overrides']}` / `"
             f"{hybrid['immediate_rejections']}`",
+            f"- Macros generated / accepted / completed / interrupted: {hybrid['macros_generated']} / "
+            f"{hybrid['macros_accepted']} / {hybrid['macros_completed']} / "
+            f"{hybrid['macros_interrupted']}; macro control time: {hybrid['macro_seconds']} s "
+            f"({hybrid['macro_gameplay_fraction']:.1%})",
+            f"- Macro duration mean/p95: {hybrid['macro_duration_s']['mean']} / "
+            f"{hybrid['macro_duration_s']['p95']} s; CPU fallback decisions/frequency: "
+            f"{hybrid['cpu_fallback_decisions']} / {hybrid['cpu_fallback_frequency']:.1%}",
+            f"- Macro rejects / expirations / parse failures / execution failures: "
+            f"{hybrid['macros_rejected']} / {hybrid['macros_expired']} / "
+            f"{hybrid['macro_parse_failures']} / {hybrid['macro_execution_failures']}",
         ])
     lines.extend([
         "", "| Run | Game | Status | Raw score | Normalized | Calls | Screenshot ms mean/p95 | Decision s mean/p95 | O2A s mean/p95 | Actions/s | Score reader |",

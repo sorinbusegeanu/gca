@@ -180,10 +180,10 @@ V3-A uses GPT-6-Luna with medium reasoning through Codex CLI. V3-B and V3-C reso
 the existing Game2Player-4B/9B Qwen profiles through the same hybrid path. Their
 catalog profiles select SGLang and the `tools.serve_model` launcher; the OpenAI
 compatible endpoint defaults to `http://127.0.0.1:30000/v1` and can be overridden with
-`--model-endpoint` or a profile-specific environment variable. No local model server
-is installed or launched implicitly. The experiment record distinguishes profile and
-parser validation from model inference validation when weights or server dependencies
-are unavailable.
+`--model-endpoint` or a profile-specific environment variable. SGLang is installed in
+the isolated `.venv-sglang`; no local model server is launched implicitly. The
+experiment record distinguishes profile and parser validation from model inference
+validation when weights or server resources are unavailable.
 
 Per-decision traces record guidance validity, immediate overrides, the CPU and
 selected actions, scene invalidation, outstanding inference, visual assessment and
@@ -192,3 +192,31 @@ preferred-action selection, background inference latency, model calls/tokens and
 decision boundaries. A CPU decision is counted as influenced when its selected
 candidate is explicitly identified as VLM-preferred; executed immediate overrides are
 reported separately.
+
+## V4 compact action programs
+
+V4 extends the same hybrid response note with an optional `action_program` source string.
+`harnesses.macros.compile_action_program` parses the bounded `tap`, `hold`, `click`,
+`move`, `drag`, and `wait` language into canonical `ActionExecutor` commands. Parsing
+checks declared keys, mouse permission, screen bounds, syntax, and total configured
+horizon (default and maximum five seconds). The running `MacroExecutor` sends each
+compiled step through the episode's existing `ActionExecutor`; key holds preserve input
+state while they execute and release on completion, cancellation, failure, or horizon
+timeout.
+
+The benchmark owns a macro task alongside the 200 ms observation loop. It continues to
+sample images and request new strategy during macro execution. A valid new macro replaces
+the active one; scene transitions interrupt scene-dependent execution; completion or
+interruption returns execution to CPU actions. CPU proposals suppressed by a macro have
+their pending outcome discarded so visual change is not credited to an action that did
+not run. The agent records macro generation, acceptance, completion, interruption,
+rejection, duration, active gameplay fraction, and CPU fallback counts in `macros.jsonl`
+and result summaries.
+
+V4 additionally validates source age using the current monotonic clock at arbitration
+and execution, and records a per-episode scene generation on strategic requests.
+Coordinate-bearing programs are limited to one second of source age and tied to that
+scene; key-only strategic programs may remain valid for up to 30 seconds. Guidance trace
+fields show whether it actually changed the chosen candidate or trial duration.
+Provider-specific codecs still map the shared JSON response to the existing
+computer-use contract; the DSL compiler and execution semantics are provider-neutral.

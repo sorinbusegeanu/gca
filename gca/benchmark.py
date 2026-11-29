@@ -467,6 +467,8 @@ def parser() -> argparse.ArgumentParser:
                         help="maximum source-observation age for strategic guidance")
     result.add_argument("--hybrid-immediate-max-age-s", type=float, default=1.0,
                         help="maximum source-observation age for one-step model action overrides")
+    result.add_argument("--macro-horizon-s", type=float, default=5.0,
+                        help="maximum V4 action-program runtime, capped at five seconds")
     result.add_argument("--seed", type=int, default=(baseline.get("seeds") or [DEFAULT_SEED])[0])
     result.add_argument("--runs", type=int, default=1, help="number of sequential benchmark runs (GGA practice suite)")
     result.add_argument("--duration-s", type=float, help="per-game real-time duration; GGA default is ten minutes")
@@ -498,6 +500,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--action-interval-s must be positive")
     if args.hybrid_guidance_max_age_s <= 0 or args.hybrid_immediate_max_age_s <= 0:
         raise SystemExit("hybrid proposal age limits must be positive")
+    if not 0 < args.macro_horizon_s <= 5.0:
+        raise SystemExit("--macro-horizon-s must be in (0, 5]")
     if args.agent == "hybrid" and args.suite != "gga-practice":
         raise SystemExit("--agent hybrid is supported only with --suite gga-practice")
     if args.agent == "cpu-explorer" and args.suite not in {"gga-practice", "cpu-smoke"}:
