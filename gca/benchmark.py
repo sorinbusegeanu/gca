@@ -309,6 +309,10 @@ async def _run_case(
 
 
 async def _run(args: argparse.Namespace) -> int:
+    if args.suite == "cpu-smoke":
+        from .gga_benchmark import run_dataset_cpu_smoke
+
+        return await run_dataset_cpu_smoke(args)
     if args.suite == "gga-practice":
         from .gga_benchmark import run_gga_benchmark
 
@@ -447,7 +451,9 @@ def parser() -> argparse.ArgumentParser:
     baseline = load_baseline_config()
     harness = baseline.get("harness", {})
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset"), default="v0", help="benchmark suite; V0 remains the default")
+    result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset", "cpu-smoke"), default="v0", help="benchmark suite; V0 remains the default")
+    result.add_argument("--agent", choices=("vlm", "cpu-explorer"), default="vlm",
+                        help="GGA agent implementation (only applies to --suite gga-practice)")
     result.add_argument("--games", help="comma-separated game ids; defaults to the selected suite")
     result.add_argument("--tasks", help="comma-separated exact task ids or numeric suffixes; defaults to all")
     result.add_argument("--model", default=baseline.get("model", DEFAULT_MODEL), help="GPT model id passed to Codex CLI")
@@ -481,6 +487,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--duration-s must be positive")
     if args.action_interval_s is not None and args.action_interval_s <= 0:
         raise SystemExit("--action-interval-s must be positive")
+    if args.agent != "vlm" and args.suite not in {"gga-practice", "cpu-smoke"}:
+        raise SystemExit("--agent cpu-explorer is supported with --suite gga-practice or cpu-smoke")
     try:
         return asyncio.run(_run(args))
     except KeyboardInterrupt:

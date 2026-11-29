@@ -1,0 +1,148 @@
+"""Small, agent-visible visual features for closed-loop CPU gameplay."""
+
+from __future__ import annotations
+
+import hashlib
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageStat
+
+from harnesses.base import HarnessObservation
+from harnesses.runtime import AssessmentSignal
+
+
+@dataclass(frozen=True, slots=True)
+class VisualFeatures:
+    difference: float
+    motion_x: float
+    motion_y: float
+    changed_fraction: float
+    change_distribution: tuple[float, float, float, float]
+    perceptual_hash: str
+    novelty: float
+    scene_change: bool
+    static: bool
+    repetitive: bool
+
+
+class VisualFeatureExtractor:
+    """Extract features from a small grayscale copy; retain bounded frame history."""
+
+    def __init__(self, *, history_size: int = 8, width: int = 96, height: int = 54,
+                 difference_threshold: float = 0.012, scene_change_threshold: float = 0.30):
+        if history_size < 2 or width < 8 or height < 8:
+            raise ValueError("history_size must be >=2 and image dimensions >=8")
+        self.history_size = history_size
+        self.width, self.height = width, height
+        self.difference_threshold = difference_threshold
+        self.scene_change_threshold = scene_change_threshold
+        self._frames: deque[Image.Image] = deque(maxlen=history_size)
+        self._hashes: deque[str] = deque(maxlen=history_size)
+
+    def reset(self) -> None:
+        self._frames.clear()
+        self._hashes.clear()
+
+    def _load(self, path: Path) -> Image.Image:
+        with Image.open(path) as source:
+            image = source.convert("L").resize((self.width, self.height), Image.Resampling.BILINEAR)
+            return image
+
+    @staticmethod
+    def _hash(frame: Image.Image) -> str:
+        # Binary average hash is stable, cheap, and sufficient for repeated-screen detection.
+        small = frame.resize((8, 8), Image.Resampling.BILINEAR)
+        pixels = small.tobytes()
+        mean = sum(pixels) / len(pixels)
+        bits = [pixel >= mean for pixel in pixels]
+        return f"{int(''.join('1' if bit else '0' for bit in bits), 2):016x}"
+
+    @staticmethod
+    def _hash_distance(left: str, right: str) -> float:
+        return (int(left, 16) ^ int(right, 16)).bit_count() / 64.0
+
+    def extract(self, path: Path) -> VisualFeatures:
+        frame = self._load(path)
+        digest = self._hash(frame)
+        prior = self._frames[-1] if self._frames else None
+        if prior is None:
+            difference = changed = mx = my = 0.0
+            distribution = (0.0, 0.0, 0.0, 0.0)
+        else:
+            delta = ImageChops.difference(frame, prior)
+            difference = float(ImageStat.Stat(delta).mean[0]) / 255.0
+            histogram = delta.histogram()
+            changed = sum(histogram[16:]) / (self.width * self.height)
+            midpoint_x, midpoint_y = self.width // 2, self.height // 2
+            distribution = tuple(
+                sum(ImageChops.difference(frame.crop(box), prior.crop(box)).histogram()[16:]) /
+                max(1, (box[2] - box[0]) * (box[3] - box[1]))
+                for box in ((0, 0, midpoint_x, midpoint_y), (midpoint_x, 0, self.width, midpoint_y),
+                            (0, midpoint_y, midpoint_x, self.height), (midpoint_x, midpoint_y, self.width, self.height))
+            )
+            # Estimate translation by finding the lowest-error overlap in a 5x5 window.
+            best_error, best_shift = float("inf"), (0, 0)
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    left = prior.crop((max(0, -dx), max(0, -dy),
+                                       self.width - max(0, dx), self.height - max(0, dy)))
+                    right = frame.crop((max(0, dx), max(0, dy),
+                                        self.width - max(0, -dx), self.height - max(0, -dy)))
+                    error = ImageStat.Stat(ImageChops.difference(left, right)).mean[0]
+                    if error < best_error:
+                        best_error, best_shift = error, (dx, dy)
+            mx, my = best_shift
+        distances = [self._hash_distance(digest, item) for item in self._hashes]
+        novelty = min(1.0, min(distances)) if distances else 1.0
+        scene_change = changed >= self.scene_change_threshold and difference >= 0.12
+        same_count = sum(item == digest for item in self._hashes)
+        repetitive = same_count >= max(1, self.history_size // 3)
+        static = len(self._frames) >= 2 and difference <= self.difference_threshold
+        self._frames.append(frame)
+        self._hashes.append(digest)
+        return VisualFeatures(difference, mx, my, changed, distribution, digest, novelty,
+                              scene_change, static, repetitive)
+
+
+class VisualPerformanceAssessor:
+    """Produce assessment signals only from public screenshots."""
+
+    def __init__(self, extractor: VisualFeatureExtractor | None = None, *, stagnation_window: int = 6):
+        self.extractor = extractor or VisualFeatureExtractor()
+        self.stagnation_window = stagnation_window
+        self._low_change: deque[bool] = deque(maxlen=stagnation_window)
+        self.last_features: VisualFeatures | None = None
+
+    def reset(self) -> None:
+        self.extractor.reset()
+        self._low_change.clear()
+        self.last_features = None
+
+    async def assess(self, previous: HarnessObservation | None,
+                     current: HarnessObservation) -> AssessmentSignal:
+        if current.screenshot_path is None:
+            return AssessmentSignal(current.observation_id or str(current.step_index),
+                                    current.captured_at_monotonic_s or 0.0,
+                                    stagnated=None, evidence=("screenshot unavailable",), confidence=0.0)
+        features = self.extractor.extract(current.screenshot_path)
+        self.last_features = features
+        self._low_change.append(features.static)
+        stagnant = len(self._low_change) == self.stagnation_window and all(self._low_change)
+        evidence = [f"changed_fraction={features.changed_fraction:.4f}",
+                    f"change_distribution={','.join(f'{item:.3f}' for item in features.change_distribution)}",
+                    f"motion={features.motion_x},{features.motion_y}",
+                    f"novelty={features.novelty:.4f}"]
+        if features.scene_change:
+            evidence.append("scene_change")
+        if features.repetitive:
+            evidence.append("repetitive_screen")
+        return AssessmentSignal(
+            observation_id=current.observation_id or str(current.step_index),
+            measured_at_monotonic_s=current.captured_at_monotonic_s or 0.0,
+            visual_change=features.difference,
+            stagnated=stagnant or features.repetitive,
+            evidence=tuple(evidence),
+            confidence=0.8 if previous is not None else 0.4,
+        )

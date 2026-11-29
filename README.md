@@ -14,7 +14,7 @@ measured results from the previous baseline.
 | V0 | Game2Player baseline using Codex and GPT-6-Luna | Complete; reproducible results are documented in [`docs/experiments/V0.md`](docs/experiments/V0.md). |
 | V1 | Official GGA practice integration and evaluation baseline | Implemented and measured; supplemental Cavebots scoring backfill gives 4/4 score coverage. See [`docs/experiments/V1.md`](docs/experiments/V1.md). |
 | V1.1 | Architecture alignment, standard benchmark protocol, and Cavebots rendering/scoring repair | Cavebots repair validated and complete four-game baseline recorded. See [`docs/experiments/V1.1.md`](docs/experiments/V1.1.md). |
-| V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Planned |
+| V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Implemented and benchmarked on GGA practice plus DS-01 smoke; results in [`docs/experiments/V2.md`](docs/experiments/V2.md). |
 | V3 | Asynchronous VLM integration and action arbitration (F5, F7) | Contracts established; runtime planned |
 | V4 | Compact action language and macros (F6, F7) | Planned |
 | V5 | Temporal visual memory and action-effect history (F3, F4, F8) | Planned |
@@ -105,6 +105,29 @@ rerun backfilled its score. V1.1 preserves the official bundle and adds a separa
 evaluator-instrumented Go/WASM runtime; the local reader now measures the official
 battle clock. See the Cavebots build notes and benchmark results in
 [`docs/experiments/V1.1.md`](docs/experiments/V1.1.md).
+
+V2 adds the model-free CPU visual controller. It uses only the public brief and
+screenshots, adapts UCB action trials from visual changes, and reports zero model calls
+and tokens. Run a four-game smoke or the standard ten-minute suite with:
+
+```bash
+.venv/bin/python -m gca.benchmark --suite gga-practice --agent cpu-explorer \
+  --duration-s 20 --seed 67 --run-id v2-cpu-smoke
+.venv/bin/python -m gca.benchmark --suite gga-practice --agent cpu-explorer \
+  --seed 67 --benchmark-version V2-next --run-id v2-standard
+.venv/bin/python -m gca.benchmark --suite cpu-smoke --agent cpu-explorer \
+  --duration-s 15 --seed 67 --run-id v2-ds01-smoke
+```
+
+The standard run records score, capture/decision/action latency distributions,
+scheduling jitter, missed 200 ms boundaries, model usage, traces, screenshots and WebM
+recordings under `data/experiments/V1/<run-id>/`. The completed V2-final baseline used
+the corrected screen-relative menu targets and is recorded in
+[`docs/benchmark-results.md`](docs/benchmark-results.md); retain its label when comparing
+later versions. The DS-01 command checks all ten registered games for startup, visual
+capture and at least one input; it is an integration smoke, not a normalized performance
+comparison. Controller algorithms and measured limitations are described in
+[`docs/experiments/V2.md`](docs/experiments/V2.md).
 
 ## Project layout
 

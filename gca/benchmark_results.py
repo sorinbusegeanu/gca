@@ -51,7 +51,7 @@ def aggregate_gga_metrics(runs: list[dict[str, Any]]) -> dict[str, Any]:
             for key in ("prompt_tokens", "completion_tokens", "total_tokens")
         },
         "execution_errors": sum(
-            int(row.get("action_failures") or 0) + int(row.get("execution_errors") or 0)
+            int(row.get("execution_errors", row.get("action_failures", 0)) or 0)
             for row in rows
         ),
         "decision_timeouts": sum(int(row.get("decision_timeouts") or 0) for row in rows),
@@ -86,7 +86,11 @@ def format_gga_result_row(version: str, results: dict[str, Any]) -> str:
     metrics = aggregate_gga_metrics(runs)
     games = config.get("games", [])
     coverage = metrics["scoring_coverage"]
-    model = f"{config.get('model', 'N/A')} / {config.get('reasoning_effort', 'N/A')}"
+    model = (
+        "CPU-only adaptive explorer"
+        if config.get("agent") == "cpu-explorer"
+        else f"{config.get('model', 'N/A')} / {config.get('reasoning_effort', 'N/A')}"
+    )
 
     def latency(label: str, multiplier: float = 1.0, digits: int = 3) -> str:
         summary = metrics["latency_s"][label]

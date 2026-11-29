@@ -1,0 +1,282 @@
+"""Seeded UCB action exploration driven exclusively by public visual observations."""
+
+from __future__ import annotations
+
+import itertools
+import math
+import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from harnesses.actions import ActionContract, ActionPlan, normalize_key
+from harnesses.base import Decision, HarnessContext, HarnessObservation
+from harnesses.runtime import AssessmentSignal, ControllerProposal
+
+from .visual import VisualPerformanceAssessor
+
+
+_OBJECTIVES = {
+    "survival": ("survive", "survival", "avoid", "last as long", "health"),
+    "collection": ("collect", "gather", "pick up", "coin", "item"),
+    "navigation": ("reach", "navigate", "escape", "move to", "destination"),
+    "combat": ("shoot", "attack", "enemy", "defeat", "destroy", "fight"),
+    "puzzle": ("solve", "match", "puzzle", "sequence", "combine"),
+}
+_KEY_ALIASES = {
+    "left": "ArrowLeft", "right": "ArrowRight", "up": "ArrowUp", "down": "ArrowDown",
+    "spacebar": "Space", "space": "Space", "enter": "Enter", "return": "Enter",
+    "esc": "Escape", "escape": "Escape",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ExplorerConfig:
+    seed: int = 67
+    exploration_c: float = 0.8
+    max_actions: int = 32
+    max_keys_per_action: int = 2
+    durations_s: tuple[float, ...] = (0.2, 0.4, 0.8)
+    history_size: int = 8
+    stagnation_window: int = 6
+
+    def __post_init__(self) -> None:
+        if self.exploration_c < 0 or self.max_actions < 1 or self.max_keys_per_action < 1:
+            raise ValueError("exploration_c must be non-negative and action limits positive")
+        if not self.durations_s or any(duration <= 0 for duration in self.durations_s):
+            raise ValueError("durations_s must contain positive action-trial horizons")
+        if self.history_size < 2 or self.stagnation_window < 1:
+            raise ValueError("visual history must be >=2 and stagnation_window positive")
+
+
+class AdaptiveExplorer:
+    """GameplayController implementation. No evaluator state enters this class."""
+
+    controller_id = "cpu-adaptive-explorer-v2"
+
+    def __init__(self, config: ExplorerConfig | None = None):
+        self.config = config or ExplorerConfig()
+        self.assessor = VisualPerformanceAssessor(stagnation_window=self.config.stagnation_window)
+        self.action_contract = ActionContract(max_actions=1, duration_policy="optional")
+        self.rng = __import__("random").Random(self.config.seed)
+        self.candidates: list[dict[str, Any]] = []
+        self.stats: dict[tuple[str, str], list[float]] = {}
+        self.duration_levels: dict[str, int] = {}
+        self._pending: tuple[str, str, float] | None = None
+        self._last_observation: HarnessObservation | None = None
+        self._last_features = None
+        self._last_signal: AssessmentSignal | None = None
+        self.objective_categories: tuple[str, ...] = ()
+        self.public_brief = ""
+        self.viewport = (1280, 720)
+        self._decision_index = 0
+        self.recovery_count = 0
+        self._active_trial_action: int | None = None
+        self._active_trial_remaining = 0
+        self.last_trial_horizon_s = 0.2
+
+    @staticmethod
+    def parse_objectives(text: str) -> tuple[str, ...]:
+        normalized = text.lower()
+        return tuple(key for key, cues in _OBJECTIVES.items() if any(cue in normalized for cue in cues))
+
+    @staticmethod
+    def build_action_space(controls: Any, text: str, *, max_actions: int = 32,
+                           max_keys_per_action: int = 2) -> list[dict[str, Any]]:
+        allowed = set(getattr(controls, "allowed_keys", set()) or set())
+        # Multi-character names are case-insensitive; single-letter keys must be
+        # uppercase and look like a control (quoted, after an input verb, or listed).
+        tokens = re.findall(r"(?<![A-Za-z0-9])(?:Arrow(?:Left|Right|Up|Down)|Space(?:bar)?|Enter|Return|Escape|Esc|Shift|Control|Ctrl|Alt)(?![A-Za-z0-9])", text, re.I)
+        parsed = {_KEY_ALIASES.get(token.lower(), normalize_key(token) or token) for token in tokens}
+        for match in re.finditer(r"(?<![A-Za-z0-9])([A-Z])(?![A-Za-z0-9])", text):
+            start, end = match.span(1)
+            left, right = text[max(0, start - 18):start].lower(), text[end:end + 18].lower()
+            adjacent_listing = (start > 0 and text[start - 1] in "'/,+") or (end < len(text) and text[end] in "'/,+")
+            input_verb = re.search(r"(?:press|hold|use|key|keys)\s*$", left) is not None
+            if adjacent_listing or input_verb:
+                parsed.add(_KEY_ALIASES.get(match.group(1).lower(), match.group(1).lower()))
+        for match in re.finditer(r"(?<![A-Za-z0-9])([A-Z])\s*(?:/|,|and|or)\s*([A-Z])(?![A-Za-z0-9])", text):
+            parsed.update((match.group(1).lower(), match.group(2).lower()))
+        if re.search(r"\barrows?\b", text, re.I):
+            parsed.update({"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"})
+        if re.search(r"\bWASD\b", text):
+            parsed.update({"w", "a", "s", "d"})
+        parsed = {_KEY_ALIASES.get(key.lower(), key) for key in parsed}
+        keys = sorted((allowed & parsed) if allowed else parsed)
+        wants_right_click = bool(re.search(r"right[- ]click|right mouse button", text, re.I))
+        # Include a central upper-menu target as well as broad screen coverage.
+        # Several games place their primary start control above the screen center.
+        mouse_slots = 23 + int(wants_right_click)
+        actions: list[dict[str, Any]] = [{"action": "set_keys", "keys": [key], "duration": 0.2} for key in keys]
+        if max_keys_per_action >= 2:
+            combo_budget = max(0, max_actions - len(actions) - (mouse_slots if getattr(controls, "allow_clicks", True) else 0))
+            actions.extend({"action": "set_keys", "keys": [a, b], "duration": 0.2}
+                           for a, b in itertools.islice(itertools.combinations(keys, 2), combo_budget))
+        if bool(getattr(controls, "allow_clicks", True)):
+            mouse_points = ((0.5, 0.5), (0.5, 0.375), (0.5, 0.625), (0.5, 0.7),
+                            (0.5, 0.85), (0.5, 0.15),
+                            (0.25, 0.75), (0.75, 0.75), (0.25, 0.25))
+            actions.extend({"action": "click", "x": x, "y": y, "button": "left"}
+                           for x, y in mouse_points)
+            actions.extend({"action": "click_hold", "x": x, "y": y, "button": "left", "duration": 0.2}
+                           for x, y in mouse_points)
+            if wants_right_click:
+                actions.append({"action": "click", "x": 0.5, "y": 0.5, "button": "right"})
+            actions.extend({"action": "mouse_move", "x": x, "y": y}
+                           for x, y in ((0.5, 0.5), (0.25, 0.5), (0.75, 0.5), (0.5, 0.25), (0.5, 0.75)))
+        if not actions:
+            actions.append({"action": "wait", "duration": 0.2})
+        return actions[:max(1, max_actions)]
+
+    async def activate(self, context: HarnessContext) -> None:
+        self.stats.clear()
+        self.duration_levels.clear()
+        self._pending = None
+        self._last_observation = None
+        self._last_features = None
+        self._last_signal = None
+        self._decision_index = 0
+        self.recovery_count = 0
+        self._active_trial_action = None
+        self._active_trial_remaining = 0
+        seed = self.config.seed if context.seed is None else context.seed
+        self.rng.seed(seed)
+        definition = context.game
+        brief = " ".join((str(getattr(definition, "game_rules", "")),
+                           str(getattr(context.task, "task_prompt", ""))))
+        controls = definition.player.controls
+        notes = definition.player.context.control_notes
+        self.public_brief = " ".join((brief, notes))
+        self.viewport = (int(getattr(definition, "width", 1280)),
+                         int(getattr(definition, "height", 720)))
+        self.objective_categories = self.parse_objectives(self.public_brief)
+        self.candidates = self.build_action_space(controls, " ".join((definition.game_rules, notes)),
+                                                  max_actions=self.config.max_actions,
+                                                  max_keys_per_action=self.config.max_keys_per_action)
+        self.assessor.reset()
+
+    async def decide(self, observation: HarnessObservation) -> ControllerProposal:
+        started = time.monotonic()
+        signal = await self.assessor.assess(self._last_observation, observation)
+        features = self.assessor.last_features
+        if features and features.scene_change:
+            self.stats.clear()
+            self.duration_levels.clear()
+            self._pending = None
+            self._active_trial_action = None
+            self._active_trial_remaining = 0
+        if self._pending is not None and features is not None:
+            action_id, context_key, before = self._pending
+            # Reward observable action-associated change relative to recent visual baseline.
+            change = max(0.0, features.difference - before * 0.5)
+            novelty = features.novelty
+            controllability = min(1.0, change / 0.08)
+            reward = 0.55 * min(1.0, change / 0.25) + 0.25 * novelty + 0.20 * controllability
+            if signal.stagnated:
+                reward *= 0.25
+            values = self.stats.setdefault((context_key, action_id), [0.0, 0.0])
+            values[0] += reward
+            values[1] += 1.0
+            self._update_duration_level(action_id, reward, bool(signal.stagnated))
+        context_key = self._context_key(features)
+        if features and features.scene_change:
+            context_key = f"{context_key}:scene-change"
+        recovering = bool(signal.stagnated)
+        if recovering:
+            self.recovery_count += 1
+            self._active_trial_action = None
+            self._active_trial_remaining = 0
+        if self._active_trial_action is not None and self._active_trial_remaining > 0 and not recovering:
+            action_index = self._active_trial_action
+            self._active_trial_remaining -= 1
+            rationale = "continuing the current closed-loop action trial"
+        else:
+            action_index, rationale = self._select(context_key, force_explore=recovering)
+            self._active_trial_action = action_index
+            duration_index = self.duration_levels.get(
+                self._action_id(action_index, self.candidates[action_index]), 0
+            )
+            self.last_trial_horizon_s = self.config.durations_s[duration_index]
+            self._active_trial_remaining = max(0, round(self.last_trial_horizon_s / 0.2) - 1)
+        action = dict(self.candidates[action_index])
+        if action.get("action") in {"click", "click_hold", "mouse_move"}:
+            action["x"] = float(action["x"]) * self.viewport[0]
+            action["y"] = float(action["y"]) * self.viewport[1]
+        if action.get("action") == "set_keys":
+            action.pop("duration", None)
+        action_id = self._action_id(action_index, action)
+        self._pending = (action_id, context_key, features.difference if features else 0.0)
+        duration = max(0.2, observation.remaining_s or 0.2)
+        decision = Decision(
+            plan=ActionPlan([action]),
+            thinking=rationale,
+            note=(f"UCB {rationale}; visual change={signal.visual_change}; "
+                  f"stagnated={signal.stagnated}; recovery={recovering}"),
+            counts_as_step=True,
+        )
+        now = time.monotonic()
+        proposal = ControllerProposal(
+            controller_id=self.controller_id,
+            decision=decision,
+            episode_id=observation.episode_id,
+            observation_id=observation.observation_id,
+            source_observation_monotonic_s=observation.captured_at_monotonic_s,
+            created_at_monotonic_s=max(now, started),
+            valid_until_monotonic_s=max(now, started) + 1.0,
+            priority=0,
+            max_observation_age_s=1.0,
+        )
+        self._last_observation = observation
+        self._last_features = features
+        self._last_signal = signal
+        self._decision_index += 1
+        return proposal
+
+    def _select(self, context: str, *, force_explore: bool) -> tuple[int, str]:
+        counts = [self.stats.get((context, self._action_id(index, action)), [0.0, 0.0])[1]
+                  for index, action in enumerate(self.candidates)]
+        if force_explore:
+            unseen = [index for index, count in enumerate(counts) if count == 0]
+            index = self.rng.choice(unseen or list(range(len(self.candidates))))
+            return index, "stagnation recovery: sampled an alternative action"
+        total = max(1.0, sum(counts))
+        scores = []
+        for index, action in enumerate(self.candidates):
+            action_id = self._action_id(index, action)
+            reward, count = self.stats.get((context, action_id), [0.0, 0.0])
+            score = math.inf if count == 0 else reward / count + self.config.exploration_c * math.sqrt(math.log(total + 1.0) / count)
+            scores.append(score)
+        maximum = max(scores)
+        best = [index for index, score in enumerate(scores) if score == maximum]
+        index = self.rng.choice(best)
+        return index, "exploration" if math.isinf(maximum) else f"UCB={maximum:.4f} ({'explore' if counts[index] < math.sqrt(total) else 'exploit'})"
+
+    def _update_duration_level(self, action_id: str, reward: float, stagnated: bool) -> None:
+        level = self.duration_levels.get(action_id, 0)
+        if stagnated or reward < 0.12:
+            level = max(0, level - 1)
+        elif reward >= 0.5:
+            level = min(len(self.config.durations_s) - 1, level + 1)
+        self.duration_levels[action_id] = level
+
+    @staticmethod
+    def _action_id(index: int, action: dict[str, Any]) -> str:
+        return f"{index}:{','.join(action.get('keys', []))}:{action.get('action')}"
+
+    @staticmethod
+    def _context_key(features: Any) -> str:
+        if features is None:
+            return "initial"
+        motion = "moving" if features.difference > 0.03 else "quiet"
+        novelty = "novel" if features.novelty > 0.2 else "familiar"
+        return f"{motion}:{novelty}"
+
+    async def interrupt(self, reason: str) -> None:
+        self._pending = None
+
+    async def close(self) -> None:
+        self._pending = None
+
+
+__all__ = ["AdaptiveExplorer", "ExplorerConfig"]

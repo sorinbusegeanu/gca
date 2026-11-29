@@ -13,6 +13,9 @@ action commands per episode second. Errors/timeouts counts execution errors and
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | V1 | GPT-6-Luna / medium (Cavebots scoring backfill) | 300 / 0.052083 | 5 / 0.004440 | 132 / 0.220000 | 46 / 0.058899 | 0.083855 | 4/4 | 64.639 / N/A | 9.339 / 14.489 | N/A / N/A | N/A | 305 | 15555280 | 0 errors / 0 timeouts; Cavebots from supplemental 600 s rerun |
 | V1.1 | gpt-6-luna / medium | 590.000 / 0.102431 | 4.000 / 0.003330 | 121.000 / 0.201667 | 53.000 / 0.067862 | 0.093822 | 4/4 | 64.839 / 126.996 | 9.470 / 15.643 | 9.560 / 15.800 | 0.0938 | 247 | 12277385 | 0 errors / 0 timeouts |
+| V2 | CPU-only adaptive explorer | 0.000 / 0.000000 | 1.000 / 0.000000 | 0.000 / 0.000000 | 18.000 / 0.023047 | 0.005762 | 4/4 | 56.268 / 82.013 | 0.015 / 0.021 | 0.201 / 0.217 | 4.7542 | 0 | 0 | 0 errors / 0 timeouts |
+| V2-corrected | CPU-only adaptive explorer | 0.000 / 0.000000 | 2.000 / 0.001110 | 141.000 / 0.235000 | 43.000 / 0.055058 | 0.072792 | 4/4 | 60.723 / 108.027 | 0.015 / 0.022 | 0.200 / 0.216 | 3.5213 | 0 | 0 | 0 errors / 0 timeouts |
+| V2-final | CPU-only adaptive explorer | 420.000 / 0.072917 | 1.000 / 0.000000 | 223.000 / 0.371667 | 45.000 / 0.057618 | 0.125550 | 4/4 | 71.334 / 124.769 | 0.016 / 0.024 | 0.200 / 0.216 | 3.1612 | 0 | 0 | 0 errors / 0 timeouts |
 
 V1's Cavebots score and four-game aggregate include a supplemental 600-second rerun
 using the V1 model, reasoning effort and seed; its original full-suite Cavebots episode

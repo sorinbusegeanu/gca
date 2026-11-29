@@ -123,3 +123,35 @@ browser-input authority. A replacement must interrupt prior work and release hel
 inputs before executing the new proposal. See
 [`docs/design/architecture-decisions.md`](design/architecture-decisions.md) and the
 [`F1–F9 mapping`](design/functional-mapping.md).
+
+## V2 CPU adaptive explorer
+
+`harnesses.cpu.AdaptiveExplorer` implements the V1.1 `GameplayController` contract
+without inference. Episode activation parses public game rules and control notes,
+limits keyboard candidates to declared controls, and creates a bounded keyboard/mouse
+action space. Objective keywords classify likely task types but never manufacture a
+progress score. The same controller and defaults serve all four GGA practice games and
+the DS-01 smoke suite.
+
+`VisualFeatureExtractor` loads a small grayscale Pillow image and computes mean frame
+difference, changed-pixel fraction, coarse translation, average-hash novelty, scene
+change, static-screen and repetitive-screen signals. `VisualPerformanceAssessor` emits
+these as public evidence and stagnation through `AssessmentSignal`; `progress` remains
+unset without reliable visual evidence. `AdaptiveExplorer` updates contextual UCB
+rewards from visual change, novelty and coarse action controllability, tries alternatives
+on stagnation, resets estimates after scene changes, and adapts action-trial horizons
+from 200 to 800 ms. Evaluator state is not read by the controller.
+
+The GGA runner selects `--agent cpu-explorer` without changing its VLM default. CPU
+proposals include episode/observation provenance and are freshness-checked immediately
+before scheduled execution. Screenshots continue on the 200 ms grid; held key states can
+persist across observations, while action replacement and cleanup use the single
+`ActionExecutor` and release inputs. Traces include visual evidence, UCB/action-effect
+statistics, recovery, scene changes, latency distributions, grid jitter, and missed
+boundaries. Pillow supplies native image operations because NumPy/OpenCV are not project
+dependencies. `--suite cpu-smoke` exercises the same agent on the ten validated DS-01
+bundles; those checks are not normalized performance results.
+
+Local Chromium remains real-time rather than tournament lockstep. Screenshot stalls can
+cause missed grid boundaries even when CPU decision computation is much faster than
+200 ms.
