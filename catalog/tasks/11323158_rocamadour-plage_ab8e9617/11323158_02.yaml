@@ -1,0 +1,34 @@
+task_id: "11323158_02"
+game_id: 11323158_rocamadour-plage_ab8e9617
+game_url_suffix: "?task=11323158_02"
+evaluator_id: game_api_metric
+difficulty: hard
+task_start_score_field: 0
+task_target_score_field: 1
+progress_signal:
+  field: metrics.treasure_value
+  granularity: continuous
+  coarse_reason: ""
+pause_during_inference: true
+continue_on_fail: true
+task_prompt: >-
+  Bring treasures worth more than two points back to the waiting woman before
+  the one-minute dive ends, and reach the happy reunion. The medallion is worth
+  three points and perfume is worth two; crosses, t-shirts, and dentors are
+  worth one. Avoid negative-value objects. Hold the arrow keys to steer the
+  swimmer; diagonal directions can shorten your route. Swim through treasures
+  to collect them, then return to the woman near the upper-right of the lagoon.
+evaluator_config:
+  terminal_status: fail
+  score_field: metrics.score
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - metrics.positive_treasures
+  - metrics.treasure_value
+  - metrics.score
+  - game_state.ending
+  - game_state.successful_reunion
+  - game_state.task_success
+  - game_state.treasures
+  - terminal.isTerminal
+  - terminal.outcome

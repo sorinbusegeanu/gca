@@ -14,7 +14,7 @@ task_prompt: >-
   and interact; click a visible dialogue choice when one appears.
 evaluator_config:
   terminal_status: fail
-  score_field: metrics.best_score
+  score_field: game_state.escape_progress
   end_field: terminal.isTerminal
   metrics_fields:
   - game_state.page

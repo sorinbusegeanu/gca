@@ -9,7 +9,7 @@ progress_signal:
   field: game_state.score
   granularity: counter
   coarse_reason: The game's documented score increments once per successful landing; no finer source-backed intermediate measure is available from the inspected page.
-pause_during_inference: true
+pause_during_inference: false
 continue_on_fail: true
 task_prompt: >-
   Score at least 20 points in one run. On the title screen, tap Z to start. During the

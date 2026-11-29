@@ -6,11 +6,11 @@ difficulty: hard
 task_start_score_field: 0
 task_target_score_field: 100
 progress_signal:
-  field: game_state.combined_pipe_lit_cells
+  field: game_state.task_score
   granularity: counter
   coarse_reason: "The signal counts individual cells meeting both source-state conditions; native completion alone would be only a 0-to-1 measure."
 continue_on_fail: true
-pause_during_inference: true
+pause_during_inference: false
 task_prompt: >-
   Complete both systems in Level 11: route water through the pipes and turn on every
   light. Right-click pipe tiles to rotate them and left-click cells to change the light

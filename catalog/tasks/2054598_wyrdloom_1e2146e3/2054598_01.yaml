@@ -20,7 +20,7 @@ task_prompt: >-
   the objective is complete after you enter the Catacombs.
 evaluator_config:
   terminal_status: fail
-  score_field: game_state.score
+  score_field: game_state.quests.q-intro-descend.current
   end_field: terminal.isTerminal
   metrics_fields:
   - game_state.started

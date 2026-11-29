@@ -29,7 +29,7 @@ check_outgoing_history
 stage_paths=()
 for path in .gitignore AGENTS.md README.md pyproject.toml uv.lock git_push_all.sh \
             agents benchmark catalog datasets docs env gca games harnesses src tests tools scripts; do
-    if [[ -e "$path" ]]; then
+    if [[ -e "$path" ]] && ! git check-ignore -q -- "$path"; then
         stage_paths+=("$path")
     fi
 done

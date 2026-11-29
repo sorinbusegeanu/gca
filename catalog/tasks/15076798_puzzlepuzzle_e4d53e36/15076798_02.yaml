@@ -6,11 +6,11 @@ difficulty: easy
 task_start_score_field: 0
 task_target_score_field: 100
 progress_signal:
-  field: game_state.lights_on_cells
+  field: game_state.task_score
   granularity: counter
   coarse_reason: "The signal counts individual source-state cells; puzzle completion alone would be too coarse, so this measures the per-cell light state directly."
 continue_on_fail: true
-pause_during_inference: true
+pause_during_inference: false
 task_prompt: >-
   Turn on every cell in the Level 4 Lights Out board. Left-click cells to toggle them
   and their nearby neighbors; all cells should be lit when the puzzle is solved. Press

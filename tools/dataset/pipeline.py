@@ -837,6 +837,7 @@ async def _validate_one(row: dict[str, Any], duration_s: float, seed: int) -> di
     from env.action_executor import ActionExecutor
     from env.game_launcher import append_url_suffix
     from env.game_state_tracker import build_game_state_tracker
+    from tools.unity_webgl.profile import load_profile_for_game
 
     game_id = row["candidate_id"]
     game = load_game(game_id)
@@ -844,6 +845,7 @@ async def _validate_one(row: dict[str, Any], duration_s: float, seed: int) -> di
     if not task_files:
         raise FileNotFoundError("Builder did not register any measurable tasks")
     task = load_task(game_id, task_files[0].stem)
+    unity_profile = load_profile_for_game(game_id)
     launcher = GameLauncher(game_id)
     started = time.monotonic()
     base_url = launcher.start()
@@ -861,6 +863,8 @@ async def _validate_one(row: dict[str, Any], duration_s: float, seed: int) -> di
             height=game.height, headless=True, random_seed=seed,
             block_external_network=True, screenshot_dir=scratch_screenshot_dir,
             record_video_dir=video_dir, record_video_size=(game.width, game.height),
+            unity_profile=unity_profile,
+            gpu_webgl=bool(unity_profile and sys.platform.startswith("linux")),
         )) as browser:
             page = browser.page
             ready = await browser.wait_until_actionable(
@@ -1061,18 +1065,27 @@ def _first_url(value: str) -> str | None:
 
 
 def _validation_candidates(rows: list[dict[str, Any]], *, retry: bool, game_id: str | None,
-                           include_validated: bool = False) -> list[dict[str, Any]]:
+                           include_validated: bool = False,
+                           game_ids: set[str] | None = None) -> list[dict[str, Any]]:
     return [r for r in rows if (
         r.get("status") == "prepared"
         or (retry and r.get("status") == "validation_failed")
         or (include_validated and r.get("status") == "validated")
-    ) and (not game_id or r["candidate_id"] == game_id)]
+    ) and (not game_id or r["candidate_id"] == game_id)
+        and (not game_ids or r["candidate_id"] in game_ids)]
 
 
 def validate(args: argparse.Namespace) -> int:
     rows = _read_json(DATASET / "candidates.json", [])
+    requested_game_ids = {value.strip() for value in (args.games or "").split(",") if value.strip()}
+    if args.game and requested_game_ids:
+        raise ValueError("Use either --game or --games, not both")
     selected = _validation_candidates(rows, retry=args.retry, game_id=args.game,
-                                      include_validated=args.include_validated)
+                                      include_validated=args.include_validated,
+                                      game_ids=requested_game_ids or None)
+    missing_ids = requested_game_ids - {row["candidate_id"] for row in selected}
+    if missing_ids:
+        raise ValueError(f"Requested games are not eligible for validation: {', '.join(sorted(missing_ids))}")
     outcomes = _read_json(DATASET / "validation.json", [])
     known = {(item.get("candidate_id"), item.get("seed")) for item in outcomes}
     targets: list[tuple[dict[str, Any], int, int]] = []
@@ -1550,7 +1563,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int)
     p.add_argument("--batch-size", type=int, default=5)
     p.add_argument("--game")
-    p.add_argument("--games", help="comma-separated game IDs for multi-game reference runs")
+    p.add_argument("--games", help="comma-separated game IDs for multi-game validation or reference runs")
     p.add_argument("--timeout-minutes", type=float, default=25)
     p.add_argument("--max-revisions", type=int, default=3)
     p.add_argument("--jobs", type=int, default=None, help="parallel acquisition or validation workers (acquisition defaults to ds01.max_parallel_builders)")

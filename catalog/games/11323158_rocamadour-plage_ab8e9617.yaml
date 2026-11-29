@@ -1,0 +1,32 @@
+game_name: 11323158_rocamadour-plage_ab8e9617
+speed_multiplier: 1.0
+width: 800
+height: 600
+url: games/benchmark/11323158_rocamadour-plage_ab8e9617
+readiness_timeout_s: 60
+game_rules: >-
+  Rocamadour Plage is a short underwater treasure dive. Swim around the lagoon,
+  collect useful objects, and return to the waiting woman before the one-minute
+  dive ends. Fish and sharks move through the water and can interrupt a route.
+  The ending depends on the objects you bring back and whether you return close
+  enough to her. After an ending, the credits screen has a swimmer-shaped retry
+  control; move into it to begin another dive.
+game_roles:
+- name: diver
+  context:
+    role_description: Guide the swimmer through the lagoon and bring worthwhile treasures back to the waiting woman.
+    control_notes: >-
+      Hold the left, right, up, or down arrow to swim in that direction; combine
+      directions to swim diagonally. Release a key to stop steering. The swimmer
+      continues drifting with the water when no direction is held. Collect a
+      treasure by swimming into it; return to the woman at the upper-right before
+      the vertical timer bar empties. Avoid the moving fish and shark. After an
+      ending, move into the swimmer-shaped retry control on the credits screen.
+  controls:
+    allowed_keys:
+    - left
+    - right
+    - up
+    - down
+    allow_clicks: false
+    hold_duration: 0.2

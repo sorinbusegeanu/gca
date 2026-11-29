@@ -1,0 +1,25 @@
+game_name: 5186770_cirkoban_4dec52a8
+speed_multiplier: 1.0
+width: 960
+height: 720
+readiness_timeout_s: 60
+url: games/benchmark/5186770_cirkoban_4dec52a8
+game_rules: >-
+  Cirkoban is a Sokoban puzzle game mixed with Wireworld circuitry. Guide the owl to
+  the stairs to finish each level. Arrow-key moves advance the circuit once; blocks
+  can be pushed but not pulled, and a blocked push does nothing. Undo with Z if a move
+  or push needs correcting. Electrical switches, gates, emitters, hazards, and warps
+  behave as shown in each level. The stairs are visible on the board.
+game_roles:
+- name: player
+  context:
+    role_description: Guide the owl through the assigned puzzle level and reach its stairs.
+    control_notes: >-
+      - Tap an arrow key to move one tile; pushing a block moves it one tile in that direction.
+      - Press Z to undo the most recent move. The owl's move and the circuit state are restored.
+      - Press Space to open or close the menu. Use the arrow keys and Enter to choose a menu item.
+      - Level 0 displays the arrow and undo controls on the board. The orange stair tile is the exit.
+  controls:
+    allowed_keys: [left, right, up, down, z, space, enter]
+    allow_clicks: false
+    hold_duration: 0.05

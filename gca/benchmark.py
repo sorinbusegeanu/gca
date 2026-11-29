@@ -230,11 +230,20 @@ def _count(values: Iterable[str]) -> dict[str, int]:
     return dict(counts)
 
 
+def _inference_mode_for_suite(suite: str, configured: str | None) -> str:
+    if configured is not None:
+        return configured
+    # Browser-dataset episodes model the competition's continuously advancing game
+    # clock. Keep the established V0 paused-inference default for reproducibility.
+    return "realtime" if suite == "browser-dataset" else "paused"
+
+
 async def _run_case(
     *, game_id: str, task_id: str, seed: int, max_steps: int, wall_clock_s: float,
     profile_path: Path, output_root: Path, port: int, control_port: int,
     history_steps: int, history_images: int, video_backend: str, video_fps: int,
     duration_s: float | None = None, action_interval_s: float | None = None,
+    inference_mode: str = "paused",
 ) -> dict[str, Any]:
     episode_id = f"{game_id}_{task_id}_s{seed}"
     config = SessionConfig(
@@ -243,7 +252,7 @@ async def _run_case(
         actor="vlm",
         model_id=str(profile_path),
         actor_config={"history_steps": history_steps, "images_max": history_images},
-        inference_mode="paused",
+        inference_mode=inference_mode,
         output_root=output_root,
         episode_id=episode_id,
         port=port,
@@ -344,6 +353,7 @@ async def _run(args: argparse.Namespace) -> int:
     duration_s = args.duration_s if args.duration_s is not None else (600.0 if dataset_suite else None)
     action_interval_s = (args.action_interval_s if args.action_interval_s is not None
                          else 0.2 if dataset_suite else None)
+    inference_mode = _inference_mode_for_suite(args.suite, args.inference_mode)
     output_root = (args.output or ROOT / "data" / "experiments" / experiment / run_id).resolve()
     if output_root.exists() and any(output_root.iterdir()):
         raise SystemExit(f"Output directory already contains a run: {output_root}; choose another --run-id or --output.")
@@ -352,6 +362,7 @@ async def _run(args: argparse.Namespace) -> int:
                           "reasoning_effort": args.reasoning_effort, "seed": args.seed,
                           "max_steps": None if dataset_suite else args.max_steps,
                           "duration_s": duration_s, "action_interval_s": action_interval_s,
+                          "inference_mode": inference_mode,
                           "output": str(output_root)}, indent=2))
         return 0
     output_root.mkdir(parents=True, exist_ok=True)
@@ -366,7 +377,7 @@ async def _run(args: argparse.Namespace) -> int:
         "harness": "Game2Player VLM Player",
         "history_steps": args.history_steps,
         "history_images": args.history_images,
-        "inference_mode": "paused",
+        "inference_mode": inference_mode,
         "seed": args.seed,
         "max_steps": None if dataset_suite else args.max_steps,
         "duration_s": duration_s,
@@ -393,6 +404,7 @@ async def _run(args: argparse.Namespace) -> int:
                 video_backend=args.video_backend, video_fps=args.video_fps,
                 duration_s=duration_s,
                 action_interval_s=action_interval_s,
+                inference_mode=inference_mode,
             )
 
     task_results = await asyncio.gather(*(run_one(index, *case) for index, case in enumerate(cases)))
@@ -443,6 +455,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--duration-s", type=float, help="per-game real-time duration; GGA default is ten minutes")
     result.add_argument("--action-interval-s", type=float,
                         help="delay between agent action plans; browser-dataset defaults to 0.2 seconds")
+    result.add_argument("--inference-mode", choices=("realtime", "paused"),
+                        help="whether gameplay continues during model inference; browser-dataset defaults to realtime, V0 defaults to paused")
     result.add_argument("--max-steps", type=int, default=baseline.get("max_steps", DEFAULT_MAX_STEPS))
     result.add_argument("--wall-clock-s", type=float, default=baseline.get("wall_clock_s", DEFAULT_WALL_CLOCK_S))
     result.add_argument("--workers", type=int, default=baseline.get("workers", 1))

@@ -48,6 +48,10 @@ def test_validation_selection_supports_retry_and_full_duration_rebaseline() -> N
     assert [r["candidate_id"] for r in _validation_candidates(
         rows, retry=False, game_id=None, include_validated=True
     )] == ["ready", "done"]
+    assert [r["candidate_id"] for r in _validation_candidates(
+        rows, retry=False, game_id=None, include_validated=True,
+        game_ids={"done", "failed"},
+    )] == ["done"]
 
 
 def test_acquisition_prioritizes_uncovered_categories_and_explicit_game() -> None:

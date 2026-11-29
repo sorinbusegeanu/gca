@@ -5,7 +5,7 @@ evaluator_id: game_api_metric
 difficulty: easy
 task_target_score_field: 500
 task_start_score_field: 0
-pause_during_inference: true
+pause_during_inference: false
 continue_on_fail: true
 task_prompt: 'Shoot hazards and earn at least 500 points before the dome is breached. Use the controls to turn around the globe and fire at incoming rocks and bombs.'
 evaluator_config:

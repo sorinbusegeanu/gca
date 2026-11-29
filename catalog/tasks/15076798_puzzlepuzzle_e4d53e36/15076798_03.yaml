@@ -6,11 +6,11 @@ difficulty: medium
 task_start_score_field: 0
 task_target_score_field: 100
 progress_signal:
-  field: game_state.filled_pipe_cells
+  field: game_state.task_score
   granularity: counter
   coarse_reason: "The signal counts individual source-state pipe cells filled by flow; a completion-only flag would lose meaningful partial progress."
 continue_on_fail: true
-pause_during_inference: true
+pause_during_inference: false
 task_prompt: >-
   Route the flow through every pipe in Level 9. Right-click a pipe to rotate it; watch
   the pump, pipe flow, and drain indicators to see whether the route is connected.

@@ -6,11 +6,11 @@ difficulty: medium
 task_start_score_field: 0
 task_target_score_field: 100
 progress_signal:
-  field: game_state.combined_correct_cells
+  field: game_state.task_score
   granularity: continuous
   coarse_reason: ""
 continue_on_fail: true
-pause_during_inference: true
+pause_during_inference: false
 task_prompt: >-
   Solve both parts of Level 6: restore the picture and turn on every light. Left-click
   a tile beside the empty space to slide it; each slide also toggles the destination

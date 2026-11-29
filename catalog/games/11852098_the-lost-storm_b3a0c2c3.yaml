@@ -6,8 +6,9 @@ readiness_timeout_s: 60
 game_rules: >-
   The Lost Storm is an isometric action RPG. Fight creatures, collect their drops,
   level up, and travel through connected zones toward the Last Gate. Fresh opening
-  tasks begin in the white mist of the In-Between; use the visible journal and weapon
-  prompts to open the route into the Hall of Time. The Hall has a waypoint, a
+  tasks begin with a short wake-up in the white mist of the In-Between. Wait for the
+  hero to stand, then explore by left-clicking the ground; approach the journal and
+  weapon prompts as they appear to open the route into the Hall of Time. The Hall has a waypoint, a
   checkpoint, hostile packs, and a gate that opens at level 8. Death returns you to
   your latest checkpoint or arrival point; Escape opens the in-game menu.
 game_roles:
@@ -17,7 +18,7 @@ game_roles:
       Control the hero, fight creatures, collect useful drops, and reach the requested
       place or encounter.
     control_notes: >-
-      - Each task starts in its playable area. Fresh opening tasks begin in the white mist; follow the on-screen prompts for the journal and nearby weapon, then use the visible exit toward the Hall of Time.
+      - Fresh opening tasks begin with the hero waking in white mist. Wait for the hero to stand, then left-click the ground ahead to explore. Approach the journal and weapon prompts as they appear, then use the exit toward the Hall of Time.
       - Left-click ground to move; left-click a creature to attack it, a drop to collect it, or an exit to travel. Hold the left mouse button to keep moving or attacking.
       - Hold Shift and left-click to attack in place.
       - Q, W, E, and R use the abilities shown in those skill-bar slots. Slots may be empty until abilities are learned.

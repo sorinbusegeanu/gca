@@ -9,7 +9,9 @@ import pytest
 from catalog import list_tasks
 from catalog.games import load_game
 from catalog.tasks import load_task
-from gca.benchmark import build_results, parser, read_decision_metrics, select_cases
+from gca.benchmark import (
+    _inference_mode_for_suite, build_results, parser, read_decision_metrics, select_cases,
+)
 from harnesses.actions import ActionContract
 from harnesses.base import Decision, PublicTaskInstructions
 from tools.session_runner.automated import AutomatedTrajectoryRecorder
@@ -112,6 +114,9 @@ def test_browser_dataset_suite_is_configurable_and_tags_ds_results() -> None:
     assert args.suite == "browser-dataset"
     assert args.duration_s == 600
     assert args.action_interval_s == 0.2
+    assert _inference_mode_for_suite(args.suite, args.inference_mode) == "realtime"
+    assert _inference_mode_for_suite("v0", None) == "paused"
+    assert _inference_mode_for_suite("browser-dataset", "paused") == "paused"
     result = build_results({"experiment": "DS-01", "model": "gpt-6-luna"}, [{
         "game_id": "example_game", "task_id": "example_01", "normalized_score": 50,
         "task_completed": False, "outcome": "timeout", "execution_status": "complete",

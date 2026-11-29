@@ -1,0 +1,34 @@
+task_id: "5186770_01"
+game_id: 5186770_cirkoban_4dec52a8
+game_url_suffix: ?task=5186770_01
+evaluator_id: game_api_metric
+difficulty: easy
+task_start_score_field: 0
+task_target_score_field: 1
+progress_signal:
+  field: game_state.best_goal_approach
+  granularity: continuous
+  coarse_reason: ""
+continue_on_fail: true
+pause_during_inference: false
+task_prompt: >-
+  Complete Level 0 by guiding the owl to the stairs. The orange stairs are the exit. Tap an arrow key to move one tile. Press Z to undo a move if needed.
+evaluator_config:
+  terminal_status: fail
+  score_field: game_state.best_goal_approach
+  end_field: terminal.isTerminal
+  metrics_fields:
+  - game_state.started
+  - game_state.started_provenance
+  - game_state.requested_level
+  - game_state.requested_level_provenance
+  - game_state.loaded_level
+  - game_state.loaded_level_provenance
+  - game_state.task_start_verified
+  - game_state.task_start_verified_provenance
+  - game_state.best_goal_approach
+  - game_state.best_goal_approach_provenance
+  - game_state.ended
+  - game_state.ended_provenance
+  - terminal.isTerminal
+  - terminal.outcome
