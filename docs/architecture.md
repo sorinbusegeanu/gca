@@ -390,3 +390,32 @@ controller-source fields; selecting an event loads those fields and correlated e
 on demand. Legacy episodes use the same interface with reconstructed labels. The server
 binds to loopback by default, and it never reads evaluator `states.jsonl` for live
 agent context. See [`docs/experiments/V6.6.md`](experiments/V6.6.md).
+
+## V7 event-driven strategic coaching
+
+V7 adds an episode-local strategic event detector and trial lifecycle around the shared
+hybrid harness. Episode start, scene transitions, stagnation, repeated candidate loops,
+mechanic evidence, controller handoff/failure, visible progress and periodic review are
+prioritized, deduplicated and coalesced while one asynchronous inference is active. A
+10-second minimum request cooldown and 60-second periodic interval are configurable;
+the CPU explorer and browser executor continue on the established 200 ms grid.
+
+The provider-neutral coaching contract returns an objective, a continue/adjust/replace/
+explore decision, candidate-constrained preferred and ineffective actions, candidate
+combinations, a trial horizon, observable outcomes, reassessment conditions and
+confidence/provenance-bearing mechanic updates. It can return an optional DSL macro or a
+V6-compatible generated controller. Validated updates are staged until proposal
+freshness and scene checks pass. Persistent mechanic facts merge by confidence and
+provenance; scene-specific strategy state is separate. Strategy trials consume only
+verified execution outcomes. Visual movement is recorded separately from objective
+progress, which requires explicit evidence from the visual assessor.
+
+The V7 context builder uses the current screenshot, up to four selected historical
+screenshots, recent actual execution effects, pending trigger events and a bounded
+strategic summary. The configured default is a 32,768-token approximate total context
+budget with separate text caps; model usage and context assembly time are recorded.
+V7's local benchmark profile is `game2player-4b` through SGLang, thinking off, 1,024
+output tokens, and the observed 65,536-token server capacity. Earlier response modes
+remain selectable and retain their existing parsing/arbitration paths. See
+[`docs/experiments/V7.md`](experiments/V7.md) for live smoke evidence, benchmark results
+and known event-signal limitations.

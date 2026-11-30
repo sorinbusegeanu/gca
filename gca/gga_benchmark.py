@@ -1749,6 +1749,7 @@ async def run_gga_benchmark(args) -> int:
             "V6.4-4B-Structured": ("game2player-4b", "medium"),
             "V6.4-4B-Native-64K": ("game2player-4b", "medium"),
             "V6.4-4B-Structured-64K": ("game2player-4b", "medium"),
+            "V7": ("game2player-4b", "medium"),
         }[hybrid_config]
         args.model, args.reasoning_effort = preset
         if hybrid_config == "V5.1" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
@@ -1773,6 +1774,13 @@ async def run_gga_benchmark(args) -> int:
                 args.model_thinking = "off"
             if getattr(args, "model_max_tokens", None) is None:
                 args.model_max_tokens = 512 if native else 256
+        if hybrid_config == "V7":
+            if getattr(args, "hybrid_response_mode", None) is None:
+                args.hybrid_response_mode = "v7-coaching"
+            if getattr(args, "model_thinking", None) is None:
+                args.model_thinking = "off"
+            if getattr(args, "model_max_tokens", None) is None:
+                args.model_max_tokens = 1024
     dry_endpoint = getattr(args, "model_endpoint", None) or os.environ.get(
         f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT"
     ) or os.environ.get("GCA_MODEL_ENDPOINT")
@@ -1798,7 +1806,8 @@ async def run_gga_benchmark(args) -> int:
             "one run, and seed 67"
         )
     run_id = _slug(args.run_id) if args.run_id else datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    output = (args.output or Path("data/experiments/V1") / run_id).resolve()
+    artifact_version = _slug(benchmark_version) if benchmark_version else "V1"
+    output = (args.output or Path("data/experiments") / artifact_version / run_id).resolve()
     if args.dry_run:
         print(json.dumps({
             "suite": "gga-practice",
@@ -1819,6 +1828,9 @@ async def run_gga_benchmark(args) -> int:
             "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
             "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
             "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),
+            "strategic_event_cooldown_s": getattr(args, "strategic_event_cooldown_s", 10.0),
+            "strategic_periodic_s": getattr(args, "strategic_periodic_s", 60.0),
+            "strategic_context_token_budget": getattr(args, "strategic_context_token_budget", 32768),
             "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
             "resolved_inference_configuration": {
                 "response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
@@ -1831,7 +1843,7 @@ async def run_gga_benchmark(args) -> int:
                 "model": args.model if agent_kind == "hybrid" else None,
                 "endpoint": dry_endpoint if agent_kind == "hybrid" else None,
                 "context_capacity": (65536 if hybrid_config in {
-                    "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K"} else
+                    "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7"} else
                     dry_profile.context_capacity if dry_profile else None),
             },
             "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
@@ -1873,6 +1885,9 @@ async def run_gga_benchmark(args) -> int:
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
         "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
         "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),
+        "strategic_event_cooldown_s": getattr(args, "strategic_event_cooldown_s", 10.0),
+        "strategic_periodic_s": getattr(args, "strategic_periodic_s", 60.0),
+        "strategic_context_token_budget": getattr(args, "strategic_context_token_budget", 32768),
         "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
         "resolved_inference_configuration": {
             "response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
@@ -1883,7 +1898,7 @@ async def run_gga_benchmark(args) -> int:
                          if agent_kind == "hybrid" and resolved_profile else
                          dry_endpoint if agent_kind == "hybrid" else None),
             "context_capacity": (65536 if hybrid_config in {
-                "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K"} else
+                "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7"} else
                 resolved_profile.context_capacity if resolved_profile else None),
         },
         "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
@@ -1952,6 +1967,9 @@ async def run_gga_benchmark(args) -> int:
             controller_cpu_limit=float(getattr(args, "controller_cpu_limit", 2.0)),
             controller_memory_limit_mb=int(getattr(args, "controller_memory_limit_mb", 1024)),
             controller_generation_probe=bool(getattr(args, "v6_controller_generation_probe", False)),
+            strategic_event_cooldown_s=float(getattr(args, "strategic_event_cooldown_s", 10.0)),
+            strategic_periodic_s=float(getattr(args, "strategic_periodic_s", 60.0)),
+            strategic_context_token_budget=int(getattr(args, "strategic_context_token_budget", 32768)),
         ) if agent_kind == "hybrid" else VLMHarness(
             model_id=str(profile),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images),
@@ -2154,6 +2172,30 @@ async def run_gga_benchmark(args) -> int:
                 structured_valid / max(1, structured_valid + structured_invalid), 6),
             "strategic_objective_updates": sum(int(row.get("strategic_objective_updates", 0)) for row in hybrid_rows),
             "same_objective_continuations": sum(int(row.get("same_objective_continuations", 0)) for row in hybrid_rows),
+            "strategic_event_counts": {
+                kind: sum(int((row.get("strategic_events") or {}).get(kind, 0)) for row in hybrid_rows)
+                for kind in sorted({kind for row in hybrid_rows for kind in (row.get("strategic_events") or {})})
+            },
+            "strategic_events": [event for row in hybrid_rows
+                                 for event in row.get("strategic_event_log", [])],
+            "strategic_event_to_request_s": _latency_distribution([
+                float(value) for row in hybrid_rows for value in row.get("strategic_event_to_request_s", [])]),
+            "strategic_event_to_intervention_s": _latency_distribution([
+                float(value) for row in hybrid_rows for value in row.get("strategic_event_to_intervention_s", [])]),
+            "strategy_lifecycles": [event for row in hybrid_rows
+                                    for event in row.get("strategy_lifecycles", [])],
+            "strategy_assessments": {
+                state: sum(int((row.get("strategy_assessments") or {}).get(state, 0)) for row in hybrid_rows)
+                for state in sorted({state for row in hybrid_rows for state in (row.get("strategy_assessments") or {})})
+            },
+            "reflection_event_count": sum(len(row.get("reflection_events", [])) for row in hybrid_rows),
+            "coaching_influence_decisions": sum(int(row.get("coaching_influence_decisions", 0)) for row in hybrid_rows),
+            "coaching_response_normalizations": [event for row in hybrid_rows
+                for event in row.get("coaching_response_normalizations", [])],
+            "context_assembly_s": _latency_distribution([
+                float(value) for row in hybrid_rows for value in row.get("context_assembly_s", [])]),
+            "context_budget_chars": _latency_distribution([
+                float(value) for row in hybrid_rows for value in row.get("context_budget_chars", [])]),
             "context_images_per_request": _latency_distribution([
                 float(value) for row in hybrid_rows for value in row.get("context_image_counts", [])]),
             "context_text_chars_per_request": _latency_distribution([
@@ -2235,6 +2277,22 @@ async def run_gga_benchmark(args) -> int:
                 f"{hybrid['repeated_ineffective_action_effects']} of "
                 f"{hybrid['action_effect_samples']} action-effect samples; "
                 f"unchanged effects: {hybrid['unchanged_action_effects']}",
+            ])
+        if config.get("hybrid_config") == "V7":
+            request_dist = hybrid["strategic_event_to_request_s"]
+            intervention_dist = hybrid["strategic_event_to_intervention_s"]
+            lines.extend([
+                f"- Strategic events / trigger counts: `{json.dumps(hybrid['strategic_event_counts'], sort_keys=True)}`; "
+                f"reflection events: `{hybrid['reflection_event_count']}`",
+                f"- Event-to-request mean/p95: `{request_dist['mean']}` / `{request_dist['p95']}` s; "
+                f"event-to-intervention mean/p95: `{intervention_dist['mean']}` / `{intervention_dist['p95']}` s",
+                f"- Strategy lifecycle events / assessments: `{len(hybrid['strategy_lifecycles'])}` / "
+                f"`{json.dumps(hybrid['strategy_assessments'], sort_keys=True)}`; "
+                f"coaching-driven CPU selection or duration changes: `{hybrid['coaching_influence_decisions']}`",
+                f"- Context assembly mean/p95: `{hybrid['context_assembly_s']['mean']}` / "
+                f"`{hybrid['context_assembly_s']['p95']}` s; bounded text chars mean/p95: "
+                f"`{hybrid['context_budget_chars']['mean']}` / `{hybrid['context_budget_chars']['p95']}`",
+                f"- Coaching response normalizations: `{json.dumps(hybrid['coaching_response_normalizations'], sort_keys=True)}`",
             ])
         if hybrid.get("model_response_events"):
             lines.append(

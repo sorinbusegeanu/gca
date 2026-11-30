@@ -456,7 +456,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset", "cpu-smoke"), default="v0", help="benchmark suite; V0 remains the default")
     result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid"), default="vlm",
                         help="GGA agent implementation (only applies to --suite gga-practice)")
-    result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B", "V6.3-4B-Native", "V6.4-4B-Native", "V6.4-4B-Structured", "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K"),
+    result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B", "V6.3-4B-Native", "V6.4-4B-Native", "V6.4-4B-Structured", "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7"),
                         help="named hybrid experiment profile; V6.3-4B-Native uses the native Qwen action format")
     result.add_argument("--games", help="comma-separated game ids; defaults to the selected suite")
     result.add_argument("--tasks", help="comma-separated exact task ids or numeric suffixes; defaults to all")
@@ -473,7 +473,13 @@ def parser() -> argparse.ArgumentParser:
                         help="maximum source-observation age for one-step model action overrides")
     result.add_argument("--macro-horizon-s", type=float, default=5.0,
                         help="maximum V4 action-program runtime, capped at five seconds")
-    result.add_argument("--hybrid-response-mode", choices=("strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "native-qwen", "compact-structured"), default=None,
+    result.add_argument("--strategic-event-cooldown-s", type=float, default=10.0,
+                        help="minimum time between V7 event-triggered model requests")
+    result.add_argument("--strategic-periodic-s", type=float, default=60.0,
+                        help="V7 periodic strategic reassessment interval")
+    result.add_argument("--strategic-context-token-budget", type=int, default=32768,
+                        help="approximate V7 prompt context budget including image/output allowance")
+    result.add_argument("--hybrid-response-mode", choices=("strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "native-qwen", "compact-structured", "v7-coaching"), default=None,
                         help="versioned hybrid response contract; v5-structured uses a dedicated schema tool response")
     result.add_argument("--controller-decision-budget-ms", type=float, default=150.0,
                         help="generated-controller compute deadline per 200 ms decision grid (maximum 200)")
@@ -524,6 +530,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--action-interval-s must be positive")
     if args.hybrid_guidance_max_age_s <= 0 or args.hybrid_immediate_max_age_s <= 0:
         raise SystemExit("hybrid proposal age limits must be positive")
+    if args.strategic_event_cooldown_s < 0 or args.strategic_periodic_s <= 0 or args.strategic_context_token_budget <= 0:
+        raise SystemExit("V7 event and context budget limits must be positive")
     if not 0 < args.macro_horizon_s <= 5.0:
         raise SystemExit("--macro-horizon-s must be in (0, 5]")
     if args.discrete_key_interval_ms < 50 or args.discrete_key_interval_ms > 1000:

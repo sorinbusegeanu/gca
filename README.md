@@ -24,7 +24,7 @@ measured results from the previous baseline.
 | V6.1 | Closed-loop correctness and runtime reliability | Ownership, lifecycle, validation, freshness and telemetry fixes implemented; 159-test suite passes. Benchmark artifacts are preserved; see [`docs/experiments/V6.1.md`](docs/experiments/V6.1.md). |
 | V6.3 | Local Game2Player-4B compatibility | Native Qwen adapter and local benchmark work documented in [`docs/experiments/V6.3.md`](docs/experiments/V6.3.md); standard run requires a clean rerun after prompt-context corrections. |
 | V6.4 | Local response protocols and controller arbitration | Native and compact structured smokes validated; all unit/regression tests pass. Compact macro generation remains unreliable and no standard benchmark was run. See [`docs/experiments/V6.4.md`](docs/experiments/V6.4.md). |
-| V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
+| V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Implemented and measured; 0.089392 aggregate, below V3-A and V6.6; see `docs/experiments/V7.md` |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
 | V10 | Objective-aligned reward extraction (F8) | Planned |
@@ -251,6 +251,21 @@ responses and generated source only when an event is selected. Start it with:
 Open `http://127.0.0.1:8765/`. The dashboard discovers new/completed runs, streams
 events with SSE recovery, and supports screenshot navigation, event filters and replay.
 See [`docs/experiments/V6.6.md`](docs/experiments/V6.6.md) for limitations and validation.
+
+V7 adds prioritized event-driven coaching, persistent strategy trials and reflection on
+actual execution effects. The standard local profile uses Game2Player-4B through the
+configured SGLang endpoint with thinking disabled and 1,024 output tokens. Run the
+standard four-game baseline with:
+
+```bash
+.venv/bin/python -m gca.benchmark --suite gga-practice --agent hybrid \
+  --hybrid-config V7 --seed 67 --runs 1 --benchmark-version V7
+```
+
+V7 event cooldown, periodic review and approximate context budget are configurable with
+`--strategic-event-cooldown-s`, `--strategic-periodic-s`, and
+`--strategic-context-token-budget`. See [`docs/experiments/V7.md`](docs/experiments/V7.md)
+for validation evidence, results and remaining limitations.
 
 ## Project layout
 

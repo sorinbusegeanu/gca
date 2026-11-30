@@ -66,6 +66,7 @@ class StrategicRequest:
     # Snapshot of the active generated controller targeted by a strategic directive.
     target_controller_id: str | None = None
     target_controller_version: str | None = None
+    triggering_events: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +162,10 @@ class StrategicGuidance:
     recommended_trial_duration_s: float | None = None
     rationale: str = ""
     scene_dependent: bool = True
+    decision: str = "continue"
+    expected_outcomes: tuple[str, ...] = ()
+    reassessment_conditions: tuple[str, ...] = ()
+    confidence: float = 0.5
 
 
 @dataclass(frozen=True, slots=True)

@@ -99,6 +99,15 @@ def render_episode(episode: Path, *, run_root: Path | None = None) -> tuple[Path
             current_owner = str(payload.get("controller_id") or payload.get("owner") or current_owner)
         elif event.get("event_type") == "evaluator.score" and isinstance(payload.get("score"), (int, float)):
             score_samples_by_owner[current_owner] += 1
+    strategy_events = [event for event in trace
+                       if str(event.get("event_type", "")).startswith("strategy.")]
+    strategy_states = Counter(str((event.get("payload") or {}).get("status", "unknown"))
+                              for event in strategy_events
+                              if event.get("event_type") in {"strategy.lifecycle", "strategy.assessment"})
+    strategy_triggers = Counter(str((event.get("payload") or {}).get("kind", "unknown"))
+                                for event in strategy_events if event.get("event_type") == "strategy.event")
+    guidance_changes = sum(bool(((event.get("payload") or {}).get("hybrid") or {}).get("guidance_influenced_cpu"))
+                           for event in trace if event.get("event_type") == "agent.decision")
     lines = [f"# Benchmark trace report: {episode.name}", "",
              f"Events: {len(trace)} ({'native trace' if (episode / 'trace.jsonl').exists() else 'reconstructed from legacy artifacts'}).",
              f"Model responses: {len(responses)}; responses with parsed actions or structured output: {len(valid)}.",
@@ -110,6 +119,8 @@ def render_episode(episode: Path, *, run_root: Path | None = None) -> tuple[Path
               f"min={min(scores)}, max={max(scores)}. These are time correlations, not causal contributions."
               if scores else "Evaluator score progression: unavailable in this artifact."),
              f"Score samples by most recently observed input owner: `{dict(score_samples_by_owner)}` (temporal correlation only).",
+             f"Strategic events: `{dict(strategy_triggers)}`; strategy lifecycle/assessment statuses: `{dict(strategy_states)}`; "
+             f"CPU decisions marked as guidance-influenced: {guidance_changes}.",
              f"Recorded error events: {len(errors)}.", "", "## Event counts", ""]
     lines += [f"- `{name}`: {count}" for name, count in sorted(types.items())]
     lines += ["", "## F1–F9 evidence", "",

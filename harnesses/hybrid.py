@@ -32,6 +32,7 @@ from harnesses.macros import (ActionProgramError, CompiledActionProgram,
 from harnesses.vlm.temporal_memory import TemporalVisualMemory
 from harnesses.generated_controller import (DECISION_BUDGET_S, GeneratedControllerSpec,
     IsolatedControllerRuntime, validate_controller_source)
+from harnesses.strategy import StrategicEventDetector, StrategyTrial, assess_trial_outcome
 
 
 GUIDANCE_MAX_AGE_S = 30.0
@@ -174,12 +175,174 @@ for _field in ("mechanics", "expected_progress", "termination_conditions", "hand
     V6_RESPONSE_SCHEMA["properties"]["controller"]["properties"][_field]["items"]["maxLength"] = 120
 
 COMPACT_RESPONSE_SCHEMA_VERSION = "gca-compact-v1"
+V7_RESPONSE_SCHEMA_VERSION = "gca-v7-coaching-v1"
+V7_COACHING_INSTRUCTIONS = """You are the strategic coach for a continuously running CPU game agent. React to triggering events and compare the previous strategy's expected outcomes with actual inputs and visual effects. Keep the objective persistent when supported; choose continue, adjust, replace, or explore. Required fields: situation, objective, decision, preferred_actions, ineffective_actions, action_combinations, trial_duration_s, expected_outcomes, reassessment_conditions, mechanics, confidence, execution_mode. Candidate arrays must use exact IDs from the supplied list. Trial duration is 0.2, 0.4, 0.8, or null. Describe expected visible outcomes and reassessment conditions. Mechanics updates need confidence and provenance. Choose execution_mode=cpu, macro, or controller. For CPU, macro may be null or omitted. For macro, provide a short DSL program. For controller, provide a complete V6-compatible controller object and controller_decision=replace; set macro=null. Other modes may omit controller fields, or set controller=null and controller_decision=continue. Terminate only the exact active controller identified in runtime_constraints. Controller source is validated and isolated before activation. No evaluator state. Return JSON only."""
+
+V7_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "situation": {"type": "string", "maxLength": 180},
+        "objective": {"type": "string", "maxLength": 160},
+        "decision": {"type": "string", "enum": ["continue", "adjust", "replace", "explore"]},
+        "preferred_actions": {"type": "array", "maxItems": 5, "items": {"type": "string"}},
+        "ineffective_actions": {"type": "array", "maxItems": 5, "items": {"type": "string"}},
+        "action_combinations": {"type": "array", "maxItems": 3,
+            "items": {"type": "array", "maxItems": 3, "items": {"type": "string"}}},
+        "trial_duration_s": {"type": ["number", "null"], "enum": [0.2, 0.4, 0.8, None]},
+        "expected_outcomes": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 120}},
+        "reassessment_conditions": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 120}},
+        "mechanics": {"type": "array", "maxItems": 6, "items": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"claim": {"type": "string", "maxLength": 100},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                "provenance": {"type": "string", "maxLength": 100}},
+            "required": ["claim", "confidence", "provenance"]}},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "execution_mode": {"type": "string", "enum": ["cpu", "macro", "controller"]},
+        "macro": {"type": ["string", "null"], "maxLength": 500},
+        "controller": {"type": ["object", "null"], "additionalProperties": False,
+            "properties": copy.deepcopy(V6_RESPONSE_SCHEMA["properties"]["controller"]["properties"]),
+            "required": list(V6_RESPONSE_SCHEMA["properties"]["controller"]["required"])},
+        "controller_decision": {"type": "string", "enum": ["continue", "replace", "terminate"]},
+    },
+    "required": ["situation", "objective", "decision", "preferred_actions", "ineffective_actions",
+        "action_combinations", "trial_duration_s", "expected_outcomes", "reassessment_conditions",
+        "mechanics", "confidence", "execution_mode"],
+}
+
+
+def validate_v7_response(value: Any, *, candidate_ids: set[str]) -> dict[str, Any]:
+    """Validate a V7 coach response against the originating action vocabulary."""
+    required = set(V7_RESPONSE_SCHEMA["required"])
+    if (not isinstance(value, dict) or not required <= set(value) or
+            set(value) - (required | {"macro", "controller", "controller_decision"})):
+        raise ValueError("V7 response fields do not match the coaching contract")
+    value = dict(value)
+    normalizations: list[str] = []
+    value.setdefault("macro", None)
+    value.setdefault("controller", None)
+    value.setdefault("controller_decision", "continue")
+    if isinstance(value["macro"], str) and value["macro"].strip().casefold() in {
+            "none", "null", "not_required", "not required", "no macro", "n/a"}:
+        value["macro"] = None
+        normalizations.append("macro_placeholder_to_null")
+    if value["execution_mode"] != "controller" and value["controller"] is None and value["controller_decision"] == "replace":
+        value["controller_decision"] = "continue"
+        normalizations.append("unmatched_replace_directive_to_continue")
+    # Some local-model responses populate every optional field regardless of
+    # the selected mode. Treat the explicit execution_mode as authoritative;
+    # never activate a controller or macro that the selected mode does not
+    # request. A missing macro program safely falls back to CPU coaching.
+    if value["execution_mode"] == "macro" and not value["macro"]:
+        value["execution_mode"] = "cpu"
+        normalizations.append("empty_macro_mode_to_cpu")
+    if value["execution_mode"] != "macro" and value["macro"]:
+        value["macro"] = None
+        normalizations.append("discarded_macro_outside_macro_mode")
+    if value["execution_mode"] != "controller" and value["controller"] is not None:
+        value["controller"] = None
+        value["controller_decision"] = "continue"
+        normalizations.append("discarded_controller_outside_controller_mode")
+    if value["decision"] not in {"continue", "adjust", "replace", "explore"}:
+        raise ValueError("invalid strategy decision")
+    if value["execution_mode"] not in {"cpu", "macro", "controller"}:
+        raise ValueError("invalid execution mode")
+    for name in ("situation", "objective"):
+        if not isinstance(value[name], str) or len(value[name]) > (180 if name == "situation" else 160):
+            raise ValueError(f"invalid {name}")
+    for name in ("preferred_actions", "ineffective_actions"):
+        items = value[name]
+        if not isinstance(items, list) or len(items) > 5 or any(
+                not isinstance(item, str) or item not in candidate_ids for item in items):
+            raise ValueError(f"{name} contains invalid candidate IDs")
+    combos = value["action_combinations"]
+    if (not isinstance(combos, list) or len(combos) > 3 or any(
+            not isinstance(combo, list) or not 1 <= len(combo) <= 3 or
+            any(not isinstance(item, str) or item not in candidate_ids for item in combo)
+            for combo in combos)):
+        raise ValueError("action_combinations contains invalid candidate IDs")
+    duration = value["trial_duration_s"]
+    if duration not in (None, 0.2, 0.4, 0.8):
+        raise ValueError("trial_duration_s must be null, 0.2, 0.4, or 0.8")
+    for field_name in ("expected_outcomes", "reassessment_conditions"):
+        items = value[field_name]
+        if (not isinstance(items, list) or len(items) > 4 or
+                any(not isinstance(item, str) or len(item) > 120 for item in items)):
+            raise ValueError(f"invalid {field_name}")
+    mechanics = value["mechanics"]
+    if not isinstance(mechanics, list) or len(mechanics) > 6:
+        raise ValueError("mechanics must contain at most six claims")
+    for mechanic in mechanics:
+        if (not isinstance(mechanic, dict) or set(mechanic) != {"claim", "confidence", "provenance"} or
+                not isinstance(mechanic["claim"], str) or len(mechanic["claim"]) > 100 or
+                not isinstance(mechanic["provenance"], str) or len(mechanic["provenance"]) > 100 or
+                isinstance(mechanic["confidence"], bool) or
+                not isinstance(mechanic["confidence"], (float, int)) or
+                not 0 <= mechanic["confidence"] <= 1):
+            raise ValueError("invalid mechanics knowledge update")
+    if isinstance(value["confidence"], bool) or not isinstance(value["confidence"], (int, float)) or not 0 <= value["confidence"] <= 1:
+        raise ValueError("confidence must be in [0, 1]")
+    macro = value["macro"]
+    if macro is not None and (not isinstance(macro, str) or len(macro) > 500):
+        raise ValueError("macro must be null or at most 500 characters")
+    if value["execution_mode"] == "macro" and not macro:
+        raise ValueError("macro execution mode requires a program")
+    if value["execution_mode"] != "macro" and macro:
+        raise ValueError("macro program requires macro execution mode")
+    controller = value["controller"]
+    if value["execution_mode"] == "controller":
+        if not isinstance(controller, dict) or value["controller_decision"] != "replace":
+            value["execution_mode"] = "cpu"
+            value["controller"] = None
+            value["controller_decision"] = "continue"
+            normalizations.append("invalid_controller_mode_to_cpu")
+            controller = None
+        if controller is not None:
+            v6_shape = {
+                "action": "wait", "mode": "controller", "scene_interpretation": value["situation"],
+                "objective": value["objective"], "sub_objective": value["objective"],
+                "progress_evidence": "", "mechanics": [m["claim"] for m in mechanics],
+                "landmarks": [], "action_assessment": value["decision"],
+                "confidence": value["confidence"], "provenance": "V7 strategic coach",
+                "program": {"source": "", "scene_dependent": True,
+                    "applicability": "controller activation context", "max_age_s": 30.0,
+                    "conditions": {"scene_id": None, "screenshot_similarity_max_distance": 0.8,
+                        "visual_state": "any", "held_keys": None,
+                        "remaining_time_min_s": None, "remaining_time_max_s": None}},
+                "guidance": {"preferred_actions": value["preferred_actions"],
+                    "ineffective_actions": value["ineffective_actions"],
+                    "recommended_trial_duration_s": value["trial_duration_s"]},
+                "reason": value["decision"], "controller": controller,
+                "controller_decision": "replace",
+            }
+            try:
+                validate_v6_response(v6_shape, candidate_ids=candidate_ids)
+            except ValueError:
+                value["execution_mode"] = "cpu"
+                value["controller"] = None
+                value["controller_decision"] = "continue"
+                normalizations.append("invalid_controller_payload_to_cpu")
+    elif controller is not None or value["controller_decision"] not in {"continue", "terminate"}:
+        raise ValueError("controller fields are only valid for controller execution")
+    result = dict(value)
+    result["action_combinations"] = [list(dict.fromkeys(combo)) for combo in combos]
+    result["preferred_actions"] = list(dict.fromkeys(value["preferred_actions"]))
+    result["ineffective_actions"] = list(dict.fromkeys(value["ineffective_actions"]))
+    result["_normalizations"] = normalizations
+    return result
 COMPACT_RESPONSE_INSTRUCTIONS = """Return only the compact JSON response required by the schema. `objective` is the immediate gameplay objective supported by the current screenshot and public game brief. `preferred_actions` and `ineffective_actions` must copy exact candidate IDs from the supplied list; use empty arrays when uncertain. `macro` is either null or a short action DSL program (maximum five seconds) using only listed controls. The complete DSL is: `tap KEY [COUNT [INTERVAL_MS]]`; `hold KEYS DURATION_MS`; `click X Y [BUTTON]`; `move X Y`; `drag X1 Y1 X2 Y2 DURATION_MS [BUTTON]`; `wait DURATION_MS`. Separate commands with semicolons. Valid examples: `tap Space`; `hold ArrowRight 800; tap Space`; `click 320 240`. Do not use CPU candidate action names such as `set_keys` in the macro. Prefer null when autonomous CPU exploration is more appropriate. Coordinate values use pixels from the current screenshot. No extra fields and no prose outside JSON."""
 
 
 @lru_cache(maxsize=128)
 def _cached_structured_schema(contract_version: str, candidate_ids: tuple[str, ...]) -> dict[str, Any]:
     """Cache dynamic response schemas by contract revision and candidate vocabulary."""
+    if contract_version == V7_RESPONSE_SCHEMA_VERSION:
+        schema = copy.deepcopy(V7_RESPONSE_SCHEMA)
+        candidates = list(candidate_ids) or [""]
+        for name in ("preferred_actions", "ineffective_actions"):
+            schema["properties"][name]["items"]["enum"] = candidates
+        schema["properties"]["action_combinations"]["items"]["items"]["enum"] = candidates
+        return schema
     if contract_version == COMPACT_RESPONSE_SCHEMA_VERSION:
         candidate_enum = list(candidate_ids) or [""]
         return {
@@ -675,7 +838,10 @@ class HybridHarness:
                  controller_max_lifetime_s: float = 120.0,
                  controller_cpu_limit: float = 2.0,
                  controller_memory_limit_mb: int = 1024,
-                 controller_generation_probe: bool = False):
+                 controller_generation_probe: bool = False,
+                 strategic_event_cooldown_s: float = 10.0,
+                 strategic_periodic_s: float = 60.0,
+                 strategic_context_token_budget: int = 32768):
         if guidance_max_age_s <= 0 or immediate_max_age_s <= 0:
             raise ValueError("proposal ages must be positive")
         if not 0 < macro_horizon_s <= 5.0:
@@ -684,7 +850,7 @@ class HybridHarness:
         self.guidance_max_age_s = guidance_max_age_s
         self.immediate_max_age_s = immediate_max_age_s
         self.macro_horizon_s = macro_horizon_s
-        if response_mode not in {"strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "native-qwen"}:
+        if response_mode not in {"strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching", "native-qwen"}:
             raise ValueError("unknown hybrid response mode")
         if controller_generation_probe and response_mode != "v6-structured":
             raise ValueError("controller-generation probe requires the V6 structured response mode")
@@ -709,7 +875,7 @@ class HybridHarness:
         self.controller_memory_limit_mb = controller_memory_limit_mb
         self.controller_generation_probe = bool(controller_generation_probe)
         vlm_config = config or VLMConfig()
-        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured"}:
+        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"}:
             # V5's selector owns the image budget; avoid double-sending overlapping
             # VLMHistory screenshots and retain a compact textual interaction tail.
             vlm_config = replace(vlm_config, images_max=0,
@@ -728,6 +894,7 @@ class HybridHarness:
             if response_mode == "v6-structured" and self.controller_generation_probe else
             V51_INSTRUCTIONS if response_mode == "v5.1-structured" else
             V6_INSTRUCTIONS if response_mode == "v6-structured" else
+            V7_COACHING_INSTRUCTIONS if response_mode == "v7-coaching" else
             COMPACT_RESPONSE_INSTRUCTIONS if response_mode == "compact-structured" else
             V5_INSTRUCTIONS if response_mode == "v5-structured" else
             MACRO_FIRST_INSTRUCTIONS if response_mode == "macro-first" else GUIDANCE_INSTRUCTIONS
@@ -736,16 +903,18 @@ class HybridHarness:
             model_id=model_id,
             config=replace(vlm_config, prompt_suffix=response_instructions),
         )
-        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured"}:
+        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"}:
             self.vlm.action_contract = replace(
                 self.vlm.action_contract, structured_schema=(
                     V6_RESPONSE_SCHEMA if response_mode == "v6-structured" else
+                    structured_response_schema(V7_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "v7-coaching" else
                     structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "compact-structured" else
                     V51_RESPONSE_SCHEMA if response_mode == "v5.1-structured" else V5_RESPONSE_SCHEMA),
-                structured_name=("compact_gameplay_response" if response_mode == "compact-structured"
+                structured_name=("v7_strategic_coaching" if response_mode == "v7-coaching" else
+                                 "compact_gameplay_response" if response_mode == "compact-structured"
                                  else "gameplay_response"), note=False,
             )
-        if response_mode in {"v5.1-structured", "v6-structured"}:
+        if response_mode in {"v5.1-structured", "v6-structured", "v7-coaching"}:
             explorer_config = replace(explorer_config or ExplorerConfig(),
                                       require_verified_execution=True)
         self.explorer = AdaptiveExplorer(explorer_config)
@@ -764,6 +933,13 @@ class HybridHarness:
         self.rejection_reasons: dict[str, int] = {}
         self.temporal_memory = TemporalVisualMemory()
         self.strategic_state: dict[str, Any] = {}
+        self.strategic_event_detector = StrategicEventDetector(
+            cooldown_s=strategic_event_cooldown_s, periodic_s=strategic_periodic_s)
+        self.strategic_context_token_budget = max(1024, int(strategic_context_token_budget))
+        self._active_strategy_trial: StrategyTrial | None = None
+        self._strategy_version = 0
+        self._strategy_last_outcome = "inconclusive"
+        self._v7_trigger_events: tuple[dict[str, Any], ...] = ()
         self._committed_update_ids: set[str] = set()
         self._harness_context: HarnessContext | None = None
         self._active_generated_runtime: IsolatedControllerRuntime | None = None
@@ -825,6 +1001,12 @@ class HybridHarness:
             "controller_waiting_s": 0.0, "controller_ownership_s": 0.0,
             "controller_sources": [],
             "penalty_selection_changes": 0,
+            "strategic_events": {}, "strategic_event_log": [],
+            "strategic_event_to_request_s": [], "strategic_event_to_intervention_s": [],
+            "strategy_lifecycles": [], "strategy_assessments": {},
+            "reflection_events": [], "context_assembly_s": [],
+            "context_budget_chars": [], "coaching_influence_decisions": 0,
+            "coaching_response_normalizations": [],
         }
 
     async def activate(self, context: HarnessContext) -> None:
@@ -859,6 +1041,11 @@ class HybridHarness:
         self.temporal_memory.clear()
         self._stagnation_by_action: dict[str, int] = {}
         self.strategic_state = {}
+        self.strategic_event_detector.reset()
+        self._active_strategy_trial = None
+        self._strategy_version = 0
+        self._strategy_last_outcome = "inconclusive"
+        self._v7_trigger_events = ()
         self._committed_update_ids.clear()
         self._active_generated_runtime = None
         self._active_generated_spec = None
@@ -870,7 +1057,7 @@ class HybridHarness:
 
     async def prepare_runtime(self) -> bool:
         """Verify/build the isolated worker image once before launching a game."""
-        if self.response_mode != "v6-structured":
+        if self.response_mode not in {"v6-structured", "v7-coaching"}:
             return False
         if not IsolatedControllerRuntime.docker_available():
             self.metrics["controller_runtime_unavailable"] = "docker executable unavailable"
@@ -938,6 +1125,7 @@ class HybridHarness:
                 if current_guidance_valid:
                     guidance = candidate.guidance
                     request_id = candidate.request.request_id
+                    first_acceptance = request_id not in self._accepted_guidance_ids
                     if request_id not in self._accepted_guidance_ids:
                         self._accepted_guidance_ids.add(request_id)
                         self.metrics["proposals_accepted"] += 1
@@ -948,6 +1136,10 @@ class HybridHarness:
                     if (candidate.staged_strategic_update and
                             candidate.proposal_id not in self._committed_update_ids):
                         self._commit_strategic_update(candidate)
+                    if self.response_mode == "v7-coaching" and first_acceptance:
+                        for event in candidate.request.triggering_events:
+                            self.metrics["strategic_event_to_intervention_s"].append(
+                                max(0.0, now - float(event.get("monotonic_s", now))))
                 else:
                     age = now - candidate.request.observation_monotonic_s
                     request_already_accepted = (
@@ -997,7 +1189,7 @@ class HybridHarness:
         action_effect = self.temporal_memory.observe(
             replace(observation, scene_id=current_scene_id),
             visual_features=self.explorer.assessor.last_features,
-            require_dispatched_input=self.response_mode in {"v5.1-structured", "v6-structured"})
+            require_dispatched_input=self.response_mode in {"v5.1-structured", "v6-structured", "v7-coaching"})
         new_effects = list(self.temporal_memory.last_batch_effects)
         for effect in new_effects:
             if not effect.actual_input or not effect.candidate_id:
@@ -1080,7 +1272,7 @@ class HybridHarness:
         controller_terminated_this_decision = False
         active_before_arbitration = self._active_generated_runtime
         preserve_active_controller = False
-        if completed is not None and self.response_mode == "v6-structured":
+        if completed is not None and self.response_mode in {"v6-structured", "v7-coaching"}:
             controller_decision = completed.controller_decision
             if controller_decision == "continue" and active_before_arbitration is not None:
                 preserve_active_controller = True
@@ -1342,6 +1534,8 @@ class HybridHarness:
         if influenced:
             self.metrics["guidance_influence_proposals"] = int(
                 self.metrics.get("guidance_influence_proposals", 0)) + 1
+            if self.response_mode == "v7-coaching":
+                self.metrics["coaching_influence_decisions"] += 1
         decision = replace(
             cpu.decision, plan=selected_plan,
             note=(f"hybrid immediate override; {immediate.rationale or ''}" if immediate_used
@@ -1391,7 +1585,18 @@ class HybridHarness:
             } if generated_result else None),
             "learned_penalty_effect": penalty_effect,
         }
-        if self._task is None:
+        if self.response_mode == "v7-coaching":
+            self._observe_strategic_events(observation, current_scene_id, new_effects)
+        if self._task is None and (self.response_mode != "v7-coaching" or
+                                   self.strategic_event_detector.can_request()):
+            if self.response_mode == "v7-coaching":
+                queued = self.strategic_event_detector.take_for_request()
+                self._v7_trigger_events = tuple({
+                    "event_id": event.event_id, "kind": event.kind,
+                    "priority": event.priority, "observation_id": event.observation_id,
+                    "scene_id": event.scene_id, "evidence": event.evidence,
+                    "monotonic_s": event.monotonic_s,
+                } for event in queued)
             self._schedule(observation)
         self.last_trace["decision_phase_latency_s"] = {
             "cpu_assessment_and_selection": round(cpu_decision_latency_s, 6),
@@ -1425,7 +1630,7 @@ class HybridHarness:
             self.metrics["inference_requests_completed"] += 1
             self.metrics["inference_events"].append({"request_id": request_id,
                 "state": "parsing_failed", "reason": str(exc)[:300]})
-            if self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured"}:
+            if self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"}:
                 self.metrics["structured_response_invalid"] += 1
             return None
         except Exception as exc:
@@ -1452,6 +1657,73 @@ class HybridHarness:
             "request_id": proposal.request.request_id, "state": "produced"})
         self._proposal = proposal
         return proposal
+
+    def _observe_strategic_events(self, observation: HarnessObservation,
+                                  scene_id: str, effects: list[Any]) -> None:
+        signal = self.explorer._last_signal
+        evidence = tuple(getattr(signal, "evidence", ()) or ())
+        actual = [item for item in effects if getattr(item, "actual_input", False)]
+        candidates = [item.candidate_id for item in self.temporal_memory._effects
+                      if getattr(item, "actual_input", False) and item.candidate_id]
+        action_loop = len(candidates) >= 5 and len(set(candidates[-5:])) <= 2
+        controller_failure = bool(self._active_generated_runtime is not None and
+                                  getattr(self._active_generated_runtime, "_closed", False))
+        controller_handoff = any("handoff" in str(item).lower() for item in evidence)
+        death_or_restart = any(any(word in str(item).lower()
+                                  for word in ("death", "restart", "game over"))
+                               for item in evidence)
+        visible_progress = bool(getattr(signal, "progress", None) is not None and
+                                any("progress" in str(item).lower() for item in evidence))
+        mechanic_candidate = any("mechanic" in str(item).lower() for item in evidence)
+        observation_id = observation.observation_id or f"step:{observation.step_index}"
+        emitted = self.strategic_event_detector.observe(
+            observation_id=observation_id, scene_id=scene_id,
+            elapsed_s=float(observation.t), evidence=evidence,
+            stagnant=bool(getattr(signal, "stagnated", False)), action_loop=action_loop,
+            controller_failure=controller_failure, controller_handoff=controller_handoff,
+            death_or_restart=death_or_restart, visible_progress=visible_progress,
+            mechanic_candidate=mechanic_candidate)
+        for event in emitted:
+            counts = self.metrics["strategic_events"]
+            counts[event.kind] = int(counts.get(event.kind, 0)) + 1
+            record = {"event_id": event.event_id, "kind": event.kind,
+                      "priority": event.priority, "observation_id": event.observation_id,
+                      "scene_id": event.scene_id, "monotonic_s": event.monotonic_s,
+                      "evidence": list(event.evidence)}
+            self.metrics["strategic_event_log"].append(record)
+            self.metrics["reflection_events"].append(record)
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("strategy.event", record, elapsed_s=observation.t,
+                            correlations={"observation_id": event.observation_id},
+                            critical=event.priority >= 75)
+        if self._active_strategy_trial is not None:
+            status = assess_trial_outcome(
+                self._active_strategy_trial,
+                visual_change=getattr(signal, "visual_change", None),
+                stagnant=getattr(signal, "stagnated", None),
+                actual_input=bool(actual), objective_progress=visible_progress)
+            if status in {"successful", "ineffective"}:
+                trial = self._active_strategy_trial
+                trial.status = status
+                self._strategy_last_outcome = status
+                lifecycle = {"strategy_id": trial.strategy_id, "version": trial.version,
+                    "status": status, "objective": trial.objective,
+                    "lifetime_s": max(0.0, time.monotonic() - trial.started_at_monotonic_s),
+                    "observation_id": observation_id}
+                self.metrics["strategy_lifecycles"].append(lifecycle)
+                writer = getattr(self, "trace_writer", None)
+                if writer is not None:
+                    writer.emit("strategy.assessment", lifecycle,
+                        correlations={"strategy_id": trial.strategy_id,
+                                      "observation_id": observation_id}, critical=True)
+                assessments = self.metrics["strategy_assessments"]
+                assessments[status] = int(assessments.get(status, 0)) + 1
+                self.strategic_event_detector.emit(
+                    "strategy_success" if status == "successful" else "strategy_failure",
+                    observation_id=observation_id, scene_id=scene_id,
+                    evidence=evidence or ("actual action outcome",))
+                self._active_strategy_trial = None
 
     def _record_rejection(self, reason: str) -> None:
         reasons = self.metrics.setdefault("rejection_reasons", {})
@@ -1616,6 +1888,17 @@ class HybridHarness:
                 facts[key] = {"value": mechanic.strip(), "confidence": confidence,
                               "provenance": provenance,
                               "source_observation_id": source_observation}
+        for item in incoming.get("mechanic_updates", ()):
+            claim = item.get("claim") if isinstance(item, dict) else None
+            if not isinstance(claim, str) or not claim.strip():
+                continue
+            item_confidence = float(item.get("confidence", confidence))
+            key = claim.strip().casefold()
+            old = facts.get(key)
+            if not isinstance(old, dict) or item_confidence >= float(old.get("confidence", 0.0)):
+                facts[key] = {"value": claim.strip(), "confidence": item_confidence,
+                    "provenance": str(item.get("provenance", provenance)),
+                    "source_observation_id": source_observation}
         persistent["facts"] = facts
         persistent["mechanics"] = [item["value"] for item in facts.values()]
         previous_confidence = float(persistent.get("confidence", 0.0))
@@ -1633,6 +1916,72 @@ class HybridHarness:
                                 "scene_state": scene_state}
         self.metrics["strategic_updates_accepted"] += 1
         self._committed_update_ids.add(proposal.proposal_id)
+        for item in incoming.get("mechanic_updates", ()):
+            self.strategic_event_detector.emit(
+                "mechanic_candidate", observation_id=source_observation,
+                scene_id=proposal.request.source_scene_id or self.scene_id,
+                evidence=(str(item.get("claim", "mechanic update")),))
+        strategy = scene_state.get("strategy")
+        if self.response_mode == "v7-coaching" and isinstance(strategy, dict):
+            lifecycle_start = len(self.metrics["strategy_lifecycles"])
+            old = self._active_strategy_trial
+            decision = str(strategy.get("decision", "continue"))
+            if old is not None and decision in {"continue", "adjust"}:
+                if decision == "adjust":
+                    old.status = "superseded"
+                    self.metrics["strategy_lifecycles"].append({
+                        "strategy_id": old.strategy_id, "version": old.version,
+                        "status": "superseded", "reason": "adjusted by accepted coaching",
+                        "lifetime_s": max(0.0, time.monotonic() - old.started_at_monotonic_s)})
+                    self._strategy_version += 1
+                    self._active_strategy_trial = StrategyTrial(
+                        strategy_id=uuid.uuid4().hex, version=self._strategy_version,
+                        objective=str(scene_state.get("objective", old.objective)),
+                        decision=decision,
+                        expected_outcomes=tuple(strategy.get("expected_outcomes", ())),
+                        reassessment_conditions=tuple(strategy.get("reassessment_conditions", ())),
+                        started_at_monotonic_s=time.monotonic(),
+                        source_observation_id=proposal.request.observation_id)
+                    self.metrics["strategy_lifecycles"].append({
+                        "strategy_id": self._active_strategy_trial.strategy_id,
+                        "version": self._active_strategy_trial.version, "status": "active",
+                        "decision": decision, "objective": self._active_strategy_trial.objective,
+                        "source_observation_id": proposal.request.observation_id})
+                else:
+                    old.expected_outcomes = tuple(strategy.get("expected_outcomes", old.expected_outcomes))
+                    old.reassessment_conditions = tuple(strategy.get("reassessment_conditions", old.reassessment_conditions))
+                    self.metrics["strategy_lifecycles"].append({
+                        "strategy_id": old.strategy_id, "version": old.version,
+                        "status": "continued", "objective": old.objective,
+                        "source_observation_id": proposal.request.observation_id})
+            else:
+                if old is not None:
+                    old.status = "superseded"
+                    self.metrics["strategy_lifecycles"].append({
+                        "strategy_id": old.strategy_id, "version": old.version,
+                        "status": "superseded", "reason": decision,
+                        "lifetime_s": max(0.0, time.monotonic() - old.started_at_monotonic_s)})
+                self._strategy_version += 1
+                self._active_strategy_trial = StrategyTrial(
+                    strategy_id=uuid.uuid4().hex, version=self._strategy_version,
+                    objective=str(scene_state.get("objective", "")), decision=decision,
+                    expected_outcomes=tuple(strategy.get("expected_outcomes", ())),
+                    reassessment_conditions=tuple(strategy.get("reassessment_conditions", ())),
+                    started_at_monotonic_s=time.monotonic(),
+                    source_observation_id=proposal.request.observation_id)
+                self.metrics["strategy_lifecycles"].append({
+                    "strategy_id": self._active_strategy_trial.strategy_id,
+                    "version": self._active_strategy_trial.version, "status": "active",
+                    "decision": decision, "objective": self._active_strategy_trial.objective,
+                    "source_observation_id": proposal.request.observation_id,
+                    "expected_outcomes": list(self._active_strategy_trial.expected_outcomes)})
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                for lifecycle in self.metrics["strategy_lifecycles"][lifecycle_start:]:
+                    writer.emit("strategy.lifecycle", lifecycle,
+                        correlations={"request_id": proposal.request.request_id,
+                                      "proposal_id": proposal.proposal_id,
+                                      "strategy_id": lifecycle.get("strategy_id")}, critical=True)
 
     def _applicability_matches(self, proposal: StrategicProposal,
                                observation: HarnessObservation, *,
@@ -1730,6 +2079,7 @@ class HybridHarness:
             return None
 
     def _schedule(self, observation: HarnessObservation) -> None:
+        context_started = time.monotonic()
         if not observation.episode_id or not observation.observation_id or not observation.screenshot_path:
             self.metrics["inference_errors"].append("observation lacks episode, id, or screenshot provenance")
             return
@@ -1739,12 +2089,14 @@ class HybridHarness:
             observation.observation_id or f"step:{observation.step_index}"
             )
         candidates = self.explorer.action_candidates()
-        if self.response_mode in {"v6-structured", "compact-structured"}:
+        if self.response_mode in {"v6-structured", "compact-structured", "v7-coaching"}:
             # Constrain local SGLang JSON-schema decoding to the actual candidate
             # vocabulary for this game and observation.
             schema_started = time.monotonic()
             candidate_ids = {str(candidate["id"]) for candidate in candidates}
-            contract_version = COMPACT_RESPONSE_SCHEMA_VERSION if self.response_mode == "compact-structured" else "gca-v6"
+            contract_version = (V7_RESPONSE_SCHEMA_VERSION if self.response_mode == "v7-coaching" else
+                                COMPACT_RESPONSE_SCHEMA_VERSION if self.response_mode == "compact-structured" else
+                                "gca-v6")
             cache_before = _cached_structured_schema.cache_info()
             schema = structured_response_schema(contract_version, candidate_ids)
             cache_after = _cached_structured_schema.cache_info()
@@ -1802,14 +2154,65 @@ class HybridHarness:
                                        json.dumps(self.strategic_state, ensure_ascii=False),
                                        float(self.strategic_state.get("confidence", 0.5)),
                                        observation.observation_id))
-        history_image_limit = 1 if self.response_mode == "native-qwen" else 6
-        history_effect_limit = 4 if self.response_mode == "native-qwen" else 12
+        history_image_limit = 1 if self.response_mode == "native-qwen" else (4 if self.response_mode == "v7-coaching" else 6)
+        history_effect_limit = 4 if self.response_mode == "native-qwen" else (8 if self.response_mode == "v7-coaching" else 12)
         memory_context = tuple(self.temporal_memory.historical_context(
             Path(observation.screenshot_path),
             current_archive_path=observation.screenshot_archive_path,
             max_images=history_image_limit, max_effects=history_effect_limit
         )) if self.temporal_memory_enabled and observation.screenshot_path else ()
+        if self.response_mode == "v7-coaching":
+            remaining_text = self.strategic_context_token_budget
+            bounded: list[Any] = []
+            for entry in reversed(memory_context):
+                if entry.type != "text" or not entry.text:
+                    bounded.append(entry)
+                    continue
+                if remaining_text <= 0:
+                    continue
+                text = entry.text
+                if len(text) > remaining_text:
+                    text = "[earlier context omitted] " + text[-max(0, remaining_text - 25):]
+                bounded.append(replace(entry, text=text))
+                remaining_text -= len(text)
+            memory_context = tuple(reversed(bounded))
         all_context = tuple(memory_context)
+        if self.response_mode == "v7-coaching":
+            facts.append(KnowledgeFact("strategic_events", json.dumps(self._v7_trigger_events,
+                ensure_ascii=False), 1.0, observation.observation_id))
+            trial = self._active_strategy_trial
+            reflection = {
+                "previous_objective": self.strategic_state.get("scene_state", {}).get("objective"),
+                "current_strategy": ({"strategy_id": trial.strategy_id, "version": trial.version,
+                    "decision": trial.decision, "objective": trial.objective,
+                    "expected_outcomes": trial.expected_outcomes, "status": trial.status,
+                    "observations": trial.observations[-8:]} if trial else None),
+                "last_strategy_outcome": self._strategy_last_outcome,
+                "recent_execution_effects": self.temporal_memory.summary(limit=6),
+            }
+            reflection_text = json.dumps(reflection, ensure_ascii=False, default=str)
+            max_chars = max(4096, self.strategic_context_token_budget * 3)
+            if len(reflection_text) > max_chars:
+                reflection_text = reflection_text[-max_chars:]
+            facts.append(KnowledgeFact("strategy_reflection", reflection_text, 1.0,
+                                       observation.observation_id))
+            # Approximate combined textual context, leaving a separate image and
+            # completion allowance inside the configured token target.
+            memory_chars = sum(len(entry.text or "") for entry in memory_context
+                               if entry.type == "text")
+            text_budget = max(4096, self.strategic_context_token_budget * 2 - memory_chars)
+            kept: list[KnowledgeFact] = []
+            used_chars = 0
+            for fact in reversed(facts):
+                encoded = json.dumps({"key": fact.key, "value": fact.value},
+                                     ensure_ascii=False, default=str)
+                if used_chars + len(encoded) > text_budget and kept:
+                    continue
+                kept.append(fact)
+                used_chars += len(encoded)
+            facts = list(reversed(kept))
+            self.metrics["context_budget_chars"].append(used_chars + memory_chars)
+            self.metrics["context_assembly_s"].append(time.monotonic() - context_started)
         self.metrics["context_image_counts"].append(
             1 + sum(e.type == "image" for e in all_context))  # plus current screenshot
         self.metrics["context_text_chars"].append(sum(len(e.text or "") for e in all_context))
@@ -1855,7 +2258,13 @@ class HybridHarness:
                                   if self._active_generated_runtime else None),
             target_controller_version=(self._active_generated_spec.version
                                        if self._active_generated_spec else None),
+            triggering_events=tuple(self._v7_trigger_events),
         )
+        if self.response_mode == "v7-coaching":
+            for event in self._v7_trigger_events:
+                self.metrics["strategic_event_to_request_s"].append(
+                    max(0.0, time.monotonic() - float(event.get("monotonic_s", source_time))))
+        self._v7_trigger_events = ()
         self.metrics["inference_requests_started"] += 1
         self.metrics["proposal_ids"].append(request.request_id)
         self.metrics["inference_events"].append({"request_id": request.request_id,
@@ -1887,7 +2296,7 @@ class HybridHarness:
             }, elapsed_s=observation.t,
                 correlations={"request_id": request.request_id,
                               "observation_id": request.observation_id}, critical=True)
-        structured_mode = self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured"}
+        structured_mode = self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"}
         if structured_mode:
             self.metrics["structured_response_attempts"] += 1
         timeout_s = max(0.001, request.deadline_monotonic_s - time.monotonic())
@@ -2002,6 +2411,9 @@ class HybridHarness:
                 "model_configuration": response_record.get("model_configuration"),
                 "response_schema": (requested_profile.request_options.get("response_format")
                                      if requested_profile else None),
+                "triggering_events": list(request.triggering_events),
+                "context_assembly_s": (self.metrics["context_assembly_s"][-1]
+                                        if self.metrics.get("context_assembly_s") else None),
             }
             trace_writer.append_artifact_jsonl("model_requests.jsonl", request_record)
             trace_writer.append_artifact_jsonl("model_responses.jsonl", response_record)
@@ -2016,7 +2428,7 @@ class HybridHarness:
                 self.metrics["tokens"][key] = self.metrics["tokens"].get(key, 0) + int(value)
         try:
             response_mode, response_reason = "strategic", None
-            self.metrics["macro_generation_attempts"] += int(self.response_mode in {"macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured"})
+            self.metrics["macro_generation_attempts"] += int(self.response_mode in {"macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"})
             self.metrics["raw_model_outputs"].append(
                 decision.structured_response if structured_mode else decision.model_output or decision.note)
             applicability = ""
@@ -2026,7 +2438,42 @@ class HybridHarness:
             guidance_candidate_ids: tuple[str, ...] = ()
             generated_controller: GeneratedControllerSpec | None = None
             if structured_mode:
-                response = (validate_compact_response(
+                v7_coaching = None
+                if self.response_mode == "v7-coaching":
+                    v7_coaching = validate_v7_response(
+                        decision.structured_response, candidate_ids=set(request.candidate_ids))
+                    for normalization in v7_coaching.get("_normalizations", ()):
+                        self.metrics["coaching_response_normalizations"].append({
+                            "request_id": request.request_id, "normalization": normalization})
+                    exec_mode = v7_coaching["execution_mode"]
+                    source = v7_coaching["macro"] if exec_mode == "macro" else ""
+                    claims = [item["claim"] for item in v7_coaching["mechanics"]]
+                    response = {
+                        "action": "wait", "mode": exec_mode,
+                        "scene_interpretation": v7_coaching["situation"],
+                        "objective": v7_coaching["objective"],
+                        "sub_objective": v7_coaching["objective"],
+                        "progress_evidence": "", "mechanics": claims, "landmarks": [],
+                        "action_assessment": v7_coaching["decision"],
+                        "confidence": v7_coaching["confidence"],
+                        "provenance": "V7 coaching response",
+                        "reason": v7_coaching["decision"],
+                        "program": {"source": source, "scene_dependent": True,
+                            "applicability": "strategy remains applicable while scene is stable",
+                            "max_age_s": 30.0,
+                            "conditions": {"scene_id": request.source_scene_id,
+                                "screenshot_similarity_max_distance": 0.8,
+                                "visual_state": "any", "held_keys": None,
+                                "remaining_time_min_s": None, "remaining_time_max_s": None}},
+                        "guidance": {"preferred_actions": list(v7_coaching["preferred_actions"]),
+                            "ineffective_actions": list(v7_coaching["ineffective_actions"]),
+                            "recommended_trial_duration_s": v7_coaching["trial_duration_s"]},
+                        "controller": v7_coaching["controller"],
+                        "controller_decision": v7_coaching["controller_decision"],
+                    }
+                else:
+                    response = None
+                response = response or (validate_compact_response(
                     decision.structured_response, candidate_ids=set(request.candidate_ids))
                     if self.response_mode == "compact-structured" else
                     validate_v6_response(
@@ -2038,8 +2485,12 @@ class HybridHarness:
                         v51=self.response_mode == "v5.1-structured"))
                 response_mode = response["mode"]
                 response_reason = response["reason"]
-                cpu_guidance = response.get("guidance", {}) if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured"} else {}
+                cpu_guidance = response.get("guidance", {}) if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"} else {}
                 preferred = tuple(cpu_guidance.get("preferred_actions", ()))
+                if v7_coaching:
+                    preferred = tuple(dict.fromkeys((*preferred, *(
+                        candidate_id for group in v7_coaching["action_combinations"]
+                        for candidate_id in group))))
                 ineffective = tuple(cpu_guidance.get("ineffective_actions", ()))
                 trial_duration = cpu_guidance.get("recommended_trial_duration_s")
                 if not self.strategic_guidance_enabled:
@@ -2051,10 +2502,16 @@ class HybridHarness:
                     preferred_actions=preferred, ineffective_actions=ineffective,
                     recommended_trial_duration_s=trial_duration,
                     rationale=response["action_assessment"], scene_dependent=True,
+                    decision=(v7_coaching["decision"] if v7_coaching else "continue"),
+                    expected_outcomes=tuple(v7_coaching["expected_outcomes"] if v7_coaching else ()),
+                    reassessment_conditions=tuple(v7_coaching["reassessment_conditions"] if v7_coaching else ()),
+                    confidence=float(v7_coaching["confidence"] if v7_coaching else response["confidence"]),
                 )
                 staged_update = {
                     "persistent_knowledge": {
                         "mechanics": response["mechanics"][:16],
+                        "mechanic_updates": ([dict(item) for item in v7_coaching["mechanics"]]
+                                              if v7_coaching else []),
                         "confidence": response["confidence"],
                         "provenance": response["provenance"],
                     },
@@ -2066,6 +2523,13 @@ class HybridHarness:
                     "previous_program_applicability": response["program"]["applicability"],
                     "confidence": response["confidence"], "provenance": response["provenance"],
                     "updated_from_observation": request.observation_id,
+                    "strategy": ({"decision": v7_coaching["decision"],
+                        "expected_outcomes": v7_coaching["expected_outcomes"],
+                        "reassessment_conditions": v7_coaching["reassessment_conditions"],
+                        "action_combinations": v7_coaching["action_combinations"],
+                        "execution_mode": v7_coaching["execution_mode"],
+                        "controller_requested": v7_coaching["execution_mode"] == "controller",
+                        "confidence": v7_coaching["confidence"]} if v7_coaching else None),
                     },
                 }
                 if self.response_mode == "v5-structured":
@@ -2080,10 +2544,12 @@ class HybridHarness:
                 program_source = response["program"]["source"] or None
                 scene_dependent = response["program"]["scene_dependent"]
                 max_program_age_s = min(30.0, response["program"]["max_age_s"])
-                if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured"}:
+                if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"}:
                     applicability_conditions = response["program"]["conditions"]
-                    guidance_candidate_ids = tuple((*preferred, *ineffective))
-                if self.response_mode == "v6-structured":
+                    guidance_candidate_ids = tuple(dict.fromkeys((*preferred, *ineffective,
+                        *(item for group in (v7_coaching or {}).get("action_combinations", ())
+                          for item in group))))
+                if self.response_mode in {"v6-structured", "v7-coaching"}:
                     controller = response["controller"]
                     if response_mode == "controller":
                         generated_controller = GeneratedControllerSpec(
@@ -2179,7 +2645,7 @@ class HybridHarness:
             try:
                 compile_source = (normalize_provider_program(program_source,
                     max_horizon_s=self.macro_horizon_s)
-                    if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured"} else program_source)
+                    if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"} else program_source)
                 if compile_source != program_source:
                     self.metrics["macro_normalizations"].append({
                         "macro_id": macro_id, "model_source": program_source,
@@ -2213,10 +2679,10 @@ class HybridHarness:
                             if self.response_mode == "v5.1-structured" else
                             max_program_age_s if self.response_mode == "v6-structured" else
                             min(action_program.max_observation_age_s, max_program_age_s)))
-                    if (self.response_mode in {"v5.1-structured", "v6-structured"} and
+                    if (self.response_mode in {"v5.1-structured", "v6-structured", "v7-coaching"} and
                             action_program.coordinate_sensitive and
                             (applicability_conditions.get("screenshot_similarity_max_distance") is None
-                             if self.response_mode == "v6-structured" else
+                             if self.response_mode in {"v6-structured", "v7-coaching"} else
                              not (applicability_conditions.get("scene_id") or
                                   applicability_conditions.get("screenshot_similarity_max_distance") is not None))):
                         raise ActionProgramError(
@@ -2315,7 +2781,7 @@ class HybridHarness:
             generated_controller=generated_controller,
             generated_runtime=generated_runtime,
             controller_decision=response.get("controller_decision", "continue")
-                if structured_mode and self.response_mode == "v6-structured" else "continue",
+                if structured_mode and self.response_mode in {"v6-structured", "v7-coaching"} else "continue",
         )
 
     async def cancel(self, request_id: str) -> None:
