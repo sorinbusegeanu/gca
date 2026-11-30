@@ -38,6 +38,17 @@ class ActionEffect:
     program_status: str | None = None
     program_reason: str | None = None
     input_events: tuple[dict[str, Any], ...] = ()
+    episode_id: str | None = None
+    scene_id: str | None = None
+    context_key: str = "unknown"
+    controller_id: str | None = None
+    candidate_id: str | None = None
+    execution_id: str | None = None
+    actual_input: bool = False
+    changed_pixel_fraction: float | None = None
+    frame_difference: float | None = None
+    estimated_movement: tuple[float, float] | None = None
+    objective_progress: str | None = None
 
 
 class TemporalVisualMemory:
@@ -53,8 +64,21 @@ class TemporalVisualMemory:
         self._recent: deque[VisualMemoryItem] = deque(maxlen=recent_limit)
         self._representative: list[VisualMemoryItem] = []
         self._effects: deque[ActionEffect] = deque(maxlen=effects_limit)
+        self._execution_history: deque[dict[str, Any]] = deque(maxlen=effects_limit * 4)
         self._last: VisualMemoryItem | None = None
         self._last_observed_scene: str | None = None
+        self._seen_event_ids: set[str] = set()
+        self._seen_order: deque[str] = deque(maxlen=10_000)
+        self.last_batch_effects: list[ActionEffect] = []
+
+    def _remember_id(self, value: str) -> bool:
+        if value in self._seen_event_ids:
+            return False
+        if len(self._seen_order) == self._seen_order.maxlen:
+            self._seen_event_ids.discard(self._seen_order[0])
+        self._seen_order.append(value)
+        self._seen_event_ids.add(value)
+        return True
 
     @staticmethod
     def _fingerprint(path: Path) -> str:
@@ -74,8 +98,12 @@ class TemporalVisualMemory:
         self._recent.clear()
         self._representative.clear()
         self._effects.clear()
+        self._execution_history.clear()
         self._last = None
         self._last_observed_scene = None
+        self._seen_event_ids.clear()
+        self._seen_order.clear()
+        self.last_batch_effects.clear()
 
     def mark_strategically_relevant(self, observation_id: str) -> None:
         """Pin a bounded representative screenshot used to start a VLM strategy request."""
@@ -102,42 +130,121 @@ class TemporalVisualMemory:
                                   if not value.strategically_relevant), 0)
             self._representative.pop(removable)
 
-    def observe(self, observation: HarnessObservation) -> ActionEffect | None:
+    def observe(self, observation: HarnessObservation, *, visual_features: Any = None,
+                require_dispatched_input: bool = False) -> ActionEffect | None:
+        self.last_batch_effects = []
         if observation.screenshot_path is None:
             return None
         screenshot_path = observation.screenshot_archive_path or observation.screenshot_path
+        if not Path(screenshot_path).is_file():
+            # A missing/corrupt frame is not evidence of success or stagnation.
+            return None
+        fingerprint = self._fingerprint(Path(screenshot_path))
+        if fingerprint == "missing":
+            return None
         current = VisualMemoryItem(
             t=observation.t,
             observation_id=observation.observation_id or f"step:{observation.step_index}",
             screenshot=Path(screenshot_path),
             scene_id=observation.scene_id,
-            fingerprint=self._fingerprint(Path(screenshot_path)),
+            fingerprint=fingerprint,
         )
         previous = self._last
         effect = None
         if previous is not None and observation.action_outcome is not None:
             outcome = observation.action_outcome
+            for event in outcome.execution_events:
+                event_id = str(event.get("event_id") or (
+                    f"{event.get('execution_id')}:{event.get('state')}:{event.get('completed_at_monotonic_s', event.get('started_at_monotonic_s', event.get('scheduled_at_monotonic_s')))}"))
+                if self._remember_id(event_id):
+                    self._execution_history.append({**event, "event_id": event_id,
+                                                    "observation_interval": observation.observation_id})
             changed = current.fingerprint != previous.fingerprint
             scene_changed = bool(current.scene_id and previous.scene_id and
                                 current.scene_id != previous.scene_id)
             if not scene_changed and self._last_observed_scene is not None:
                 scene_changed = bool(observation.scene_id and
                                      observation.scene_id != self._last_observed_scene)
-            effect = ActionEffect(
-                observation_id=previous.observation_id,
-                t=observation.t,
-                actions=outcome.actions,
-                completed=outcome.completed,
-                errors=outcome.errors,
-                visual_change=changed,
-                scene_changed=scene_changed,
-                assessment=("failed" if outcome.errors or outcome.program_status == "interrupted"
-                           else "changed" if changed else "stagnant"),
-                program_status=outcome.program_status,
-                program_reason=outcome.program_reason,
-                input_events=outcome.input_events,
-            )
-            self._effects.append(effect)
+            if not require_dispatched_input:
+                effect = ActionEffect(
+                    observation_id=previous.observation_id, t=observation.t,
+                    actions=outcome.actions, completed=outcome.completed,
+                    errors=outcome.errors, visual_change=changed,
+                    scene_changed=scene_changed,
+                    assessment=("failed" if outcome.errors or outcome.program_status == "interrupted"
+                                else "changed" if changed else "stagnant"),
+                    program_status=outcome.program_status,
+                    program_reason=outcome.program_reason,
+                    input_events=outcome.input_events,
+                    episode_id=observation.episode_id, scene_id=observation.scene_id,
+                )
+                self._effects.append(effect)
+                self.last_batch_effects.append(effect)
+            else:
+                effect = None
+            actual_by_execution: dict[str, list[dict[str, Any]]] = {}
+            for event in outcome.input_events:
+                execution_id = event.get("execution_id")
+                event_id = event.get("event_id")
+                if not execution_id or (event_id and str(event_id) in self._seen_event_ids):
+                    continue
+                if event_id:
+                    self._remember_id(str(event_id))
+                actual_by_execution.setdefault(str(execution_id), []).append(event)
+            latest_by_execution: dict[str, dict[str, Any]] = {}
+            for execution in outcome.execution_events:
+                identifier = str(execution.get("execution_id") or "")
+                if identifier:
+                    latest_by_execution[identifier] = execution
+            executions = list(latest_by_execution.values())
+            if require_dispatched_input and visual_features is None:
+                actual_by_execution.clear()
+                executions.clear()
+            if not executions and actual_by_execution:
+                executions = [{"execution_id": execution_id, "state": "running"}
+                              for execution_id in actual_by_execution]
+            for execution in executions:
+                execution_id = str(execution.get("execution_id") or "")
+                actual_events = actual_by_execution.get(execution_id, [])
+                held = execution.get("held_keys") or execution.get("held_buttons") or ()
+                actual_input = bool(actual_events or held)
+                if not execution_id or not actual_input:
+                    continue
+                interval_id = f"{observation.observation_id}:{execution_id}"
+                if not self._remember_id(interval_id):
+                    continue
+                state = str(execution.get("state") or "running")
+                error = execution.get("error")
+                failed = state in {"failed", "cancelled", "cancelled_before_dispatch"} or bool(error)
+                assessment = "failed" if failed else (
+                    "changed" if changed and visual_features is not None and
+                    visual_features.changed_fraction >= 0.01 else
+                    "stagnant" if visual_features is not None and
+                    visual_features.changed_fraction <= 0.002 else "changed")
+                motion = ((float(visual_features.motion_x), float(visual_features.motion_y))
+                          if visual_features is not None else None)
+                effect = ActionEffect(
+                    observation_id=previous.observation_id, t=observation.t,
+                    actions=tuple(execution.get("actions", outcome.actions)),
+                    completed=state == "completed", errors=((str(error),) if error else outcome.errors),
+                    visual_change=changed, scene_changed=scene_changed, assessment=assessment,
+                    program_status=state, program_reason=execution.get("completion_status"),
+                    input_events=tuple(actual_events), episode_id=observation.episode_id,
+                    scene_id=observation.scene_id,
+                    context_key=("moving" if visual_features is not None and
+                                 visual_features.difference > 0.03 else "quiet"),
+                    controller_id=execution.get("controller_id"),
+                    candidate_id=execution.get("candidate_id"), execution_id=execution_id,
+                    actual_input=actual_input,
+                    changed_pixel_fraction=(float(visual_features.changed_fraction)
+                                            if visual_features is not None else None),
+                    frame_difference=(float(visual_features.difference)
+                                      if visual_features is not None else None),
+                    estimated_movement=motion,
+                    objective_progress=None,
+                )
+                self._effects.append(effect)
+                self.last_batch_effects.append(effect)
         # Attach the actually executed action to the next visual record.
         actual_actions = observation.action_outcome.actions if observation.action_outcome else ()
         current = replace(current, actions=tuple(actual_actions))
@@ -183,37 +290,10 @@ class TemporalVisualMemory:
                 chosen_keys.add(key)
         return sorted(chosen, key=lambda item: item.t)[-max_images:]
 
-    def context_entries(self, *, max_images: int = 8, max_effects: int = 12) -> list[ContextEntry]:
+    def _context_entries(self, *, max_images: int, max_effects: int,
+                          excluded: set[Path] | None = None) -> list[ContextEntry]:
         out: list[ContextEntry] = []
-        items = self.selected(max_images=max_images)
-        for item in items:
-            out.append(ContextEntry(type="text", role="user", field="temporal_frame",
-                                    text=f"Historical observation {item.observation_id}, t={item.t:.2f}s; strategically_relevant={item.strategically_relevant}; actions={json.dumps(item.actions)}"))
-            out.append(ContextEntry(type="image", role="user", field="temporal_frame",
-                                    image_path=str(item.screenshot)))
-        effects = list(self._effects)[-max_effects:]
-        if effects:
-            out.append(ContextEntry(type="text", role="user", field="action_effect_history",
-                                    text="Recent actual action effects: " + json.dumps([
-                                        {"observation_id": e.observation_id, "t": round(e.t, 2),
-                                         "actions": e.actions, "completed": e.completed,
-                                         "errors": e.errors, "visual_change": e.visual_change,
-                                         "scene_changed": e.scene_changed,
-                                         "program_status": e.program_status,
-                                         "program_reason": e.program_reason,
-                                         "input_events": e.input_events,
-                                         "assessment": e.assessment}
-                                        for e in effects], ensure_ascii=False)))
-        return out
-
-    def historical_context(self, current_path: Path, *, current_archive_path: Path | None = None,
-                           max_images: int = 8,
-                           max_effects: int = 12) -> list[ContextEntry]:
-        """Context to add beside the request's current screenshot, without duplicating it."""
-        out: list[ContextEntry] = []
-        excluded = {current_path}
-        if current_archive_path is not None:
-            excluded.add(current_archive_path)
+        excluded = excluded or set()
         items = [item for item in self.selected(max_images=max_images)
                  if item.screenshot not in excluded]
         for item in items:
@@ -229,19 +309,68 @@ class TemporalVisualMemory:
                                          "actions": e.actions, "completed": e.completed,
                                          "errors": e.errors, "visual_change": e.visual_change,
                                          "scene_changed": e.scene_changed,
-                                         "assessment": e.assessment}
+                                         "program_status": e.program_status,
+                                         "program_reason": e.program_reason,
+                                         "input_events": [{key: event.get(key) for key in (
+                                             "event_id", "execution_id", "event", "key", "button_name",
+                                             "client_x", "client_y", "input_dispatch_monotonic_s")
+                                             if key in event} for event in e.input_events],
+                                         "assessment": e.assessment,
+                                         "episode_id": e.episode_id, "scene_id": e.scene_id,
+                                         "context_key": e.context_key,
+                                         "controller_id": e.controller_id,
+                                         "candidate_id": e.candidate_id,
+                                         "execution_id": e.execution_id,
+                                         "actual_input": e.actual_input,
+                                         "changed_pixel_fraction": e.changed_pixel_fraction,
+                                         "frame_difference": e.frame_difference,
+                                         "estimated_movement": e.estimated_movement,
+                                         "objective_progress": e.objective_progress}
                                         for e in effects], ensure_ascii=False)))
+        executions = list(self._execution_history)[-max_effects * 3:]
+        if executions:
+            out.append(ContextEntry(type="text", role="user", field="action_execution_history",
+                                    text="Execution lifecycle, including scheduled and undispatched actions: " +
+                                    json.dumps([{key: event.get(key) for key in (
+                                        "event_id", "execution_id", "parent_execution_id",
+                                        "controller_id", "candidate_id", "source_observation_id",
+                                        "action", "state", "scheduled_at_monotonic_s",
+                                        "started_at_monotonic_s", "completed_at_monotonic_s",
+                                        "completion_status", "duration_s", "error") if key in event}
+                                        for event in executions], ensure_ascii=False, default=str)))
         return out
+
+    def context_entries(self, *, max_images: int = 8, max_effects: int = 12) -> list[ContextEntry]:
+        return self._context_entries(max_images=max_images, max_effects=max_effects)
+
+    def historical_context(self, current_path: Path, *, current_archive_path: Path | None = None,
+                           max_images: int = 8,
+                           max_effects: int = 12) -> list[ContextEntry]:
+        """Context to add beside the request's current screenshot, without duplicating it."""
+        excluded = {current_path}
+        if current_archive_path is not None:
+            excluded.add(current_archive_path)
+        return self._context_entries(max_images=max_images, max_effects=max_effects,
+                                     excluded=excluded)
+
+    @staticmethod
+    def hash_distance(left: str, right: str) -> float:
+        if left == "missing" or right == "missing" or len(left) != len(right):
+            return 1.0
+        return (int(left, 16) ^ int(right, 16)).bit_count() / (len(left) * 4)
 
     def summary(self, limit: int = 12) -> dict[str, Any]:
         effects = list(self._effects)[-limit:]
-        return {"observations_retained": len(self._recent),
+        result = {"observations_retained": len(self._recent),
                 "representative_screenshots": len(self._representative),
                 "effects": [{"actions": e.actions, "assessment": e.assessment,
                              "visual_change": e.visual_change, "scene_changed": e.scene_changed,
                              "program_status": e.program_status, "program_reason": e.program_reason,
                              "input_events": e.input_events}
                             for e in effects]}
+        if self._execution_history:
+            result["execution_events"] = list(self._execution_history)[-limit:]
+        return result
 
 
 __all__ = ["ActionEffect", "TemporalVisualMemory", "VisualMemoryItem"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ast
 import math
 import re
 import shlex
@@ -37,6 +38,7 @@ class MacroExecutor:
         self.max_horizon_s = max_horizon_s
         self._task: asyncio.Task | None = None
         self.active = False
+        self.horizon_reached = False
 
     async def run(
         self,
@@ -46,14 +48,25 @@ class MacroExecutor:
         if self.active:
             raise RuntimeError("macro executor already has an active program")
         self.active = True
+        self.horizon_reached = False
         self._task = asyncio.current_task()
         try:
-            async with asyncio.timeout(self.max_horizon_s):
-                for action in program.actions:
-                    if execute_step is None:
-                        await self.authority.execute_actions([action])
-                    else:
-                        await execute_step(action)
+            budget = asyncio.timeout(self.max_horizon_s)
+            try:
+                async with budget:
+                    for action in program.actions:
+                        if execute_step is None:
+                            await self.authority.execute_actions([action])
+                        else:
+                            await execute_step(action)
+            except TimeoutError:
+                if not budget.expired():
+                    raise
+                # Reaching the configured macro budget is an expected terminal
+                # condition. Treating the timer as an execution error caused
+                # exact-horizon programs to be reported as failures after the
+                # next 200 ms observation boundary collected the task result.
+                self.horizon_reached = True
         finally:
             try:
                 await self.authority.release_all_inputs()
@@ -70,6 +83,83 @@ class MacroExecutor:
             except (asyncio.CancelledError, Exception):
                 pass
         await self.authority.release_all_inputs()
+
+
+def normalize_provider_program(source: str, *, max_horizon_s: float = MAX_MACRO_HORIZON_S) -> str:
+    """Lower common model-emitted call syntax to the bounded action DSL.
+
+    This is a deterministic compatibility adapter, not an evaluator or Python
+    execution path. Only literal arguments and a small explicit command set are
+    accepted. Existing DSL is returned unchanged.
+    """
+    try:
+        segments = [ast.parse(part.strip(), mode="eval").body for part in source.split(";")]
+    except SyntaxError:
+        return source
+    if not segments or not all(isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                               for node in segments):
+        return source
+
+    def literal(node: ast.AST) -> Any:
+        if isinstance(node, ast.Name):
+            return node.id
+        return ast.literal_eval(node)
+
+    commands: list[list[str]] = []
+    duration_slots: list[tuple[int, int, float]] = []
+    pointer: tuple[float, float] | None = None
+    for node in segments:
+        name = node.func.id
+        args = [literal(arg) for arg in node.args]
+        if name in {"click", "move_mouse"} and len(args) >= 2:
+            x, y = float(args[0]), float(args[1])
+            pointer = (x, y)
+            if name == "click":
+                command = ["click", str(args[0]), str(args[1]), str(args[2]) if len(args) > 2 else "left"]
+                commands.append(command)
+                duration_slots.append((len(commands)-1, -1, 0.05))
+            else:
+                commands.append(["move", str(args[0]), str(args[1])])
+        elif name in {"hold_key", "hold_keys", "hold"} and len(args) == 2:
+            keys = str(args[0]).replace("+", "+")
+            seconds = float(args[1])
+            if not math.isfinite(seconds) or seconds <= 0:
+                raise ActionProgramError("provider hold duration must be positive seconds")
+            command = ["hold", keys, str(round(seconds * 1000))]
+            commands.append(command)
+            duration_slots.append((len(commands)-1, 2, seconds))
+        elif name in {"hold_mouse", "mouse_hold"} and len(args) in (1, 2):
+            if pointer is None:
+                raise ActionProgramError("provider mouse hold needs a preceding move_mouse(x, y)")
+            button = str(args[0])
+            seconds = float(args[1]) if len(args) == 2 else 0.05
+            if not math.isfinite(seconds) or seconds <= 0:
+                raise ActionProgramError("provider mouse hold duration must be positive seconds")
+            x, y = pointer
+            command = ["drag", str(x), str(y), str(x), str(y), str(round(seconds*1000)), button]
+            commands.append(command)
+            duration_slots.append((len(commands)-1, 5, seconds))
+        elif name in {"tap", "press_key"} and len(args) >= 1:
+            command = ["tap", str(args[0])]
+            if len(args) >= 2:
+                command.append(str(int(args[1])))
+            commands.append(command)
+        elif name == "wait" and len(args) == 1:
+            # Provider call format uses seconds; DSL uses milliseconds.
+            seconds = float(args[0])
+            commands.append(["wait", str(round(seconds * 1000))])
+            duration_slots.append((len(commands)-1, 1, seconds))
+        else:
+            raise ActionProgramError(f"unsupported provider action form: {name}")
+
+    fixed = sum(duration for _, slot, duration in duration_slots if slot == -1)
+    adjustable = [(index, slot, duration) for index, slot, duration in duration_slots if slot >= 0]
+    budget = max(0.0, max_horizon_s - fixed)
+    total = sum(duration for _, _, duration in adjustable)
+    scale = min(1.0, budget / total) if total else 1.0
+    for command_index, duration_slot, duration in adjustable:
+        commands[command_index][duration_slot] = str(max(1, round(duration * scale * 1000)))
+    return "; ".join(" ".join(command) for command in commands)
 
 
 def _parse_duration(token: str, command: str) -> int:

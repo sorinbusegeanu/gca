@@ -304,7 +304,7 @@ def test_structured_guidance_is_applied_on_shared_cpu_path() -> None:
             proposal = await controller.decide(second)
             assert controller.last_trace["guidance_valid"]
             assert "VLM-preferred" in (proposal.decision.thinking or "")
-            assert controller.metrics["decisions_influenced"] == 1
+            assert controller.metrics["guidance_influence_proposals"] == 1
             assert controller.last_trace["selected_action"] == proposal.decision.plan.actions[0]
             await controller.close()
 

@@ -15,6 +15,7 @@ from completed or experimentally validated capabilities.
 | V4 | Compact action language and macros (F6, F7) | Implemented and measured; 4×600 s benchmark complete at 0.113274; GPT emitted no programs; see `docs/experiments/V4.md` |
 | V4.1 | Macro activation and discrete input semantics (F4, F6–F8) | Implemented and measured; Blarglike press/restart diagnostic passes; standard 4×600 s benchmark 0.165781; model adherence and navigation remain limitations; see `docs/experiments/V4.1.md` |
 | V5 | Temporal visual memory, action effects and persistent strategy (F1–F6, F8–F9) | Implemented and measured; standard 4×600 s aggregate 0.094033; 96.76% structured response validity; `docs/experiments/V5.md` |
+| V5.1 | Correctness, execution reliability and regression fixes | Implemented; 132 tests pass; corrected 4×600 s baseline complete at 0.127105; `docs/experiments/V5.1.md` |
 | V6 | Runtime-generated closed-loop controllers (F6, F7) | Controller lifecycle contract established; sandbox/runtime planned |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Knowledge types established; algorithms/model planned |

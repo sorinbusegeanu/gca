@@ -19,6 +19,7 @@ measured results from the previous baseline.
 | V4 | Compact action language and macros (F6, F7) | Implemented and measured; standard result in `docs/benchmark-results.md`; live GPT emitted no macros in the standard run |
 | V4.1 | Macro-first contract and discrete-control correction | Implemented and standard benchmark complete at 0.165781; details in [`docs/experiments/V4.1.md`](docs/experiments/V4.1.md) |
 | V5 | Temporal visual memory, action effects and persistent strategy | Implemented; 96.76% structured response validity; standard 4×600 s aggregate 0.094033 in [`docs/experiments/V5.md`](docs/experiments/V5.md). |
+| V5.1 | Correctness, execution reliability and regression fixes | Implemented; 132 tests pass; corrected 4×600 s baseline complete at 0.127105 with 4/4 scoring coverage. See [`docs/experiments/V5.1.md`](docs/experiments/V5.1.md). |
 | V6 | Runtime-generated closed-loop controllers (F6, F7) | Planned |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
@@ -200,6 +201,13 @@ decoding for OpenAI-compatible and Qwen response envelopes. Run the standard V5 
 Use `--games <comma-separated-ids> --duration-s 30` for a short integration run.
 V5 limits each request to six images total, including the current frame (up to five
 historical images); memory resets between games and never includes evaluator state.
+
+V5.1 restores CPU candidate preferences and trial-duration guidance, ties visual effects
+to dispatched execution IDs, stages strategic updates until validation, and makes macro
+applicability and lifecycle metrics auditable. Select `--hybrid-config V5.1` for the
+corrected structured contract; individual V5.1 capabilities can be toggled with the
+`--v51-*` options. The corrected full-duration run and the superseded diagnostic run are
+distinguished in [`docs/experiments/V5.1.md`](docs/experiments/V5.1.md).
 
 ## Project layout
 

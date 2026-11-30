@@ -143,12 +143,9 @@ def test_macro_executor_enforces_wall_clock_horizon_and_releases_inputs() -> Non
     async def run():
         authority = Authority()
         runner = MacroExecutor(authority, max_horizon_s=0.01)
-        try:
-            await runner.run(compile_action_program("wait 5000"))
-        except TimeoutError:
-            pass
-        else:
-            raise AssertionError("macro executor did not enforce its runtime horizon")
+        await runner.run(compile_action_program("wait 5000"))
+        assert runner.horizon_reached
+        assert not runner.active
         assert authority.released == 1
 
     asyncio.run(run())

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import itertools
+import hashlib
+import json
 import math
 import re
 import time
@@ -81,6 +83,7 @@ class AdaptiveExplorer:
         self._scene_generation = 0
         self.scene_id = "episode:0"
         self.last_guidance_effect: dict[str, Any] = {}
+        self._action_penalties: dict[str, float] = {}
 
     @staticmethod
     def parse_objectives(text: str) -> tuple[str, ...]:
@@ -168,6 +171,7 @@ class AdaptiveExplorer:
         self._active_trial_action = None
         self._active_trial_remaining = 0
         self._guidance = None
+        self._action_penalties.clear()
         self._guidance_signature = None
         self._episode_id = None
         self._scene_generation = 0
@@ -335,6 +339,14 @@ class AdaptiveExplorer:
         self._guidance = guidance
         self._guidance_signature = signature
 
+    def set_action_penalties(self, penalties: dict[str, float]) -> None:
+        """Set bounded, episode-local evidence penalties by stable candidate ID."""
+        self._action_penalties = {
+            str(key): min(2.0, max(0.0, float(value)))
+            for key, value in penalties.items()
+            if math.isfinite(float(value)) and float(value) > 0
+        }
+
     def action_candidates(self) -> tuple[dict[str, Any], ...]:
         return tuple({"id": self._action_id(index, action), "action": dict(action)}
                      for index, action in enumerate(self.candidates))
@@ -372,6 +384,7 @@ class AdaptiveExplorer:
                     score += 0.5
                 if action_id in self._guidance.ineffective_actions:
                     score -= 0.5
+            score -= self._action_penalties.get(action_id, 0.0)
             scores.append(score)
         maximum = max(scores)
         best = [index for index, score in enumerate(scores) if score == maximum]
@@ -391,7 +404,10 @@ class AdaptiveExplorer:
 
     @staticmethod
     def _action_id(index: int, action: dict[str, Any]) -> str:
-        return f"{index}:{','.join(action.get('keys', []))}:{action.get('action')}"
+        canonical = json.dumps(action, sort_keys=True, separators=(",", ":"),
+                                ensure_ascii=True)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        return f"action:{digest}"
 
     @staticmethod
     def _context_key(features: Any) -> str:

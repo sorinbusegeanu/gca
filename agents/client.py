@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 import json
 import logging
 import re
 import time
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -54,6 +56,7 @@ class CUAClient:
         self.backend = backend
         self._logger = logging.getLogger(f"CUAClient.{config.profile.model_name}")
         self._last_interaction: dict[str, Any] | None = None
+        self._request_lock = threading.Lock()
 
     @staticmethod
     def _observation(path: Path) -> Observation:
@@ -185,13 +188,37 @@ class CUAClient:
         self,
         screenshot_path: Path,
         context_entries: list[ContextEntry] | None = None,
+        deadline_monotonic_s: float | None = None,
+    ) -> list[Action]:
+        # VLMHarness runs this blocking method in a worker thread. Cancelling the
+        # coroutine cannot stop that thread, so serialize access to the per-episode
+        # interaction trace until the provider call finishes or its transport timeout.
+        with self._request_lock:
+            return self._get_actions_locked(screenshot_path, context_entries,
+                                            deadline_monotonic_s)
+
+    def _get_actions_locked(
+        self,
+        screenshot_path: Path,
+        context_entries: list[ContextEntry] | None = None,
+        deadline_monotonic_s: float | None = None,
     ) -> list[Action]:
         observation = self._observation(screenshot_path)
         context = list(context_entries or [])
         for attempt in range(1, 4):
+            request_profile = self.config.profile
+            if deadline_monotonic_s is not None:
+                remaining = deadline_monotonic_s - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("model request episode deadline elapsed before retry")
+                try:
+                    request_profile = replace(request_profile,
+                        request_timeout=min(float(request_profile.request_timeout), remaining))
+                except TypeError:
+                    pass
             try:
                 turn = self.backend.run(
-                    self.config.profile,
+                    request_profile,
                     observation,
                     self.config.system_prompt,
                     context,
@@ -203,7 +230,12 @@ class CUAClient:
                     "Model request attempt %s/3 failed: %s", attempt, exc)
                 # A plan limit fails every retry until it resets.
                 if attempt < 3 and not isinstance(exc, ModelUsageLimitError):
-                    time.sleep(exc.retry_after if isinstance(exc, ModelRateLimitError) else 5 * attempt)
+                    delay = exc.retry_after if isinstance(exc, ModelRateLimitError) else 5 * attempt
+                    if deadline_monotonic_s is not None:
+                        delay = min(delay, max(0.0, deadline_monotonic_s - time.monotonic()))
+                        if delay <= 0:
+                            raise TimeoutError("model request deadline elapsed during retry delay") from exc
+                    time.sleep(delay)
                     continue
                 self._set_trace(
                     screenshot=screenshot_path,

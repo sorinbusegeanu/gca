@@ -9,6 +9,7 @@ import math
 import os
 import shutil
 import time
+import uuid
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,6 +52,16 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _v51_features(args) -> dict[str, bool]:
+    return {
+        "temporal_memory": bool(getattr(args, "v51_temporal_memory", True)),
+        "strategic_context": bool(getattr(args, "v51_strategic_context", True)),
+        "action_effect_adaptation": bool(getattr(args, "v51_action_effect_adaptation", True)),
+        "strategic_guidance": bool(getattr(args, "v51_strategic_guidance", True)),
+        "macro_execution": bool(getattr(args, "v51_macro_execution", True)),
+    }
 
 
 def _hybrid_profile(model: str, effort: str, endpoint: str | None = None) -> Path:
@@ -337,9 +348,30 @@ async def _execute_program(
     decision_index: int | None = None,
     *,
     record_observation_to_action: bool = True,
+    execution_id: str | None = None,
+    controller_id: str | None = None,
+    candidate_id: str | None = None,
+    source_observation_id: str | None = None,
+    execution_events: list[dict[str, Any]] | None = None,
+    execution_context: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     for action in actions:
+        action_execution_id = f"{execution_id or uuid.uuid4().hex}:{uuid.uuid4().hex[:8]}"
         action_started_at = time.monotonic()
+        event_base = {"execution_id": action_execution_id,
+                      "parent_execution_id": execution_id,
+                      "controller_id": controller_id, "candidate_id": candidate_id,
+                      "source_observation_id": source_observation_id,
+                      "action": action, "scheduled_at_monotonic_s": action_started_at,
+                      "state": "scheduled"}
+        if execution_events is not None:
+            execution_events.append(dict(event_base))
+        if execution_context is not None:
+            execution_context.clear()
+            execution_context.update({**event_base, "state": "running"})
+        if execution_events is not None:
+            execution_events.append({**event_base, "state": "running",
+                                    "started_at_monotonic_s": time.monotonic()})
         try:
             await executor.execute(action)
         except asyncio.CancelledError:
@@ -349,8 +381,12 @@ async def _execute_program(
                     "action": action, "started_at_monotonic_s": action_started_at,
                     "completed_at_monotonic_s": completed_at,
                     "completion_latency_s": completed_at - action_started_at,
-                    "decision_index": decision_index, "status": "cancelled",
+                    **event_base, "decision_index": decision_index, "status": "cancelled",
+                    "state": "cancelled",
                 })
+            if execution_events is not None:
+                execution_events.append({**event_base, "state": "cancelled",
+                                         "completed_at_monotonic_s": completed_at})
             raise
         except Exception as exc:
             completed_at = time.monotonic()
@@ -360,7 +396,12 @@ async def _execute_program(
                                                   "completed_at_monotonic_s": completed_at,
                                                   "completion_latency_s": completed_at - action_started_at,
                                                   "decision_index": decision_index,
-                                                  "status": "error", "error": f"{type(exc).__name__}: {exc}"})
+                                                  **event_base, "status": "error", "state": "failed",
+                                                  "error": f"{type(exc).__name__}: {exc}"})
+            if execution_events is not None:
+                execution_events.append({**event_base, "state": "failed",
+                                         "error": f"{type(exc).__name__}: {exc}",
+                                         "completed_at_monotonic_s": completed_at})
             return [{"action": action, "reason": f"{type(exc).__name__}: {exc}"}]
         completed_at = time.monotonic()
         execution_metrics.setdefault("action_completion_s", []).append(max(0.0, completed_at - action_started_at))
@@ -369,7 +410,10 @@ async def _execute_program(
                                               "completed_at_monotonic_s": completed_at,
                                               "completion_latency_s": completed_at - action_started_at,
                                               "decision_index": decision_index,
-                                              "status": "complete"})
+                                              **event_base, "status": "complete", "state": "completed"})
+        if execution_events is not None:
+            execution_events.append({**event_base, "state": "completed",
+                                     "completed_at_monotonic_s": completed_at})
         execution_metrics["effective_actions"] = execution_metrics.get("effective_actions", 0) + 1
         if record_observation_to_action:
             execution_metrics.setdefault("observation_to_action_s", []).append(
@@ -387,6 +431,13 @@ async def _replace_program(
     observation_capture_started_at: float,
     action_events_path: Path | None = None,
     decision_index: int | None = None,
+    *,
+    execution_id: str | None = None,
+    controller_id: str | None = None,
+    candidate_id: str | None = None,
+    source_observation_id: str | None = None,
+    execution_events: list[dict[str, Any]] | None = None,
+    execution_context: dict[str, Any] | None = None,
 ) -> asyncio.Task | None:
     if not actions:
         return running
@@ -397,7 +448,10 @@ async def _replace_program(
     await _release_inputs(executor)
     return asyncio.create_task(_execute_program(
         executor, actions, execution_metrics, observation_capture_started_at,
-        action_events_path, decision_index,
+        action_events_path, decision_index, execution_id=execution_id,
+        controller_id=controller_id, candidate_id=candidate_id,
+        source_observation_id=source_observation_id, execution_events=execution_events,
+        execution_context=execution_context,
     ))
 
 
@@ -427,6 +481,7 @@ async def _run_game(
     macro_executor: MacroExecutor | None = None
     program: asyncio.Task | None = None
     active_macro: CompiledActionProgram | None = None
+    active_macro_proposal = None
     active_macro_started_at: float | None = None
     video_obj = None
     started: float | None = None
@@ -461,6 +516,9 @@ async def _run_game(
     pointer: list[float] | None = None
     previous_result: dict[str, Any] | None = None
     actual_inputs_since_observation: list[dict[str, Any]] = []
+    execution_events_since_observation: list[dict[str, Any]] = []
+    execution_context: dict[str, Any] = {}
+    held_execution: dict[str, Any] = {}
     frames: deque[tuple[float, Path]] = deque(maxlen=8)
     frame_counter = [0]
     try:
@@ -502,7 +560,10 @@ async def _run_game(
             await harness.reset(context, preserve_history=game_index > 0)
         def record_input(event: dict[str, Any]) -> None:
             nonlocal action_reply_at, pointer
-            actual_inputs_since_observation.append(dict(event))
+            dispatched = {"event_id": uuid.uuid4().hex,
+                          **(execution_context if execution_context else {}), **dict(event),
+                          "input_dispatch_monotonic_s": time.monotonic()}
+            actual_inputs_since_observation.append(dispatched)
             if len(actual_inputs_since_observation) > 128:
                 del actual_inputs_since_observation[:-128]
             event_at = time.monotonic()
@@ -510,7 +571,7 @@ async def _run_game(
                 "t": round(event_at - started, 6),
                 "decision_index": max(0, decisions - 1),
                 "input_dispatch_monotonic_s": event_at,
-                **event,
+                **dispatched,
             })
             if event.get("event") == "mousemove":
                 pointer = [float(event["client_x"]), float(event["client_y"])]
@@ -541,6 +602,7 @@ async def _run_game(
         def collect_program_outcome() -> None:
             nonlocal program, previous_result, action_failures
             nonlocal active_macro, active_macro_started_at, program_started_at
+            nonlocal active_macro_proposal
             if program is None or not program.done() or program.cancelled():
                 return
             finished_program = program
@@ -555,6 +617,12 @@ async def _run_game(
             if active_macro is not None:
                 now = time.monotonic()
                 duration = max(0.0, now - (active_macro_started_at or now))
+                horizon_reached = bool(macro_executor and macro_executor.horizon_reached)
+                if horizon_reached:
+                    # Collection happens on the next 200 ms observation boundary;
+                    # report the bounded controller horizon, not the delay until
+                    # the runner notices the terminal task.
+                    duration = min(duration, macro_executor.max_horizon_s)
                 harness.metrics["macro_seconds"] += duration
                 harness.metrics["macro_duration_samples_s"].append(duration)
                 if completed_errors:
@@ -567,21 +635,43 @@ async def _run_game(
                     macro_reason = "execution_failure"
                 else:
                     harness.metrics["macros_completed"] += 1
+                    if horizon_reached:
+                        harness.metrics["macro_horizon_completions"] += 1
                     macro_status = "completed"
-                    macro_reason = None
+                    macro_reason = "horizon_reached" if horizon_reached else None
                 previous_result = {
                     **(previous_result or {}),
                     "macro_event": {"status": macro_status, "reason": macro_reason,
-                                    "source": active_macro.source, "duration_s": duration},
+                                    "source": active_macro.source, "duration_s": duration,
+                                    "macro_id": active_macro_proposal.macro_id
+                                    if active_macro_proposal else None},
                 }
+                execution_events_since_observation.append({
+                    "execution_id": (active_macro_proposal.macro_id if active_macro_proposal else "macro"),
+                    "controller_id": getattr(harness, "controller_id", "hybrid"),
+                    "state": "failed" if completed_errors else "completed",
+                    "completion_status": macro_reason,
+                    "duration_s": duration,
+                    "source_observation_id": (active_macro_proposal.request.observation_id
+                                              if active_macro_proposal else None),
+                })
+                if isinstance(harness, HybridHarness) and active_macro_proposal:
+                    harness.metrics["macro_events"].append({
+                        "macro_id": active_macro_proposal.macro_id,
+                        "proposal_id": active_macro_proposal.proposal_id,
+                        "state": "execution_failed" if completed_errors else "completed",
+                        "reason": macro_reason,
+                    })
                 _write_jsonl(macro_events_path, {
                     "status": "failed" if completed_errors else "completed",
+                    "reason": macro_reason,
                     "elapsed_s": round((now - started) if started else 0.0, 4),
                     "duration_s": round(duration, 6),
                     "error": completed_errors[0] if completed_errors else None,
                     "source": active_macro.source,
                 })
                 active_macro = None
+                active_macro_proposal = None
                 active_macro_started_at = None
                 program_started_at = None
             if completed_errors:
@@ -593,6 +683,7 @@ async def _run_game(
 
         async def interrupt_active_macro(reason: str) -> None:
             nonlocal active_macro, active_macro_started_at, program, program_started_at, previous_result
+            nonlocal active_macro_proposal
             if active_macro is None:
                 return
             if program is not None and program.done():
@@ -611,8 +702,24 @@ async def _run_game(
             previous_result = {
                 **(previous_result or {}),
                 "macro_event": {"status": "interrupted", "reason": reason,
-                                "source": active_macro.source, "duration_s": duration},
+                                "source": active_macro.source, "duration_s": duration,
+                                "macro_id": active_macro_proposal.macro_id
+                                if active_macro_proposal else None},
             }
+            execution_events_since_observation.append({
+                "execution_id": (active_macro_proposal.macro_id if active_macro_proposal else "macro"),
+                "controller_id": getattr(harness, "controller_id", "hybrid"),
+                "state": "cancelled", "completion_status": reason,
+                "duration_s": duration,
+                "source_observation_id": (active_macro_proposal.request.observation_id
+                                          if active_macro_proposal else None),
+            })
+            if isinstance(harness, HybridHarness) and active_macro_proposal:
+                harness.metrics["macro_events"].append({
+                    "macro_id": active_macro_proposal.macro_id,
+                    "proposal_id": active_macro_proposal.proposal_id,
+                    "state": "interrupted", "reason": reason,
+                })
             _write_jsonl(macro_events_path, {
                 "status": "interrupted",
                 "elapsed_s": round((now - started) if started else 0.0, 4),
@@ -621,13 +728,14 @@ async def _run_game(
                 "source": active_macro.source,
             })
             active_macro = None
+            active_macro_proposal = None
             active_macro_started_at = None
             program = None
             program_started_at = None
 
         async def execute_compiled_macro(
             compiled: CompiledActionProgram, *, capture_started_at: float,
-            decision_index: int,
+            decision_index: int, execution_id: str, source_observation_id: str,
         ) -> None:
             assert macro_executor is not None
             first_action = True
@@ -638,6 +746,11 @@ async def _run_game(
                     executor, [action], execution_metrics, capture_started_at,
                     action_events_path, decision_index,
                     record_observation_to_action=first_action,
+                    execution_id=execution_id,
+                    controller_id=getattr(harness, "controller_id", "hybrid"),
+                    source_observation_id=source_observation_id,
+                    execution_events=execution_events_since_observation,
+                    execution_context=execution_context,
                 )
                 first_action = False
                 if errors:
@@ -673,9 +786,23 @@ async def _run_game(
             observation_latency.append(screenshot_latency)
             current_input_events = tuple(actual_inputs_since_observation)
             actual_inputs_since_observation.clear()
+            current_execution_events = list(execution_events_since_observation)
+            execution_events_since_observation.clear()
+            interval_parent_ids = {item.get("parent_execution_id") for item in current_execution_events}
+            interval_exec_ids = {item.get("execution_id") for item in current_execution_events}
+            if (executor._pressed_keys and held_execution and
+                    held_execution.get("execution_id") not in interval_parent_ids and
+                    held_execution.get("execution_id") not in interval_exec_ids):
+                current_execution_events.append({
+                    **held_execution, "state": "running",
+                    "held_keys": sorted(executor._pressed_keys),
+                    "observed_at_monotonic_s": time.monotonic(),
+                })
             observation_result = dict(previous_result or {})
             if current_input_events:
                 observation_result["actual_inputs"] = current_input_events
+            if current_execution_events:
+                observation_result["execution_events"] = current_execution_events
             observation = HarnessObservation(
                 step_index=decisions,
                 t=obs_t,
@@ -776,6 +903,11 @@ async def _run_game(
             if (isinstance(harness, HybridHarness) and active_macro is not None and
                     harness.last_trace.get("scene_changed")):
                 await interrupt_active_macro("scene_change")
+            if (isinstance(harness, HybridHarness) and active_macro is not None and
+                    active_macro_proposal is not None and
+                    not harness._applicability_matches(active_macro_proposal, observation,
+                                                      during_execution=True)):
+                await interrupt_active_macro("applicability_changed")
             inference_s = time.monotonic() - call_started
             inference.append(inference_s)
             decisions += 1
@@ -857,7 +989,7 @@ async def _run_game(
                 current_scene_id = harness.scene_id
                 valid_macro = macro_proposal.is_action_program_valid_for(
                     observation, time.monotonic(), scene_id=current_scene_id,
-                )
+                ) and harness._applicability_matches(macro_proposal, observation)
                 if not valid_macro:
                     age = time.monotonic() - macro_proposal.request.observation_monotonic_s
                     if age > macro.max_observation_age_s:
@@ -868,6 +1000,12 @@ async def _run_game(
                         harness.metrics["macro_scene_invalidations"] += 1
                         reason = "scene_or_episode_changed_before_execution"
                     harness._record_rejection(reason)
+                    harness.metrics["macro_events"].append({
+                        "macro_id": macro_proposal.macro_id,
+                        "proposal_id": macro_proposal.proposal_id,
+                        "state": "expired" if age > macro.max_observation_age_s else "rejected",
+                        "reason": reason,
+                    })
                     _write_jsonl(macro_events_path, {
                         "status": "rejected", "reason": reason,
                         "elapsed_s": round(time.monotonic() - started, 4),
@@ -882,13 +1020,25 @@ async def _run_game(
                             await program
                     await _release_inputs(executor)
                     active_macro = macro
+                    active_macro_proposal = macro_proposal
                     active_macro_started_at = time.monotonic()
+                    active_macro_id = macro_proposal.macro_id or uuid.uuid4().hex
+                    held_execution.clear()
+                    held_execution.update({
+                        "execution_id": active_macro_id,
+                        "controller_id": getattr(harness, "controller_id", "hybrid"),
+                        "candidate_id": None,
+                        "source_observation_id": macro_proposal.request.observation_id,
+                        "actions": list(macro.actions),
+                    })
                     action_reply_at = active_macro_started_at
                     program_started_at = active_macro_started_at
                     program_duration_s = macro.duration_s
                     program = asyncio.create_task(execute_compiled_macro(
                         macro, capture_started_at=capture_start,
                         decision_index=decisions - 1,
+                        execution_id=active_macro_id,
+                        source_observation_id=macro_proposal.request.observation_id,
                     ))
                     held_buttons.clear()
                     harness.metrics["macros_accepted"] += 1
@@ -903,6 +1053,13 @@ async def _run_game(
                         "duration_s": macro.duration_s,
                         "scene_id": current_scene_id,
                         "coordinate_sensitive": macro.coordinate_sensitive,
+                        "macro_id": macro_proposal.macro_id,
+                        "proposal_id": macro_proposal.proposal_id,
+                    })
+                    harness.metrics["macro_events"].append({
+                        "macro_id": macro_proposal.macro_id,
+                        "proposal_id": macro_proposal.proposal_id,
+                        "state": "accepted",
                     })
             if (isinstance(harness, HybridHarness) and active_macro is not None and
                     program is not None and not program.done()):
@@ -923,9 +1080,38 @@ async def _run_game(
                 )
                 if not repeated_held_keys:
                     action_reply_at = time.monotonic()
+                    execution_id = uuid.uuid4().hex
+                    if (isinstance(harness, HybridHarness) and
+                            harness.last_trace.get("guidance_influenced_cpu") and
+                            not harness.last_trace.get("immediate_proposal_used") and
+                            macro_proposal is None):
+                        harness.metrics["decisions_influenced"] += 1
+                    selected_candidate_id = (
+                        harness.last_trace.get("guidance_effect", {}).get("selected_action_id")
+                        if isinstance(harness, HybridHarness) and
+                           not harness.last_trace.get("immediate_proposal_used") and
+                           macro_proposal is None else None
+                    )
+                    if len(executed_actions) == 1 and executed_actions[0].get("action") == "set_keys":
+                        held_execution.clear()
+                        held_execution.update({
+                            "execution_id": execution_id,
+                            "controller_id": getattr(harness, "controller_id", "vlm"),
+                            "candidate_id": selected_candidate_id,
+                            "source_observation_id": observation.observation_id,
+                            "actions": executed_actions,
+                        })
+                    elif held_execution:
+                        held_execution.clear()
                     program = await _replace_program(
                         executor, manager, program, executed_actions,
                         execution_metrics, capture_start, action_events_path, decisions - 1,
+                        execution_id=execution_id,
+                        controller_id=getattr(harness, "controller_id", "vlm"),
+                        candidate_id=selected_candidate_id,
+                        source_observation_id=observation.observation_id,
+                        execution_events=execution_events_since_observation,
+                        execution_context=execution_context,
                     )
                     held_buttons.clear()
                     program_started_at = time.monotonic()
@@ -1129,8 +1315,11 @@ async def run_gga_benchmark(args) -> int:
             "V3-A": ("gpt-6-luna", "medium"),
             "V3-B": ("game2player-4b", "medium"),
             "V3-C": ("game2player-9b", "medium"),
+            "V5.1": ("gpt-6-luna", "medium"),
         }[hybrid_config]
         args.model, args.reasoning_effort = preset
+        if hybrid_config == "V5.1" and getattr(args, "hybrid_response_mode", "strategic") == "strategic":
+            args.hybrid_response_mode = "v5.1-structured"
     dry_endpoint = getattr(args, "model_endpoint", None) or os.environ.get(
         f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT"
     ) or os.environ.get("GCA_MODEL_ENDPOINT")
@@ -1167,6 +1356,7 @@ async def run_gga_benchmark(args) -> int:
             "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
             "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),
             "hybrid_response_mode": getattr(args, "hybrid_response_mode", "strategic"),
+            "v51_features": _v51_features(args),
             "discrete_key_interval_ms": getattr(args, "discrete_key_interval_ms", 200),
             "agent": agent_kind,
             "benchmark_version": benchmark_version,
@@ -1202,6 +1392,7 @@ async def run_gga_benchmark(args) -> int:
         "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
         "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),
         "hybrid_response_mode": getattr(args, "hybrid_response_mode", "strategic"),
+        "v51_features": _v51_features(args),
         "discrete_key_interval_ms": getattr(args, "discrete_key_interval_ms", 200),
         "reasoning_effort": (args.reasoning_effort if agent_kind == "vlm" or
                               (resolved_profile and resolved_profile.backend == "codex_cli") else None),
@@ -1241,6 +1432,11 @@ async def run_gga_benchmark(args) -> int:
             macro_horizon_s=getattr(args, "macro_horizon_s", 5.0),
             response_mode=getattr(args, "hybrid_response_mode", "strategic"),
             discrete_key_interval_ms=getattr(args, "discrete_key_interval_ms", 200),
+            temporal_memory_enabled=getattr(args, "v51_temporal_memory", True),
+            strategic_context_enabled=getattr(args, "v51_strategic_context", True),
+            action_effect_adaptation_enabled=getattr(args, "v51_action_effect_adaptation", True),
+            strategic_guidance_enabled=getattr(args, "v51_strategic_guidance", True),
+            macro_execution_enabled=getattr(args, "v51_macro_execution", True),
         ) if agent_kind == "hybrid" else VLMHarness(
             model_id=str(profile),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images),
@@ -1315,6 +1511,7 @@ async def run_gga_benchmark(args) -> int:
             "macros_accepted": sum(int(row.get("macros_accepted", 0)) for row in hybrid_rows),
             "macros_completed": sum(int(row.get("macros_completed", 0)) for row in hybrid_rows),
             "macros_interrupted": sum(int(row.get("macros_interrupted", 0)) for row in hybrid_rows),
+            "macro_horizon_completions": sum(int(row.get("macro_horizon_completions", 0)) for row in hybrid_rows),
             "macros_rejected": sum(int(row.get("macros_rejected", 0)) for row in hybrid_rows),
             "macros_expired": sum(int(row.get("macros_expired", 0)) for row in hybrid_rows),
             "macro_parse_failures": sum(int(row.get("macro_parse_failures", 0)) for row in hybrid_rows),
@@ -1336,12 +1533,29 @@ async def run_gga_benchmark(args) -> int:
             "proposal_scene_invalidations": sum(int(row.get("proposal_scene_invalidations", 0)) for row in hybrid_rows),
             "proposal_parsing_failures": sum(int(row.get("proposal_parsing_failures", 0)) for row in hybrid_rows),
             "proposal_execution_failures": sum(int(row.get("proposal_execution_failures", 0)) for row in hybrid_rows),
+            "inference_requests_started": sum(int(row.get("inference_requests_started", 0)) for row in hybrid_rows),
+            "inference_requests_completed": sum(int(row.get("inference_requests_completed", 0)) for row in hybrid_rows),
+            "inference_requests_cancelled": sum(int(row.get("inference_requests_cancelled", 0)) for row in hybrid_rows),
+            "inference_requests_timed_out": sum(int(row.get("inference_requests_timed_out", 0)) for row in hybrid_rows),
             "rejection_reasons": {
                 reason: sum(int((row.get("rejection_reasons") or {}).get(reason, 0)) for row in hybrid_rows)
                 for reason in sorted({reason for row in hybrid_rows
                                       for reason in (row.get("rejection_reasons") or {})})
             },
             "missed_decision_boundaries": sum(int(row.get("missed_decision_boundaries", 0)) for row in rows),
+            "telemetry_reconciliation": {
+                "all_games_reconciled": all(
+                    bool((row.get("telemetry_reconciliation") or {}).get("inference_requests", {}).get("reconciled"))
+                    and bool((row.get("telemetry_reconciliation") or {}).get("proposals", {}).get("reconciled"))
+                    and bool((row.get("telemetry_reconciliation") or {}).get("macros", {}).get("reconciled"))
+                    and bool((row.get("telemetry_reconciliation") or {}).get("macro_terminals_match_counters"))
+                    for row in hybrid_rows
+                ),
+                "per_game": {
+                    game_row["game_id"]: game_row.get("hybrid", {}).get("telemetry_reconciliation")
+                    for game_row in rows
+                },
+            },
             "inference_errors": [error for row in hybrid_rows for error in row.get("inference_errors", [])],
             "structured_response_attempts": sum(int(row.get("structured_response_attempts", 0)) for row in hybrid_rows),
             "structured_response_received": structured_received,
@@ -1402,7 +1616,8 @@ async def run_gga_benchmark(args) -> int:
             f"{hybrid['immediate_rejections']}`",
             f"- Macros generated / accepted / completed / interrupted: {hybrid['macros_generated']} / "
             f"{hybrid['macros_accepted']} / {hybrid['macros_completed']} / "
-            f"{hybrid['macros_interrupted']}; macro control time: {hybrid['macro_seconds']} s "
+            f"{hybrid['macros_interrupted']} (horizon completions {hybrid['macro_horizon_completions']}); "
+            f"macro control time: {hybrid['macro_seconds']} s "
             f"({hybrid['macro_gameplay_fraction']:.1%})",
             f"- Macro duration mean/p95: {hybrid['macro_duration_s']['mean']} / "
             f"{hybrid['macro_duration_s']['p95']} s; CPU fallback decisions/frequency: "
@@ -1412,11 +1627,16 @@ async def run_gga_benchmark(args) -> int:
             f"{hybrid['macro_parse_failures']} / {hybrid['macro_execution_failures']}",
         ])
         if hybrid.get("structured_response_attempts"):
+            parsed_responses = hybrid["structured_response_valid"] + hybrid["structured_response_invalid"]
             lines.extend([
-                f"- Structured responses valid/received: {hybrid['structured_response_valid']}/"
-                f"{hybrid['structured_response_received']} ({hybrid['structured_response_validity_rate']:.1%}); "
+                f"- Structured responses valid/parsed: {hybrid['structured_response_valid']}/"
+                f"{parsed_responses} ({hybrid['structured_response_validity_rate']:.1%}); requests started / "
+                f"completed / cancelled / timed out: {hybrid['inference_requests_started']} / "
+                f"{hybrid['inference_requests_completed']} / {hybrid['inference_requests_cancelled']} / "
+                f"{hybrid['inference_requests_timed_out']}; "
                 f"persistent objective continuations: {hybrid['same_objective_continuations']}/"
                 f"{hybrid['strategic_objective_updates']}",
+                f"- Per-ID telemetry reconciled: `{hybrid['telemetry_reconciliation']['all_games_reconciled']}`",
                 f"- V5 images/request mean/p95 (including current): "
                 f"{hybrid['context_images_per_request']['mean']} / {hybrid['context_images_per_request']['p95']}; "
                 f"selected context text chars mean/p95: {hybrid['context_text_chars_per_request']['mean']} / "

@@ -56,6 +56,7 @@ class StrategicRequest:
     objective: str
     source_scene_hash: str | None = None
     source_scene_id: str | None = None
+    candidate_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +76,12 @@ class StrategicProposal:
     response_mode: str = "strategic"
     response_reason: str | None = None
     program_applicability: str | None = None
+    proposal_id: str = ""
+    macro_id: str | None = None
+    staged_strategic_update: dict[str, Any] | None = None
+    applicability_conditions: dict[str, Any] = field(default_factory=dict)
+    context_fingerprint: str | None = None
+    guidance_candidate_ids: tuple[str, ...] = ()
 
     def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
         if now_monotonic_s > self.request.deadline_monotonic_s:

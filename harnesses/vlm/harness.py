@@ -178,6 +178,19 @@ class VLMHarness:
             context_entries.append(ContextEntry(
                 type="text", role="user", field="timing",
                 text=" ".join(public_timing)))
+        if observation.public_info and observation.public_info.get("cpu_action_candidates"):
+            context_entries.append(ContextEntry(
+                type="text", role="user", field="cpu_action_candidates",
+                text=("VALID CPU ACTION CANDIDATE IDS (use these exact IDs for guidance; "
+                      "do not describe actions in place of IDs): " + json.dumps(
+                          observation.public_info["cpu_action_candidates"],
+                          ensure_ascii=False, separators=(",", ":")))))
+        if observation.public_info and observation.public_info.get("runtime_constraints"):
+            context_entries.append(ContextEntry(
+                type="text", role="user", field="runtime_constraints",
+                text="Current execution constraints: " + json.dumps(
+                    observation.public_info["runtime_constraints"],
+                    ensure_ascii=False, separators=(",", ":"))))
         if observation.held_state is not None:
             context_entries.append(ContextEntry(
                 type="text", role="user", field="held_state",
@@ -244,10 +257,13 @@ class VLMHarness:
                 type="text", role="user", field="review",
                 text=f"step {self._steps + 1} is a review step: also rewrite your notes in `notes`."))
         try:
+            request_deadline = (observation.public_info or {}).get(
+                "inference_deadline_monotonic_s")
             actions = await asyncio.to_thread(
                 self._client.get_actions,
                 screenshot,
                 context_entries,
+                request_deadline,
             )
             trace = self._client.pop_logged_interaction() or {}
             thinking = trace.get("thinking")

@@ -123,10 +123,19 @@ class VisualPerformanceAssessor:
     async def assess(self, previous: HarnessObservation | None,
                      current: HarnessObservation) -> AssessmentSignal:
         if current.screenshot_path is None:
+            self.last_features = None
             return AssessmentSignal(current.observation_id or str(current.step_index),
                                     current.captured_at_monotonic_s or 0.0,
                                     stagnated=None, evidence=("screenshot unavailable",), confidence=0.0)
-        features = self.extractor.extract(current.screenshot_path)
+        try:
+            features = self.extractor.extract(current.screenshot_path)
+        except (OSError, ValueError):
+            self.last_features = None
+            return AssessmentSignal(current.observation_id or str(current.step_index),
+                                    current.captured_at_monotonic_s or 0.0,
+                                    stagnated=None,
+                                    evidence=("screenshot missing or invalid; no visual evidence",),
+                                    confidence=0.0)
         self.last_features = features
         self._low_change.append(features.static)
         stagnant = len(self._low_change) == self.stagnation_window and all(self._low_change)

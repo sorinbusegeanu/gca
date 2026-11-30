@@ -35,6 +35,7 @@ class ActionOutcome:
     program_status: str | None = None
     program_reason: str | None = None
     input_events: tuple[dict[str, Any], ...] = ()
+    execution_events: tuple[dict[str, Any], ...] = ()
 
     @classmethod
     def from_result(cls, result: dict[str, Any] | None) -> ActionOutcome | None:
@@ -45,7 +46,7 @@ class ActionOutcome:
         macro_event = result.get("macro_event") if isinstance(result.get("macro_event"), dict) else {}
         return cls(
             actions=tuple(dict(action) for action in actions if isinstance(action, dict)),
-            completed=not errors,
+            completed=not errors and macro_event.get("status") not in {"interrupted", "failed", "cancelled"},
             errors=tuple(
                 str(error.get("reason", error)) if isinstance(error, dict) else str(error)
                 for error in errors
@@ -54,6 +55,8 @@ class ActionOutcome:
             program_reason=str(macro_event.get("reason")) if macro_event.get("reason") else None,
             input_events=tuple(dict(item) for item in result.get("actual_inputs", ())
                                if isinstance(item, dict)),
+            execution_events=tuple(dict(item) for item in result.get("execution_events", ())
+                                   if isinstance(item, dict)),
         )
 
 

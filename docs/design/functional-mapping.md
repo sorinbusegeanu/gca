@@ -1,6 +1,6 @@
 # Functional mapping to F1–F9
 
-This map records implemented and experimentally measured behavior through V5.
+This map records implemented and experimentally measured behavior through V5.1.
 Planned work is not reported as implemented merely because compatible interfaces exist.
 
 | Function | Implemented behavior | Current limitation | Next extension |
@@ -14,6 +14,20 @@ Planned work is not reported as implemented merely because compatible interfaces
 | **F7 — Real-time execution** | The standard run kept observations, asynchronous inference and CPU decisions on the 200 ms grid; freshness, scene, episode, control and coordinate validity are checked at execution. | Ten missed decision boundaries and eight source-age expirations; Chromium is real-time, not lockstep. | Reduce missed boundaries and background inference stalls. |
 | **F8 — Performance assessment** | V5 action-effect history records action completion/errors, screenshot change, input events, scene transitions and macro end reasons; model response validity and usage are counted. | Screen change is not proof of task progress; valid schema does not guarantee useful strategy. | Correlate public visual progress evidence with outcomes while preserving evaluator isolation. |
 | **F9 — Learning and adaptation** | Episode-local UCB uses repeated observed stagnation to reduce matched candidate priority; strategy facts persist across VLM requests and clear between episodes. | No cross-episode learning; action matching is exact-shape and visual effects are noisy. | Develop robust generalized effects and transfer in later milestones. |
+
+V5.1 adds request-validated preferred/ineffective candidate IDs and recommended CPU
+trial duration (F5/F6), stable execution IDs tied to actual dispatched inputs (F4/F8),
+context-specific action-effect penalties (F4/F9), staged strategic-state commits (F1/F3),
+and machine-readable macro conditions checked at execution time (F6/F7). Historical
+context records actual input events and terminal execution status; it does not infer
+objective reward from generic visual change. Positive macro age allows for measured
+inference latency within the configured cap, while explicit zero expires immediately.
+The model cannot alter memory or active controller state in its background task.
+
+The full V5.1 automated suite passes 132 tests, and live GPT browser checks exercised
+structured guidance and completed macros. The corrected standard benchmark scored
+0.127105 with 4/4 scoring coverage; per-game scores and lifecycle measurements are in
+`../experiments/V5.1.md` and the cumulative results table.
 
 V4.1 measurements and the evaluator-isolated Blarglike input diagnostic are in
 [`../experiments/V4.1.md`](../experiments/V4.1.md).

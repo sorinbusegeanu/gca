@@ -280,3 +280,33 @@ input effects are included in episode traces and run metrics. The 30-second stra
 source-age ceiling remains bounded by tighter coordinate freshness and scene checks.
 See [`docs/experiments/V5.md`](experiments/V5.md) for live validation and the standard
 benchmark record.
+
+## V5.1 correctness and execution lifecycle
+
+V5.1 selects the `v5.1-structured` response contract. Its guidance references stable
+candidate IDs from the originating request; exact ID validation prevents unsupported
+actions, and the existing CPU UCB selector applies preferences, penalties and the
+recommended trial duration. V5 and earlier contracts remain versioned.
+
+The benchmark assigns an execution ID before dispatch and records state transitions
+(`scheduled`, `running`, `completed`, `cancelled`, `failed`) with originating observation,
+controller, candidate and actual input events. `TemporalVisualMemory` only attributes
+effects to dispatched inputs and shares one serializer for recent and historical context.
+Contextual action-effect penalties apply only to comparable episode/scene/visual context
+and successful evidence clears the matching penalty.
+
+Strategic updates remain inside the proposal until episode, provenance, freshness, scene
+and applicability checks pass. Applicability conditions are deterministic and checked at
+macro arbitration and execution. A positive source age receives a bounded inference-time
+allowance, never above 30 seconds; explicit zero remains immediate expiry. Expiration of
+already accepted guidance does not mark the originating proposal rejected a second time.
+Unique request, proposal and macro IDs are reconciled to terminal events in run metrics.
+
+`MacroExecutor` treats its configured horizon timer as a normal terminal condition and
+releases held inputs in all outcomes. Its event distinguishes horizon completion from
+source completion and actual execution failure. This prevents a `wait 5000` program's
+expected cancellation at the five-second limit from inflating execution error counts.
+V5.1 capabilities are independently configurable through the `--v51-*` flags; the
+named profile enables all corrections. See
+[`docs/experiments/V5.1.md`](experiments/V5.1.md) for regression evidence and measured
+results.
