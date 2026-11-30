@@ -10,7 +10,9 @@ from __future__ import annotations
 import ast
 import asyncio
 import base64
+import contextlib
 import json
+import hashlib
 import shutil
 import time
 import uuid
@@ -44,6 +46,11 @@ class GeneratedControllerSpec:
     max_lifetime_s: float = 120.0
     scene_dependent: bool = True
     conditions: dict[str, Any] | None = None
+    ongoing_conditions: dict[str, Any] | None = None
+
+    @property
+    def version(self) -> str:
+        return hashlib.sha256(self.source.encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,26 +328,38 @@ class IsolatedControllerRuntime:
         if self.process is None or self._closed:
             raise RuntimeError("generated controller worker is not active")
         started = time.monotonic()
-        deadline = deadline_monotonic_s or self._decision_deadline_monotonic_s
-        budget = effective_decision_budget_s(started, self.decision_budget_s, deadline)
-        if budget <= 0:
+        boundary = (deadline_monotonic_s if deadline_monotonic_s is not None
+                    else self._decision_deadline_monotonic_s)
+        decision_deadline = started + self.decision_budget_s
+        if boundary is not None:
+            decision_deadline = min(decision_deadline, boundary)
+
+        def remaining() -> float:
+            return max(0.0, decision_deadline - time.monotonic())
+
+        def require_time() -> float:
+            value = remaining()
+            if value <= 0:
+                raise TimeoutError("controller decision deadline exceeded")
+            return value
+
+        if remaining() <= 0:
             raise TimeoutError("no controller decision budget remains before the execution boundary")
         generation = self._decision_generation
         try:
             public_observation = await asyncio.wait_for(
                 asyncio.to_thread(serialize_observation, observation,
                                   known_observation_ids=self._sent_history_ids),
-                timeout=max(0.001, budget - (time.monotonic() - started)),
+                timeout=require_time(),
             )
-            encoded = json.dumps({"op": "observe", "observation": public_observation},
-                                 separators=(",", ":")).encode()
+            encoded = await asyncio.wait_for(asyncio.to_thread(
+                lambda: json.dumps({"op": "observe", "observation": public_observation},
+                                   separators=(",", ":")).encode()), timeout=require_time())
             if len(encoded) > MAX_IPC_MESSAGE_BYTES:
                 raise ValueError("controller observation exceeds the bounded IPC message size")
-            budget = min(budget, effective_decision_budget_s(
-                time.monotonic(), self.decision_budget_s, deadline))
             await asyncio.wait_for(self._send({"op": "observe", "observation": public_observation}),
-                                   timeout=max(0.001, budget - (time.monotonic() - started)))
-            reply = await self._read(timeout_s=max(0.001, budget - (time.monotonic() - started)))
+                                   timeout=require_time())
+            reply = await self._read(timeout_s=require_time())
         except TimeoutError:
             await self.close("decision_deadline_exceeded")
             raise
@@ -354,12 +373,13 @@ class IsolatedControllerRuntime:
         self._sent_history_ids.update(
             f"{observation.episode_id}:{frame.frame_number if frame.frame_number is not None else round(frame.t, 3)}"
             for index, frame in enumerate(observation.recent_observations[-MAX_RECENT_IMAGES:]))
-        result = self._validate_output(reply.get("output"), observation)
-        latency = time.monotonic() - started
-        effective_deadline = min(started + self.decision_budget_s, deadline) if deadline is not None else started + self.decision_budget_s
-        if time.monotonic() > effective_deadline:
+        try:
+            result = await asyncio.wait_for(asyncio.to_thread(
+                self._validate_output, reply.get("output"), observation), timeout=require_time())
+        except TimeoutError:
             await self.close("decision_output_validation_deadline_exceeded")
-            raise TimeoutError("controller output validation missed the decision deadline")
+            raise
+        latency = time.monotonic() - started
         return replace(result, decision_latency_s=latency)
 
     def _validate_output(self, raw: Any, observation: HarnessObservation) -> GeneratedControllerResult:
@@ -466,40 +486,137 @@ class IsolatedControllerRuntime:
         self._decision_generation += 1
         self.termination_reason = reason
         self.terminated_at_monotonic_s = time.monotonic()
+        self.cleanup_status = "scheduled"
+        self.cleanup_errors: list[str] = []
+        self.cleanup_forced = False
+        self.cleanup_finished_monotonic_s: float | None = None
         self._cleanup_task = asyncio.create_task(self._cleanup())
+
+    def _cleanup_error(self, stage: str, exc: BaseException | str) -> None:
+        errors = getattr(self, "cleanup_errors", None)
+        if errors is not None:
+            errors.append(f"{stage}: {exc}"[:300])
 
     async def _cleanup(self) -> None:
         process = self.process
-        if process is not None and process.returncode is None:
-            if process.stdin is not None and not process.stdin.is_closing():
+        try:
+            if process is not None and process.returncode is None:
                 try:
-                    await self._send({"op": "terminate", "reason": self.termination_reason or "closed"})
-                    await asyncio.wait_for(self.process.stdout.readline(), timeout=0.1)
-                except (TimeoutError, BrokenPipeError, RuntimeError):
-                    pass
-            process.terminate()
-            try:
-                await asyncio.wait_for(process.wait(), timeout=1.0)
-            except TimeoutError:
-                process.kill()
-                await process.wait()
-        if self.container_name:
-            rm = await asyncio.create_subprocess_exec(
-                "docker", "rm", "-f", self.container_name,
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-            )
-            try:
-                await asyncio.wait_for(rm.wait(), timeout=2.0)
-            except TimeoutError:
-                rm.kill()
-                await rm.wait()
+                    if process.stdin is not None and not process.stdin.is_closing():
+                        await asyncio.wait_for(
+                            self._send({"op": "terminate", "reason": self.termination_reason or "closed"}),
+                            timeout=0.15)
+                        if process.stdout is not None and process.returncode is None:
+                            await asyncio.wait_for(process.stdout.readline(), timeout=0.15)
+                except Exception as exc:
+                    self._cleanup_error("graceful_termination", exc)
+                if process.returncode is None:
+                    try:
+                        process.terminate()
+                    except ProcessLookupError:
+                        pass
+                    except Exception as exc:
+                        self._cleanup_error("worker_terminate", exc)
+                if process.returncode is None:
+                    try:
+                        await asyncio.wait_for(process.wait(), timeout=0.5)
+                    except TimeoutError:
+                        self.cleanup_forced = True
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+                        except Exception as exc:
+                            self._cleanup_error("worker_kill", exc)
+                        try:
+                            await asyncio.wait_for(process.wait(), timeout=1.0)
+                        except TimeoutError as exc:
+                            self._cleanup_error("worker_kill_wait", exc)
+                    except Exception as exc:
+                        self._cleanup_error("worker_wait", exc)
+                        self.cleanup_forced = True
+                        try:
+                            process.kill()
+                        except Exception as kill_exc:
+                            self._cleanup_error("worker_kill", kill_exc)
+        except Exception as exc:
+            self._cleanup_error("worker_cleanup", exc)
+        try:
+            if self.container_name:
+                rm = await asyncio.wait_for(asyncio.create_subprocess_exec(
+                    "docker", "rm", "-f", self.container_name,
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                ), timeout=0.5)
+                try:
+                    await asyncio.wait_for(rm.wait(), timeout=1.5)
+                except TimeoutError:
+                    self.cleanup_forced = True
+                    with contextlib.suppress(ProcessLookupError):
+                        rm.kill()
+                    try:
+                        await asyncio.wait_for(rm.wait(), timeout=0.5)
+                    except TimeoutError as exc:
+                        self._cleanup_error("docker_rm_kill_wait", exc)
+                except Exception as exc:
+                    self._cleanup_error("docker_rm_wait", exc)
+                    self.cleanup_forced = True
+                    with contextlib.suppress(ProcessLookupError):
+                        rm.kill()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(rm.wait(), timeout=0.5)
+        except Exception as exc:
+            self._cleanup_error("container_cleanup", exc)
         if self._stderr_task is not None:
             self._stderr_task.cancel()
-            await asyncio.gather(self._stderr_task, return_exceptions=True)
+            try:
+                await asyncio.wait_for(asyncio.gather(self._stderr_task, return_exceptions=True),
+                                       timeout=0.25)
+            except TimeoutError as exc:
+                self._cleanup_error("stderr_drain", exc)
+        self.cleanup_finished_monotonic_s = time.monotonic()
+        self.cleanup_status = ("forced" if self.cleanup_forced else
+                               "failed" if self.cleanup_errors else "completed")
+
+    async def force_cleanup(self) -> None:
+        """Best-effort bounded hard stop used if graceful cleanup exceeds its budget."""
+        self.cleanup_forced = True
+        process = self.process
+        if process is not None and process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            except Exception as exc:
+                self._cleanup_error("forced_worker_kill", exc)
+            try:
+                await asyncio.wait_for(process.wait(), timeout=1.0)
+            except Exception as exc:
+                self._cleanup_error("forced_worker_termination", exc)
+        if self.container_name:
+            rm = None
+            try:
+                rm = await asyncio.wait_for(asyncio.create_subprocess_exec(
+                    "docker", "rm", "-f", self.container_name,
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL),
+                    timeout=0.5)
+                await asyncio.wait_for(rm.wait(), timeout=1.0)
+            except Exception as exc:
+                self._cleanup_error("forced_container_termination", exc)
+                if rm is not None and rm.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        rm.kill()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(rm.wait(), timeout=0.5)
+        self.cleanup_finished_monotonic_s = time.monotonic()
+        self.cleanup_status = "forced" if not self.cleanup_errors else "failed"
 
     async def wait_closed(self, timeout_s: float = 3.0) -> None:
         if self._cleanup_task is not None:
-            await asyncio.wait_for(asyncio.shield(self._cleanup_task), timeout=timeout_s)
+            try:
+                await asyncio.wait_for(asyncio.shield(self._cleanup_task), timeout=timeout_s)
+            except TimeoutError:
+                await self.force_cleanup()
+                raise
 
 
 __all__ = ["ControllerSourceError", "DECISION_BUDGET_S", "GeneratedControllerResult",

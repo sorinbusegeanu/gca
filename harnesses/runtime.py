@@ -63,6 +63,9 @@ class StrategicRequest:
     candidate_ids: tuple[str, ...] = ()
     # Host-only provenance path; never serialized to model/controller context.
     source_screenshot_path: str | None = None
+    # Snapshot of the active generated controller targeted by a strategic directive.
+    target_controller_id: str | None = None
+    target_controller_version: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

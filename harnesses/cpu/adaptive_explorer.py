@@ -275,6 +275,27 @@ class AdaptiveExplorer:
                 valid_until_monotonic_s=max(time.monotonic(), started) + 1.0,
                 max_observation_age_s=1.0,
             )
+        return self._select_from_assessment(
+            observation, signal, features, context_key, recovering, started,
+            count_decision=True)
+
+    def select_from_assessment(self, observation: HarnessObservation) -> ControllerProposal:
+        """Select CPU fallback using the already-computed current visual assessment."""
+        if self._last_signal is None:
+            raise RuntimeError("no assessed observation is available for CPU fallback")
+        features = self._last_features
+        context_key = self._context_key(features)
+        if features and features.scene_change:
+            context_key = f"{context_key}:scene-change"
+        return self._select_from_assessment(
+            observation, self._last_signal, features, context_key,
+            bool(self._last_signal.stagnated), time.monotonic(), count_decision=False)
+
+    def _select_from_assessment(
+        self, observation: HarnessObservation, signal: AssessmentSignal,
+        features: Any, context_key: str, recovering: bool, started: float,
+        *, count_decision: bool,
+    ) -> ControllerProposal:
         if self._active_trial_action is not None and self._active_trial_remaining > 0 and not recovering:
             action_index = self._active_trial_action
             self._active_trial_remaining -= 1
@@ -387,7 +408,8 @@ class AdaptiveExplorer:
         self._last_observation = observation
         self._last_features = features
         self._last_signal = signal
-        self._decision_index += 1
+        if count_decision:
+            self._decision_index += 1
         return proposal
 
     def set_guidance(self, guidance: StrategicGuidance | None) -> None:

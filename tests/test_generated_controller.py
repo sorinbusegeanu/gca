@@ -76,7 +76,7 @@ def _v6_response(*, mode="cpu", decision="continue"):
             "visual_detection": "", "action_selection": "", "applicability": "",
             "expected_progress": [], "termination_conditions": [], "handoff_conditions": [],
             "max_age_s": 0, "max_lifetime_s": 1, "scene_dependent": False,
-            "conditions": dict(condition)},
+            "conditions": dict(condition), "ongoing_conditions": dict(condition)},
     }
 
 
@@ -223,7 +223,7 @@ def test_v6_response_contract_rejects_unknown_candidate_ids_and_validates_source
             "applicability": "same level", "expected_progress": ["position changes"],
             "termination_conditions": ["level changes"], "handoff_conditions": ["stagnation"],
             "max_age_s": 30, "max_lifetime_s": 120, "scene_dependent": True,
-            "conditions": condition},
+            "conditions": condition, "ongoing_conditions": condition},
     }
     assert validate_v6_response(response, candidate_ids=set())["mode"] == "controller"
 
@@ -245,7 +245,7 @@ def test_v6_controller_conditions_apply_safe_defaults():
             "visual_detection": "", "action_selection": "", "applicability": "",
             "expected_progress": [], "termination_conditions": [], "handoff_conditions": [],
             "max_age_s": 0, "max_lifetime_s": 1, "scene_dependent": False,
-            "conditions": condition},
+            "conditions": condition, "ongoing_conditions": condition},
     }
     result = validate_v6_response(response, candidate_ids=set())
     assert result["controller"]["conditions"]["held_keys"] is None
@@ -458,7 +458,7 @@ def test_hybrid_activates_generated_controller_and_attributes_live_feedback(tmp_
                 "applicability": "within the current scene", "expected_progress": ["movement"],
                 "termination_conditions": ["scene changes"], "handoff_conditions": ["stagnation"],
                 "max_age_s": 30, "max_lifetime_s": 120, "scene_dependent": True,
-                "conditions": condition},
+                "conditions": condition, "ongoing_conditions": condition},
         }
         request = StrategicRequest("req-v6", "episode-1", "episode-1:0",
             first.captured_at_monotonic_s, first.captured_at_monotonic_s + 90,
@@ -505,5 +505,422 @@ def test_hybrid_activates_generated_controller_and_attributes_live_feedback(tmp_
         assert harness.metrics["controllers_activated"] == 1
         assert harness.metrics["controller_decisions"] == 2
         await harness.close()
+
+    asyncio.run(run())
+
+
+def test_controller_termination_directives_validate_episode_scene_deadline_and_target():
+    from harnesses.generated_controller import GeneratedControllerSpec
+    from harnesses.hybrid import HybridHarness
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    class Runtime:
+        def __init__(self, controller_id):
+            self.controller_id = controller_id
+            self._closed = False
+            self._cleanup_task = None
+            self.terminated_at_monotonic_s = None
+        async def close(self, reason):
+            self._closed = True
+            self.termination_reason = reason
+            self.terminated_at_monotonic_s = time.monotonic()
+
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v6-structured")
+        spec = GeneratedControllerSpec(SOURCE, "move", (), "active", (), (), ())
+        active = Runtime("generated:current")
+        harness._active_generated_runtime = active
+        harness._active_generated_spec = spec
+        harness._active_generated_started_s = time.monotonic()
+        harness._active_generated_scene_id = "scene:1"
+        harness._active_generated_proposal = None
+        harness.scene_id = "scene:1"
+        now = time.monotonic()
+
+        def proposal(*, target_id="generated:current", target_version=spec.version,
+                     episode="episode-1", scene="scene:1", deadline=None):
+            if deadline is None:
+                deadline = now + 90.0
+            request = StrategicRequest("r", episode, "episode-1:0", now, deadline,
+                "stop", source_scene_id=scene, target_controller_id=target_id,
+                target_controller_version=target_version)
+            return StrategicProposal(request, ActionContract().normalize([]), now,
+                guidance_max_age_s=30, controller_decision="terminate")
+
+        obs = _observation(Path("missing.png"))
+        obs = replace(obs, captured_at_monotonic_s=now)
+        for stale, expected in (
+            (proposal(scene="scene:old"), "scene_mismatch"),
+            (proposal(target_id="generated:previous"), "target_controller_id_mismatch"),
+            (proposal(target_version="old-version"), "target_controller_version_mismatch"),
+            (proposal(deadline=now - 1), "request_deadline_expired"),
+            (proposal(episode="episode-old"), "episode_mismatch"),
+        ):
+            applied, reason = await harness._apply_controller_termination_directive(
+                stale, obs, "scene:1")
+            assert not applied and reason == expected
+            assert harness._active_generated_runtime is active
+        assert harness.metrics["controller_directives_rejected"] == 5
+        assert {event["reason"] for event in harness.metrics["controller_events"]
+                if event["state"] == "directive_rejected"} == {
+            "scene_mismatch", "target_controller_id_mismatch",
+            "target_controller_version_mismatch", "request_deadline_expired",
+            "episode_mismatch"}
+
+        fresh = proposal()
+        applied, reason = await harness._apply_controller_termination_directive(
+            fresh, obs, "scene:1")
+        assert applied and reason is None
+        assert harness._active_generated_runtime is None
+        assert active.termination_reason == "model_requested_termination"
+
+    asyncio.run(run())
+
+
+def test_generated_controller_uses_one_absolute_deadline_after_serialization(monkeypatch):
+    import harnesses.generated_controller as module
+    from harnesses.generated_controller import GeneratedControllerResult
+
+    class Clock:
+        now = 100.0
+        @classmethod
+        def monotonic(cls):
+            return cls.now
+
+    async def run():
+        runtime = IsolatedControllerRuntime(SOURCE, decision_budget_s=0.150)
+        runtime.process = object()
+        runtime._closed = False
+        runtime._sent_history_ids = set()
+        timeouts = {}
+
+        def serialize(_observation, **_kwargs):
+            Clock.now += 0.030
+            return {"screenshot_png_b64": ""}
+        async def send(_value):
+            timeouts["send_started"] = Clock.now
+            Clock.now += 0.020
+        async def read(*, timeout_s):
+            timeouts["read"] = timeout_s
+            Clock.now += 0.010
+            return {"ok": True, "output": {}}
+        def validate(_output, _observation):
+            timeouts["validate_started"] = Clock.now
+            Clock.now += 0.020
+            return GeneratedControllerResult()
+
+        monkeypatch.setattr(module, "time", Clock)
+        monkeypatch.setattr(module, "serialize_observation", serialize)
+        runtime._send = send
+        runtime._read = read
+        runtime._validate_output = validate
+        result = await runtime.decide(_observation(Path("unused.png")),
+                                      deadline_monotonic_s=100.120)
+        assert result.decision_latency_s == pytest.approx(0.080)
+        assert timeouts["read"] == pytest.approx(0.070)
+        assert timeouts["validate_started"] == pytest.approx(100.060)
+
+    asyncio.run(run())
+
+
+def test_controller_assessment_reuse_selects_cpu_without_reassessing_or_double_counting(tmp_path):
+    from harnesses.cpu.adaptive_explorer import AdaptiveExplorer
+
+    async def run():
+        frame = tmp_path / "frame.png"
+        Image.new("RGB", (24, 24), "black").save(frame)
+        explorer = AdaptiveExplorer()
+        await explorer.activate(_context())
+        assess_calls = 0
+        original = explorer.assessor.assess
+        async def counted(previous, current):
+            nonlocal assess_calls
+            assess_calls += 1
+            return await original(previous, current)
+        explorer.assessor.assess = counted
+        observation = _observation(frame)
+        assessed = await explorer.decide(observation, select_action=False)
+        decision_index = explorer._decision_index
+        assert assessed.candidate_id is None and not assessed.decision.plan.actions
+        fallback = explorer.select_from_assessment(observation)
+        assert fallback.candidate_id is not None and fallback.decision.plan.actions
+        assert assess_calls == 1
+        assert explorer._decision_index == decision_index
+        await explorer.close()
+
+    asyncio.run(run())
+
+
+def test_controller_activation_and_ongoing_applicability_are_independent():
+    from harnesses.hybrid import HybridHarness
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v6-structured")
+    harness.scene_id = "scene:1"
+    harness.explorer.assessor.last_features = SimpleNamespace(
+        perceptual_hash="new-frame", difference=0.5)
+    harness.temporal_memory.hash_distance = lambda _old, _new: 0.9
+    request = StrategicRequest("r", "episode-1", "episode-1:0", 1.0, 10.0,
+                               "navigate", source_scene_id="scene:1")
+    proposal = StrategicProposal(request, ActionContract().normalize([]), 1.0,
+        context_fingerprint="old-frame", applicability_conditions={
+            "activation": {"scene_id": "scene:1", "screenshot_similarity_max_distance": 0.2,
+                "visual_state": "any", "held_keys": ["a"],
+                "remaining_time_min_s": None, "remaining_time_max_s": None},
+            "ongoing": {"scene_id": "scene:1", "screenshot_similarity_max_distance": 0.2,
+                "visual_state": "any", "held_keys": None,
+                "remaining_time_min_s": None, "remaining_time_max_s": None},
+        })
+    observation = replace(_observation(Path("unused.png")), held_state={"keys": ["d"]})
+    assert set(harness._applicability_failures(proposal, observation, phase="activation")) == {
+        "screenshot_similarity", "held_keys"}
+    assert harness._applicability_failures(proposal, observation, phase="ongoing") == []
+
+
+def test_suppressed_macro_has_exactly_one_terminal_event():
+    from harnesses.hybrid import HybridHarness, reconcile_lifecycle_metrics
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v6-structured")
+    request = StrategicRequest("r", "episode-1", "episode-1:0", 1.0, 10.0, "move")
+    proposal = StrategicProposal(request, ActionContract().normalize([]), 1.0,
+        proposal_id="proposal-1", macro_id="macro-1")
+    harness.metrics["macro_events"].append({"macro_id": "macro-1", "state": "generated"})
+    assert harness._record_macro_terminal(proposal, state="rejected",
+        reason="suppressed_by_active_controller")
+    assert not harness._record_macro_terminal(proposal, state="rejected",
+        reason="another_suppression")
+    events = [item for item in harness.metrics["macro_events"]
+              if item.get("macro_id") == "macro-1" and item.get("state") == "rejected"]
+    assert len(events) == 1 and events[0]["reason"] == "suppressed_by_active_controller"
+    reconciliation = reconcile_lifecycle_metrics(harness.metrics)
+    assert reconciliation["macros"]["reconciled"]
+    assert reconciliation["macro_terminal_event_counts"]["macro-1"] == 1
+
+
+def test_runtime_cleanup_bounds_blocked_ipc_and_handles_already_exited_process():
+    from harnesses.generated_controller import IsolatedControllerRuntime
+
+    class Stream:
+        def is_closing(self):
+            return False
+        def write(self, _data):
+            return None
+        async def readline(self):
+            await asyncio.Event().wait()
+        async def drain(self):
+            await asyncio.Event().wait()
+
+    class Process:
+        def __init__(self, returncode=None):
+            self.returncode = returncode
+            self.stdin = Stream()
+            self.stdout = Stream()
+            self.terminated = False
+            self.killed = False
+        def terminate(self):
+            self.terminated = True
+            self.returncode = 0
+        def kill(self):
+            self.killed = True
+            self.returncode = 0
+        async def wait(self):
+            return self.returncode
+
+    async def run():
+        runtime = IsolatedControllerRuntime(SOURCE)
+        runtime.process = Process()
+        runtime._closed = True
+        runtime.termination_reason = "test"
+        runtime.cleanup_errors = []
+        runtime.cleanup_forced = False
+        runtime._stderr_task = None
+        started = time.monotonic()
+        await runtime._cleanup()
+        assert time.monotonic() - started < 1.0
+        assert runtime.process.terminated
+        assert any(item.startswith("graceful_termination:") for item in runtime.cleanup_errors)
+
+        class ForceProcess(Process):
+            def terminate(self):
+                self.terminated = True
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+            async def wait(self):
+                while self.returncode is None:
+                    await asyncio.sleep(0.001)
+                return self.returncode
+
+        forced = IsolatedControllerRuntime(SOURCE)
+        forced.process = ForceProcess()
+        forced._closed = True
+        forced.termination_reason = "force-test"
+        forced.cleanup_errors = []
+        forced.cleanup_forced = False
+        forced._stderr_task = None
+        await forced._cleanup()
+        assert forced.process.terminated and forced.process.killed
+        assert forced.cleanup_status == "forced"
+
+        exited = IsolatedControllerRuntime(SOURCE)
+        exited.process = Process(returncode=0)
+        exited._closed = True
+        exited.termination_reason = "already-exited"
+        exited.cleanup_errors = []
+        exited.cleanup_forced = False
+        exited._stderr_task = None
+        await exited._cleanup()
+        assert not exited.process.terminated and not exited.process.killed
+        assert exited.cleanup_status == "completed"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("termination", ["lifetime", "failure", "handoff", "context", "directive"])
+def test_controller_termination_selects_cpu_fallback_in_same_observation(termination, tmp_path):
+    from harnesses.generated_controller import GeneratedControllerResult, GeneratedControllerSpec
+    from harnesses.hybrid import HybridHarness
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    class Runtime:
+        controller_id = "generated:current"
+        _closed = False
+        _context = None
+        _cleanup_task = None
+        termination_reason = None
+        terminated_at_monotonic_s = None
+        async def decide(self, observation, **_kwargs):
+            if termination == "failure":
+                raise RuntimeError("controlled worker failure")
+            if termination == "handoff":
+                return GeneratedControllerResult(handoff_reason="stagnation")
+            return GeneratedControllerResult()
+        async def close(self, reason):
+            self._closed = True
+            self.termination_reason = reason
+            self.terminated_at_monotonic_s = time.monotonic()
+
+    async def run():
+        image = tmp_path / f"{termination}.png"
+        Image.new("RGB", (24, 24), "black").save(image)
+        context = _context()
+        harness = HybridHarness(model_id="codex-player", response_mode="v6-structured")
+        await harness.explorer.activate(context)
+        harness._harness_context = context
+        harness._game = context.game
+        harness._episode_id = "episode-1"
+        harness._schedule = lambda _observation: None
+        active = Runtime()
+        spec = GeneratedControllerSpec(SOURCE, "move", (), "active", (), (), ())
+        from harnesses.base import ActionOutcome
+        candidate_id = harness.explorer.action_candidates()[0]["id"]
+        harness.explorer._pending = (candidate_id, "test-context", 0.0)
+        harness._active_generated_runtime = active
+        harness._active_generated_spec = spec
+        harness._active_generated_started_s = time.monotonic() - (
+            130 if termination == "lifetime" else 0)
+        harness._active_generated_scene_id = "episode-1:0"
+        request = StrategicRequest("r", "episode-1", "episode-1:0",
+            time.monotonic(), time.monotonic() + 90, "stop",
+            source_scene_id="episode-1:0", target_controller_id=active.controller_id,
+            target_controller_version=spec.version)
+        directive = StrategicProposal(request, ActionContract().normalize([]),
+            time.monotonic(), guidance_max_age_s=30, controller_decision="terminate")
+        if termination == "directive":
+            harness._collect_completed = lambda: directive
+        elif termination == "context":
+            harness._active_generated_proposal = StrategicProposal(
+                request, ActionContract().normalize([]), time.monotonic(),
+                applicability_conditions={"ongoing": {"scene_id": "different-scene"}})
+        else:
+            harness._active_generated_proposal = None
+        assessments = 0
+        original_assess = harness.explorer.assessor.assess
+        async def count_assess(previous, current):
+            nonlocal assessments
+            assessments += 1
+            return await original_assess(previous, current)
+        harness.explorer.assessor.assess = count_assess
+        temporal_observes = 0
+        original_observe = harness.temporal_memory.observe
+        def count_observe(*args, **kwargs):
+            nonlocal temporal_observes
+            temporal_observes += 1
+            return original_observe(*args, **kwargs)
+        harness.temporal_memory.observe = count_observe
+
+        observation = replace(_observation(image), action_outcome=ActionOutcome(
+            input_events=({"execution_id": "prior-exec"},),
+            execution_events=({"execution_id": "prior-exec", "candidate_id": candidate_id,
+                "controller_id": harness.explorer.controller_id, "state": "completed",
+                "held_keys": ["a"]},)))
+        proposal = await harness.decide(observation)
+        assert proposal.decision.plan.actions, termination
+        assert proposal.candidate_id is not None
+        assert proposal.release_inputs
+        assert harness._active_generated_runtime is None
+        assert assessments == temporal_observes == 1
+        assert harness.explorer._decision_index == 1
+        assert sum(values[1] for values in harness.explorer.stats.values()) == 1
+        await harness.explorer.close()
+
+    asyncio.run(run())
+
+
+def test_macro_generated_during_controller_ownership_is_terminally_suppressed(tmp_path):
+    from harnesses.generated_controller import GeneratedControllerResult, GeneratedControllerSpec
+    from harnesses.hybrid import HybridHarness, reconcile_lifecycle_metrics
+    from harnesses.macros import compile_action_program
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    class Runtime:
+        controller_id = "generated:owner"
+        _closed = False
+        _context = None
+        _cleanup_task = None
+        async def decide(self, _observation, **_kwargs):
+            return GeneratedControllerResult()
+        async def close(self, reason):
+            self._closed = True
+            self.termination_reason = reason
+            self.terminated_at_monotonic_s = time.monotonic()
+
+    async def run():
+        frame = tmp_path / "macro-suppression.png"
+        Image.new("RGB", (24, 24), "black").save(frame)
+        context = _context()
+        harness = HybridHarness(model_id="codex-player", response_mode="v6-structured")
+        await harness.explorer.activate(context)
+        harness._harness_context = context
+        harness._game = context.game
+        harness._episode_id = "episode-1"
+        harness._schedule = lambda _observation: None
+        owner = Runtime()
+        harness._active_generated_runtime = owner
+        harness._active_generated_spec = GeneratedControllerSpec(SOURCE, "move", (), "active", (), (), ())
+        harness._active_generated_started_s = time.monotonic()
+        harness._active_generated_scene_id = "episode-1:0"
+        observation = _observation(frame)
+        now = time.monotonic()
+        request = StrategicRequest("request", "episode-1", "episode-1:0", now,
+            now + 30, "move", source_scene_id="episode-1:0")
+        proposal = StrategicProposal(request, ActionContract().normalize([]), now,
+            action_program=compile_action_program("tap a", allowed_keys={"a"}),
+            response_mode="macro", proposal_id="proposal", macro_id="macro",
+            controller_decision="continue")
+        harness._collect_completed = lambda: proposal
+        harness.metrics["macros_generated"] = 1
+        harness.metrics["macro_events"].append({"macro_id": "macro", "state": "generated"})
+        result = await harness.decide(observation)
+        assert result.macro_proposal is None
+        terminals = [event for event in harness.metrics["macro_events"]
+                     if event.get("macro_id") == "macro" and event.get("state") in {
+                         "completed", "interrupted", "execution_failed", "rejected", "expired",
+                         "compilation_failed"}]
+        assert terminals == [{"macro_id": "macro", "proposal_id": "proposal",
+                              "state": "rejected", "reason": "suppressed_by_active_controller"}]
+        assert reconcile_lifecycle_metrics(harness.metrics)["macros"]["reconciled"]
+        await harness.explorer.close()
 
     asyncio.run(run())
