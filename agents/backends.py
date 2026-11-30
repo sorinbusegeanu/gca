@@ -339,7 +339,20 @@ class HttpChatBackend(Backend):
                 "content": user_content,
             }
         )
-        if profile.codec == "canonical_tool":
+        if action_contract.structured_schema is not None and profile.codec == "qwen":
+            # SGLang's Qwen function-call serializer turns nested schemas into
+            # model-written tool arrays that the model may populate inconsistently.
+            # Its JSON-schema response mode constrains the provider-neutral response
+            # object directly and is decoded by the same structured contract.
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": action_contract.structured_name or "gameplay_response",
+                    "strict": True,
+                    "schema": dict(action_contract.structured_schema),
+                },
+            }
+        elif action_contract.structured_schema is not None or profile.codec == "canonical_tool":
             payload["tools"] = [
                 canonical_tool(
                     chat_format=True,
@@ -372,9 +385,15 @@ class HttpChatBackend(Backend):
         elif profile.codec == "qwen":
             message = choice.get("message") or {}
             text = message.get("content", "") if isinstance(message, dict) else ""
-            actions, reasoning = parse_qwen_action(
-                str(text), observation.width, observation.height
-            )
+            if action_contract.structured_schema is not None:
+                # Structured harnesses consume the dedicated tool arguments in
+                # agents.client; never reinterpret the tool payload as an action.
+                actions = []
+                reasoning = None
+            else:
+                actions, reasoning = parse_qwen_action(
+                    str(text), observation.width, observation.height
+                )
             reasoning = chat_message_thinking(message) or reasoning
         else:
             raise ValueError(f"Codec {profile.codec} is not valid for http_chat")

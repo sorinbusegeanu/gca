@@ -357,8 +357,7 @@ class IsolatedControllerRuntime:
                                    separators=(",", ":")).encode()), timeout=require_time())
             if len(encoded) > MAX_IPC_MESSAGE_BYTES:
                 raise ValueError("controller observation exceeds the bounded IPC message size")
-            await asyncio.wait_for(self._send({"op": "observe", "observation": public_observation}),
-                                   timeout=require_time())
+            await asyncio.wait_for(self._send_encoded(encoded), timeout=require_time())
             reply = await self._read(timeout_s=require_time())
         except TimeoutError:
             await self.close("decision_deadline_exceeded")
@@ -379,6 +378,12 @@ class IsolatedControllerRuntime:
         except TimeoutError:
             await self.close("decision_output_validation_deadline_exceeded")
             raise
+        if time.monotonic() >= decision_deadline:
+            await self.close("decision_deadline_exceeded_after_validation")
+            raise TimeoutError("controller decision completed after its absolute deadline")
+        if (generation != self._decision_generation or self._closed or
+                self.process is None or self.process.returncode is not None):
+            raise RuntimeError("controller result arrived after authority was revoked or runtime exited")
         latency = time.monotonic() - started
         return replace(result, decision_latency_s=latency)
 
@@ -447,12 +452,15 @@ class IsolatedControllerRuntime:
                                          handoff or None, raw, release_inputs=release_inputs)
 
     async def _send(self, value: dict[str, Any]) -> None:
+        message = json.dumps(value, separators=(",", ":")).encode()
+        await self._send_encoded(message)
+
+    async def _send_encoded(self, encoded: bytes) -> None:
         if self.process is None or self.process.stdin is None:
             raise RuntimeError("controller worker stdin is closed")
-        message = json.dumps(value, separators=(",", ":")).encode() + b"\n"
-        if len(message) > MAX_IPC_MESSAGE_BYTES:
+        if len(encoded) + 1 > MAX_IPC_MESSAGE_BYTES:
             raise ValueError("controller IPC message exceeds configured limit")
-        self.process.stdin.write(message)
+        self.process.stdin.write(encoded + b"\n")
         await self.process.stdin.drain()
 
     async def _read(self, *, timeout_s: float) -> dict[str, Any]:
@@ -499,6 +507,8 @@ class IsolatedControllerRuntime:
 
     async def _cleanup(self) -> None:
         process = self.process
+        worker_was_running = process is not None and process.returncode is None
+        graceful_worker_exit = process is None or process.returncode is not None
         try:
             if process is not None and process.returncode is None:
                 try:
@@ -508,9 +518,13 @@ class IsolatedControllerRuntime:
                             timeout=0.15)
                         if process.stdout is not None and process.returncode is None:
                             await asyncio.wait_for(process.stdout.readline(), timeout=0.15)
+                        if process.returncode is None:
+                            await asyncio.wait_for(process.wait(), timeout=0.35)
+                        graceful_worker_exit = process.returncode is not None
                 except Exception as exc:
                     self._cleanup_error("graceful_termination", exc)
                 if process.returncode is None:
+                    self.cleanup_forced = True
                     try:
                         process.terminate()
                     except ProcessLookupError:
@@ -539,16 +553,26 @@ class IsolatedControllerRuntime:
                             process.kill()
                         except Exception as kill_exc:
                             self._cleanup_error("worker_kill", kill_exc)
+                if process.returncode is None:
+                    self._cleanup_error("worker_termination_unverified", "process is still running")
+                elif process.returncode != 0 and not self.cleanup_forced:
+                    self._cleanup_error("worker_exit", f"unexpected return code {process.returncode}")
         except Exception as exc:
             self._cleanup_error("worker_cleanup", exc)
         try:
             if self.container_name:
                 rm = await asyncio.wait_for(asyncio.create_subprocess_exec(
                     "docker", "rm", "-f", self.container_name,
-                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 ), timeout=0.5)
                 try:
-                    await asyncio.wait_for(rm.wait(), timeout=1.5)
+                    stdout, stderr = await asyncio.wait_for(rm.communicate(), timeout=1.5)
+                    if rm.returncode != 0:
+                        error_text = (stderr or b"").decode(errors="replace").lower()
+                        # Docker reports an already-removed container as an error;
+                        # that state satisfies cleanup and is safe to treat as removed.
+                        if "no such container" not in error_text and "no such object" not in error_text:
+                            self._cleanup_error("docker_rm_exit", f"{rm.returncode}: {error_text[-300:]}")
                 except TimeoutError:
                     self.cleanup_forced = True
                     with contextlib.suppress(ProcessLookupError):
@@ -574,8 +598,17 @@ class IsolatedControllerRuntime:
             except TimeoutError as exc:
                 self._cleanup_error("stderr_drain", exc)
         self.cleanup_finished_monotonic_s = time.monotonic()
-        self.cleanup_status = ("forced" if self.cleanup_forced else
-                               "failed" if self.cleanup_errors else "completed")
+        worker_resolved = process is None or process.returncode is not None
+        if self.cleanup_forced and worker_resolved:
+            self.cleanup_status = "forced_with_errors" if self.cleanup_errors else "forced"
+        elif self.cleanup_errors:
+            self.cleanup_status = "failed"
+        elif worker_was_running and graceful_worker_exit:
+            self.cleanup_status = "graceful"
+        elif not worker_was_running:
+            self.cleanup_status = "completed"
+        else:
+            self.cleanup_status = "failed"
 
     async def force_cleanup(self) -> None:
         """Best-effort bounded hard stop used if graceful cleanup exceeds its budget."""
@@ -597,9 +630,13 @@ class IsolatedControllerRuntime:
             try:
                 rm = await asyncio.wait_for(asyncio.create_subprocess_exec(
                     "docker", "rm", "-f", self.container_name,
-                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL),
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE),
                     timeout=0.5)
-                await asyncio.wait_for(rm.wait(), timeout=1.0)
+                _, stderr = await asyncio.wait_for(rm.communicate(), timeout=1.0)
+                if rm.returncode != 0:
+                    error_text = (stderr or b"").decode(errors="replace").lower()
+                    if "no such container" not in error_text and "no such object" not in error_text:
+                        self._cleanup_error("forced_container_exit", f"{rm.returncode}: {error_text[-300:]}")
             except Exception as exc:
                 self._cleanup_error("forced_container_termination", exc)
                 if rm is not None and rm.returncode is None:
@@ -608,7 +645,15 @@ class IsolatedControllerRuntime:
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(rm.wait(), timeout=0.5)
         self.cleanup_finished_monotonic_s = time.monotonic()
-        self.cleanup_status = "forced" if not self.cleanup_errors else "failed"
+        if self.cleanup_errors and self.cleanup_forced:
+            self.cleanup_status = "forced_with_errors"
+        elif self.cleanup_errors:
+            self.cleanup_status = "failed"
+        elif ((process is None or process.returncode is not None) and
+              (self.container_name is None or rm is not None)):
+            self.cleanup_status = "forced"
+        else:
+            self.cleanup_status = "failed"
 
     async def wait_closed(self, timeout_s: float = 3.0) -> None:
         if self._cleanup_task is not None:

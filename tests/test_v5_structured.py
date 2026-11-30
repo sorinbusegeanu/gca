@@ -49,6 +49,15 @@ def test_v5_structured_response_decodes_codex_and_qwen_wire_shapes():
     assert structured_response_arguments(qwen_shape, "gameplay_response") == expected
 
 
+def test_structured_response_decodes_sglang_qwen_parameter_array():
+    expected = _response()
+    content = json.dumps([{
+        "name": "gameplay_response", "parameters": expected,
+    }])
+    response = {"choices": [{"message": {"content": content}}]}
+    assert structured_response_arguments(response, "gameplay_response") == expected
+
+
 def test_v5_structured_response_validates_action_program_and_context():
     assert validate_v5_response(_response())["mode"] == "macro"
     cpu = _response(mode="cpu", program={"source": "", "scene_dependent": False,

@@ -214,12 +214,35 @@ def chat_tool_arguments(response: Any) -> dict[str, Any] | None:
 
 def structured_response_arguments(response: Any, name: str) -> dict[str, Any] | None:
     """Decode dedicated structured function arguments across chat and Qwen encodings."""
+    def arguments_for(value: Any) -> dict[str, Any] | None:
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                if result := arguments_for(item):
+                    return result
+            return None
+        if not isinstance(value, Mapping):
+            return None
+        if value.get("name") == name:
+            for field in ("arguments", "parameters", "input"):
+                args = parse_json_arguments(value.get(field))
+                if args:
+                    return args
+        # OpenAI tool calls expose their function under `function`; some local
+        # OpenAI-compatible Qwen servers put the same fields at the top level.
+        nested = value.get("function")
+        if isinstance(nested, Mapping):
+            candidate = {"name": nested.get("name"),
+                         "arguments": nested.get("arguments", nested.get("parameters"))}
+            if result := arguments_for(candidate):
+                return result
+        return None
+
     choices = _value(response, "choices") or []
     message = _value(choices[0], "message") if choices else None
     for call in _value(message, "tool_calls") or []:
         function = _value(call, "function") or call
         if str(_value(function, "name") or "") == name:
-            args = parse_json_arguments(_value(function, "arguments"))
+            args = parse_json_arguments(_value(function, "arguments", "parameters", "input"))
             return args or None
     content = str(_value(message, "content") or "").strip()
     for match in _TOOL_CALL_RE.finditer(content):
@@ -227,16 +250,19 @@ def structured_response_arguments(response: Any, name: str) -> dict[str, Any] | 
             call = json.loads(match.group(1))
         except json.JSONDecodeError:
             continue
-        if isinstance(call, Mapping) and call.get("name") == name:
-            args = parse_json_arguments(call.get("arguments"))
-            return args or None
+        if args := arguments_for(call):
+            return args
     if content.startswith("```json") and content.endswith("```"):
         content = content[7:-3].strip()
-    parsed = parse_json_arguments(content)
-    if parsed.get("name") == name:
-        args = parse_json_arguments(parsed.get("arguments"))
-        return args or None
-    return parsed if parsed else None
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError:
+        return None
+    if arguments := arguments_for(parsed):
+        return arguments
+    # SGLang's `response_format=json_schema` returns the schema object directly,
+    # unlike tool-call mode where it is nested under function arguments.
+    return dict(parsed) if isinstance(parsed, Mapping) else None
 
 
 def parse_chat_tool_action(response: Any) -> tuple[list[Action], str | None]:

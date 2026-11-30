@@ -127,6 +127,38 @@ def test_qwen_backend_prompt_includes_current_hybrid_context(monkeypatch) -> Non
     assert turn.actions == [{"action": "wait"}]
 
 
+def test_qwen_backend_sends_sglang_json_schema_mode_for_structured_responses(monkeypatch) -> None:
+    from dataclasses import replace
+    from agents.codecs import structured_response_arguments
+
+    profile = load_model("game2player-4b")
+    profile = replace(profile, base_url="http://127.0.0.1:30000/v1")
+    expected = {"objective": "move", "controller": {"source": "class Controller: ..."}}
+    content = json.dumps(expected)
+    sent = {}
+    def fake_post(_url, payload, **_kwargs):
+        sent.update(payload)
+        return {"choices": [{"message": {"content": content}}]}
+
+    import agents.backends as backend_module
+    monkeypatch.setattr(backend_module, "_post_json", fake_post)
+    contract = ActionContract(
+        structured_schema={"type": "object", "properties": {
+            "objective": {"type": "string"}, "controller": {"type": "object"}},
+            "required": ["objective", "controller"]},
+        structured_name="gameplay_response")
+    turn = HttpChatBackend().run(
+        profile,
+        Observation(Path("unused.png"), 320, 240, "data:image/png;base64,AA==", "AA=="),
+        "structured prompt", [], contract)
+    assert sent["response_format"]["type"] == "json_schema"
+    assert sent["response_format"]["json_schema"]["name"] == "gameplay_response"
+    assert sent["response_format"]["json_schema"]["schema"] == contract.structured_schema
+    assert "tools" not in sent
+    assert turn.actions == []
+    assert structured_response_arguments(turn.response, "gameplay_response") == expected
+
+
 def test_game2player_profiles_are_configured_for_sglang() -> None:
     for model_id in ("game2player-4b", "game2player-9b"):
         profile = load_model(model_id)

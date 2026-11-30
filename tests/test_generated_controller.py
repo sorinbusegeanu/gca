@@ -478,7 +478,12 @@ def test_hybrid_activates_generated_controller_and_attributes_live_feedback(tmp_
         pending_activation = harness._pending_controller_activation
         assert pending_activation is not None
         await pending_activation[3]
-        first_action = await harness.decide(first)
+        activation = await harness.decide(first)
+        assert activation.controller_id.startswith("generated:")
+        assert activation.release_inputs is True
+        assert activation.decision.plan.actions == []
+        clean_first = replace(first, held_state={"keys": [], "buttons": []})
+        first_action = await harness.decide(clean_first)
         assert first_action.controller_id.startswith("generated:"), {
             "events": harness.metrics["controller_events"],
             "proposal_events": harness.metrics["proposal_events"],
@@ -589,7 +594,7 @@ def test_generated_controller_uses_one_absolute_deadline_after_serialization(mon
 
     async def run():
         runtime = IsolatedControllerRuntime(SOURCE, decision_budget_s=0.150)
-        runtime.process = object()
+        runtime.process = SimpleNamespace(returncode=None)
         runtime._closed = False
         runtime._sent_history_ids = set()
         timeouts = {}
@@ -597,7 +602,8 @@ def test_generated_controller_uses_one_absolute_deadline_after_serialization(mon
         def serialize(_observation, **_kwargs):
             Clock.now += 0.030
             return {"screenshot_png_b64": ""}
-        async def send(_value):
+        async def send(encoded):
+            assert isinstance(encoded, bytes)
             timeouts["send_started"] = Clock.now
             Clock.now += 0.020
         async def read(*, timeout_s):
@@ -611,7 +617,7 @@ def test_generated_controller_uses_one_absolute_deadline_after_serialization(mon
 
         monkeypatch.setattr(module, "time", Clock)
         monkeypatch.setattr(module, "serialize_observation", serialize)
-        runtime._send = send
+        runtime._send_encoded = send
         runtime._read = read
         runtime._validate_output = validate
         result = await runtime.decide(_observation(Path("unused.png")),
@@ -761,7 +767,7 @@ def test_runtime_cleanup_bounds_blocked_ipc_and_handles_already_exited_process()
         forced._stderr_task = None
         await forced._cleanup()
         assert forced.process.terminated and forced.process.killed
-        assert forced.cleanup_status == "forced"
+        assert forced.cleanup_status == "forced_with_errors"
 
         exited = IsolatedControllerRuntime(SOURCE)
         exited.process = Process(returncode=0)
@@ -773,6 +779,184 @@ def test_runtime_cleanup_bounds_blocked_ipc_and_handles_already_exited_process()
         await exited._cleanup()
         assert not exited.process.terminated and not exited.process.killed
         assert exited.cleanup_status == "completed"
+
+    asyncio.run(run())
+
+
+def test_controller_replacement_provenance_and_pending_activation_preservation():
+    from harnesses.generated_controller import GeneratedControllerSpec
+    from harnesses.hybrid import HybridHarness
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    class Runtime:
+        def __init__(self, controller_id):
+            self.controller_id = controller_id
+            self._closed = False
+            self._cleanup_task = None
+            self.initialized = False
+            self.closed = False
+        async def initialize(self, _observation):
+            self.initialized = True
+        async def close(self, _reason):
+            self.closed = True
+            self._closed = True
+
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v6-structured")
+        active = Runtime("generated:active")
+        active_spec = GeneratedControllerSpec(SOURCE, "move", (), "same scene", (), (), ())
+        harness._active_generated_runtime = active
+        harness._active_generated_spec = active_spec
+        pending_runtime = Runtime("generated:pending")
+        pending_task = asyncio.create_task(asyncio.Event().wait())
+        pending_proposal = SimpleNamespace(proposal_id="pending")
+        harness._pending_controller_activation = (
+            active_spec, pending_runtime, pending_proposal, pending_task)
+        candidate = Runtime("generated:candidate")
+        candidate_spec = GeneratedControllerSpec(
+            SOURCE.replace("red < 128", "red >= 128"), "move", (), "same scene", (), (), ())
+        now = time.monotonic()
+        wrong_target = StrategicRequest("r", "episode-1", "episode-1:0", now,
+            now + 30, "replace", source_scene_id="scene",
+            target_controller_id="generated:old",
+            target_controller_version=active_spec.version)
+        proposal = StrategicProposal(
+            request=wrong_target, plan=ActionContract().normalize([]),
+            created_at_monotonic_s=now, guidance_max_age_s=30,
+            response_mode="controller", generated_controller=candidate_spec,
+            generated_runtime=candidate, controller_decision="replace")
+        reason = await harness._queue_controller_replacement(
+            proposal, _observation(Path("unused.png")), "scene")
+        assert reason == "target_controller_id_mismatch"
+        assert harness._pending_controller_activation[3] is pending_task
+        assert not pending_task.cancelled()
+        assert not pending_runtime.closed and not candidate.initialized
+        pending_task.cancel()
+        await asyncio.gather(pending_task, return_exceptions=True)
+
+        # A request created without an active controller can replace only while
+        # the episode still has no active controller.
+        harness._active_generated_runtime = None
+        harness._active_generated_spec = None
+        no_target = replace(wrong_target, request_id="r-none", target_controller_id=None,
+                            target_controller_version=None)
+        proposal = replace(proposal, request=no_target, generated_runtime=candidate)
+        assert await harness._queue_controller_replacement(
+            proposal, _observation(Path("unused.png")), "scene") is None
+        task = harness._pending_controller_activation[3]
+        await task
+        assert candidate.initialized
+        await harness._discard_pending_activation("test_cleanup")
+
+    asyncio.run(run())
+
+
+def test_controller_observation_is_serialized_once_and_sent_as_validated_bytes(monkeypatch):
+    import harnesses.generated_controller as generated
+
+    class Stdin:
+        def __init__(self):
+            self.messages = []
+        def write(self, value):
+            self.messages.append(value)
+        async def drain(self):
+            return None
+
+    async def run():
+        runtime = IsolatedControllerRuntime(SOURCE)
+        stdin = Stdin()
+        runtime.process = SimpleNamespace(stdin=stdin, returncode=None)
+        calls = []
+        monkeypatch.setattr(generated, "serialize_observation",
+                            lambda *_args, **_kwargs: calls.append("serialized") or {"frame": 1})
+        async def read(*, timeout_s):
+            assert timeout_s > 0
+            return {"ok": True, "output": {"actions": []}}
+        runtime._read = read
+        result = await runtime.decide(_observation(Path("unused.png")))
+        assert result.actions == ()
+        assert calls == ["serialized"]
+        assert len(stdin.messages) == 1
+        assert json.loads(stdin.messages[0]) == {
+            "op": "observe", "observation": {"frame": 1}}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["deadline", "revoked"])
+def test_controller_final_decision_authority_check(monkeypatch, failure):
+    import harnesses.generated_controller as generated
+
+    class Stdin:
+        def write(self, _value):
+            return None
+        async def drain(self):
+            return None
+
+    async def run():
+        runtime = IsolatedControllerRuntime(SOURCE)
+        runtime.process = SimpleNamespace(stdin=Stdin(), returncode=None)
+        async def read(*, timeout_s):
+            return {"ok": True, "output": {"actions": []}}
+        runtime._read = read
+        close_reasons = []
+        async def close(reason):
+            close_reasons.append(reason)
+            runtime._closed = True
+            runtime._decision_generation += 1
+        runtime.close = close
+        original_validate = runtime._validate_output
+        clock = [100.0]
+        async def no_timeout(awaitable, timeout):
+            assert timeout > 0
+            return await awaitable
+        monkeypatch.setattr(generated.asyncio, "wait_for", no_timeout)
+        monkeypatch.setattr(generated.time, "monotonic", lambda: clock[0])
+        def validate(*args):
+            value = original_validate(*args)
+            if failure == "deadline":
+                clock[0] = 100.2
+            else:
+                runtime._decision_generation += 1
+            return value
+        runtime._validate_output = validate
+        with pytest.raises((TimeoutError, RuntimeError)):
+            await runtime.decide(_observation(Path("unused.png")))
+        assert close_reasons == (["decision_deadline_exceeded_after_validation"]
+                                 if failure == "deadline" else [])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("returncode", "stderr", "expected"), [
+    (0, b"", "completed"),
+    (1, b"Error: No such container: gca-controller-test", "completed"),
+    (1, b"permission denied", "failed"),
+])
+def test_container_cleanup_verifies_removal_result(monkeypatch, returncode, stderr, expected):
+    import harnesses.generated_controller as generated
+
+    class DockerCommand:
+        def __init__(self):
+            self.returncode = returncode
+        async def communicate(self):
+            return (b"gca-controller-test\n" if returncode == 0 else b"", stderr)
+
+    async def run():
+        async def start(*args, **kwargs):
+            assert args[:3] == ("docker", "rm", "-f")
+            assert kwargs["stdout"] == asyncio.subprocess.PIPE
+            assert kwargs["stderr"] == asyncio.subprocess.PIPE
+            return DockerCommand()
+        monkeypatch.setattr(generated.asyncio, "create_subprocess_exec", start)
+        runtime = IsolatedControllerRuntime(SOURCE)
+        runtime.container_name = "gca-controller-test"
+        runtime.cleanup_errors = []
+        runtime.cleanup_forced = False
+        runtime._stderr_task = None
+        await runtime._cleanup()
+        assert runtime.cleanup_status == expected
+        assert bool(runtime.cleanup_errors) == (expected == "failed")
 
     asyncio.run(run())
 

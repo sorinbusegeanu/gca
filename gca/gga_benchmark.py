@@ -65,7 +65,8 @@ def _v51_features(args) -> dict[str, bool]:
     }
 
 
-def _hybrid_profile(model: str, effort: str, endpoint: str | None = None) -> Path:
+def _hybrid_profile(model: str, effort: str, endpoint: str | None = None,
+                    max_tokens: int | None = None) -> Path:
     """Resolve V3 model IDs through catalog profiles; GPT uses the Codex profile."""
     if model in {"gpt-6-luna", "gpt-6", "gpt-6.1-luna"}:
         target = _model_profile(model, effort)
@@ -83,6 +84,10 @@ def _hybrid_profile(model: str, effort: str, endpoint: str | None = None) -> Pat
         resolved.pop("base_url", None)
         resolved["base_url"] = endpoint.rstrip("/")
     resolved["request_timeout"] = min(float(resolved.get("request_timeout", 180)), 85.0)
+    if max_tokens is not None:
+        if max_tokens < 1:
+            raise ValueError("model max output tokens must be positive")
+        resolved["max_tokens"] = int(max_tokens)
     cache = PROJECT_ROOT / ".cache" / "model_profiles"
     cache.mkdir(parents=True, exist_ok=True)
     target = cache / f"{_slug(model)}-{effort}-hybrid.yaml"
@@ -1468,12 +1473,16 @@ async def run_gga_benchmark(args) -> int:
             "V3-C": ("game2player-9b", "medium"),
             "V5.1": ("gpt-6-luna", "medium"),
             "V6": ("gpt-6-luna", "medium"),
+            "V6.3-4B": ("game2player-4b", "medium"),
         }[hybrid_config]
         args.model, args.reasoning_effort = preset
         if hybrid_config == "V5.1" and getattr(args, "hybrid_response_mode", "strategic") == "strategic":
             args.hybrid_response_mode = "v5.1-structured"
         if hybrid_config == "V6" and getattr(args, "hybrid_response_mode", "strategic") == "strategic":
             args.hybrid_response_mode = "v6-structured"
+        if hybrid_config == "V6.3-4B":
+            args.hybrid_response_mode = "v6-structured"
+            args.model_thinking = "off"
     dry_endpoint = getattr(args, "model_endpoint", None) or os.environ.get(
         f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT"
     ) or os.environ.get("GCA_MODEL_ENDPOINT")
@@ -1505,6 +1514,7 @@ async def run_gga_benchmark(args) -> int:
                                 else load_model(args.model).resolve_thinking(None)
                                 if agent_kind == "hybrid" else None)),
             "hybrid_config": hybrid_config,
+            "model_max_tokens": getattr(args, "model_max_tokens", None),
             "model_endpoint": dry_endpoint,
             "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
             "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
@@ -1522,7 +1532,8 @@ async def run_gga_benchmark(args) -> int:
         raise SystemExit(f"Output directory already contains a run: {output}")
     output.mkdir(parents=True, exist_ok=True)
     profile = (_hybrid_profile(args.model, args.reasoning_effort,
-                               getattr(args, "model_endpoint", None))
+                               getattr(args, "model_endpoint", None),
+                               getattr(args, "model_max_tokens", None))
                if agent_kind == "hybrid" else _model_profile(args.model, args.reasoning_effort))
     resolved_profile = load_model(str(profile)) if agent_kind == "hybrid" else None
     selected_thinking = (getattr(args, "model_thinking", None) or resolved_profile.resolve_thinking(None)
@@ -1543,6 +1554,7 @@ async def run_gga_benchmark(args) -> int:
         "hybrid_config": hybrid_config,
         "model_profile_path": str(profile) if agent_kind == "hybrid" else None,
         "model_endpoint": getattr(args, "model_endpoint", None),
+        "model_max_tokens": resolved_profile.max_tokens if resolved_profile else None,
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
         "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
         "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),

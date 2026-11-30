@@ -454,8 +454,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset", "cpu-smoke"), default="v0", help="benchmark suite; V0 remains the default")
     result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid"), default="vlm",
                         help="GGA agent implementation (only applies to --suite gga-practice)")
-    result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6"),
-                        help="named hybrid experiment profile; V3-A/B/C models or V5.1 GPT-6-Luna fixes")
+    result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B"),
+                        help="named hybrid experiment profile; V6.3-4B selects local Game2Player-4B")
     result.add_argument("--games", help="comma-separated game ids; defaults to the selected suite")
     result.add_argument("--tasks", help="comma-separated exact task ids or numeric suffixes; defaults to all")
     result.add_argument("--model", default=baseline.get("model", DEFAULT_MODEL), help="model id/profile used by the selected agent")
@@ -463,6 +463,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--model-thinking", choices=("off", "on", "low", "medium", "high"),
                         help="profile-supported thinking level for hybrid local models")
     result.add_argument("--model-endpoint", help="OpenAI-compatible local model base URL for a hybrid profile")
+    result.add_argument("--model-max-tokens", type=int,
+                        help="run-specific maximum model output tokens for hybrid profiles")
     result.add_argument("--hybrid-guidance-max-age-s", type=float, default=30.0,
                         help="maximum source-observation age for strategic guidance")
     result.add_argument("--hybrid-immediate-max-age-s", type=float, default=1.0,
@@ -514,6 +516,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--max-steps, --wall-clock-s, --workers, and --runs must be positive")
     if args.duration_s is not None and args.duration_s <= 0:
         raise SystemExit("--duration-s must be positive")
+    if args.model_max_tokens is not None and args.model_max_tokens <= 0:
+        raise SystemExit("--model-max-tokens must be positive")
     if args.action_interval_s is not None and args.action_interval_s <= 0:
         raise SystemExit("--action-interval-s must be positive")
     if args.hybrid_guidance_max_age_s <= 0 or args.hybrid_immediate_max_age_s <= 0:
@@ -530,8 +534,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--hybrid-config requires --agent hybrid")
     if args.v6_controller_generation_probe and (
             args.suite != "gga-practice" or args.agent != "hybrid" or
-            args.hybrid_config != "V6"):
-        raise SystemExit("--v6-controller-generation-probe requires --suite gga-practice --agent hybrid --hybrid-config V6")
+            args.hybrid_config not in {"V6", "V6.3-4B"}):
+        raise SystemExit("--v6-controller-generation-probe requires --suite gga-practice --agent hybrid --hybrid-config V6 or V6.3-4B")
     try:
         return asyncio.run(_run(args))
     except KeyboardInterrupt:

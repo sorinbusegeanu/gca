@@ -176,6 +176,37 @@ def test_benchmark_keeps_v0_default_and_exposes_gga_suite() -> None:
     assert args.benchmark_version == "V1.1"
 
 
+def test_v63_local_model_profile_and_run_overrides(tmp_path, monkeypatch, capsys) -> None:
+    import json
+    import yaml
+    from gca.gga_benchmark import _hybrid_profile, run_gga_benchmark
+
+    profile = _hybrid_profile("game2player-4b", "medium",
+                              "http://127.0.0.1:30000/v1", max_tokens=2048)
+    resolved = yaml.safe_load(profile.read_text(encoding="utf-8"))
+    assert resolved["model"] == "game2player-4b"
+    assert resolved["base_url"] == "http://127.0.0.1:30000/v1"
+    assert resolved["max_tokens"] == 2048
+    source_profile = yaml.safe_load(
+        (profile.parents[2] / "catalog/models/game2player-4b.yaml").read_text(encoding="utf-8"))
+    assert source_profile["max_tokens"] == 512
+
+    args = parser().parse_args([
+        "--suite", "gga-practice", "--agent", "hybrid", "--hybrid-config", "V6.3-4B",
+        "--model-endpoint", "http://127.0.0.1:30000/v1", "--model-max-tokens", "2048",
+        "--dry-run", "--run-id", "v63-smoke", "--output", str(tmp_path / "dry"),
+    ])
+    async def run():
+        assert await run_gga_benchmark(args) == 0
+    asyncio.run(run())
+    config = json.loads(capsys.readouterr().out)
+    assert config["model"] == "game2player-4b"
+    assert config["model_thinking"] == "off"
+    assert config["hybrid_response_mode"] == "v6-structured"
+    assert config["model_endpoint"] == "http://127.0.0.1:30000/v1"
+    assert config["model_max_tokens"] == 2048
+
+
 def test_standard_metric_aggregation_defines_coverage_latency_and_actions() -> None:
     runs = [{"games": [
         {"game_id": "asteroid_capitalist", "raw_score": 5, "duration_s": 10,

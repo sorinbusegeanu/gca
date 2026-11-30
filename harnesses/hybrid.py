@@ -145,6 +145,33 @@ V6_RESPONSE_SCHEMA["properties"]["controller"] = {
 }
 V6_RESPONSE_SCHEMA["required"].extend(["controller", "controller_decision"])
 
+# Keep structured responses concise enough for local offline models to complete
+# within the normal output budget. The full field set and meaning remain unchanged.
+for _field, _limit in {
+    "scene_interpretation": 180, "objective": 160, "sub_objective": 160,
+    "progress_evidence": 180, "action_assessment": 200, "provenance": 120,
+    "reason": 180,
+}.items():
+    V6_RESPONSE_SCHEMA["properties"][_field]["maxLength"] = _limit
+for _field in ("mechanics", "landmarks"):
+    V6_RESPONSE_SCHEMA["properties"][_field]["maxItems"] = 8
+    V6_RESPONSE_SCHEMA["properties"][_field]["items"]["maxLength"] = 100
+V6_RESPONSE_SCHEMA["properties"]["program"]["properties"]["source"]["maxLength"] = 500
+V6_RESPONSE_SCHEMA["properties"]["program"]["properties"]["applicability"]["maxLength"] = 160
+V6_RESPONSE_SCHEMA["properties"]["program"]["properties"]["conditions"]["properties"]["held_keys"]["items"]["maxLength"] = 40
+for _field in ("preferred_actions", "ineffective_actions"):
+    V6_RESPONSE_SCHEMA["properties"]["guidance"]["properties"][_field]["maxItems"] = 5
+    V6_RESPONSE_SCHEMA["properties"]["guidance"]["properties"][_field]["items"]["maxLength"] = 64
+for _field, _limit in {
+    "objective": 160, "visual_detection": 220, "action_selection": 220,
+    "applicability": 160,
+}.items():
+    V6_RESPONSE_SCHEMA["properties"]["controller"]["properties"][_field]["maxLength"] = _limit
+V6_RESPONSE_SCHEMA["properties"]["controller"]["properties"]["source"]["maxLength"] = 12000
+for _field in ("mechanics", "expected_progress", "termination_conditions", "handoff_conditions"):
+    V6_RESPONSE_SCHEMA["properties"]["controller"]["properties"][_field]["maxItems"] = 8
+    V6_RESPONSE_SCHEMA["properties"]["controller"]["properties"][_field]["items"]["maxLength"] = 120
+
 V6_INSTRUCTIONS = """V6 supports four execution modes: cpu (autonomous explorer), strategic (guide CPU candidates), macro (short DSL program), and controller (Python closed-loop controller). Choose a generated controller only when current pixels and action history support a repeatable observation-to-action algorithm; otherwise choose the safest useful mode. CPU observations continue while a generated controller owns actions, but CPU action selection is suspended during that ownership.
 
 When an active controller is identified in runtime constraints, set controller_decision to exactly one of continue, replace, or terminate. Continue means preserve that controller and ignore replacement/controller-mode output. Replace means prepare and activate a new validated controller; if it fails, the current controller remains active. Terminate applies only to the exact controller ID and version named in the request, and is valid only for the same episode and scene before the request deadline and freshness limit; otherwise preserve the current controller. With no active controller, use replace only when mode=controller; otherwise use continue. A rejected macro does not implicitly terminate an active controller.
@@ -193,9 +220,13 @@ below five seconds. Do not write computer-use forms such as `press KEY 0.2` or
 Controllers may need to survive visible title, death, restart and level transitions.
 When the controller can detect and handle those states from pixels, set
 scene_dependent=false and use broad conditions so source-age latency does not discard a
-useful controller. Bind to a particular scene only when its algorithm is genuinely
+ useful controller. Bind to a particular scene only when its algorithm is genuinely
 unsafe elsewhere. Set controller.max_age_s to at least measured inference p95 plus five
 seconds to cover controller startup and activation checks, up to 30 seconds."""
+
+V6_INSTRUCTIONS += """
+
+Consistency check before returning: cpu/strategic means program.source="", controller.source="", and controller_decision="continue" unless terminating the exact active controller. Macro means a valid DSL program, empty controller.source, and no replacement directive. Controller means valid Python source, empty program.source, and controller_decision="replace". Copy only exact candidate IDs; use empty guidance arrays when unsure."""
 
 
 def validate_v6_response(value: Any, *, candidate_ids: set[str] | None = None) -> dict[str, Any]:
@@ -946,21 +977,10 @@ class HybridHarness:
                     controller_release_inputs = True
                     controller_terminated_this_decision = True
             elif controller_decision == "replace":
-                await self._discard_pending_activation("superseded_by_replacement")
                 spec, runtime = completed.generated_controller, completed.generated_runtime
-                age = time.monotonic() - completed.request.observation_monotonic_s
-                valid = bool(completed.response_mode == "controller" and spec and runtime
-                             and age >= 0 and age <= spec.max_age_s
-                             and observation.episode_id == completed.request.episode_id
-                             and time.monotonic() <= completed.request.deadline_monotonic_s
-                             and (not spec.scene_dependent or completed.request.source_scene_id in
-                                  (None, current_scene_id))
-                and not self._applicability_failures(completed, observation, phase="activation"))
-                if valid:
-                    # Initialization is staged off the decision path. The active owner
-                    # keeps running until this task succeeds and context is rechecked.
-                    activation_task = asyncio.create_task(runtime.initialize(observation))
-                    self._pending_controller_activation = (spec, runtime, completed, activation_task)
+                rejection = await self._queue_controller_replacement(
+                    completed, observation, current_scene_id)
+                if rejection is None:
                     self.metrics["controller_events"].append({
                         "controller_id": runtime.controller_id, "proposal_id": completed.proposal_id,
                         "state": "activation_initializing", "observation_id": observation.observation_id,
@@ -970,19 +990,28 @@ class HybridHarness:
                     if runtime is not None:
                         await self._close_generated_runtime(runtime, "activation_rejected")
                     self.metrics["controllers_rejected"] += 1
+                    self.metrics["controller_directives_rejected"] += 1
                     self.metrics["controller_events"].append({
                         "controller_id": runtime.controller_id if runtime else None,
                         "proposal_id": completed.proposal_id, "state": "rejected",
-                        "reason": "stale_or_context_invalid",
-                        "age_s": round(age, 4),
+                        "directive": "replace",
+                        "reason": rejection or "invalid_replacement",
+                        "age_s": round(time.monotonic() - completed.request.observation_monotonic_s, 4),
                         "preserved_controller_id": (active_before_arbitration.controller_id
                             if active_before_arbitration is not None else None),
                     })
-                    self._record_rejection("generated_controller_activation_rejected")
+                    self._record_rejection(f"controller_replacement_{rejection or 'invalid'}")
                     preserve_active_controller = active_before_arbitration is not None
+                    if runtime is None:
+                        self._record_rejection("generated_controller_activation_rejected")
         activated_now = await self._finish_pending_activation(observation, current_scene_id)
+        controller_just_activated = False
         if activated_now:
-            controller_release_inputs = active_before_arbitration is not None
+            # The runner applies release_inputs immediately after this proposal.
+            # Defer the first controller decision until the next observation so it
+            # sees an observation captured with a clean held-input state.
+            controller_release_inputs = True
+            controller_just_activated = True
             preserve_active_controller = False
         if preserve_active_controller:
             # A failed replacement or explicit continue cannot leak a macro/immediate
@@ -999,7 +1028,12 @@ class HybridHarness:
         generated_decision_latency_s = 0.0
         active_runtime = self._active_generated_runtime
         active_spec = self._active_generated_spec
-        if active_runtime is not None and active_spec is not None:
+        if active_runtime is not None and active_spec is not None and controller_just_activated:
+            generated_controller_id = active_runtime.controller_id
+            self.explorer.discard_pending_outcome()
+            selected_plan = ActionPlan.empty()
+            self.last_trace["controller_activation_input_reset"] = True
+        elif active_runtime is not None and active_spec is not None:
             age = time.monotonic() - (self._active_generated_started_s or time.monotonic())
             stop_reason = None
             if age >= min(active_spec.max_lifetime_s, self.controller_max_lifetime_s):
@@ -1324,6 +1358,46 @@ class HybridHarness:
             return "target_controller_version_mismatch"
         return None
 
+    def _replacement_directive_rejection(
+        self, proposal: StrategicProposal, observation: HarnessObservation,
+        scene_id: str,
+    ) -> str | None:
+        """Validate replacement provenance against the request's target snapshot."""
+        request = proposal.request
+        spec = proposal.generated_controller
+        runtime = proposal.generated_runtime
+        now = time.monotonic()
+        if proposal.response_mode != "controller" or spec is None or runtime is None:
+            return "replacement_payload_missing"
+        if observation.episode_id != request.episode_id:
+            return "episode_mismatch"
+        if proposal.created_at_monotonic_s > now:
+            return "proposal_future_dated"
+        age = now - request.observation_monotonic_s
+        if age < 0 or age > spec.max_age_s:
+            return "request_stale"
+        if now > request.deadline_monotonic_s:
+            return "request_deadline_expired"
+        if request.source_scene_id is not None and request.source_scene_id != scene_id:
+            return "scene_mismatch"
+        active = self._active_generated_runtime
+        active_spec = self._active_generated_spec
+        if active is None or active_spec is None:
+            if request.target_controller_id is not None or request.target_controller_version is not None:
+                return "target_controller_not_active"
+        else:
+            if request.target_controller_id != active.controller_id:
+                return "target_controller_id_mismatch"
+            if request.target_controller_version != active_spec.version:
+                return "target_controller_version_mismatch"
+        if getattr(runtime, "_closed", False):
+            return "replacement_runtime_inactive"
+        if spec.scene_dependent and request.source_scene_id not in (None, scene_id):
+            return "scene_mismatch"
+        if self._applicability_failures(proposal, observation, phase="activation"):
+            return "activation_applicability_failed"
+        return None
+
     async def _apply_controller_termination_directive(
         self, proposal: StrategicProposal, observation: HarnessObservation,
         scene_id: str,
@@ -1518,6 +1592,19 @@ class HybridHarness:
             observation.observation_id or f"step:{observation.step_index}"
             )
         candidates = self.explorer.action_candidates()
+        if self.response_mode == "v6-structured":
+            # Constrain local SGLang JSON-schema decoding to the actual candidate
+            # vocabulary for this game and observation.
+            schema = copy.deepcopy(V6_RESPONSE_SCHEMA)
+            candidate_ids = sorted(str(candidate["id"]) for candidate in candidates)
+            for field in ("preferred_actions", "ineffective_actions"):
+                schema["properties"]["guidance"]["properties"][field]["items"]["enum"] = candidate_ids
+            dynamic_contract = replace(self.vlm.action_contract, structured_schema=schema)
+            self.vlm.action_contract = dynamic_contract
+            # VLMHarness builds its persistent client at episode reset; update that
+            # client's request contract too so the backend receives this schema.
+            if self.vlm._client is not None:
+                self.vlm._client.config.action_contract = dynamic_contract
         facts = list(observation.game_knowledge.facts if observation.game_knowledge else ())
         facts.append(KnowledgeFact("cpu_action_candidates", json.dumps(candidates), 1.0,
                                    observation.observation_id))
@@ -2026,6 +2113,27 @@ class HybridHarness:
             await asyncio.gather(task, return_exceptions=True)
         await self._close_generated_runtime(runtime, reason)
 
+    async def _queue_controller_replacement(
+        self, proposal: StrategicProposal, observation: HarnessObservation,
+        scene_id: str,
+    ) -> str | None:
+        """Validate before superseding pending work, then validate again after cleanup."""
+        reason = self._replacement_directive_rejection(proposal, observation, scene_id)
+        if reason is not None:
+            return reason
+        await self._discard_pending_activation("superseded_by_replacement")
+        reason = self._replacement_directive_rejection(proposal, observation, scene_id)
+        if reason is not None:
+            return reason
+        runtime = proposal.generated_runtime
+        assert runtime is not None
+        # Initialization is staged off the decision path. The current owner stays
+        # active until initialization and the activation-time checks both succeed.
+        activation_task = asyncio.create_task(runtime.initialize(observation))
+        self._pending_controller_activation = (
+            proposal.generated_controller, runtime, proposal, activation_task)
+        return None
+
     async def _finish_pending_activation(self, observation: HarnessObservation,
                                          scene_id: str) -> bool:
         pending = self._pending_controller_activation
@@ -2045,21 +2153,19 @@ class HybridHarness:
                     if self._active_generated_runtime else None),
             })
             return False
-        age = time.monotonic() - proposal.request.observation_monotonic_s
-        valid = (age >= 0 and age <= spec.max_age_s and
-                 observation.episode_id == proposal.request.episode_id and
-                 time.monotonic() <= proposal.request.deadline_monotonic_s and
-                 (not spec.scene_dependent or proposal.request.source_scene_id in (None, scene_id)) and
-                 not self._applicability_failures(proposal, observation))
-        if not valid:
+        rejection = self._replacement_directive_rejection(proposal, observation, scene_id)
+        if rejection is not None:
             await self._close_generated_runtime(runtime, "activation_context_expired")
             self.metrics["controllers_rejected"] += 1
+            self.metrics["controller_directives_rejected"] += 1
             self.metrics["controller_events"].append({
                 "controller_id": runtime.controller_id, "proposal_id": proposal.proposal_id,
-                "state": "rejected", "reason": "stale_or_context_invalid_at_activation",
+                "request_id": proposal.request.request_id,
+                "state": "rejected", "directive": "replace", "reason": rejection,
                 "preserved_controller_id": (self._active_generated_runtime.controller_id
                     if self._active_generated_runtime else None),
             })
+            self._record_rejection(f"controller_replacement_activation_{rejection}")
             return False
         if self._active_generated_runtime is not None:
             await self._stop_generated_controller("replaced_by_new_controller")
