@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from collections import deque
 from dataclasses import replace
 from datetime import datetime
@@ -19,6 +20,9 @@ from env.game_state_tracker import build_policy_state_bundle_tracker
 from harnesses.base import ActionOutcome, AgentHarness, HarnessContext, HarnessObservation, PublicTaskInstructions
 from harnesses.policy.policies import is_terminal
 from tools.trajectory_recorder.recorder import TrajectoryRecorder, RecordingConfig
+from tools.trace import TraceWriter
+from tools.trace.writer import redact_multimodal_request
+from tools.trace.render import render_episode
 
 
 InferenceMode = Literal["realtime", "paused"]
@@ -61,11 +65,41 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
         # (screen digest, task progress) of the latest observations, newest last: the
         # evidence attached to a report that the game is broken.
         self._recent: deque[tuple[str | None, Any]] = deque(maxlen=50)
+        self._trace_writer: TraceWriter | None = None
+
+    def _prepare_output_dir(self) -> None:
+        super()._prepare_output_dir()
+        plan = self.config.run_plan or {}
+        self._trace_writer = TraceWriter(
+            self.episode_dir, run_id=str(plan.get("name", "session")),
+            game_id=self.game_id, episode_id=self.episode_id,
+        )
+        self._trace_writer.emit("episode.started", {"actor": self.config.player_type,
+            "seed": self.config.random_seed}, critical=True)
+
+    async def run(self):
+        try:
+            return await super().run()
+        finally:
+            if self._trace_writer is not None:
+                self._trace_writer.emit("episode.ended", {"outcome": self._outcome,
+                    "stop_reason": self._stop_reason, "steps": self._step_index},
+                    elapsed_s=self._elapsed_t(), critical=True)
+                metrics = self._trace_writer.close()
+                (self.episode_dir / "trace_metrics.json").write_text(
+                    json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+                try:
+                    render_episode(self.episode_dir)
+                except Exception:
+                    pass
 
     def _write_executed_input(self, event: dict[str, Any]) -> None:
         if self._active_action_started_s is not None and self._first_action_input_s is None:
             self._first_action_input_s = asyncio.get_running_loop().time()
         super()._write_executed_input(event)
+        if self._trace_writer is not None:
+            self._trace_writer.emit("input.dispatched", event, elapsed_s=self._elapsed_t(),
+                                    critical=True)
 
     def _resolve_inference_mode(self, requested: InferenceMode | None) -> InferenceMode:
         if requested is not None:
@@ -142,13 +176,26 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
         if self.harness.observation_mode == "screenshot":
             if self.manager is None:
                 raise RuntimeError("Browser manager is unavailable.")
+            screenshot_capture_started = asyncio.get_running_loop().time()
             screenshot = await self.manager.capture_screenshot(
                 f"agent_step_{self._step_index:06d}.png"
             )
+            screenshot_capture_completed = asyncio.get_running_loop().time()
+        else:
+            screenshot_capture_started = screenshot_capture_completed = None
         self._recent.append((
             hashlib.sha256(screenshot.read_bytes()).hexdigest() if screenshot else None,
             self._eval_metrics.get("progress_current", self._eval_metrics.get("progress")),
         ))
+        screenshot_ref = (self._trace_writer.archive_screenshot(screenshot)
+                          if screenshot is not None and self._trace_writer is not None else None)
+        if self._trace_writer is not None:
+            self._trace_writer.emit("observation.available", {
+                "step": self._step_index, "screenshot": screenshot_ref,
+                "capture_started_monotonic_s": screenshot_capture_started,
+                "capture_completed_monotonic_s": screenshot_capture_completed,
+            }, elapsed_s=self._elapsed_t(), correlations={"observation_id":
+                f"{self.config.episode_id or 'episode'}:{self._step_index}"})
         return (
             HarnessObservation(
                 step_index=self._step_index,
@@ -210,7 +257,50 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                 if pause_for_inference and not pause_before_image:
                     paused = await self._begin_inference_pause()
                 inference_started = asyncio.get_running_loop().time()
-                decision = await self.harness.step(observation)
+                trace_model = self.harness.actor_metadata.get("kind") == "vlm"
+                request_id = observation.observation_id
+                if trace_model and self._trace_writer is not None:
+                    self._trace_writer.emit("model.request.created", {
+                        "model_id": self.config.actor_metadata.get("model_id"),
+                    }, elapsed_s=observation.t,
+                        correlations={"request_id": request_id,
+                                      "observation_id": observation.observation_id}, critical=True)
+                try:
+                    decision = await self.harness.step(observation)
+                except asyncio.CancelledError:
+                    if trace_model and self._trace_writer is not None:
+                        self._trace_writer.emit("model.response", {
+                            "state": "cancelled", "error": "inference task cancelled",
+                        }, elapsed_s=observation.t,
+                            correlations={"request_id": request_id,
+                                          "observation_id": observation.observation_id}, critical=True)
+                    raise
+                except Exception as exc:
+                    if trace_model and self._trace_writer is not None:
+                        client = getattr(self.harness, "_client", None)
+                        interaction = client.pop_logged_interaction() if client is not None else None
+                        if isinstance(interaction, dict) and interaction.get("raw_message_sent"):
+                            payload, image_parts = redact_multimodal_request(
+                                interaction["raw_message_sent"])
+                            refs = [{"path": self._trace_writer.archive_screenshot(
+                                Path(str(ref["path"]))), "role": ref.get("role")}
+                                for ref in interaction.get("screenshot_references", [])
+                                if isinstance(ref, dict) and ref.get("path") and
+                                Path(str(ref["path"])).is_file()]
+                            self._append_trace_jsonl("model_requests.jsonl", {
+                                "request_id": request_id, "observation_id": observation.observation_id,
+                                "request_payload": payload, "image_parts": image_parts,
+                                "screenshot_references": refs,
+                                "request_attempts": interaction.get("request_attempts"),
+                            })
+                        self._trace_writer.emit("model.response", {
+                            "state": "failed", "error": f"{type(exc).__name__}: {exc}",
+                            "request_attempts": (interaction.get("request_attempts")
+                                if isinstance(interaction, dict) else None),
+                        }, elapsed_s=observation.t,
+                            correlations={"request_id": request_id,
+                                          "observation_id": observation.observation_id}, critical=True)
+                    raise
                 decision.inference_latency_s = max(
                     0.0, asyncio.get_running_loop().time() - inference_started
                 )
@@ -277,6 +367,58 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                 if result is None:
                     continue
                 observation, trusted_state, decision = result
+                if self._trace_writer is not None:
+                    action_payload = list(decision.plan.actions)
+                    event = self._trace_writer.emit("agent.decision", {
+                        "step": self._step_index, "actions": action_payload,
+                        "thinking": decision.thinking, "note": decision.note,
+                        "finish_reason": decision.finish_reason,
+                        "usage": decision.usage, "inference_latency_s": decision.inference_latency_s,
+                        "model_output": decision.model_output,
+                        "provider_metadata": decision.provider_metadata,
+                    }, elapsed_s=observation.t,
+                        correlations={"observation_id": observation.observation_id}, critical=True)
+                    if decision.model_request:
+                        request_payload, image_parts = redact_multimodal_request(decision.model_request)
+                        screenshot_refs = []
+                        source_refs = decision.model_screenshot_references or ([{
+                            "path": str(observation.screenshot_path), "role": "current"}]
+                            if observation.screenshot_path else [])
+                        for ref in source_refs:
+                            path = Path(str(ref.get("path", "")))
+                            if path.is_file():
+                                screenshot_refs.append({**ref,
+                                    "path": self._trace_writer.archive_screenshot(path)})
+                        request_id = observation.observation_id or f"step-{self._step_index}"
+                        self._append_trace_jsonl("model_requests.jsonl", {
+                            "request_id": request_id, "observation_id": observation.observation_id,
+                            "created_at_monotonic_s": observation.captured_at_monotonic_s,
+                            "request_payload": request_payload, "image_parts": image_parts,
+                            "screenshot_references": screenshot_refs,
+                            "model_id": self.config.actor_metadata.get("model_id"),
+                        })
+                        self._append_trace_jsonl("model_responses.jsonl", {
+                            "request_id": request_id, "observation_id": observation.observation_id,
+                            "response_arrived_monotonic_s": asyncio.get_running_loop().time(),
+                            "raw_response": decision.model_raw_response or decision.model_output,
+                            "parsed_actions": action_payload,
+                            "thinking": decision.thinking, "finish_reason": decision.finish_reason,
+                            "usage": decision.usage, "inference_latency_s": decision.inference_latency_s,
+                            "provider_metadata": decision.provider_metadata,
+                        })
+                        self._trace_writer.emit("model.request", {
+                            "request_id": request_id, "request_payload": request_payload,
+                            "screenshot_references": screenshot_refs,
+                        }, elapsed_s=observation.t,
+                            correlations={"event_id": event["event_id"],
+                                          "observation_id": observation.observation_id}, critical=True)
+                        self._trace_writer.emit("model.response", {
+                            "request_id": request_id,
+                            "raw_response": decision.model_raw_response or decision.model_output,
+                            "parsed_actions": action_payload, "finish_reason": decision.finish_reason,
+                            "usage": decision.usage, "provider_metadata": decision.provider_metadata,
+                        }, elapsed_s=observation.t,
+                            correlations={"observation_id": observation.observation_id}, critical=True)
                 # A finished game waits for the recorder to stop or reset the task.
                 # Failed resets now raise an interface report instead of resuming play.
                 if decision is None:
@@ -379,6 +521,9 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                         if not item["is_valid"]
                     ] if decision.plan.actions else [{"reason": "no_action_returned"}],
                 }
+                if self._trace_writer is not None:
+                    self._trace_writer.emit("action.outcome", self._previous_result,
+                        elapsed_s=observation.t, correlations={"observation_id": observation.observation_id})
 
                 interval = max(0.0, float(self.harness.step_interval_s))
                 if decision.plan.actions:
@@ -391,6 +536,11 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
             if self._page_alive():
                 await self._executor.release_all_inputs()
             await self.harness.close()
+
+    def _append_trace_jsonl(self, name: str, record: dict[str, Any]) -> None:
+        path = self.episode_dir / name
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
 
 
 __all__ = ["AutomatedTrajectoryRecorder", "InferenceMode"]

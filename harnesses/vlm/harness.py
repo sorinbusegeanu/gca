@@ -282,6 +282,10 @@ class VLMHarness:
                     report=str(actions[0].get("reason") or "").strip() or "(no reason given)",
                     usage=usage,
                     model_request=trace.get("raw_message_sent"),
+                    model_raw_response=trace.get("raw_response"),
+                    provider_metadata={"transport_attempts": trace.get("transport_attempts"),
+                                       "request_attempts": trace.get("request_attempts")},
+                    model_screenshot_references=trace.get("screenshot_references"),
                 )
             note = arguments.get("note")
             structured = None
@@ -302,6 +306,10 @@ class VLMHarness:
                 finish_reason=finish_reason,
                 usage=usage,
                 model_request=trace.get("raw_message_sent"),
+                model_raw_response=trace.get("raw_response"),
+                provider_metadata={"transport_attempts": trace.get("transport_attempts"),
+                                   "request_attempts": trace.get("request_attempts")},
+                model_screenshot_references=trace.get("screenshot_references"),
             )
         finally:
             self._steps += 1

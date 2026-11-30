@@ -367,3 +367,13 @@ activated or running generated controller suppresses competing CPU/model actions
 cleanup verifies container absence independently of the Docker CLI's exit state. See
 [`docs/experiments/V6.4.md`](experiments/V6.4.md) for exact resolved profiles and live
 compatibility results.
+
+V6.5 adds a shared bounded asynchronous trace writer to automated V0 and GGA benchmark
+episodes. Each event carries stable identity, UTC/monotonic time, episode context and
+correlation identifiers. Existing JSONL artifacts remain available; trace events are
+incrementally persisted and accompanied by model request/response JSONL, screenshot
+aliases, lifecycle records, a Markdown diagnostic report and a self-contained local
+timeline viewer. Image bytes are redacted from request payloads and referenced by
+ordered screenshot paths. The viewer can reconstruct older runs from their legacy
+artifacts and marks missing historical telemetry rather than inferring it. See
+[`docs/experiments/V6.5.md`](experiments/V6.5.md) for schema, smoke overhead and limits.

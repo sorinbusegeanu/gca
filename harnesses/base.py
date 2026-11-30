@@ -144,6 +144,9 @@ class Decision:
     # Exact serialized backend request captured for reproducibility/audit; callers
     # should redact embedded image bytes before persisting it.
     model_request: str | None = None
+    model_raw_response: str | None = None
+    provider_metadata: dict[str, Any] | None = None
+    model_screenshot_references: list[dict[str, Any]] | None = None
     # GCA addition: wall-clock time spent obtaining this agent decision.
     inference_latency_s: float | None = None
     stop: bool = False

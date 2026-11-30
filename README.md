@@ -226,6 +226,20 @@ candidate-guidance JSON schema. The profile chooses response mode, thinking and 
 budget; explicit `--hybrid-response-mode`, `--model-thinking` and `--model-max-tokens`
 flags override those defaults. See [`docs/experiments/V6.4.md`](docs/experiments/V6.4.md).
 
+All new V0 automated-session and GGA benchmark episodes also include `trace.jsonl`,
+model request/response records, screenshot references, `trace-report.md` and
+`timeline.html`. Open the HTML file locally to inspect events, screenshots, prompts,
+responses, ownership and score samples. To regenerate reports and a run-level timeline
+from existing artifacts:
+
+```bash
+.venv/bin/python -m tools.trace.render data/experiments/V1/<run-id>
+```
+
+The renderer marks legacy reconstructions where original trace fields were not recorded.
+See [`docs/experiments/V6.5.md`](docs/experiments/V6.5.md) for trace semantics and
+measured CPU-smoke overhead.
+
 ## Project layout
 
 - `agents/`, `harnesses/`, `env/`, `catalog/`, and selected `tools/` contain the vendored

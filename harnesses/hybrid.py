@@ -1872,6 +1872,21 @@ class HybridHarness:
         """AsyncStrategicReasoner implementation using the selected profile/backend."""
         started = time.monotonic()
         self.metrics["model_calls"] += 1
+        request_started = time.monotonic()
+        self.metrics.setdefault("inference_events", []).append({
+            "request_id": request.request_id, "episode_id": request.episode_id,
+            "observation_id": request.observation_id, "source_scene_id": request.source_scene_id,
+            "state": "submitted", "submitted_at_monotonic_s": request_started,
+            "deadline_monotonic_s": request.deadline_monotonic_s,
+        })
+        trace_writer = getattr(self, "trace_writer", None)
+        if trace_writer is not None:
+            trace_writer.emit("model.request.created", {
+                "deadline_monotonic_s": request.deadline_monotonic_s,
+                "source_scene_id": request.source_scene_id,
+            }, elapsed_s=observation.t,
+                correlations={"request_id": request.request_id,
+                              "observation_id": request.observation_id}, critical=True)
         structured_mode = self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured"}
         if structured_mode:
             self.metrics["structured_response_attempts"] += 1
@@ -1880,6 +1895,43 @@ class HybridHarness:
             async with asyncio.timeout(timeout_s):
                 decision = await self.vlm.step(observation)
         except TimeoutError:
+            failed_event = {
+                "request_id": request.request_id, "observation_id": request.observation_id,
+                "state": "timeout", "latency_s": max(0.0, time.monotonic() - started),
+                "error": "strategic request deadline exceeded",
+            }
+            self.metrics.setdefault("model_response_events", []).append(failed_event)
+            if trace_writer is not None:
+                trace_writer.append_artifact_jsonl("model_responses.jsonl", failed_event)
+                trace_writer.emit("model.response", failed_event, elapsed_s=observation.t,
+                    correlations={"request_id": request.request_id,
+                                  "observation_id": request.observation_id}, critical=True)
+            raise
+        except asyncio.CancelledError:
+            cancelled_event = {
+                "request_id": request.request_id, "observation_id": request.observation_id,
+                "state": "cancelled", "latency_s": max(0.0, time.monotonic() - started),
+                "error": "strategic request task cancelled",
+            }
+            self.metrics.setdefault("model_response_events", []).append(cancelled_event)
+            if trace_writer is not None:
+                trace_writer.append_artifact_jsonl("model_responses.jsonl", cancelled_event)
+                trace_writer.emit("model.response", cancelled_event, elapsed_s=observation.t,
+                    correlations={"request_id": request.request_id,
+                                  "observation_id": request.observation_id}, critical=True)
+            raise
+        except Exception as exc:
+            failed_event = {
+                "request_id": request.request_id, "observation_id": request.observation_id,
+                "state": "failed", "latency_s": max(0.0, time.monotonic() - started),
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+            self.metrics.setdefault("model_response_events", []).append(failed_event)
+            if trace_writer is not None:
+                trace_writer.append_artifact_jsonl("model_responses.jsonl", failed_event)
+                trace_writer.emit("model.response", failed_event, elapsed_s=observation.t,
+                    correlations={"request_id": request.request_id,
+                                  "observation_id": request.observation_id}, critical=True)
             raise
         inference_duration = max(0.0, time.monotonic() - started)
         self.metrics["inference_latency_s"].append(inference_duration)
@@ -1899,16 +1951,66 @@ class HybridHarness:
             "latency_s": round(inference_duration, 6),
             "finish_reason": decision.finish_reason,
             "thinking_level_requested": getattr(getattr(self.vlm, "config", None), "thinking", None),
+            "model_configuration": ({
+                "model": requested_profile.model,
+                "max_tokens": requested_profile.max_tokens,
+                "context_capacity": getattr(requested_profile, "context_capacity", None),
+                "temperature": requested_profile.request_options.get("temperature"),
+                "response_mode": self.response_mode,
+                "backend": requested_profile.backend,
+            } if requested_profile else {"response_mode": self.response_mode}),
             "chat_template_kwargs": (requested_profile.request_options.get("chat_template_kwargs", {})
                                      if requested_profile else {}),
             "thinking_observed": bool(decision.thinking),
             "thinking": (decision.thinking or "")[:4000],
             "raw_text": (decision.model_output or "")[:24000],
+            "raw_response": decision.model_raw_response,
             "actions": list(decision.plan.actions),
             "structured_response": decision.structured_response,
             "request_payload_audit": _request_audit_payload(decision.model_request),
+            "state": "completed", "request_started_monotonic_s": started,
+            "response_arrived_monotonic_s": time.monotonic(),
+            "screenshot_references": ([{"path": str(observation.screenshot_path),
+                "role": "current", "captured_at_gameplay_s": observation.t}] +
+                [{"path": str(path), "role": "historical", "captured_at_gameplay_s": t}
+                 for t, path in observation.frame_history]),
             "usage": dict(decision.usage or {}),
+            "provider_metadata": decision.provider_metadata,
         })
+        response_record = self.metrics["model_response_events"][-1]
+        if trace_writer is not None:
+            refs = []
+            source_refs = decision.model_screenshot_references or []
+            if not source_refs:
+                source_refs = [{"path": str(path), "role": "historical"}
+                               for _t, path in observation.frame_history]
+                source_refs.append({"path": str(observation.screenshot_path), "role": "current"})
+            for source_ref in source_refs:
+                role, source = source_ref.get("role", "historical"), source_ref.get("path")
+                if source is None or not Path(source).is_file():
+                    continue
+                refs.append({"path": trace_writer.archive_screenshot(Path(source)),
+                             "role": role, "captured_at_gameplay_s": source_ref.get("captured_at_gameplay_s")})
+            response_record["screenshot_references"] = refs
+            request_record = {
+                "request_id": request.request_id,
+                "observation_id": request.observation_id,
+                "created_at_monotonic_s": started,
+                "submitted_at_monotonic_s": request_started,
+                "request_payload": response_record.get("request_payload_audit"),
+                "screenshot_references": refs,
+                "model_configuration": response_record.get("model_configuration"),
+                "response_schema": (requested_profile.request_options.get("response_format")
+                                     if requested_profile else None),
+            }
+            trace_writer.append_artifact_jsonl("model_requests.jsonl", request_record)
+            trace_writer.append_artifact_jsonl("model_responses.jsonl", response_record)
+            trace_writer.emit("model.request", request_record, elapsed_s=observation.t,
+                correlations={"request_id": request.request_id,
+                              "observation_id": request.observation_id}, critical=True)
+            trace_writer.emit("model.response", response_record, elapsed_s=observation.t,
+                correlations={"request_id": request.request_id,
+                              "observation_id": request.observation_id}, critical=True)
         for key, value in (decision.usage or {}).items():
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 self.metrics["tokens"][key] = self.metrics["tokens"].get(key, 0) + int(value)

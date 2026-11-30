@@ -417,6 +417,8 @@ async def _run(args: argparse.Namespace) -> int:
     results = build_results(config, list(task_results))
     (output_root / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     _write_markdown(output_root / "results.md", results)
+    from tools.trace.render import render_tree
+    render_tree(output_root)
     print(json.dumps({"status": results["status"], "aggregate": results["aggregate"], "output": str(output_root)}, indent=2))
     return 0 if results["status"] == "complete" else 2
 
@@ -454,7 +456,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset", "cpu-smoke"), default="v0", help="benchmark suite; V0 remains the default")
     result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid"), default="vlm",
                         help="GGA agent implementation (only applies to --suite gga-practice)")
-    result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B", "V6.3-4B-Native", "V6.4-4B-Native", "V6.4-4B-Structured"),
+    result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B", "V6.3-4B-Native", "V6.4-4B-Native", "V6.4-4B-Structured", "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K"),
                         help="named hybrid experiment profile; V6.3-4B-Native uses the native Qwen action format")
     result.add_argument("--games", help="comma-separated game ids; defaults to the selected suite")
     result.add_argument("--tasks", help="comma-separated exact task ids or numeric suffixes; defaults to all")

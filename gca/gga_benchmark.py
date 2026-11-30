@@ -38,6 +38,9 @@ from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.hybrid import HybridHarness
 from harnesses.macros import CompiledActionProgram, MacroExecutor
 from harnesses.runtime import GameplayController
+from tools.trace import TraceWriter
+from tools.trace.render import render_episode, render_tree
+from tools.trace.writer import redact_multimodal_request
 
 from .benchmark import _model_profile, _slug
 from .benchmark_results import aggregate_gga_metrics, append_gga_result_row
@@ -54,6 +57,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+_TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
 def _v51_features(args) -> dict[str, bool]:
@@ -161,6 +165,36 @@ SCORE_READ_SCRIPT = r"""({gameId, elapsed}) => {
 def _write_jsonl(path: Path, event: dict[str, Any]) -> None:
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
+    writer = _TRACE_WRITERS.get(path.parent)
+    if writer is not None and path.name not in {"trace.jsonl", "model_requests.jsonl", "model_responses.jsonl"}:
+        kind = path.stem
+        event_type = {
+            "observations": "observation.available", "decisions": "agent.decision",
+            "actions": "action.execution", "inputs": "input.dispatched",
+            "states": "evaluator.score", "macros": "macro.lifecycle",
+        }.get(kind, f"artifact.{kind}")
+        correlations = {key: event.get(key) for key in (
+            "request_id", "proposal_id", "controller_id", "macro_id", "execution_id",
+            "observation_id", "decision_index", "step") if event.get(key) is not None}
+        critical = event_type in {"input.dispatched", "evaluator.score", "action.execution"}
+        writer.emit(event_type, event, elapsed_s=event.get("elapsed_s", event.get("t")),
+                    correlations=correlations, critical=critical)
+
+
+def _screenshot_reference(episode_dir: Path, value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not value.get("path"):
+        return None
+    source = Path(str(value["path"]))
+    if not source.is_file():
+        return {**value, "path": None, "available": False}
+    target = episode_dir / "screenshots" / source.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        try:
+            os.link(source, target)
+        except OSError:
+            shutil.copyfile(source, target)
+    return {**value, "path": str(target.relative_to(episode_dir)), "available": True}
 
 
 def _score_improves(current: float | None, candidate: float, direction: str) -> bool:
@@ -562,6 +596,11 @@ async def _run_game(
     episode_id = f"{run_id}_{game.game_id}"
     episode_dir = output / "episodes" / episode_id
     episode_dir.mkdir(parents=True, exist_ok=True)
+    trace_writer = TraceWriter(episode_dir, run_id=run_id, game_id=game.game_id,
+                               episode_id=episode_id)
+    setattr(harness, "trace_writer", trace_writer)
+    _TRACE_WRITERS[episode_dir] = trace_writer
+    trace_writer.emit("episode.started", {"seed": seed, "duration_s": duration_s}, critical=True)
     (episode_dir / "inputs.jsonl").touch()
     video_dir = episode_dir / "video_tmp"
     video_dir.mkdir()
@@ -887,11 +926,20 @@ async def _run_game(
             capture_start = time.monotonic()
             tick = max(1, round((capture_start - started) / GGA_DECISION_INTERVAL_S))
             if previous_tick:
-                execution_metrics["missed_boundaries"] += max(0, tick - previous_tick - 1)
+                missed = max(0, tick - previous_tick - 1)
+                execution_metrics["missed_boundaries"] += missed
+                if missed:
+                    trace_writer.emit("runtime.missed_decision_boundaries", {
+                        "missed": missed, "previous_tick": previous_tick, "current_tick": tick,
+                    }, elapsed_s=capture_start - started,
+                        correlations={"observation_id": f"{episode_id}:{observations}"}, critical=True)
             previous_tick = tick
-            execution_metrics["scheduling_jitter_s"].append(
-                abs((capture_start - started) - tick * GGA_DECISION_INTERVAL_S)
-            )
+            jitter = abs((capture_start - started) - tick * GGA_DECISION_INTERVAL_S)
+            execution_metrics["scheduling_jitter_s"].append(jitter)
+            trace_writer.emit("runtime.scheduling", {"tick": tick,
+                "jitter_s": jitter, "decision_interval_s": GGA_DECISION_INTERVAL_S},
+                elapsed_s=capture_start - started,
+                correlations={"observation_id": f"{episode_id}:{observations}"})
             shot = await manager.capture_screenshot(f"gga_obs_{observations:06d}.png")
             saved_shot = episode_dir / "observations" / f"observation_{observations:06d}.png"
             saved_shot.parent.mkdir(parents=True, exist_ok=True)
@@ -902,6 +950,13 @@ async def _run_game(
             agent_shot = episode_dir / "agent_observations" / saved_shot.name
             agent_shot.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(saved_shot, agent_shot)
+            screenshot_alias = episode_dir / "screenshots" / saved_shot.name
+            screenshot_alias.parent.mkdir(parents=True, exist_ok=True)
+            if not screenshot_alias.exists():
+                try:
+                    os.link(saved_shot, screenshot_alias)
+                except OSError:
+                    shutil.copyfile(saved_shot, screenshot_alias)
             obs_t = time.monotonic() - started
             screenshot_latency = time.monotonic() - capture_start
             observation_latency.append(screenshot_latency)
@@ -969,7 +1024,7 @@ async def _run_game(
                 "step": observations - 1,
                 "elapsed_s": round(obs_t, 4),
                 "remaining_s": round(remaining, 4),
-                "screenshot": str(saved_shot.relative_to(episode_dir)),
+                "screenshot": str(screenshot_alias.relative_to(episode_dir)),
                 "history_frames": len(observation.frame_history),
                 "screenshot_capture_latency_s": round(screenshot_latency, 6),
                 "capture_started_monotonic_s": capture_start,
@@ -982,6 +1037,13 @@ async def _run_game(
                 counter=frame_counter, result=frames, stop=stop_sampling,
             ))
             call_started = time.monotonic()
+            if isinstance(harness, VLMHarness):
+                trace_writer.emit("model.request.created", {
+                    "model_id": config.get("model"), "deadline_s": GGA_DECISION_LIMIT_S,
+                }, elapsed_s=obs_t, correlations={
+                    "request_id": f"{episode_id}:{decisions}",
+                    "observation_id": observation.observation_id,
+                }, critical=True)
             try:
                 if cpu_controller:
                     proposal = await harness.decide(observation)
@@ -1004,6 +1066,15 @@ async def _run_game(
                 timed_out_decision_s = time.monotonic() - call_started
                 inference.append(timed_out_decision_s)
                 previous_result = {"errors": [{"reason": "official 90 second decision deadline exceeded"}]}
+                if isinstance(harness, VLMHarness):
+                    timeout_event = {"request_id": f"{episode_id}:{decisions}",
+                        "observation_id": observation.observation_id, "state": "timeout",
+                        "latency_s": timed_out_decision_s,
+                        "error": "official 90 second decision deadline exceeded"}
+                    _write_jsonl(episode_dir / "model_responses.jsonl", timeout_event)
+                    trace_writer.emit("model.response", timeout_event, elapsed_s=obs_t,
+                        correlations={"request_id": timeout_event["request_id"],
+                                      "observation_id": observation.observation_id}, critical=True)
                 decisions += 1
                 _write_jsonl(trace_path, {
                     "step": decisions - 1,
@@ -1014,6 +1085,43 @@ async def _run_game(
                     "timeout": True,
                     "action": None,
                 })
+                break
+            except Exception as exc:
+                stop_sampling.set()
+                await sampler
+                failure_latency = time.monotonic() - call_started
+                action_failures += 1
+                if isinstance(harness, VLMHarness):
+                    client = getattr(harness, "_client", None)
+                    interaction = client.pop_logged_interaction() if client is not None else None
+                    request_id = f"{episode_id}:{decisions}"
+                    if isinstance(interaction, dict) and interaction.get("raw_message_sent"):
+                        request_payload, image_parts = redact_multimodal_request(
+                            interaction["raw_message_sent"])
+                        request_record = {"request_id": request_id,
+                            "observation_id": observation.observation_id,
+                            "created_at_monotonic_s": call_started,
+                            "request_payload": request_payload, "image_parts": image_parts,
+                            "model_id": config.get("model"),
+                            "request_attempts": interaction.get("request_attempts"),
+                            "screenshot_references": [{"path": str(screenshot_alias.relative_to(episode_dir)),
+                                "role": "current", "captured_at_gameplay_s": obs_t}]}
+                        _write_jsonl(episode_dir / "model_requests.jsonl", request_record)
+                        trace_writer.emit("model.request", request_record, elapsed_s=obs_t,
+                            correlations={"request_id": request_id,
+                                          "observation_id": observation.observation_id}, critical=True)
+                    failure_event = {"request_id": f"{episode_id}:{decisions}",
+                        "observation_id": observation.observation_id, "state": "failed",
+                        "latency_s": failure_latency,
+                        "request_attempts": (interaction.get("request_attempts")
+                            if isinstance(interaction, dict) else None),
+                        "error": f"{type(exc).__name__}: {exc}"}
+                    _write_jsonl(episode_dir / "model_responses.jsonl", failure_event)
+                    trace_writer.emit("model.response", failure_event, elapsed_s=obs_t,
+                        correlations={"request_id": failure_event["request_id"],
+                                      "observation_id": observation.observation_id}, critical=True)
+                _write_jsonl(trace_path, {"step": decisions, "elapsed_s": round(obs_t, 4),
+                    "error": f"{type(exc).__name__}: {exc}", "decision_latency_s": failure_latency})
                 break
             finally:
                 stop_sampling.set()
@@ -1034,6 +1142,40 @@ async def _run_game(
             inference_s = time.monotonic() - call_started
             inference.append(inference_s)
             decisions += 1
+            if decision.model_request and not isinstance(harness, HybridHarness):
+                request_payload, image_parts = redact_multimodal_request(decision.model_request)
+                request_id = f"{episode_id}:{decisions - 1}"
+                screenshot_refs = []
+                for reference in decision.model_screenshot_references or [{
+                    "path": str(saved_shot), "role": "current", "captured_at_gameplay_s": obs_t,
+                }]:
+                    archived = _screenshot_reference(episode_dir, reference)
+                    if archived is not None:
+                        screenshot_refs.append(archived)
+                request_record = {
+                    "request_id": request_id, "observation_id": observation.observation_id,
+                    "created_at_monotonic_s": call_started,
+                    "request_payload": request_payload, "image_parts": image_parts,
+                    "screenshot_references": screenshot_refs,
+                    "model_id": config.get("model"),
+                    "model_configuration": config.get("resolved_inference_configuration"),
+                }
+                response_record = {
+                    "request_id": request_id, "observation_id": observation.observation_id,
+                    "response_arrived_monotonic_s": time.monotonic(),
+                    "raw_response": decision.model_raw_response or decision.model_output,
+                    "parsed_actions": decision.plan.actions, "finish_reason": decision.finish_reason,
+                    "usage": decision.usage, "provider_metadata": decision.provider_metadata,
+                    "inference_latency_s": inference_s,
+                }
+                _write_jsonl(episode_dir / "model_requests.jsonl", request_record)
+                _write_jsonl(episode_dir / "model_responses.jsonl", response_record)
+                trace_writer.emit("model.request", request_record, elapsed_s=obs_t,
+                    correlations={"request_id": request_id,
+                                  "observation_id": observation.observation_id}, critical=True)
+                trace_writer.emit("model.response", response_record, elapsed_s=obs_t,
+                    correlations={"request_id": request_id,
+                                  "observation_id": observation.observation_id}, critical=True)
             if decision.usage:
                 for key, value in decision.usage.items():
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -1315,12 +1457,43 @@ async def _run_game(
         controller_artifacts: list[str] = []
         if isinstance(harness, HybridHarness):
             await harness.finish_episode()
+            for group, event_type in (("inference_events", "model.inference_lifecycle"),
+                                      ("proposal_events", "proposal.lifecycle"),
+                                      ("macro_events", "macro.lifecycle"),
+                                      ("controller_events", "controller.lifecycle")):
+                for lifecycle in harness.metrics.get(group, []):
+                    correlations = {key: lifecycle.get(key) for key in (
+                        "request_id", "proposal_id", "controller_id", "controller_version",
+                        "macro_id", "execution_id", "observation_id") if lifecycle.get(key) is not None}
+                    trace_writer.emit(event_type, lifecycle,
+                        elapsed_s=lifecycle.get("elapsed_s"), correlations=correlations,
+                        critical=event_type in {"controller.lifecycle", "macro.lifecycle"})
             response_events = list(harness.metrics.get("model_response_events", []))
             response_artifact = None
             if response_events:
                 response_path = episode_dir / "model_responses.jsonl"
-                for response_event in response_events:
-                    _write_jsonl(response_path, response_event)
+                request_path = episode_dir / "model_requests.jsonl"
+                if not response_path.exists():
+                    for response_event in response_events:
+                        response_event = dict(response_event)
+                        response_event["screenshot_references"] = [
+                            ref for ref in (_screenshot_reference(episode_dir, item)
+                                            for item in response_event.get("screenshot_references", []))
+                            if ref is not None]
+                        _write_jsonl(response_path, response_event)
+                        request_payload = response_event.get("request_payload_audit")
+                        if request_payload:
+                            _write_jsonl(request_path, {
+                                "request_id": response_event.get("request_id"),
+                                "observation_id": response_event.get("observation_id"),
+                                "created_at_monotonic_s": response_event.get("request_started_monotonic_s"),
+                                "request_payload": request_payload,
+                                "screenshot_references": response_event.get("screenshot_references", []),
+                            })
+                        trace_writer.emit("model.response", response_event,
+                                          correlations={"request_id": response_event.get("request_id"),
+                                                        "observation_id": response_event.get("observation_id")},
+                                          critical=True)
                 response_artifact = str(response_path)
             harness.metrics["model_response_count"] = len(response_events)
             harness.metrics["native_thinking_observed"] = sum(
@@ -1342,6 +1515,11 @@ async def _run_game(
                 metadata["source_file"] = source_path.name
                 metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
                                          encoding="utf-8")
+                trace_writer.emit("controller.source", {
+                    **metadata, "source": source_record.get("source", ""),
+                    "source_file": str(Path("controllers") / source_path.name),
+                }, correlations={"controller_id": controller_id,
+                                 "request_id": source_record.get("request_id")}, critical=True)
                 source_record["artifact"] = str(source_path)
                 controller_artifacts.append(str(source_path))
             harness.metrics["controller_active_input_s"] = round(generated_controller_input_s, 6)
@@ -1431,6 +1609,11 @@ async def _run_game(
                 "video": str(episode_dir / "video.webm"),
                 "observation_images": str(episode_dir / "observations"),
                 "history_images": str(episode_dir / "frames"),
+                "trace": str(episode_dir / "trace.jsonl"),
+                "model_requests": str(episode_dir / "model_requests.jsonl"),
+                "model_responses": str(episode_dir / "model_responses.jsonl"),
+                "timeline": str(episode_dir / "timeline.html"),
+                "trace_report": str(episode_dir / "trace-report.md"),
                 "generated_controllers": controller_artifacts,
             },
         }
@@ -1448,8 +1631,14 @@ async def _run_game(
             with contextlib.suppress(Exception):
                 await _release_inputs(executor)
         if manager is not None:
-            await manager.close()
-        launcher.stop()
+            try:
+                await manager.close()
+            except Exception as exc:
+                trace_writer.emit("runtime.cleanup_error", {
+                    "stage": "browser_manager_close", "error": f"{type(exc).__name__}: {exc}"},
+                    critical=True)
+        with contextlib.suppress(Exception):
+            launcher.stop()
         if video_obj is not None:
             with contextlib.suppress(Exception):
                 video_path = Path(await video_obj.path())
@@ -1457,6 +1646,14 @@ async def _run_game(
                     shutil.move(video_path, episode_dir / "video.webm")
         with contextlib.suppress(OSError):
             shutil.rmtree(video_dir)
+        trace_writer.emit("episode.ended", {"elapsed_s": max(0.0, time.monotonic() - started)
+                                              if started is not None else None}, critical=True)
+        trace_metrics = trace_writer.close()
+        _TRACE_WRITERS.pop(episode_dir, None)
+        (episode_dir / "trace_metrics.json").write_text(
+            json.dumps(trace_metrics, indent=2) + "\n", encoding="utf-8")
+        with contextlib.suppress(Exception):
+            render_episode(episode_dir)
 
 
 def _mean(values: list[float]) -> float | None:
@@ -1550,6 +1747,8 @@ async def run_gga_benchmark(args) -> int:
             "V6.3-4B-Native": ("game2player-4b", "medium"),
             "V6.4-4B-Native": ("game2player-4b", "medium"),
             "V6.4-4B-Structured": ("game2player-4b", "medium"),
+            "V6.4-4B-Native-64K": ("game2player-4b", "medium"),
+            "V6.4-4B-Structured-64K": ("game2player-4b", "medium"),
         }[hybrid_config]
         args.model, args.reasoning_effort = preset
         if hybrid_config == "V5.1" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
@@ -1564,9 +1763,10 @@ async def run_gga_benchmark(args) -> int:
             args.model_thinking = "off"
             if getattr(args, "model_max_tokens", None) is None:
                 args.model_max_tokens = 512
-        if hybrid_config in {"V6.4-4B-Native", "V6.4-4B-Structured"}:
+        if hybrid_config in {"V6.4-4B-Native", "V6.4-4B-Structured",
+                             "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K"}:
             # Experiment settings are profile defaults. Explicit CLI values win.
-            native = hybrid_config.endswith("Native")
+            native = "Native" in hybrid_config
             if getattr(args, "hybrid_response_mode", None) is None:
                 args.hybrid_response_mode = "native-qwen" if native else "compact-structured"
             if getattr(args, "model_thinking", None) is None:
@@ -1630,7 +1830,9 @@ async def run_gga_benchmark(args) -> int:
                                       (dry_profile.max_tokens if dry_profile else None)),
                 "model": args.model if agent_kind == "hybrid" else None,
                 "endpoint": dry_endpoint if agent_kind == "hybrid" else None,
-                "context_capacity": dry_profile.context_capacity if dry_profile else None,
+                "context_capacity": (65536 if hybrid_config in {
+                    "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K"} else
+                    dry_profile.context_capacity if dry_profile else None),
             },
             "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
             "v51_features": _v51_features(args),
@@ -1674,13 +1876,15 @@ async def run_gga_benchmark(args) -> int:
         "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
         "resolved_inference_configuration": {
             "response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
-            "thinking": selected_thinking,
+                        "thinking": selected_thinking,
             "max_output_tokens": resolved_profile.max_tokens if resolved_profile else None,
             "model": args.model if agent_kind == "hybrid" else None,
             "endpoint": ((resolved_profile.endpoint or resolved_profile.base_url)
                          if agent_kind == "hybrid" and resolved_profile else
                          dry_endpoint if agent_kind == "hybrid" else None),
-            "context_capacity": resolved_profile.context_capacity if resolved_profile else None,
+            "context_capacity": (65536 if hybrid_config in {
+                "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K"} else
+                resolved_profile.context_capacity if resolved_profile else None),
         },
         "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
         "generated_controller": {
@@ -2066,6 +2270,7 @@ async def run_gga_benchmark(args) -> int:
                 f"{actions_per_s} | {row.get('score_reader', '—')} |"
             )
     (output / "results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    render_tree(output)
     if benchmark_version:
         native_inference_errors = any(
             (row.get("hybrid") or {}).get("inference_errors")

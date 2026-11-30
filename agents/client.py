@@ -173,6 +173,10 @@ class CUAClient:
             "parsed_actions": list(actions),
             "error": error,
             "context_entries": list(context_entries),
+            "screenshot_references": ([
+                {"path": str(entry.image_path), "role": entry.field or "historical"}
+                for entry in context_entries if entry.type == "image" and entry.image_path
+            ] + [{"path": str(screenshot), "role": "current"}]),
             "model_name": self.config.model,
             "thinking": thinking,
             "note": arguments.get("note") if arguments else None,
@@ -182,6 +186,9 @@ class CUAClient:
             "tool_arguments": arguments,
             "structured_response": structured_response,
             "usage": self._plain(usage) if isinstance(usage, Mapping) else None,
+            "transport_attempts": (self._plain(response.get("_gca_transport_attempts"))
+                if isinstance(response, Mapping) else None),
+            "request_attempts": None,
         }
 
     def get_actions(
@@ -205,7 +212,9 @@ class CUAClient:
     ) -> list[Action]:
         observation = self._observation(screenshot_path)
         context = list(context_entries or [])
+        attempt_events: list[dict[str, Any]] = []
         for attempt in range(1, 4):
+            attempt_started = time.monotonic()
             request_profile = self.config.profile
             if deadline_monotonic_s is not None:
                 remaining = deadline_monotonic_s - time.monotonic()
@@ -224,8 +233,15 @@ class CUAClient:
                     context,
                     self.config.action_contract,
                 )
+                attempt_events.append({"attempt": attempt, "state": "completed",
+                    "latency_s": max(0.0, time.monotonic() - attempt_started),
+                    "provider_attempts": ((turn.response or {}).get("_gca_transport_attempts")
+                        if isinstance(turn.response, Mapping) else None)})
                 break
             except Exception as exc:
+                attempt_events.append({"attempt": attempt, "state": "failed",
+                    "latency_s": max(0.0, time.monotonic() - attempt_started),
+                    "error": f"{type(exc).__name__}: {exc}"})
                 logging.getLogger(__name__).warning(
                     "Model request attempt %s/3 failed: %s", attempt, exc)
                 # A plan limit fails every retry until it resets.
@@ -246,6 +262,8 @@ class CUAClient:
                     error=str(exc),
                     context_entries=context,
                 )
+                if self._last_interaction is not None:
+                    self._last_interaction["request_attempts"] = attempt_events
                 raise ModelRequestError(f"Model request failed after {attempt} attempt{"s" if attempt > 1 else ""}: {exc}") from exc
 
         error = turn.error
@@ -281,6 +299,8 @@ class CUAClient:
             finish_reason=turn.finish_reason,
             structured_response=structured_response,
         )
+        if self._last_interaction is not None:
+            self._last_interaction["request_attempts"] = attempt_events
         if error:
             self._logger.warning("%s", error)
         return actions

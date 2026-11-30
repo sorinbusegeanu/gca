@@ -125,18 +125,26 @@ def _post_json(
     blip discards the whole episode that led up to it.
     """
     attempts, base, cap = _retry_settings()
+    attempt_events: list[dict[str, Any]] = []
     for attempt in range(1, attempts + 1):
+        attempt_started = time.monotonic()
         final = attempt == attempts
         backoff = min(cap, base * (2 ** (attempt - 1))) if base else 0.0
         try:
             response = requests.post(url, json=payload, headers=headers, timeout=timeout)
         except requests.RequestException as exc:
+            attempt_events.append({"attempt": attempt, "state": "failed",
+                "error": f"{type(exc).__name__}: {exc}",
+                "latency_s": max(0.0, time.monotonic() - attempt_started)})
             if final or not isinstance(exc, _TRANSIENT_EXCEPTIONS):
                 raise RuntimeError(f"Model request failed: {exc}") from exc
             _sleep_before_retry(backoff, attempt, attempts, type(exc).__name__)
             continue
         if not response.ok:
             body = response.text.strip().replace("\n", " ")[:2000]
+            attempt_events.append({"attempt": attempt, "state": "http_error",
+                "status_code": response.status_code, "error": body,
+                "latency_s": max(0.0, time.monotonic() - attempt_started)})
             if final or response.status_code not in _RETRY_STATUS:
                 if response.status_code == 429:
                     delay = _retry_after_s(response, float("inf"))
@@ -157,6 +165,9 @@ def _post_json(
             raise RuntimeError("Model returned a non-JSON response") from exc
         if not isinstance(data, dict):
             raise RuntimeError("Model response root must be a JSON object")
+        attempt_events.append({"attempt": attempt, "state": "completed",
+            "latency_s": max(0.0, time.monotonic() - attempt_started)})
+        data["_gca_transport_attempts"] = attempt_events
         return data
     raise AssertionError("unreachable: the final attempt either returns or raises")
 

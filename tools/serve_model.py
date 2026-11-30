@@ -20,6 +20,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", choices=("game2player-4b", "game2player-9b"), required=True)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=30000)
+    parser.add_argument("--context-length", type=int,
+                        help="override the serving engine maximum context length")
+    parser.add_argument("--dtype", choices=("auto", "bfloat16", "float16", "float32"),
+                        help="override model weight dtype")
+    parser.add_argument("--quantization", help="serving-engine weight quantization mode")
+    parser.add_argument("--kv-cache-dtype", help="serving-engine KV cache dtype")
+    parser.add_argument("--mem-fraction-static", type=float,
+                        help="fraction of device memory reserved for the static model/KV pool")
     args = parser.parse_args(argv)
     profile = load_model(args.model)
     if profile.serve is None:
@@ -41,6 +49,21 @@ def main(argv: list[str] | None = None) -> int:
                    "--served-model-name", profile.model, "--host", args.host,
                    "--port", str(args.port)]
     command.extend(profile.serve.args)
+    # Explicit command-line settings override same-named catalog defaults.
+    overrides = {
+        "--context-length": args.context_length,
+        "--dtype": args.dtype,
+        "--quantization": args.quantization,
+        "--kv-cache-dtype": args.kv_cache_dtype,
+        "--mem-fraction-static": args.mem_fraction_static,
+    }
+    for flag, value in overrides.items():
+        if value is None:
+            continue
+        while flag in command:
+            index = command.index(flag)
+            del command[index:min(index + 2, len(command))]
+        command.extend((flag, str(value)))
     print("Starting model server:", " ".join(command), flush=True)
     return subprocess.call(command)
 
