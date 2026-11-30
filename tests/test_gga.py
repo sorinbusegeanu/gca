@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import math
+import time
+from collections import deque
 
 import pytest
 
@@ -20,7 +23,13 @@ from gca.gga import (
     next_decision_boundary,
     normalize_gga_score,
 )
-from gca.gga_benchmark import _adapt_gga_actions, _game_context, _score_improves
+from gca.gga_benchmark import (
+    GeneratedInputTimeTracker,
+    _adapt_gga_actions,
+    _game_context,
+    _sample_frames,
+    _score_improves,
+)
 from harnesses.actions import ActionContract
 
 
@@ -90,6 +99,42 @@ def test_decision_clock_uses_next_200ms_grid_point() -> None:
     assert next_decision_boundary(0.0) == pytest.approx(0.2)
     assert next_decision_boundary(0.199) == pytest.approx(0.2)
     assert next_decision_boundary(0.2) == pytest.approx(0.4)
+
+
+def test_frame_sampler_stops_without_waiting_for_one_second_sample_period(tmp_path) -> None:
+    class Manager:
+        page = object()
+
+        async def capture_screenshot(self, _name):
+            raise AssertionError("a stopped sampler must not request another frame")
+
+    async def run():
+        stopped = asyncio.Event()
+        frames = deque()
+        task = asyncio.create_task(_sample_frames(
+            Manager(), started=time.monotonic(), output=tmp_path,
+            counter=[0], result=frames, stop=stopped,
+        ))
+        await asyncio.sleep(0.01)
+        start = time.monotonic()
+        stopped.set()
+        await asyncio.wait_for(task, timeout=0.1)
+        assert time.monotonic() - start < 0.1
+
+    asyncio.run(run())
+
+
+def test_generated_controller_input_time_pairs_numeric_mouse_buttons_and_keys() -> None:
+    tracker = GeneratedInputTimeTracker()
+    owner = "generated:test"
+    tracker.record({"controller_id": owner, "event": "mousedown", "button": 0}, 10.0)
+    tracker.record({"controller_id": owner, "event": "keydown", "key": "ArrowUp"}, 10.1)
+    tracker.record({"controller_id": owner, "event": "mouseup", "button": 0}, 10.2)
+    tracker.record({"controller_id": owner, "event": "keyup", "key": "ArrowUp"}, 10.3)
+    tracker.record({"controller_id": "cpu", "event": "keydown", "key": "a"}, 10.0)
+    tracker.record({"controller_id": owner, "event": "mousedown", "button": 2}, 10.5)
+    tracker.record({"controller_id": owner, "event": "mouseup", "button": 2}, 10.7)
+    assert tracker.finish(11.0) == pytest.approx(0.5)
 
 
 def test_agent_context_has_public_brief_but_no_evaluator_metadata() -> None:

@@ -44,6 +44,7 @@ exclude = ["tests*"]
 "catalog.models" = ["*.yaml"]
 "tools.trajectory_recorder" = ["browser_extension/*.html", "browser_extension/*.js", "browser_extension/*.json"]
 "tools.unity_webgl" = ["bridge.js"]
+"harnesses" = ["generated/Dockerfile"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

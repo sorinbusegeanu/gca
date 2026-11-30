@@ -1,0 +1,396 @@
+"""Isolated execution boundary for VLM-generated visual gameplay controllers.
+
+Generated source runs in a persistent, networkless Docker container. The host sends
+only public observations and receives JSON proposals; browser input remains outside
+the container and is dispatched by the episode ActionExecutor.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import base64
+import json
+import shutil
+import time
+import uuid
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from harnesses.actions import ActionContract, ActionPlan, CompiledActionProgram
+from harnesses.base import HarnessContext, HarnessObservation
+from harnesses.macros import ActionProgramError, compile_action_program
+
+
+RUNTIME_IMAGE = "gca-controller-runtime:py312-pillow13-v1"
+DECISION_BUDGET_S = 0.150
+MAX_SOURCE_BYTES = 32_000
+MAX_RECENT_IMAGES = 5
+_ALLOWED_IMPORTS = {"math", "statistics", "random", "collections", "itertools", "PIL", "vision"}
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedControllerSpec:
+    source: str
+    objective: str
+    mechanics: tuple[str, ...]
+    applicability: str
+    expected_progress: tuple[str, ...]
+    termination_conditions: tuple[str, ...]
+    handoff_conditions: tuple[str, ...]
+    max_age_s: float = 30.0
+    max_lifetime_s: float = 120.0
+    scene_dependent: bool = True
+    conditions: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedControllerResult:
+    actions: tuple[dict[str, Any], ...] = ()
+    macro_program: CompiledActionProgram | None = None
+    progress: float | None = None
+    confidence: float | None = None
+    handoff_reason: str | None = None
+    raw: dict[str, Any] | None = None
+    decision_latency_s: float = 0.0
+
+
+class ControllerSourceError(ValueError):
+    """Controller code violates the V6 source/interface policy."""
+
+
+def validate_controller_source(source: str) -> None:
+    if not isinstance(source, str) or not source.strip():
+        raise ControllerSourceError("controller source must be a non-empty string")
+    if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
+        raise ControllerSourceError(f"controller source exceeds {MAX_SOURCE_BYTES} bytes")
+    try:
+        tree = ast.parse(source, mode="exec")
+    except SyntaxError as exc:
+        raise ControllerSourceError(f"controller syntax error: {exc.msg} at line {exc.lineno}") from exc
+    controller = next((node for node in tree.body
+                       if isinstance(node, ast.ClassDef) and node.name == "Controller"), None)
+    if controller is None:
+        raise ControllerSourceError("source must define class Controller")
+    methods = {node.name for node in controller.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    required = {"initialize", "process", "terminate"}
+    if not required <= methods:
+        raise ControllerSourceError(f"Controller must define {', '.join(sorted(required))}")
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = ([item.name.split(".", 1)[0] for item in node.names]
+                     if isinstance(node, ast.Import) else [str(node.module or "").split(".", 1)[0]])
+            denied = set(names) - _ALLOWED_IMPORTS
+            if denied:
+                raise ControllerSourceError(f"imports are not allowlisted: {', '.join(sorted(denied))}")
+        if isinstance(node, ast.Name) and node.id in {"eval", "exec", "compile", "open", "__import__"}:
+            raise ControllerSourceError(f"forbidden capability name: {node.id}")
+
+
+def _image_payload(path: Path | None) -> str | None:
+    if path is None or not path.is_file():
+        return None
+    return base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def serialize_observation(observation: HarnessObservation) -> dict[str, Any]:
+    # VLM history may delete its scratch copy after upload; the archived episode frame
+    # remains stable for an inference response that activates after that cleanup.
+    current_screenshot = observation.screenshot_archive_path or observation.screenshot_path
+    recent = []
+    for frame in observation.recent_observations[-MAX_RECENT_IMAGES:]:
+        recent.append({"t": frame.t, "image_png_b64": _image_payload(frame.screenshot_path)})
+    return {
+        "episode_id": observation.episode_id,
+        "observation_id": observation.observation_id,
+        "step_index": observation.step_index,
+        "game_time_s": observation.t,
+        "captured_at_monotonic_s": observation.captured_at_monotonic_s,
+        "remaining_s": observation.remaining_s,
+        "screenshot_png_b64": _image_payload(current_screenshot),
+        "recent_observations": recent,
+        "previous_outcome": {
+            "actions": list(observation.action_outcome.actions) if observation.action_outcome else [],
+            "input_events": list(observation.action_outcome.input_events) if observation.action_outcome else [],
+            "execution_events": list(observation.action_outcome.execution_events) if observation.action_outcome else [],
+            "errors": list(observation.action_outcome.errors) if observation.action_outcome else [],
+            "program_status": observation.action_outcome.program_status if observation.action_outcome else None,
+            "program_reason": observation.action_outcome.program_reason if observation.action_outcome else None,
+        },
+        "public_info": dict(observation.public_info or {}),
+        "held_state": dict(observation.held_state or {}),
+        "program_left_s": observation.program_left_s,
+        "scene_id": observation.scene_id,
+        "game_knowledge": ({"facts": [{"key": fact.key, "value": fact.value,
+                                        "confidence": fact.confidence,
+                                        "source_observation_id": fact.source_observation_id}
+                                       for fact in observation.game_knowledge.facts]}
+                           if observation.game_knowledge else None),
+    }
+
+
+def controller_context(context: HarnessContext, *, controller_id: str,
+                       decision_budget_s: float = DECISION_BUDGET_S) -> dict[str, Any]:
+    game = context.game
+    controls = getattr(getattr(game, "player", None), "controls", None)
+    role_context = getattr(getattr(game, "player", None), "context", None)
+    return {
+        "game_id": context.game_id,
+        "objective": str(getattr(game, "game_rules", "")),
+        "task": str(getattr(context.task, "task_prompt", "")) if context.task else "",
+        "controls": str(getattr(role_context, "control_notes", "")),
+        "allowed_keys": sorted(str(key) for key in (getattr(controls, "allowed_keys", ()) or ())),
+        "lifecycle_keys": sorted(str(key) for key in (getattr(controls, "lifecycle_keys", ()) or ())),
+        "allow_mouse": bool(getattr(controls, "allow_clicks", True)),
+        "viewport": {"width": int(getattr(game, "width", 1280)),
+                     "height": int(getattr(game, "height", 720))},
+        "seed": context.seed,
+        "controller_id": controller_id,
+        "decision_budget_ms": round(decision_budget_s * 1000),
+        "api_version": "gca.controller.v1",
+        "allowed_imports": sorted(_ALLOWED_IMPORTS),
+    }
+
+
+class IsolatedControllerRuntime:
+    """One persistent generated controller process with bounded JSON-line IPC."""
+
+    def __init__(self, source: str, *, controller_id: str | None = None,
+                 decision_budget_s: float = DECISION_BUDGET_S,
+                 image: str = RUNTIME_IMAGE, cpu_limit: float = 2.0,
+                 memory_limit_mb: int = 1024):
+        validate_controller_source(source)
+        if decision_budget_s <= 0 or decision_budget_s > 0.2:
+            raise ValueError("controller decision budget must be in (0, 0.2] seconds")
+        self.source = source
+        self.controller_id = controller_id or f"generated:{uuid.uuid4().hex}"
+        self.decision_budget_s = decision_budget_s
+        self.image = image
+        if cpu_limit <= 0 or memory_limit_mb < 128:
+            raise ValueError("sandbox CPU and memory limits must be positive and memory >=128 MB")
+        self.cpu_limit = cpu_limit
+        self.memory_limit_mb = memory_limit_mb
+        self.process: asyncio.subprocess.Process | None = None
+        self._stderr_task: asyncio.Task | None = None
+        self._stderr_tail = bytearray()
+        self._closed = False
+        self._context: HarnessContext | None = None
+        self._allowed_keys: set[str] = set()
+        self._allow_mouse = True
+        self._viewport = (1280, 720)
+        self.started_at_monotonic_s: float | None = None
+        self.terminated_at_monotonic_s: float | None = None
+        self.termination_reason: str | None = None
+        self.smoke_result: GeneratedControllerResult | None = None
+        self.container_name: str | None = None
+
+    @staticmethod
+    def docker_available() -> bool:
+        return shutil.which("docker") is not None
+
+    @classmethod
+    async def ensure_image(cls, *, image: str = RUNTIME_IMAGE,
+                           project_root: Path | None = None) -> None:
+        root = project_root or Path(__file__).resolve().parents[1]
+        context_dir = root / "harnesses" / "generated"
+        proc = await asyncio.create_subprocess_exec(
+            "docker", "build", "-t", image, "-f",
+            str(context_dir / "Dockerfile"), str(context_dir),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            output, _ = await asyncio.wait_for(proc.communicate(), timeout=300)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise RuntimeError("building the generated-controller runtime image timed out")
+        if proc.returncode:
+            raise RuntimeError(f"generated-controller runtime image build failed: {output[-4000:].decode(errors='replace')}")
+
+    async def start(self, context: HarnessContext, observation: HarnessObservation) -> GeneratedControllerResult:
+        if not self.docker_available():
+            raise RuntimeError("Docker is required for isolated generated controller execution")
+        await self.ensure_image(image=self.image)
+        self._context = context
+        game = context.game
+        controls = getattr(getattr(game, "player", None), "controls", None)
+        self._allowed_keys = (set(getattr(controls, "allowed_keys", ()) or ()) |
+                              set(getattr(controls, "lifecycle_keys", ()) or ()))
+        self._allow_mouse = bool(getattr(controls, "allow_clicks", True))
+        self._viewport = (int(getattr(game, "width", 1280)), int(getattr(game, "height", 720)))
+        worker = Path(__file__).with_name("generated_controller_worker.py").resolve()
+        self.container_name = f"gca-controller-{uuid.uuid4().hex[:12]}"
+        args = ["docker", "run", "-i", "--rm", "--name", self.container_name,
+                "--network", "none", "--read-only", "--user", "65534:65534",
+                "--cpus", str(self.cpu_limit), "--memory", f"{self.memory_limit_mb}m", "--pids-limit", "16",
+                "--cap-drop", "ALL",
+                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m",
+                "--mount", f"type=bind,src={worker},dst=/opt/gca/worker.py,readonly",
+                self.image, "python", "-u", "/opt/gca/worker.py"]
+        self.process = await asyncio.create_subprocess_exec(
+            *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        self.started_at_monotonic_s = time.monotonic()
+        self._stderr_task = asyncio.create_task(self._drain_stderr())
+        payload = {"op": "initialize", "source": self.source,
+                   "context": controller_context(context, controller_id=self.controller_id,
+                                                  decision_budget_s=self.decision_budget_s)}
+        await self._send(payload)
+        reply = await self._read(timeout_s=3.0)
+        if not reply.get("ok"):
+            await self.close("initialization_failed")
+            raise RuntimeError(str(reply.get("error", "controller initialization failed")))
+        result = await self.decide(observation, smoke=True)
+        self.smoke_result = result
+        return result
+
+    async def decide(self, observation: HarnessObservation, *, smoke: bool = False) -> GeneratedControllerResult:
+        if self.process is None or self._closed:
+            raise RuntimeError("generated controller worker is not active")
+        started = time.monotonic()
+        try:
+            public_observation = await asyncio.wait_for(
+                asyncio.to_thread(serialize_observation, observation),
+                timeout=max(0.001, self.decision_budget_s - (time.monotonic() - started)),
+            )
+            await asyncio.wait_for(self._send({"op": "observe", "observation": public_observation}),
+                                   timeout=max(0.001, self.decision_budget_s - (time.monotonic() - started)))
+            reply = await self._read(timeout_s=max(
+                0.001, self.decision_budget_s - (time.monotonic() - started)))
+        except TimeoutError:
+            await self.close("decision_deadline_exceeded")
+            raise
+        if not reply.get("ok"):
+            raise RuntimeError(str(reply.get("error", "controller decision failed")))
+        result = self._validate_output(reply.get("output"), observation)
+        return replace(result, decision_latency_s=time.monotonic() - started)
+
+    def _validate_output(self, raw: Any, observation: HarnessObservation) -> GeneratedControllerResult:
+        if not isinstance(raw, dict):
+            raise ValueError("controller output must be a JSON object")
+        actions = raw.get("actions", [])
+        if not isinstance(actions, list) or len(actions) > 1:
+            raise ValueError("controller output actions must contain at most one action")
+        actions = [dict(action) if isinstance(action, dict) else action for action in actions]
+        if actions and isinstance(actions[0], dict) and actions[0].get("action") == "tap":
+            tap = actions[0]
+            if not isinstance(tap.get("key"), str) or "count" in tap:
+                raise ValueError("controller tap alias requires exactly one key press")
+            actions[0] = {"action": "press_key", "key": tap["key"],
+                          "duration": tap.get("duration", 0.05)}
+        normalized: tuple[dict[str, Any], ...] = ()
+        if actions:
+            contract = ActionContract(max_actions=1, duration_policy="optional")
+            normalized = tuple(contract.normalize(actions).actions)
+            if any(action.get("action") in {"report_broken", "wait"} for action in normalized):
+                raise ValueError("controller may not report a game broken; use an empty action to wait")
+            if self._allowed_keys:
+                for action in normalized:
+                    keys = action.get("keys", ()) if action.get("action") in {"set_keys", "press_keys"} else (action.get("key"),)
+                    if any(key and key not in self._allowed_keys for key in keys):
+                        raise ValueError("controller action contains a key outside public controls")
+            if any(action.get("action") in {"click", "click_hold", "drag", "scroll"}
+                   for action in normalized) and not self._allow_mouse:
+                raise ValueError("controller action uses mouse input disabled by public controls")
+            width, height = self._viewport
+            for action in normalized:
+                for x_name, y_name in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
+                    if x_name in action and y_name in action and not (
+                            0 <= float(action[x_name]) < width and
+                            0 <= float(action[y_name]) < height):
+                        raise ValueError("controller action coordinate is outside the viewport")
+        progress = raw.get("progress")
+        confidence = raw.get("confidence")
+        for name, value in (("progress", progress), ("confidence", confidence)):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                      or not 0 <= float(value) <= 1):
+                raise ValueError(f"controller {name} must be between zero and one")
+        handoff = raw.get("handoff_reason")
+        if handoff is not None and not isinstance(handoff, str):
+            raise ValueError("handoff_reason must be a string or null")
+        macro = None
+        macro_source = raw.get("macro_source")
+        if macro_source:
+            if not isinstance(macro_source, str):
+                raise ValueError("macro_source must be a string")
+            try:
+                macro = compile_action_program(macro_source, allowed_keys=self._allowed_keys or None,
+                    allow_mouse=self._allow_mouse, width=self._viewport[0], height=self._viewport[1],
+                    max_horizon_s=5.0)
+            except (ActionProgramError, TypeError, ValueError) as exc:
+                raise ValueError(f"invalid controller macro: {exc}") from exc
+        return GeneratedControllerResult(tuple(normalized), macro,
+                                         float(progress) if progress is not None else None,
+                                         float(confidence) if confidence is not None else None,
+                                         handoff or None, raw)
+
+    async def _send(self, value: dict[str, Any]) -> None:
+        if self.process is None or self.process.stdin is None:
+            raise RuntimeError("controller worker stdin is closed")
+        self.process.stdin.write(json.dumps(value, separators=(",", ":")).encode() + b"\n")
+        await self.process.stdin.drain()
+
+    async def _read(self, *, timeout_s: float) -> dict[str, Any]:
+        if self.process is None or self.process.stdout is None:
+            raise RuntimeError("controller worker stdout is closed")
+        line = await asyncio.wait_for(self.process.stdout.readline(), timeout=timeout_s)
+        if not line:
+            raise RuntimeError(f"controller worker exited: {bytes(self._stderr_tail).decode(errors='replace')[-1000:]}")
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("controller worker returned invalid JSON") from exc
+        if not isinstance(value, dict):
+            raise RuntimeError("controller worker returned a non-object response")
+        return value
+
+    async def _drain_stderr(self) -> None:
+        if self.process is None or self.process.stderr is None:
+            return
+        while True:
+            chunk = await self.process.stderr.read(1024)
+            if not chunk:
+                return
+            self._stderr_tail.extend(chunk)
+            del self._stderr_tail[:-8192]
+
+    async def close(self, reason: str = "closed") -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self.termination_reason = reason
+        self.terminated_at_monotonic_s = time.monotonic()
+        process = self.process
+        if process is not None and process.returncode is None:
+            if process.stdin is not None and not process.stdin.is_closing():
+                try:
+                    await self._send({"op": "terminate", "reason": reason})
+                    await asyncio.wait_for(self.process.stdout.readline(), timeout=0.1)
+                except (TimeoutError, BrokenPipeError, RuntimeError):
+                    pass
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=1.0)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+        if self.container_name:
+            rm = await asyncio.create_subprocess_exec(
+                "docker", "rm", "-f", self.container_name,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                await asyncio.wait_for(rm.wait(), timeout=2.0)
+            except TimeoutError:
+                rm.kill()
+                await rm.wait()
+        if self._stderr_task is not None:
+            self._stderr_task.cancel()
+            await asyncio.gather(self._stderr_task, return_exceptions=True)
+
+
+__all__ = ["ControllerSourceError", "DECISION_BUDGET_S", "GeneratedControllerResult",
+           "GeneratedControllerSpec", "IsolatedControllerRuntime",
+           "controller_context", "serialize_observation", "validate_controller_source"]

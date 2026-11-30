@@ -42,6 +42,7 @@ class ExplorerConfig:
     durations_s: tuple[float, ...] = (0.2, 0.4, 0.8)
     history_size: int = 8
     stagnation_window: int = 6
+    require_verified_execution: bool = False
 
     def __post_init__(self) -> None:
         if self.exploration_c < 0 or self.max_actions < 1 or self.max_keys_per_action < 1:
@@ -83,6 +84,7 @@ class AdaptiveExplorer:
         self._scene_generation = 0
         self.scene_id = "episode:0"
         self.last_guidance_effect: dict[str, Any] = {}
+        self.last_penalty_effect: dict[str, Any] = {}
         self._action_penalties: dict[str, float] = {}
 
     @staticmethod
@@ -214,23 +216,39 @@ class AdaptiveExplorer:
             self._pending = None
             self._active_trial_action = None
             self._active_trial_remaining = 0
-        action_completed = not observation.action_outcome or observation.action_outcome.completed
         has_outcome = observation.action_outcome is not None
-        if self._pending is not None and features is not None and action_completed:
+        if self._pending is not None and features is not None and (
+                not self.config.require_verified_execution or has_outcome):
             action_id, context_key, before = self._pending
+            outcome = observation.action_outcome
+            # A proposal is not evidence that the browser received input. Learn only
+            # when an executor record for this exact candidate/controller confirms a
+            # dispatched input in the interval (or a persistent held input).
+            matching = [event for event in (outcome.execution_events if outcome else ())
+                        if event.get("candidate_id") == action_id
+                        and event.get("controller_id") in {self.controller_id,
+                            "hybrid-cpu-explorer-async-vlm-v3"}
+                        and event.get("state") in {"running", "completed"}
+                        and not event.get("error")]
+            execution_ids = {str(event.get("execution_id")) for event in matching}
+            dispatched = bool(outcome and any(str(event.get("execution_id")) in execution_ids
+                             for event in outcome.input_events))
+            held = any(event.get("held_keys") or event.get("held_buttons")
+                       for event in matching)
+            if not self.config.require_verified_execution or ((dispatched or held) and matching):
             # Reward observable action-associated change relative to recent visual baseline.
-            change = max(0.0, features.difference - before * 0.5)
-            novelty = features.novelty
-            controllability = min(1.0, change / 0.08)
-            reward = 0.55 * min(1.0, change / 0.25) + 0.25 * novelty + 0.20 * controllability
-            if signal.stagnated:
-                reward *= 0.25
-            values = self.stats.setdefault((context_key, action_id), [0.0, 0.0])
-            values[0] += reward
-            values[1] += 1.0
-            self._update_duration_level(action_id, reward, bool(signal.stagnated))
+                change = max(0.0, features.difference - before * 0.5)
+                novelty = features.novelty
+                controllability = min(1.0, change / 0.08)
+                reward = 0.55 * min(1.0, change / 0.25) + 0.25 * novelty + 0.20 * controllability
+                if signal.stagnated:
+                    reward *= 0.25
+                values = self.stats.setdefault((context_key, action_id), [0.0, 0.0])
+                values[0] += reward
+                values[1] += 1.0
+                self._update_duration_level(action_id, reward, bool(signal.stagnated))
         # Never carry an unverified reward forward to an unrelated subsequent action.
-        if has_outcome:
+        if has_outcome or not self.config.require_verified_execution:
             self._pending = None
         context_key = self._context_key(features)
         if features and features.scene_change:
@@ -262,6 +280,31 @@ class AdaptiveExplorer:
                 # counterfactual from consuming the live controller's randomness.
                 self.rng.setstate(guided_rng_after)
             self._active_trial_action = action_index
+            self.last_penalty_effect = {"selection_changed": False,
+                "selected_action_id": self._action_id(action_index, self.candidates[action_index]),
+                "counterfactual_action_id": None,
+                "penalized_candidates": sorted(self._action_penalties)}
+            if self._action_penalties:
+                live_penalties = self._action_penalties
+                live_state = self.rng.getstate()
+                self._action_penalties = {}
+                self.rng.setstate(guided_rng_state)
+                penalty_baseline_index, _ = self._select(context_key, force_explore=recovering)
+                self.rng.setstate(live_state)
+                self._action_penalties = live_penalties
+                baseline_id = self._action_id(penalty_baseline_index, self.candidates[penalty_baseline_index])
+                selected_id = self._action_id(action_index, self.candidates[action_index])
+                self.last_penalty_effect = {
+                    "selection_changed": baseline_id != selected_id,
+                    "selected_action_id": selected_id,
+                    "counterfactual_action_id": baseline_id,
+                    "penalized_candidates": sorted(live_penalties),
+                }
+            elif not self._action_penalties:
+                self.last_penalty_effect = {"selection_changed": False,
+                    "selected_action_id": self._action_id(action_index, self.candidates[action_index]),
+                    "counterfactual_action_id": self._action_id(action_index, self.candidates[action_index]),
+                    "penalized_candidates": []}
             duration_index = self.duration_levels.get(
                 self._action_id(action_index, self.candidates[action_index]), 0
             )
@@ -299,7 +342,9 @@ class AdaptiveExplorer:
             action["y"] = float(action["y"]) * self.viewport[1]
         if action.get("action") == "set_keys":
             action.pop("duration", None)
-        action_id = self._action_id(action_index, action)
+        # Candidate identity is derived from its canonical action before viewport
+        # coordinates are expanded for execution.
+        action_id = self._action_id(action_index, self.candidates[action_index])
         self._pending = (action_id, context_key, features.difference if features else 0.0)
         duration = max(0.2, observation.remaining_s or 0.2)
         decision = Decision(
@@ -320,6 +365,7 @@ class AdaptiveExplorer:
             valid_until_monotonic_s=max(now, started) + 1.0,
             priority=0,
             max_observation_age_s=1.0,
+            candidate_id=action_id,
         )
         self._last_observation = observation
         self._last_features = features

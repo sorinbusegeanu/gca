@@ -39,6 +39,9 @@ class MacroExecutor:
         self._task: asyncio.Task | None = None
         self.active = False
         self.horizon_reached = False
+        self.started_at_monotonic_s: float | None = None
+        self.terminated_at_monotonic_s: float | None = None
+        self.termination_reason: str | None = None
 
     async def run(
         self,
@@ -49,6 +52,9 @@ class MacroExecutor:
             raise RuntimeError("macro executor already has an active program")
         self.active = True
         self.horizon_reached = False
+        self.started_at_monotonic_s = asyncio.get_running_loop().time()
+        self.terminated_at_monotonic_s = None
+        self.termination_reason = None
         self._task = asyncio.current_task()
         try:
             budget = asyncio.timeout(self.max_horizon_s)
@@ -67,10 +73,14 @@ class MacroExecutor:
                 # exact-horizon programs to be reported as failures after the
                 # next 200 ms observation boundary collected the task result.
                 self.horizon_reached = True
+                self.termination_reason = "horizon_reached"
         finally:
             try:
                 await self.authority.release_all_inputs()
             finally:
+                if self.termination_reason is None:
+                    self.termination_reason = "interrupted" if asyncio.current_task().cancelling() else "completed"
+                self.terminated_at_monotonic_s = asyncio.get_running_loop().time()
                 self.active = False
                 self._task = None
 
@@ -92,6 +102,28 @@ def normalize_provider_program(source: str, *, max_horizon_s: float = MAX_MACRO_
     execution path. Only literal arguments and a small explicit command set are
     accepted. Existing DSL is returned unchanged.
     """
+    natural = []
+    changed = False
+    for segment in source.split(";"):
+        match = re.fullmatch(
+            r"\s*press\s+([A-Za-z][A-Za-z0-9]*)"
+            r"(?:\s+(?:for\s+)?([0-9]+(?:\.[0-9]+)?)\s*(ms|s)?)?\s*",
+            segment, flags=re.IGNORECASE,
+        )
+        if match:
+            key, amount, unit = match.groups()
+            if amount is None:
+                natural.append(f"tap {key}")
+            else:
+                seconds = float(amount) / 1000.0 if unit and unit.lower() == "ms" else float(amount)
+                if not math.isfinite(seconds) or seconds <= 0 or seconds > max_horizon_s:
+                    raise ActionProgramError("provider press duration is outside the macro horizon")
+                natural.append(f"hold {key} {max(1, round(seconds * 1000))}")
+            changed = True
+        else:
+            natural.append(segment.strip())
+    if changed:
+        return "; ".join(natural)
     try:
         segments = [ast.parse(part.strip(), mode="eval").body for part in source.split(";")]
     except SyntaxError:

@@ -310,3 +310,36 @@ V5.1 capabilities are independently configurable through the `--v51-*` flags; th
 named profile enables all corrections. See
 [`docs/experiments/V5.1.md`](experiments/V5.1.md) for regression evidence and measured
 results.
+
+## V6 generated closed-loop controllers
+
+V6 adds `controller` as a fourth VLM response mode beside autonomous CPU, strategic CPU
+guidance and open-loop macro. The V6 schema stages controller source and applicability
+inside a proposal. The harness validates the source, creates an isolated runtime and
+smoke-processes a public screenshot before activation. Stale, cross-episode, scene-invalid
+or failed proposals leave CPU exploration available. An active controller receives a
+fresh screenshot and actual recent execution outcomes every decision; it can emit at most
+one validated keyboard/mouse action, an existing five-second macro, or an explicit
+handoff. The model remains asynchronous and can replace or interrupt a controller while
+the CPU explorer and browser timing grid continue.
+
+`IsolatedControllerRuntime` uses one persistent Docker container per active controller.
+The worker has no network, a read-only root filesystem, a read-only bind-mounted runner,
+64 MB noexec tmpfs, an unprivileged UID, all Linux capabilities dropped, a 2 CPU quota,
+1 GB memory limit and 16-process limit. Controller decisions have a 150 ms deadline;
+controllers are capped at 120 seconds. Only the JSON-lines protocol, public game brief,
+controls, viewport, screenshots, public timing and actual input outcomes cross the
+boundary. The controller process never receives evaluator state or browser handles.
+Its output is revalidated against public controls and viewport dimensions before the
+existing `ActionExecutor` can dispatch it. Timeouts terminate the runtime and request
+CPU fallback. The controller API is `gca.controller.v1`; see
+[`harnesses/generated_controller.py`](../harnesses/generated_controller.py) and
+[`harnesses/generated_controller_worker.py`](../harnesses/generated_controller_worker.py).
+
+Verified reward attribution is enabled for V5.1 and V6 structured profiles. The default
+CPU explorer retains its historical visual-learning behavior so V2 experiments remain
+reproducible. The benchmark separates controller ownership time, active input time and
+waiting time, and records generated source, activation/termination events, decision
+latency, handoff reason and attribution IDs in run artifacts. See
+[`docs/experiments/V6.md`](experiments/V6.md) for host-specific isolation limitations
+and the measured validation/benchmark results.

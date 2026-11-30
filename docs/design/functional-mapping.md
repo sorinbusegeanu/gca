@@ -1,6 +1,6 @@
 # Functional mapping to F1–F9
 
-This map records implemented and experimentally measured behavior through V5.1.
+This map records implemented and experimentally measured behavior through V6 validation.
 Planned work is not reported as implemented merely because compatible interfaces exist.
 
 | Function | Implemented behavior | Current limitation | Next extension |
@@ -8,10 +8,10 @@ Planned work is not reported as implemented merely because compatible interfaces
 | **F1 — Objective understanding** | V5 retains the VLM's episode objective and sub-objective, visible progress evidence, confidence and provenance across requests. | Progress remains a visual/model inference, not trusted scoring; no calibrated objective-progress detector. | Evaluate strategy persistence against game-specific progress signals without exposing evaluator state. |
 | **F2 — Visual perception** | `VisualFeatureExtractor` computes bounded grayscale frame differences, coarse translation, changed-pixel fraction, average-hash novelty, scene transitions, static screens and repetitions. | No object detection, semantic recognition or robust optical flow; translation and thresholds are generic. | V8 reusable visual algorithms and structured world state. |
 | **F3 — World modelling** | V5 keeps bounded 200 ms visual history, representative scene images, landmarks, mechanics and episode-local strategy. | No cross-episode retention; scene labels depend on generic visual change. | V8 structured world modelling and reusable visual algorithms. |
-| **F4 — Mechanics discovery** | V2 runs bounded trials; V5 associates actual inputs/macros with before/after visual changes, failure, stagnation and terminal macro events; repeated stagnant actions demote matching CPU candidates. | Environmental motion can still coincide with action effects; the effect signal is visual, not objective reward. | Test contextual action-effect quality and navigation on repeated seeds. |
+| **F4 — Mechanics discovery** | V2 runs bounded trials; V5 associates actual inputs/macros with before/after visual changes, failure, stagnation and terminal macro events; V6 generated controllers can test visual mechanics using closed-loop actions. | Environmental motion can still coincide with action effects; the effect signal is visual, not objective reward. | Test contextual action-effect quality and navigation on repeated seeds. |
 | **F5 — Strategic planning** | V5 sends persistent objective/sub-objective, prior intent, actual outcomes and selected historical screenshots through a dedicated structured response contract. | VLM progress and applicability claims are uncalibrated; only GPT-6-Luna live integration has been exercised so far. | Compare structured strategic quality and model portability across V3-B/C. |
-| **F6 — Controller development** | V5 keeps V4.1 action programs and CPU fallback; macros compile through the same input authority and carry a visual applicability condition. | Five-second open-loop ceiling remains; source-age expiry limits macro use when model latency is long. | Use memory to improve coherent macro utility; V6 remains closed-loop generated controllers. |
-| **F7 — Real-time execution** | The standard run kept observations, asynchronous inference and CPU decisions on the 200 ms grid; freshness, scene, episode, control and coordinate validity are checked at execution. | Ten missed decision boundaries and eight source-age expirations; Chromium is real-time, not lockstep. | Reduce missed boundaries and background inference stalls. |
+| **F6 — Controller development** | V6 can validate and execute model-generated Python controllers against visual observations inside a restricted persistent worker; generated actions and macros return to the shared executor. | Docker isolation is host-dependent; controller benchmark evidence awaits the standard run. | Measure controller contribution and retain successful source/trace provenance. |
+| **F7 — Real-time execution** | Observation and CPU decisions continue on the 200 ms grid during background inference and controller operation; each generated decision has a 150 ms deadline and controller lifetime is capped at 120 s. | Chromium remains real-time, not lockstep; generated Python deadlines and sandbox startup add overhead. | Measure missed boundaries and controller latency under standard games. |
 | **F8 — Performance assessment** | V5 action-effect history records action completion/errors, screenshot change, input events, scene transitions and macro end reasons; model response validity and usage are counted. | Screen change is not proof of task progress; valid schema does not guarantee useful strategy. | Correlate public visual progress evidence with outcomes while preserving evaluator isolation. |
 | **F9 — Learning and adaptation** | Episode-local UCB uses repeated observed stagnation to reduce matched candidate priority; strategy facts persist across VLM requests and clear between episodes. | No cross-episode learning; action matching is exact-shape and visual effects are noisy. | Develop robust generalized effects and transfer in later milestones. |
 
@@ -34,6 +34,13 @@ V4.1 measurements and the evaluator-isolated Blarglike input diagnostic are in
 
 V5 live structured-response validation, temporal memory budgets and the standard
 four-game results are in [`../experiments/V5.md`](../experiments/V5.md).
+
+V6 adds API/source validation, a restricted persistent worker with no network and
+resource limits, screenshot-driven controller decisions, explicit handoff and CPU
+fallback, and execution-owned controller attribution. Verified reward attribution is
+profile-scoped to V5.1/V6 so the default V2 explorer retains its historical behavior.
+Targeted live results and standard-baseline status are recorded in
+[`../experiments/V6.md`](../experiments/V6.md).
 
 ## Source boundaries
 

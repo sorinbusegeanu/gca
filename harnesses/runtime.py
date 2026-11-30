@@ -27,6 +27,10 @@ class ControllerProposal:
     priority: int = 0
     max_observation_age_s: float = 1.0
     macro_proposal: "StrategicProposal | None" = None
+    # Stable candidate identity selected by a CPU controller. This is copied into
+    # executor events so visual outcomes can be attributed only to dispatched input.
+    candidate_id: str | None = None
+    release_inputs: bool = False
 
     def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
         """Reject expired, future-dated, cross-episode, or stale observations."""
@@ -82,6 +86,9 @@ class StrategicProposal:
     applicability_conditions: dict[str, Any] = field(default_factory=dict)
     context_fingerprint: str | None = None
     guidance_candidate_ids: tuple[str, ...] = ()
+    generated_controller: Any | None = None
+    generated_runtime: Any | None = None
+    controller_id: str | None = None
 
     def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
         if now_monotonic_s > self.request.deadline_monotonic_s:

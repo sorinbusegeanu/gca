@@ -156,6 +156,83 @@ def test_v51_ineffective_memory_is_contextual_and_success_resets_penalty():
     assert harness._ineffective_penalties("s1") == {}
 
 
+def test_v51_ineffective_memory_filters_current_visual_context():
+    from harnesses.vlm.temporal_memory import ActionEffect
+    harness = HybridHarness(model_id="codex-player", response_mode="v5.1-structured")
+    harness._episode_id = "ep"
+    harness.scene_id = "s1"
+    base = dict(observation_id="o", t=1, actions=(), completed=True, errors=(),
+        visual_change=False, scene_changed=False, assessment="stagnant", episode_id="ep",
+        scene_id="s1", controller_id=harness.controller_id, candidate_id="c1",
+        actual_input=True)
+    harness.temporal_memory._effects.extend(
+        ActionEffect(**{**base, "context_key": context, "execution_id": f"{context}-{i}"})
+        for context in ("quiet:novel", "moving:familiar") for i in range(3))
+    assert harness._ineffective_penalties("s1", "quiet:novel") == {"c1": 0.25}
+    assert harness._ineffective_penalties("s1", "moving:familiar") == {"c1": 0.25}
+    assert harness._ineffective_penalties("s1", "quiet:familiar") == {}
+
+
+def test_cpu_reward_requires_verified_matching_execution_and_proposal_has_id(tmp_path):
+    from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
+    from harnesses.base import ActionOutcome
+
+    async def run():
+        game = SimpleNamespace(game_rules="Press a to move.", width=24, height=24,
+            player=SimpleNamespace(controls=SimpleNamespace(allowed_keys={"a"}, lifecycle_keys=set(),
+                allow_clicks=False, input_semantics={}), context=SimpleNamespace(control_notes="Press a.")))
+        explorer = AdaptiveExplorer(ExplorerConfig(seed=2, max_actions=1,
+                                                   require_verified_execution=True))
+        await explorer.activate(HarnessContext("ep", game, None, ActionContract(), seed=2))
+        first_path, second_path = tmp_path / "first.png", tmp_path / "second.png"
+        Image.new("RGB", (24, 24), "black").save(first_path)
+        Image.new("RGB", (24, 24), (25, 25, 25)).save(second_path)
+        first = HarnessObservation(0, 0, screenshot_path=first_path, episode_id="ep",
+            observation_id="ep:0", captured_at_monotonic_s=time.monotonic(), remaining_s=10)
+        proposal = await explorer.decide(first)
+        assert proposal.candidate_id
+        execution_id = "actual-exec"
+        wrong = HarnessObservation(1, .2, screenshot_path=second_path, episode_id="ep",
+            observation_id="ep:1", captured_at_monotonic_s=time.monotonic(), remaining_s=9.8,
+            action_outcome=ActionOutcome(input_events=({"execution_id": execution_id},),
+                execution_events=({"execution_id": execution_id, "candidate_id": "wrong",
+                    "controller_id": explorer.controller_id, "state": "completed"},)))
+        await explorer.decide(wrong)
+        assert not explorer.stats
+        proposal2 = await explorer.decide(HarnessObservation(2, .4, screenshot_path=first_path,
+            episode_id="ep", observation_id="ep:2", captured_at_monotonic_s=time.monotonic(),
+            remaining_s=9.6, action_outcome=ActionOutcome()))
+        matched = HarnessObservation(3, .6, screenshot_path=second_path, episode_id="ep",
+            observation_id="ep:3", captured_at_monotonic_s=time.monotonic(), remaining_s=9.4,
+            action_outcome=ActionOutcome(input_events=({"execution_id": execution_id},),
+                execution_events=({"execution_id": execution_id,
+                    "candidate_id": proposal2.candidate_id,
+                    "controller_id": explorer.controller_id, "state": "completed"},)))
+        await explorer.decide(matched)
+        assert sum(value[1] for value in explorer.stats.values()) == 1
+        await explorer.close()
+
+    asyncio.run(run())
+
+
+def test_macro_executor_owns_start_and_terminal_timestamps():
+    from harnesses.actions import CompiledActionProgram
+    from harnesses.macros import MacroExecutor
+
+    class Authority:
+        async def execute_actions(self, _actions): pass
+        async def release_all_inputs(self): pass
+
+    async def run():
+        executor = MacroExecutor(Authority())
+        await executor.run(CompiledActionProgram("wait", ({"action": "wait", "duration": 0.0},),
+                                                   0.0, False, False, 1.0))
+        assert executor.started_at_monotonic_s is not None
+        assert executor.terminated_at_monotonic_s >= executor.started_at_monotonic_s
+        assert executor.termination_reason == "completed"
+    asyncio.run(run())
+
+
 def test_provider_action_call_syntax_is_deterministically_lowered_and_bounded():
     from harnesses.macros import compile_action_program, normalize_provider_program
     normalized = normalize_provider_program(
@@ -172,6 +249,15 @@ def test_provider_action_normalizer_never_evaluates_expressions():
     from harnesses.macros import normalize_provider_program
     source = '__import__("os").system("touch /tmp/gca-v51-unsafe")'
     assert normalize_provider_program(source) == source
+
+
+def test_provider_natural_press_forms_lower_to_valid_bounded_actions():
+    from harnesses.macros import compile_action_program, normalize_provider_program
+    normalized = normalize_provider_program("press ArrowDown 0.05; press Space for 0.2s")
+    assert normalized == "hold ArrowDown 50; hold Space 200"
+    program = compile_action_program(normalized, allowed_keys={"ArrowDown", "Space"},
+                                     max_horizon_s=1.0)
+    assert program.duration_s == pytest.approx(0.25)
 
 
 def test_macro_horizon_is_a_clean_terminal_state_and_releases_inputs():
@@ -239,6 +325,40 @@ def test_cancelled_inference_gets_one_terminal_event():
         assert sum(event.get("state") == "cancelled"
                    for event in harness.metrics["inference_events"]) == 1
         await harness.close()
+    asyncio.run(run())
+
+
+def test_finish_episode_cancels_pending_request_and_reconciles_without_waiting():
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v6-structured")
+        harness.metrics["inference_events"].append({"request_id": "r-finish", "state": "scheduled"})
+        harness.metrics["inference_requests_started"] = 1
+        harness._task_request_id = "r-finish"
+
+        async def pending():
+            await asyncio.Event().wait()
+
+        harness._task = asyncio.create_task(pending())
+        await harness.finish_episode()
+        assert harness._task is None
+        assert harness.metrics["inference_requests_cancelled"] == 1
+        assert harness.metrics["telemetry_reconciliation"]["inference_requests"]["reconciled"]
+        assert sum(event.get("state") == "cancelled"
+                   for event in harness.metrics["inference_events"]) == 1
+
+        # A missing task handle is also closed out, so the request cannot be
+        # mistaken for a result that might update a later episode.
+        orphan = HybridHarness(model_id="codex-player", response_mode="v6-structured")
+        orphan.metrics["inference_events"].append({"request_id": "r-orphan", "state": "scheduled"})
+        orphan.metrics["inference_requests_started"] = 1
+        orphan.metrics["macro_events"].append({"macro_id": "m-orphan", "state": "generated"})
+        await orphan.finish_episode()
+        assert orphan.metrics["telemetry_reconciliation"]["inference_requests"]["reconciled"]
+        assert orphan.metrics["telemetry_reconciliation"]["macros"]["reconciled"]
+        assert orphan.metrics["macros_rejected"] == 1
+        assert orphan.metrics["inference_events"][-1]["reason"] == (
+            "episode cleanup discarded an untracked request")
+
     asyncio.run(run())
 
 

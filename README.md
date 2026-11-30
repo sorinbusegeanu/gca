@@ -20,7 +20,7 @@ measured results from the previous baseline.
 | V4.1 | Macro-first contract and discrete-control correction | Implemented and standard benchmark complete at 0.165781; details in [`docs/experiments/V4.1.md`](docs/experiments/V4.1.md) |
 | V5 | Temporal visual memory, action effects and persistent strategy | Implemented; 96.76% structured response validity; standard 4×600 s aggregate 0.094033 in [`docs/experiments/V5.md`](docs/experiments/V5.md). |
 | V5.1 | Correctness, execution reliability and regression fixes | Implemented; 132 tests pass; corrected 4×600 s baseline complete at 0.127105 with 4/4 scoring coverage. See [`docs/experiments/V5.1.md`](docs/experiments/V5.1.md). |
-| V6 | Runtime-generated closed-loop controllers (F6, F7) | Planned |
+| V6 | Runtime-generated closed-loop controllers (F4–F8) | Implemented behind the V6 hybrid profile; Docker-isolated runtime and deterministic tests pass. Live validation and standard benchmark status are recorded in [`docs/experiments/V6.md`](docs/experiments/V6.md). |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
@@ -208,6 +208,14 @@ applicability and lifecycle metrics auditable. Select `--hybrid-config V5.1` for
 corrected structured contract; individual V5.1 capabilities can be toggled with the
 `--v51-*` options. The corrected full-duration run and the superseded diagnostic run are
 distinguished in [`docs/experiments/V5.1.md`](docs/experiments/V5.1.md).
+
+V6 adds a persistent, network-disabled Docker worker for model-generated visual
+controllers. The controller receives current and recent screenshots, public instructions,
+and actual execution outcomes; it returns validated keyboard/mouse proposals through the
+same `ActionExecutor` used by the CPU explorer and macros. Run a V6 experiment with
+`.venv/bin/python -m gca.benchmark --suite gga-practice --agent hybrid --hybrid-config V6`.
+The default profile is GPT-6-Luna/medium. See [`docs/experiments/V6.md`](docs/experiments/V6.md)
+for sandbox limits, reproducible commands, validation evidence and benchmark status.
 
 ## Project layout
 

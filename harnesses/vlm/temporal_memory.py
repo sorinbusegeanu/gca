@@ -231,8 +231,10 @@ class TemporalVisualMemory:
                     program_status=state, program_reason=execution.get("completion_status"),
                     input_events=tuple(actual_events), episode_id=observation.episode_id,
                     scene_id=observation.scene_id,
-                    context_key=("moving" if visual_features is not None and
-                                 visual_features.difference > 0.03 else "quiet"),
+                    context_key=(
+                        ("moving" if visual_features.difference > 0.03 else "quiet")
+                        + (":novel" if getattr(visual_features, "novelty", 0.0) > 0.2 else ":familiar")
+                        if visual_features is not None else "unknown"),
                     controller_id=execution.get("controller_id"),
                     candidate_id=execution.get("candidate_id"), execution_id=execution_id,
                     actual_input=actual_input,
