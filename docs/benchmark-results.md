@@ -23,6 +23,7 @@ action commands per episode second. Errors/timeouts counts execution errors and
 | V5.1 | hybrid CPU explorer + gpt-6-luna / medium | 760.000 / 0.131944 | 2.000 / 0.001110 | 216.000 / 0.360000 | 12.000 / 0.015365 | 0.127105 | 4/4 | 71.727 / 127.551 | 0.031 / 0.044 | 0.201 / 0.206 | 3.3058 | 212 | 7041319 | 0 errors / 0 timeouts |
 | V6 | hybrid CPU explorer + gpt-6-luna / medium | 520.000 / 0.090278 | 3.000 / 0.002220 | 245.000 / 0.408333 | 16.000 / 0.020487 | 0.130329 | 4/4 | 69.471 / 122.644 | 0.032 / 0.047 | 0.201 / 0.211 | 4.1546 | 148 | 4978964 | 0 errors / 0 timeouts |
 | V6.3-4B-Native | hybrid CPU explorer + game2player-4b / off | 210.000 / 0.036458 | 4.000 / 0.003330 | 222.000 / 0.370000 | 13.000 / 0.016645 | 0.106608 | 4/4 | 70.995 / 121.489 | 0.032 / 0.045 | 0.200 / 0.214 | 4.1513 | 309 | 6711455 | 0 execution errors / 0 timeouts |
+| V6.4-Strata | hybrid CPU explorer + strata-qwen3.8-flash-next-iq3_s / medium | 150.000 / 0.026042 | 6.000 / 0.005549 | 197.000 / 0.328333 | 21.000 / 0.026889 | 0.096703 | 4/4 | 111.532 / 237.238 | 0.040 / 0.069 | 0.280 / 0.411 | 3.2875 | 73 | 1723995 | 0 errors / 0 timeouts |
 
 V1's Cavebots score and four-game aggregate include a supplemental 600-second rerun
 using the V1 model, reasoning effort and seed; its original full-suite Cavebots episode

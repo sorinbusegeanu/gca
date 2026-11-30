@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
@@ -19,7 +20,8 @@ from harnesses.cpu import AdaptiveExplorer
 from harnesses.hybrid import (HybridHarness, parse_guidance,
                               parse_macro_first_response, parse_strategic_response,
                               validate_compact_response, structured_response_schema,
-                              COMPACT_RESPONSE_SCHEMA_VERSION, _request_audit_payload)
+                              COMPACT_RESPONSE_SCHEMA_VERSION, V6_RESPONSE_SCHEMA,
+                              _request_audit_payload)
 from harnesses.macros import compile_action_program
 from harnesses.runtime import StrategicGuidance, StrategicProposal, StrategicRequest
 from gca.gga import load_practice_games
@@ -290,6 +292,54 @@ def test_qwen_backend_sends_sglang_json_schema_mode_for_structured_responses(mon
     assert sent["response_format"]["json_schema"]["schema"] == contract.structured_schema
     assert "tools" not in sent
     assert turn.actions == []
+    assert structured_response_arguments(turn.response, "gameplay_response") == expected
+
+
+def test_strata_profile_resolves_openai_multimodal_v6_configuration():
+    profile = load_model("strata-qwen3.8-flash-next-iq3_s")
+    assert profile.backend == "http_chat"
+    assert profile.codec == "qwen"
+    assert profile.model == "qwen3.8-flash-next-iq3_s"
+    assert profile.base_url == "http://127.0.0.1:8080/v1"
+    assert profile.api_key_env == ()
+    assert profile.context_capacity == 65536
+    assert profile.max_tokens == 4096
+    assert profile.thinking_request("medium") == {"reasoning_effort": "medium"}
+    assert profile.thinking_request("off") == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def test_strata_backend_serializes_image_and_decodes_full_v6_schema(monkeypatch):
+    from agents.codecs import structured_response_arguments
+
+    profile = load_model("strata-qwen3.8-flash-next-iq3_s")
+    profile = replace(profile, request_options=profile.thinking_request("medium"))
+    payload_seen = {}
+    expected = {"mode": "cpu", "objective": "move toward the door"}
+
+    def fake_post(url, payload, **kwargs):
+        payload_seen.update({"url": url, "payload": payload, "kwargs": kwargs})
+        return {"choices": [{"finish_reason": "stop", "message": {
+            "content": json.dumps(expected),
+        }}], "usage": {"prompt_tokens": 1200, "completion_tokens": 90}}
+
+    import agents.backends as backend_module
+    monkeypatch.setattr(backend_module, "_post_json", fake_post)
+    contract = ActionContract(structured_schema=V6_RESPONSE_SCHEMA,
+                              structured_name="gameplay_response")
+    screenshot = "data:image/png;base64,AAECAw=="
+    turn = HttpChatBackend().run(
+        profile,
+        Observation(Path("existing-benchmark.png"), 640, 480, screenshot, "AAECAw=="),
+        "full V6 instructions", [], contract)
+
+    assert payload_seen["url"] == "http://127.0.0.1:8080/v1/chat/completions"
+    content = payload_seen["payload"]["messages"][-1]["content"]
+    image = next(part for part in content if part["type"] == "image_url")
+    assert image["image_url"]["url"] == screenshot
+    assert payload_seen["payload"]["response_format"]["type"] == "json_schema"
+    assert payload_seen["payload"]["response_format"]["json_schema"]["schema"] == V6_RESPONSE_SCHEMA
+    assert payload_seen["payload"]["max_tokens"] == 4096
+    assert payload_seen["payload"]["reasoning_effort"] == "medium"
     assert structured_response_arguments(turn.response, "gameplay_response") == expected
 
 

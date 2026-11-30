@@ -80,10 +80,16 @@ def _hybrid_profile(model: str, effort: str, endpoint: str | None = None,
         endpoint = endpoint or os.environ.get(
             f"GCA_{model.upper().replace('-', '_')}_ENDPOINT"
         ) or os.environ.get("GCA_MODEL_ENDPOINT")
-        if not endpoint:
+        # A catalog profile can point at a provider-specific local server (for
+        # example Strata on :8080). Preserve it unless a run/environment override
+        # was explicitly supplied. Profiles with only `serve` retain the historical
+        # SGLang default.
+        endpoint = endpoint or resolved.get("base_url") or resolved.get("endpoint")
+        if not endpoint and (resolved.get("serve") or {}).get("engine") == "sglang":
             endpoint = "http://127.0.0.1:30000/v1"
-        resolved.pop("base_url", None)
-        resolved["base_url"] = endpoint.rstrip("/")
+        if endpoint:
+            resolved.pop("endpoint", None)
+            resolved["base_url"] = endpoint.rstrip("/")
     resolved["request_timeout"] = min(float(resolved.get("request_timeout", 180)), 85.0)
     if max_tokens is not None:
         if max_tokens < 1:
@@ -1570,8 +1576,17 @@ async def run_gga_benchmark(args) -> int:
     dry_endpoint = getattr(args, "model_endpoint", None) or os.environ.get(
         f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT"
     ) or os.environ.get("GCA_MODEL_ENDPOINT")
-    if agent_kind == "hybrid" and args.model in {"game2player-4b", "game2player-9b"} and not dry_endpoint:
-        dry_endpoint = "http://127.0.0.1:30000/v1"
+    dry_profile = None
+    if agent_kind == "hybrid" and not args.model.startswith("gpt-"):
+        try:
+            dry_profile = load_model(args.model)
+        except (FileNotFoundError, ValueError):
+            dry_profile = None
+        if dry_endpoint is None and dry_profile is not None:
+            dry_endpoint = (dry_profile.base_url or dry_profile.endpoint or
+                            ("http://127.0.0.1:30000/v1"
+                             if dry_profile.serve and dry_profile.serve.engine == "sglang"
+                             else None))
     if benchmark_version and (
         selected_ids != OFFICIAL_GAME_ORDER
         or duration_s != GGA_DEFAULT_DURATION_S
@@ -1598,7 +1613,8 @@ async def run_gga_benchmark(args) -> int:
                                 else load_model(args.model).resolve_thinking(None)
                                 if agent_kind == "hybrid" else None)),
             "hybrid_config": hybrid_config,
-            "model_max_tokens": getattr(args, "model_max_tokens", None),
+            "model_max_tokens": (getattr(args, "model_max_tokens", None) or
+                                 (dry_profile.max_tokens if dry_profile else None)),
             "model_endpoint": dry_endpoint,
             "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
             "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
@@ -1610,9 +1626,11 @@ async def run_gga_benchmark(args) -> int:
                              ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
                               else load_model(args.model).resolve_thinking(None)
                               if agent_kind == "hybrid" else None)),
-                "max_output_tokens": getattr(args, "model_max_tokens", None),
+                "max_output_tokens": (getattr(args, "model_max_tokens", None) or
+                                      (dry_profile.max_tokens if dry_profile else None)),
                 "model": args.model if agent_kind == "hybrid" else None,
                 "endpoint": dry_endpoint if agent_kind == "hybrid" else None,
+                "context_capacity": dry_profile.context_capacity if dry_profile else None,
             },
             "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
             "v51_features": _v51_features(args),
@@ -1647,7 +1665,8 @@ async def run_gga_benchmark(args) -> int:
                                  if resolved_profile and resolved_profile.serve else None),
         "hybrid_config": hybrid_config,
         "model_profile_path": str(profile) if agent_kind == "hybrid" else None,
-        "model_endpoint": getattr(args, "model_endpoint", None),
+        "model_endpoint": ((resolved_profile.endpoint or resolved_profile.base_url)
+                           if resolved_profile else getattr(args, "model_endpoint", None)),
         "model_max_tokens": resolved_profile.max_tokens if resolved_profile else None,
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
         "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
@@ -1658,7 +1677,10 @@ async def run_gga_benchmark(args) -> int:
             "thinking": selected_thinking,
             "max_output_tokens": resolved_profile.max_tokens if resolved_profile else None,
             "model": args.model if agent_kind == "hybrid" else None,
-            "endpoint": dry_endpoint if agent_kind == "hybrid" else None,
+            "endpoint": ((resolved_profile.endpoint or resolved_profile.base_url)
+                         if agent_kind == "hybrid" and resolved_profile else
+                         dry_endpoint if agent_kind == "hybrid" else None),
+            "context_capacity": resolved_profile.context_capacity if resolved_profile else None,
         },
         "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
         "generated_controller": {

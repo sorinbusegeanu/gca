@@ -46,6 +46,7 @@ class ModelProfileLike(Protocol):
     api_key_file: str | None
     headers: dict[str, str]
     max_tokens: int
+    context_capacity: int | None
     request_timeout: float
     image_detail: str
     request_options: dict[str, Any]

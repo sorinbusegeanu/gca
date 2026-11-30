@@ -1,0 +1,16 @@
+model_name: strata-qwen3.8-flash-next-iq3_s
+backend: http_chat
+codec: qwen
+model: qwen3.8-flash-next-iq3_s
+base_url: http://127.0.0.1:8080/v1
+max_tokens: 4096
+context_capacity: 65536
+request_timeout: 1800
+image_detail: auto
+# The local Strata preset (IQ3_S 64K) owns the actual context/vision settings.
+# Its chat endpoint accepts OpenAI image_url content parts and response_format JSON schema.
+thinking:
+  medium:
+    reasoning_effort: medium
+  'off':
+    chat_template_kwargs: {enable_thinking: false}

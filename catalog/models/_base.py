@@ -42,6 +42,7 @@ _KNOWN_FIELDS = {
     "api_key_file",
     "headers",
     "max_tokens",
+    "context_capacity",
     "request_timeout",
     "image_detail",
     "request_options",
@@ -110,6 +111,9 @@ class ModelProfile:
     api_key_file: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
     max_tokens: int = 4096
+    # Server-side context window. Informational for clients; local launch presets
+    # must be configured to provide at least this capacity.
+    context_capacity: int | None = None
     request_timeout: float = 120.0
     image_detail: str = "auto"
     request_options: dict[str, Any] = field(default_factory=dict)
@@ -150,9 +154,12 @@ class ModelProfile:
         if image_detail not in _IMAGE_DETAILS:
             raise ValueError(f"Unsupported image_detail: {image_detail}")
         max_tokens = as_int(raw.get("max_tokens"), default=4096)
+        context_capacity = as_int(raw.get("context_capacity"), default=0) or None
         request_timeout = as_float(raw.get("request_timeout"), default=120.0)
         if max_tokens <= 0:
             raise ValueError("max_tokens must be greater than zero")
+        if context_capacity is not None and context_capacity <= 0:
+            raise ValueError("context_capacity must be greater than zero")
         if request_timeout <= 0:
             raise ValueError("request_timeout must be greater than zero")
 
@@ -186,6 +193,7 @@ class ModelProfile:
             api_key_file=as_optional_text(raw.get("api_key_file")),
             headers={str(key): str(value) for key, value in headers.items()},
             max_tokens=max_tokens,
+            context_capacity=context_capacity,
             request_timeout=request_timeout,
             image_detail=image_detail,
             request_options=as_mapping(raw.get("request_options")),
@@ -223,6 +231,8 @@ class ModelProfile:
             "image_detail": self.image_detail,
             "thinking": {level: dict(fields) for level, fields in self.thinking.items()},
         }
+        if self.context_capacity is not None:
+            out["context_capacity"] = self.context_capacity
         for name in ("base_url", "endpoint", "api_key_file"):
             if getattr(self, name):
                 out[name] = getattr(self, name)

@@ -228,6 +228,34 @@ def test_v63_native_profile_selects_qwen_actions_and_original_budget(tmp_path, c
     assert config["model_max_tokens"] == 512
 
 
+def test_strata_profile_endpoint_and_capacity_survive_hybrid_resolution(tmp_path, capsys):
+    import json
+    import asyncio
+    from gca.gga_benchmark import _hybrid_profile, run_gga_benchmark
+
+    path = _hybrid_profile("strata-qwen3.8-flash-next-iq3_s", "medium")
+    import yaml
+    resolved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert resolved["base_url"] == "http://127.0.0.1:8080/v1"
+    assert resolved["context_capacity"] == 65536
+    assert resolved["max_tokens"] == 4096
+
+    args = parser().parse_args([
+        "--suite", "gga-practice", "--agent", "hybrid", "--games", "off_line",
+        "--duration-s", "1", "--seed", "67", "--model",
+        "strata-qwen3.8-flash-next-iq3_s", "--model-thinking", "medium",
+        "--hybrid-response-mode", "v6-structured", "--dry-run",
+        "--run-id", "v64-strata-profile-test", "--output", str(tmp_path / "strata-dry"),
+    ])
+    async def run():
+        assert await run_gga_benchmark(args) == 0
+    asyncio.run(run())
+    config = json.loads(capsys.readouterr().out)
+    assert config["model_endpoint"] == "http://127.0.0.1:8080/v1"
+    assert config["resolved_inference_configuration"]["context_capacity"] == 65536
+    assert config["resolved_inference_configuration"]["max_output_tokens"] == 4096
+
+
 @pytest.mark.parametrize(("profile", "default_mode", "default_tokens"), [
     ("V6.4-4B-Native", "native-qwen", 512),
     ("V6.4-4B-Structured", "compact-structured", 256),
