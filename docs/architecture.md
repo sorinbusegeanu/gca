@@ -377,3 +377,16 @@ timeline viewer. Image bytes are redacted from request payloads and referenced b
 ordered screenshot paths. The viewer can reconstruct older runs from their legacy
 artifacts and marks missing historical telemetry rather than inferring it. See
 [`docs/experiments/V6.5.md`](experiments/V6.5.md) for schema, smoke overhead and limits.
+
+V6.6 runs the read-only FastAPI/SSE dashboard as a process separate from gameplay. Its
+discovery layer groups episode traces under run directories, polls appended JSONL bytes
+without consuming partial records, deduplicates by event ID and orders API pages by
+trace sequence. The memory window is bounded; every SSE connection owns a byte-offset
+cursor so late out-of-order appends and simultaneous browsers do not lose events.
+Reconnects resume after the last complete record, and historical requests page by
+sequence. The API confines screenshot paths to
+their episode directories. Event lists and live streams omit large prompt/response and
+controller-source fields; selecting an event loads those fields and correlated events
+on demand. Legacy episodes use the same interface with reconstructed labels. The server
+binds to loopback by default, and it never reads evaluator `states.jsonl` for live
+agent context. See [`docs/experiments/V6.6.md`](experiments/V6.6.md).

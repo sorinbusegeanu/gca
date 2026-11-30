@@ -104,6 +104,15 @@ def format_gga_result_row(version: str, results: dict[str, Any]) -> str:
         "asteroid_capitalist", "blarglike", "cavebots", "off_line"
     )]
     aggregate = results.get("aggregate_score")
+    comparable_scores = [
+        float(row["normalized_score"])
+        for row in rows
+        if row.get("raw_score") is not None
+        and row.get("normalized_score") is not None
+        and math.isfinite(float(row["raw_score"]))
+        and math.isfinite(float(row["normalized_score"]))
+    ]
+    comparable_aggregate = sum(comparable_scores) / len(comparable_scores) if comparable_scores else None
     actions_rate = metrics.get("effective_actions_per_s")
     errors = metrics["execution_errors"]
     timeouts = metrics["decision_timeouts"]
@@ -112,7 +121,7 @@ def format_gga_result_row(version: str, results: dict[str, Any]) -> str:
     if unscored:
         error_text += f"; {unscored} unscored"
     fields = [
-        version, model, *score_cells, _fmt(aggregate),
+        version, model, *score_cells, _fmt(aggregate), _fmt(comparable_aggregate),
         f"{coverage['scored']}/{coverage['total']}",
         latency("screenshot_capture_latency_s", 1000),
         latency("decision_latency_s"),

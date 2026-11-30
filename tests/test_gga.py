@@ -332,11 +332,11 @@ def test_standard_results_table_appends_once_without_rewriting_history(tmp_path:
     table.write_text(
         "# Results\n\n| Version | Agent / model configuration | Asteroid Capitalist (raw / norm) | "
         "Blarglike (raw / norm) | Cavebots (raw / norm) | Off Line (raw / norm) | "
-        "Aggregate normalized | Scoring coverage | Screenshot latency mean/p95 (ms) | "
+        "Official aggregate normalized | Comparable aggregate (scored games) | Scoring coverage | Screenshot latency mean/p95 (ms) | "
         "Decision latency mean/p95 (s) | Observation-to-action mean/p95 (s) | Actions/s | "
         "Model calls | Total tokens | Errors/timeouts |\n"
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
-        "| V1 | historical | 1 / 0.1 | 1 / 0.1 | N/A / 0 | 1 / 0.1 | 0.075 | 3/4 | "
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
+        "| V1 | historical | 1 / 0.1 | 1 / 0.1 | N/A / 0 | 1 / 0.1 | 0.075 | 0.100000 | 3/4 | "
         "N/A / N/A | N/A / N/A | N/A / N/A | N/A | 3 | 30 | N/A |\n",
         encoding="utf-8",
     )
@@ -356,6 +356,7 @@ def test_standard_results_table_appends_once_without_rewriting_history(tmp_path:
     text = table.read_text(encoding="utf-8")
     assert text.count("| V1.1 |") == 1
     assert "N/A / 0.000000" in text
+    assert "0.500000 | 1.000000 | 1/2" in text
     with pytest.raises(ValueError, match="already exists"):
         append_gga_result_row(results, "V1.1", table)
     assert text.count("| V1 | historical") == 1

@@ -4,26 +4,31 @@ This table is the cumulative comparison record for the official four-game GGA
 practice suite. Scores are `raw / normalized`; normalized scores use the public GGA
 reference/floor and official unweighted mean. An unscored game contributes zero to
 the aggregate, while scoring coverage reports how many games have a trusted raw
-score. Latencies are seconds except screenshot capture, which is milliseconds;
+score. The comparable aggregate averages only games with finite evaluator raw and
+normalized scores; historical rows with complete four-game coverage therefore match
+the official aggregate. Latencies are seconds except screenshot capture, which is milliseconds;
 latency cells are `mean / p95`. Actions/s counts successfully completed high-level
 action commands per episode second. Errors/timeouts counts execution errors and
 90-second decision deadline expirations; duration-budget completion is expected.
 
-| Version | Agent / model configuration | Asteroid Capitalist (raw / norm) | Blarglike (raw / norm) | Cavebots (raw / norm) | Off Line (raw / norm) | Aggregate normalized | Scoring coverage | Screenshot latency mean/p95 (ms) | Decision latency mean/p95 (s) | Observation-to-action mean/p95 (s) | Actions/s | Model calls | Total tokens | Errors/timeouts |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| V1 | GPT-6-Luna / medium (Cavebots scoring backfill) | 300 / 0.052083 | 5 / 0.004440 | 132 / 0.220000 | 46 / 0.058899 | 0.083855 | 4/4 | 64.639 / N/A | 9.339 / 14.489 | N/A / N/A | N/A | 305 | 15555280 | 0 errors / 0 timeouts; Cavebots from supplemental 600 s rerun |
-| V1.1 | gpt-6-luna / medium | 590.000 / 0.102431 | 4.000 / 0.003330 | 121.000 / 0.201667 | 53.000 / 0.067862 | 0.093822 | 4/4 | 64.839 / 126.996 | 9.470 / 15.643 | 9.560 / 15.800 | 0.0938 | 247 | 12277385 | 0 errors / 0 timeouts |
-| V2 | CPU-only adaptive explorer | 0.000 / 0.000000 | 1.000 / 0.000000 | 0.000 / 0.000000 | 18.000 / 0.023047 | 0.005762 | 4/4 | 56.268 / 82.013 | 0.015 / 0.021 | 0.201 / 0.217 | 4.7542 | 0 | 0 | 0 errors / 0 timeouts |
-| V2-corrected | CPU-only adaptive explorer | 0.000 / 0.000000 | 2.000 / 0.001110 | 141.000 / 0.235000 | 43.000 / 0.055058 | 0.072792 | 4/4 | 60.723 / 108.027 | 0.015 / 0.022 | 0.200 / 0.216 | 3.5213 | 0 | 0 | 0 errors / 0 timeouts |
-| V2-final | CPU-only adaptive explorer | 420.000 / 0.072917 | 1.000 / 0.000000 | 223.000 / 0.371667 | 45.000 / 0.057618 | 0.125550 | 4/4 | 71.334 / 124.769 | 0.016 / 0.024 | 0.200 / 0.216 | 3.1612 | 0 | 0 | 0 errors / 0 timeouts |
-| V3 | hybrid CPU explorer + gpt-6-luna / medium | 570.000 / 0.098958 | 1.000 / 0.000000 | 320.000 / 0.533333 | 58.000 / 0.074264 | 0.176639 | 4/4 | 73.359 / 125.344 | 0.016 / 0.024 | 0.200 / 0.212 | 1.2896 | 189 | 8222044 | 0 errors / 0 timeouts |
-| V4 | hybrid CPU explorer + gpt-6-luna / medium | 900.000 / 0.156250 | 1.000 / 0.000000 | 142.000 / 0.236667 | 47.000 / 0.060179 | 0.113274 | 4/4 | 64.099 / 121.914 | 0.015 / 0.023 | 0.200 / 0.214 | 0.7996 | 207 | 8736157 | 0 errors / 0 timeouts |
-| V4.1 | hybrid CPU explorer + gpt-6-luna / medium | 220.000 / 0.038194 | 2.000 / 0.001110 | 362.000 / 0.603333 | 16.000 / 0.020487 | 0.165781 | 4/4 | 72.164 / 123.400 | 0.016 / 0.023 | 0.201 / 0.213 | 4.2292 | 163 | 6420106 | 0 errors / 0 timeouts |
-| V5 | hybrid CPU explorer + gpt-6-luna / medium | 340.000 / 0.059028 | 2.000 / 0.001110 | 175.000 / 0.291667 | 19.000 / 0.024328 | 0.094033 | 4/4 | 68.954 / 120.447 | 0.031 / 0.043 | 0.200 / 0.213 | 4.2142 | 248 | 4673615 | 0 errors / 0 timeouts |
-| V5.1 | hybrid CPU explorer + gpt-6-luna / medium | 760.000 / 0.131944 | 2.000 / 0.001110 | 216.000 / 0.360000 | 12.000 / 0.015365 | 0.127105 | 4/4 | 71.727 / 127.551 | 0.031 / 0.044 | 0.201 / 0.206 | 3.3058 | 212 | 7041319 | 0 errors / 0 timeouts |
-| V6 | hybrid CPU explorer + gpt-6-luna / medium | 520.000 / 0.090278 | 3.000 / 0.002220 | 245.000 / 0.408333 | 16.000 / 0.020487 | 0.130329 | 4/4 | 69.471 / 122.644 | 0.032 / 0.047 | 0.201 / 0.211 | 4.1546 | 148 | 4978964 | 0 errors / 0 timeouts |
-| V6.3-4B-Native | hybrid CPU explorer + game2player-4b / off | 210.000 / 0.036458 | 4.000 / 0.003330 | 222.000 / 0.370000 | 13.000 / 0.016645 | 0.106608 | 4/4 | 70.995 / 121.489 | 0.032 / 0.045 | 0.200 / 0.214 | 4.1513 | 309 | 6711455 | 0 execution errors / 0 timeouts |
-| V6.4-Strata | hybrid CPU explorer + strata-qwen3.8-flash-next-iq3_s / medium | 150.000 / 0.026042 | 6.000 / 0.005549 | 197.000 / 0.328333 | 21.000 / 0.026889 | 0.096703 | 4/4 | 111.532 / 237.238 | 0.040 / 0.069 | 0.280 / 0.411 | 3.2875 | 73 | 1723995 | 0 errors / 0 timeouts |
+| Version | Agent / model configuration | Asteroid Capitalist (raw / norm) | Blarglike (raw / norm) | Cavebots (raw / norm) | Off Line (raw / norm) | Official aggregate normalized | Comparable aggregate (scored games) | Scoring coverage | Screenshot latency mean/p95 (ms) | Decision latency mean/p95 (s) | Observation-to-action mean/p95 (s) | Actions/s | Model calls | Total tokens | Errors/timeouts |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| V1 | GPT-6-Luna / medium (Cavebots scoring backfill) | 300 / 0.052083 | 5 / 0.004440 | 132 / 0.220000 | 46 / 0.058899 | 0.083855 | 0.083855 | 4/4 | 64.639 / N/A | 9.339 / 14.489 | N/A / N/A | N/A | 305 | 15555280 | 0 errors / 0 timeouts; Cavebots from supplemental 600 s rerun |
+| V1.1 | gpt-6-luna / medium | 590.000 / 0.102431 | 4.000 / 0.003330 | 121.000 / 0.201667 | 53.000 / 0.067862 | 0.093822 | 0.093822 | 4/4 | 64.839 / 126.996 | 9.470 / 15.643 | 9.560 / 15.800 | 0.0938 | 247 | 12277385 | 0 errors / 0 timeouts |
+| V2 | CPU-only adaptive explorer | 0.000 / 0.000000 | 1.000 / 0.000000 | 0.000 / 0.000000 | 18.000 / 0.023047 | 0.005762 | 0.005762 | 4/4 | 56.268 / 82.013 | 0.015 / 0.021 | 0.201 / 0.217 | 4.7542 | 0 | 0 | 0 errors / 0 timeouts |
+| V2-corrected | CPU-only adaptive explorer | 0.000 / 0.000000 | 2.000 / 0.001110 | 141.000 / 0.235000 | 43.000 / 0.055058 | 0.072792 | 0.072792 | 4/4 | 60.723 / 108.027 | 0.015 / 0.022 | 0.200 / 0.216 | 3.5213 | 0 | 0 | 0 errors / 0 timeouts |
+| V2-final | CPU-only adaptive explorer | 420.000 / 0.072917 | 1.000 / 0.000000 | 223.000 / 0.371667 | 45.000 / 0.057618 | 0.125550 | 0.125550 | 4/4 | 71.334 / 124.769 | 0.016 / 0.024 | 0.200 / 0.216 | 3.1612 | 0 | 0 | 0 errors / 0 timeouts |
+| V3 | hybrid CPU explorer + gpt-6-luna / medium | 570.000 / 0.098958 | 1.000 / 0.000000 | 320.000 / 0.533333 | 58.000 / 0.074264 | 0.176639 | 0.176639 | 4/4 | 73.359 / 125.344 | 0.016 / 0.024 | 0.200 / 0.212 | 1.2896 | 189 | 8222044 | 0 errors / 0 timeouts |
+| V4 | hybrid CPU explorer + gpt-6-luna / medium | 900.000 / 0.156250 | 1.000 / 0.000000 | 142.000 / 0.236667 | 47.000 / 0.060179 | 0.113274 | 0.113274 | 4/4 | 64.099 / 121.914 | 0.015 / 0.023 | 0.200 / 0.214 | 0.7996 | 207 | 8736157 | 0 errors / 0 timeouts |
+| V4.1 | hybrid CPU explorer + gpt-6-luna / medium | 220.000 / 0.038194 | 2.000 / 0.001110 | 362.000 / 0.603333 | 16.000 / 0.020487 | 0.165781 | 0.165781 | 4/4 | 72.164 / 123.400 | 0.016 / 0.023 | 0.201 / 0.213 | 4.2292 | 163 | 6420106 | 0 errors / 0 timeouts |
+| V5 | hybrid CPU explorer + gpt-6-luna / medium | 340.000 / 0.059028 | 2.000 / 0.001110 | 175.000 / 0.291667 | 19.000 / 0.024328 | 0.094033 | 0.094033 | 4/4 | 68.954 / 120.447 | 0.031 / 0.043 | 0.200 / 0.213 | 4.2142 | 248 | 4673615 | 0 errors / 0 timeouts |
+| V5.1 | hybrid CPU explorer + gpt-6-luna / medium | 760.000 / 0.131944 | 2.000 / 0.001110 | 216.000 / 0.360000 | 12.000 / 0.015365 | 0.127105 | 0.127105 | 4/4 | 71.727 / 127.551 | 0.031 / 0.044 | 0.201 / 0.206 | 3.3058 | 212 | 7041319 | 0 errors / 0 timeouts |
+| V6 | hybrid CPU explorer + gpt-6-luna / medium | 520.000 / 0.090278 | 3.000 / 0.002220 | 245.000 / 0.408333 | 16.000 / 0.020487 | 0.130329 | 0.130329 | 4/4 | 69.471 / 122.644 | 0.032 / 0.047 | 0.201 / 0.211 | 4.1546 | 148 | 4978964 | 0 errors / 0 timeouts |
+| V6.3-4B-Native | hybrid CPU explorer + game2player-4b / off | 210.000 / 0.036458 | 4.000 / 0.003330 | 222.000 / 0.370000 | 13.000 / 0.016645 | 0.106608 | 0.106608 | 4/4 | 70.995 / 121.489 | 0.032 / 0.045 | 0.200 / 0.214 | 4.1513 | 309 | 6711455 | 0 execution errors / 0 timeouts |
+| V6.4-Strata | hybrid CPU explorer + strata-qwen3.8-flash-next-iq3_s / medium | 150.000 / 0.026042 | 6.000 / 0.005549 | 197.000 / 0.328333 | 21.000 / 0.026889 | 0.096703 | 0.096703 | 4/4 | 111.532 / 237.238 | 0.040 / 0.069 | 0.280 / 0.411 | 3.2875 | 73 | 1723995 | 0 errors / 0 timeouts |
+| V6.4-4B-Native-64K | hybrid CPU explorer + game2player-4b / off | 230.000 / 0.039931 | 4.000 / 0.003330 | 273.000 / 0.455000 | 17.000 / 0.021767 | 0.130007 | 0.130007 | 4/4 | 70.673 / 122.943 | 0.032 / 0.045 | 0.201 / 0.213 | 4.0912 | 1232 | 13606592 | 0 errors / 0 timeouts |
+| V6.4-4B-Structured-64K | hybrid CPU explorer + game2player-4b / off | 500.000 / 0.086806 | 1.000 / 0.000000 | 134.000 / 0.223333 | 82.000 / 0.104994 | 0.103783 | 0.103783 | 4/4 | 80.785 / 144.693 | 0.034 / 0.049 | 0.214 / 0.396 | 2.3183 | 558 | 14590223 | 0 errors / 0 timeouts |
+| V6.6 | CPU-only adaptive explorer | 270.000 / 0.046875 | 4.000 / 0.003330 | 275.000 / 0.458333 | 0.000 / 0.000000 | 0.127134 | 0.127134 | 4/4 | 85.883 / 146.528 | 0.018 / 0.027 | 0.203 / 0.224 | 4.1913 | 0 | 0 | 0 errors / 0 timeouts |
 
 V1's Cavebots score and four-game aggregate include a supplemental 600-second rerun
 using the V1 model, reasoning effort and seed; its original full-suite Cavebots episode

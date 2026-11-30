@@ -240,6 +240,18 @@ The renderer marks legacy reconstructions where original trace fields were not r
 See [`docs/experiments/V6.5.md`](docs/experiments/V6.5.md) for trace semantics and
 measured CPU-smoke overhead.
 
+V6.6 adds a local live dashboard and historical replay on top of the same trace schema.
+It runs separately from gameplay, tails `trace.jsonl`, and exposes full prompts,
+responses and generated source only when an event is selected. Start it with:
+
+```bash
+.venv/bin/python -m tools.trace.dashboard --root data/experiments --host 127.0.0.1 --port 8765
+```
+
+Open `http://127.0.0.1:8765/`. The dashboard discovers new/completed runs, streams
+events with SSE recovery, and supports screenshot navigation, event filters and replay.
+See [`docs/experiments/V6.6.md`](docs/experiments/V6.6.md) for limitations and validation.
+
 ## Project layout
 
 - `agents/`, `harnesses/`, `env/`, `catalog/`, and selected `tools/` contain the vendored
