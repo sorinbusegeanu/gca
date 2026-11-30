@@ -31,6 +31,7 @@ from harnesses.base import (
     ObservationFrame,
     PublicTaskInstructions,
 )
+from harnesses.actions import validate_competition_actions
 from harnesses.vlm import VLMConfig, VLMHarness
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.hybrid import HybridHarness
@@ -282,6 +283,16 @@ def _input_control_identity(event: dict[str, Any]) -> str | None:
 def cpu_fallback_frequency(cpu_fallback_decisions: int, episode_decisions: int) -> float:
     """Share of episode decision ticks executed by the autonomous CPU explorer."""
     return round(max(0, cpu_fallback_decisions) / max(1, episode_decisions), 6)
+
+
+def same_owned_held_action(action: dict[str, Any], executor: ActionExecutor,
+                           held_execution: dict[str, Any], controller_id: str) -> bool:
+    """Skip a redundant set_keys only when executor state and ownership both agree."""
+    if action.get("action") != "set_keys":
+        return False
+    normalized = executor._parse_action(action)
+    return bool(normalized and set(normalized.get("keys", ())) == executor._pressed_keys
+                and held_execution.get("controller_id") == controller_id)
 
 
 class GeneratedInputTimeTracker:
@@ -588,6 +599,8 @@ async def _run_game(
     frames: deque[tuple[float, Path]] = deque(maxlen=8)
     frame_counter = [0]
     try:
+        if isinstance(harness, HybridHarness):
+            await harness.prepare_runtime()
         url = launcher.start()
         manager = BrowserGameManager(BrowserConfig(
             game_url=url,
@@ -604,6 +617,8 @@ async def _run_game(
         if manager.page is None:
             raise RuntimeError("browser page did not start")
         video_obj = manager.page.video
+        context = _game_context(game, seed, harness.action_contract)
+        cpu_controller = isinstance(harness, (AdaptiveExplorer, HybridHarness))
         await manager.page.evaluate("() => { try { window.focus(); document.body.focus(); } catch (_) {} }")
         started = time.monotonic()
         stop_score_sampling = asyncio.Event()
@@ -618,8 +633,6 @@ async def _run_game(
             estimated=sampled_estimated,
             stop=stop_score_sampling,
         ))
-        context = _game_context(game, seed, harness.action_contract)
-        cpu_controller = isinstance(harness, (AdaptiveExplorer, HybridHarness))
         if cpu_controller:
             await harness.activate(context)
         else:
@@ -654,9 +667,17 @@ async def _run_game(
                 action_latency.append(round(max(0.0, event_at - action_reply_at), 6))
                 action_reply_at = None
 
-        executor = ActionExecutor(
-            manager.page, RoleControls(allow_clicks=True), on_input=record_input
-        )
+        executor = ActionExecutor(manager.page, context.game.player.controls, on_input=record_input)
+        game_controls = context.game.player.controls
+
+        def validate_actions(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return validate_competition_actions(
+                actions, allowed_keys=game_controls.allowed_keys,
+                lifecycle_keys=game_controls.lifecycle_keys,
+                allow_clicks=game_controls.allow_clicks,
+                viewport=(game.width, game.height), max_actions=1,
+                max_simultaneous_keys=int((getattr(harness, "public_info", {}) or {}).get("max_keys", 8)),
+            ).actions
         macro_executor = MacroExecutor(
             executor, max_horizon_s=getattr(harness, "macro_horizon_s", 5.0)
         )
@@ -822,6 +843,7 @@ async def _run_game(
 
             async def execute_one(action: dict[str, Any]) -> None:
                 nonlocal first_action
+                action = validate_actions([action])[0]
                 errors = await _execute_program(
                     executor, [action], execution_metrics, capture_started_at,
                     action_events_path, decision_index,
@@ -908,6 +930,8 @@ async def _run_game(
                     "max_steps": 200,
                     "width": game.width,
                     "height": game.height,
+                    "decision_deadline_monotonic_s": started + next_decision_boundary(
+                        max(0.0, time.monotonic() - started)),
                 },
                 held_state={
                     "keys": sorted(executor._pressed_keys),
@@ -997,7 +1021,15 @@ async def _run_game(
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
                         usage[key] = usage.get(key, 0) + int(value)
             action = decision.plan.actions[0] if decision.plan.actions else None
-            executed_actions = _adapt_gga_actions(game.game_id, decision.plan.actions)
+            try:
+                executed_actions = validate_actions(
+                    _adapt_gga_actions(game.game_id, decision.plan.actions))
+            except (ValueError, TypeError) as exc:
+                executed_actions = []
+                action_failures += 1
+                if isinstance(harness, HybridHarness):
+                    harness.metrics["proposal_execution_failures"] += 1
+                previous_result = {"actions": [], "errors": [{"reason": f"action validation: {exc}"}]}
             _write_jsonl(trace_path, {
                 "step": decisions - 1,
                 "elapsed_s": round(obs_t, 4),
@@ -1037,6 +1069,19 @@ async def _run_game(
                     "scene_id": getattr(harness, "scene_id", None),
                 } if isinstance(harness, HybridHarness) else None),
             })
+            # Ownership revocation and physical release are immediate on the control
+            # path; only the successor's new press waits for its 200 ms grid boundary.
+            if proposal is not None and proposal.release_inputs:
+                if active_macro is not None:
+                    await interrupt_active_macro("controller_handoff")
+                elif program is not None and not program.done():
+                    program.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await program
+                    program = None
+                    collect_program_outcome()
+                held_execution.clear()
+                await _release_inputs(executor)
             if decision.stop or decision.report or not proposal_valid:
                 # GGA episodes run for their fixed real-time budget. The V0
                 # reporting/stop affordance is not an episode-termination action
@@ -1064,17 +1109,6 @@ async def _run_game(
                         "execution_error": "proposal expired before grid boundary",
                     })
                     continue
-            if proposal is not None and proposal.release_inputs:
-                if active_macro is not None:
-                    await interrupt_active_macro("controller_handoff")
-                elif program is not None and not program.done():
-                    program.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await program
-                    program = None
-                    collect_program_outcome()
-                held_execution.clear()
-                await _release_inputs(executor)
             if (isinstance(harness, HybridHarness) and macro_proposal is not None and
                     macro_proposal.action_program is not None):
                 macro = macro_proposal.action_program
@@ -1166,11 +1200,11 @@ async def _run_game(
                 }
                 continue
             if executed_actions:
-                repeated_held_keys = (
-                    cpu_controller and len(executed_actions) == 1
-                    and executed_actions[0].get("action") == "set_keys"
-                    and previous_result and previous_result.get("actions") == executed_actions
-                )
+                selected_controller_id = (proposal.controller_id if proposal is not None
+                                          else getattr(harness, "controller_id", "vlm"))
+                repeated_held_keys = (cpu_controller and len(executed_actions) == 1 and
+                    same_owned_held_action(executed_actions[0], executor, held_execution,
+                                           selected_controller_id))
                 if not repeated_held_keys:
                     action_reply_at = time.monotonic()
                     execution_id = uuid.uuid4().hex
@@ -1185,8 +1219,6 @@ async def _run_game(
                              harness.last_trace.get("immediate_proposal_used")) and
                         macro_proposal is None else None
                     )
-                    selected_controller_id = (proposal.controller_id if proposal is not None
-                                              else getattr(harness, "controller_id", "vlm"))
                     if len(executed_actions) == 1 and executed_actions[0].get("action") == "set_keys":
                         held_execution.clear()
                         held_execution.update({
@@ -1521,7 +1553,7 @@ async def run_gga_benchmark(args) -> int:
             "max_lifetime_s": getattr(args, "controller_max_lifetime_s", 120.0),
             "cpu_limit": getattr(args, "controller_cpu_limit", 2.0),
             "memory_limit_mb": getattr(args, "controller_memory_limit_mb", 1024),
-            "runtime_image": "gca-controller-runtime:py312-pillow13-v1",
+            "runtime_image": "gca-controller-runtime:py312-pillow13-numpy22-opencv412-v2",
             "network": "disabled", "filesystem": "read-only + bounded tmpfs",
         },
         "v51_features": _v51_features(args),

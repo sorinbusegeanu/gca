@@ -61,6 +61,8 @@ class StrategicRequest:
     source_scene_hash: str | None = None
     source_scene_id: str | None = None
     candidate_ids: tuple[str, ...] = ()
+    # Host-only provenance path; never serialized to model/controller context.
+    source_screenshot_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +91,7 @@ class StrategicProposal:
     generated_controller: Any | None = None
     generated_runtime: Any | None = None
     controller_id: str | None = None
+    controller_decision: str = "continue"
 
     def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
         if now_monotonic_s > self.request.deadline_monotonic_s:

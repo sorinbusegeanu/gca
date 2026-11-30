@@ -16,7 +16,8 @@ from completed or experimentally validated capabilities.
 | V4.1 | Macro activation and discrete input semantics (F4, F6–F8) | Implemented and measured; Blarglike press/restart diagnostic passes; standard 4×600 s benchmark 0.165781; model adherence and navigation remain limitations; see `docs/experiments/V4.1.md` |
 | V5 | Temporal visual memory, action effects and persistent strategy (F1–F6, F8–F9) | Implemented and measured; standard 4×600 s aggregate 0.094033; 96.76% structured response validity; `docs/experiments/V5.md` |
 | V5.1 | Correctness, execution reliability and regression fixes | Implemented; 132 tests pass; corrected 4×600 s baseline complete at 0.127105; `docs/experiments/V5.1.md` |
-| V6 | Runtime-generated closed-loop controllers (F4–F8) | Docker-isolated persistent controller API, validation, arbitration, input attribution and metrics implemented; see `docs/experiments/V6.md` for live and standard benchmark status |
+| V6 | Runtime-generated closed-loop controllers (F4–F8) | Implemented and measured; corrected standard aggregate 0.130329; `docs/experiments/V6.md` |
+| V6.1 | Closed-loop correctness and runtime reliability | Ownership/arbitration, lifecycle, validation and attribution corrections; full unit/regression suite 159 passed. No new gameplay benchmark; `docs/experiments/V6.1.md` |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Knowledge types established; algorithms/model planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |

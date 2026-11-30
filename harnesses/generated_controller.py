@@ -23,11 +23,12 @@ from harnesses.base import HarnessContext, HarnessObservation
 from harnesses.macros import ActionProgramError, compile_action_program
 
 
-RUNTIME_IMAGE = "gca-controller-runtime:py312-pillow13-v1"
+RUNTIME_IMAGE = "gca-controller-runtime:py312-pillow13-numpy22-opencv412-v2"
 DECISION_BUDGET_S = 0.150
 MAX_SOURCE_BYTES = 32_000
 MAX_RECENT_IMAGES = 5
-_ALLOWED_IMPORTS = {"math", "statistics", "random", "collections", "itertools", "PIL", "vision"}
+MAX_IPC_MESSAGE_BYTES = 16 * 1024 * 1024
+_ALLOWED_IMPORTS = {"math", "statistics", "random", "collections", "itertools", "PIL", "vision", "numpy", "cv2"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +55,7 @@ class GeneratedControllerResult:
     handoff_reason: str | None = None
     raw: dict[str, Any] | None = None
     decision_latency_s: float = 0.0
+    release_inputs: bool = False
 
 
 class ControllerSourceError(ValueError):
@@ -73,10 +75,15 @@ def validate_controller_source(source: str) -> None:
                        if isinstance(node, ast.ClassDef) and node.name == "Controller"), None)
     if controller is None:
         raise ControllerSourceError("source must define class Controller")
-    methods = {node.name for node in controller.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    methods = {node.name: node for node in controller.body if isinstance(node, ast.FunctionDef)}
     required = {"initialize", "process", "terminate"}
-    if not required <= methods:
+    if not required <= methods.keys():
         raise ControllerSourceError(f"Controller must define {', '.join(sorted(required))}")
+    expected = {"initialize": 2, "process": 2, "terminate": 2}
+    for name, count in expected.items():
+        method = methods[name]
+        if len(method.args.args) != count or method.args.vararg or method.args.kwarg:
+            raise ControllerSourceError(f"Controller.{name} must be a synchronous method with {count - 1} argument(s)")
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             names = ([item.name.split(".", 1)[0] for item in node.names]
@@ -94,12 +101,25 @@ def _image_payload(path: Path | None) -> str | None:
     return base64.b64encode(path.read_bytes()).decode("ascii")
 
 
-def serialize_observation(observation: HarnessObservation) -> dict[str, Any]:
+def effective_decision_budget_s(started_at: float, configured_cap_s: float,
+                                boundary_deadline_s: float | None) -> float:
+    """Cap work by both the configured budget and the next scheduled input boundary."""
+    if boundary_deadline_s is None:
+        return max(0.0, configured_cap_s)
+    return max(0.0, min(configured_cap_s, boundary_deadline_s - started_at))
+
+
+def serialize_observation(observation: HarnessObservation, *,
+                          known_observation_ids: set[str] | None = None) -> dict[str, Any]:
     # VLM history may delete its scratch copy after upload; the archived episode frame
     # remains stable for an inference response that activates after that cleanup.
     current_screenshot = observation.screenshot_archive_path or observation.screenshot_path
     recent = []
-    for frame in observation.recent_observations[-MAX_RECENT_IMAGES:]:
+    known = known_observation_ids or set()
+    for index, frame in enumerate(observation.recent_observations[-MAX_RECENT_IMAGES:]):
+        frame_id = f"{observation.episode_id}:{frame.frame_number if frame.frame_number is not None else round(frame.t, 3)}"
+        if frame_id in known:
+            continue
         recent.append({"t": frame.t, "image_png_b64": _image_payload(frame.screenshot_path)})
     return {
         "episode_id": observation.episode_id,
@@ -184,6 +204,15 @@ class IsolatedControllerRuntime:
         self.termination_reason: str | None = None
         self.smoke_result: GeneratedControllerResult | None = None
         self.container_name: str | None = None
+        self._decision_generation = 0
+        self._sent_history_ids: set[str] = set()
+        self._cleanup_task: asyncio.Task | None = None
+        self._decision_deadline_monotonic_s: float | None = None
+        self._context_payload: dict[str, Any] | None = None
+
+    _verified_images: set[str] = set()
+    _image_lock: asyncio.Lock | None = None
+    _image_lock_loop: asyncio.AbstractEventLoop | None = None
 
     @staticmethod
     def docker_available() -> bool:
@@ -192,23 +221,43 @@ class IsolatedControllerRuntime:
     @classmethod
     async def ensure_image(cls, *, image: str = RUNTIME_IMAGE,
                            project_root: Path | None = None) -> None:
-        root = project_root or Path(__file__).resolve().parents[1]
-        context_dir = root / "harnesses" / "generated"
-        proc = await asyncio.create_subprocess_exec(
-            "docker", "build", "-t", image, "-f",
-            str(context_dir / "Dockerfile"), str(context_dir),
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        )
-        try:
-            output, _ = await asyncio.wait_for(proc.communicate(), timeout=300)
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise RuntimeError("building the generated-controller runtime image timed out")
-        if proc.returncode:
-            raise RuntimeError(f"generated-controller runtime image build failed: {output[-4000:].decode(errors='replace')}")
+        loop = asyncio.get_running_loop()
+        if cls._image_lock is None or cls._image_lock_loop is not loop:
+            cls._image_lock = asyncio.Lock()
+            cls._image_lock_loop = loop
+        async with cls._image_lock:
+            if image in cls._verified_images:
+                return
+            inspect = await asyncio.create_subprocess_exec(
+                "docker", "image", "inspect", image,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                await asyncio.wait_for(inspect.wait(), timeout=5.0)
+            except TimeoutError:
+                inspect.kill()
+                await inspect.wait()
+                raise RuntimeError("checking the generated-controller runtime image timed out")
+            if inspect.returncode == 0:
+                cls._verified_images.add(image)
+                return
+            root = project_root or Path(__file__).resolve().parents[1]
+            context_dir = root / "harnesses" / "generated"
+            proc = await asyncio.create_subprocess_exec(
+                "docker", "build", "-t", image, "-f",
+                str(context_dir / "Dockerfile"), str(context_dir),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+            try:
+                output, _ = await asyncio.wait_for(proc.communicate(), timeout=300)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+                raise RuntimeError("building the generated-controller runtime image timed out")
+            if proc.returncode:
+                raise RuntimeError(f"generated-controller runtime image build failed: {output[-4000:].decode(errors='replace')}")
+            cls._verified_images.add(image)
 
-    async def start(self, context: HarnessContext, observation: HarnessObservation) -> GeneratedControllerResult:
+    async def start(self, context: HarnessContext, observation: HarnessObservation | None = None) -> None:
         if not self.docker_available():
             raise RuntimeError("Docker is required for isolated generated controller execution")
         await self.ensure_image(image=self.image)
@@ -228,44 +277,90 @@ class IsolatedControllerRuntime:
                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m",
                 "--mount", f"type=bind,src={worker},dst=/opt/gca/worker.py,readonly",
                 self.image, "python", "-u", "/opt/gca/worker.py"]
-        self.process = await asyncio.create_subprocess_exec(
-            *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        try:
+            self.process = await asyncio.wait_for(asyncio.create_subprocess_exec(
+                *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE, limit=1_000_000,
+            ), timeout=5.0)
+        except TimeoutError as exc:
+            raise RuntimeError("starting the isolated controller worker timed out") from exc
         self.started_at_monotonic_s = time.monotonic()
         self._stderr_task = asyncio.create_task(self._drain_stderr())
-        payload = {"op": "initialize", "source": self.source,
-                   "context": controller_context(context, controller_id=self.controller_id,
-                                                  decision_budget_s=self.decision_budget_s)}
-        await self._send(payload)
-        reply = await self._read(timeout_s=3.0)
-        if not reply.get("ok"):
-            await self.close("initialization_failed")
-            raise RuntimeError(str(reply.get("error", "controller initialization failed")))
-        result = await self.decide(observation, smoke=True)
-        self.smoke_result = result
-        return result
+        self._context_payload = controller_context(
+            context, controller_id=self.controller_id,
+            decision_budget_s=self.decision_budget_s)
+        if observation is None:
+            return
+        await self.initialize(observation)
 
-    async def decide(self, observation: HarnessObservation, *, smoke: bool = False) -> GeneratedControllerResult:
+    async def initialize(self, observation: HarnessObservation) -> None:
+        if self.process is None or self._closed or self._context_payload is None:
+            raise RuntimeError("generated controller worker is not launch-ready")
+        try:
+            initial_observation = await asyncio.wait_for(
+                asyncio.to_thread(serialize_observation, observation), timeout=1.0)
+            payload = {"op": "initialize", "source": self.source,
+                       "context": self._context_payload,
+                       "observation": initial_observation}
+            await asyncio.wait_for(self._send(payload), timeout=1.0)
+            reply = await self._read(timeout_s=1.0)
+        except asyncio.CancelledError:
+            await self.close("initialization_cancelled")
+            raise
+        except TimeoutError:
+            await self.close("initialization_timeout")
+            raise
+        if not reply.get("ok"):
+            raise RuntimeError(str(reply.get("error", "controller initialization failed")))
+        self._sent_history_ids.update(
+            f"{observation.episode_id}:{frame.frame_number if frame.frame_number is not None else round(frame.t, 3)}"
+            for frame in observation.recent_observations[-MAX_RECENT_IMAGES:])
+
+    async def decide(self, observation: HarnessObservation, *,
+                     deadline_monotonic_s: float | None = None) -> GeneratedControllerResult:
         if self.process is None or self._closed:
             raise RuntimeError("generated controller worker is not active")
         started = time.monotonic()
+        deadline = deadline_monotonic_s or self._decision_deadline_monotonic_s
+        budget = effective_decision_budget_s(started, self.decision_budget_s, deadline)
+        if budget <= 0:
+            raise TimeoutError("no controller decision budget remains before the execution boundary")
+        generation = self._decision_generation
         try:
             public_observation = await asyncio.wait_for(
-                asyncio.to_thread(serialize_observation, observation),
-                timeout=max(0.001, self.decision_budget_s - (time.monotonic() - started)),
+                asyncio.to_thread(serialize_observation, observation,
+                                  known_observation_ids=self._sent_history_ids),
+                timeout=max(0.001, budget - (time.monotonic() - started)),
             )
+            encoded = json.dumps({"op": "observe", "observation": public_observation},
+                                 separators=(",", ":")).encode()
+            if len(encoded) > MAX_IPC_MESSAGE_BYTES:
+                raise ValueError("controller observation exceeds the bounded IPC message size")
+            budget = min(budget, effective_decision_budget_s(
+                time.monotonic(), self.decision_budget_s, deadline))
             await asyncio.wait_for(self._send({"op": "observe", "observation": public_observation}),
-                                   timeout=max(0.001, self.decision_budget_s - (time.monotonic() - started)))
-            reply = await self._read(timeout_s=max(
-                0.001, self.decision_budget_s - (time.monotonic() - started)))
+                                   timeout=max(0.001, budget - (time.monotonic() - started)))
+            reply = await self._read(timeout_s=max(0.001, budget - (time.monotonic() - started)))
         except TimeoutError:
             await self.close("decision_deadline_exceeded")
             raise
+        except asyncio.CancelledError:
+            await self.close("decision_cancelled")
+            raise
+        if generation != self._decision_generation or self._closed:
+            raise RuntimeError("controller result arrived after authority was revoked")
         if not reply.get("ok"):
             raise RuntimeError(str(reply.get("error", "controller decision failed")))
+        self._sent_history_ids.update(
+            f"{observation.episode_id}:{frame.frame_number if frame.frame_number is not None else round(frame.t, 3)}"
+            for index, frame in enumerate(observation.recent_observations[-MAX_RECENT_IMAGES:]))
         result = self._validate_output(reply.get("output"), observation)
-        return replace(result, decision_latency_s=time.monotonic() - started)
+        latency = time.monotonic() - started
+        effective_deadline = min(started + self.decision_budget_s, deadline) if deadline is not None else started + self.decision_budget_s
+        if time.monotonic() > effective_deadline:
+            await self.close("decision_output_validation_deadline_exceeded")
+            raise TimeoutError("controller output validation missed the decision deadline")
+        return replace(result, decision_latency_s=latency)
 
     def _validate_output(self, raw: Any, observation: HarnessObservation) -> GeneratedControllerResult:
         if not isinstance(raw, dict):
@@ -282,8 +377,10 @@ class IsolatedControllerRuntime:
                           "duration": tap.get("duration", 0.05)}
         normalized: tuple[dict[str, Any], ...] = ()
         if actions:
-            contract = ActionContract(max_actions=1, duration_policy="optional")
-            normalized = tuple(contract.normalize(actions).actions)
+            from harnesses.actions import validate_competition_actions
+            normalized = tuple(validate_competition_actions(
+                actions, allowed_keys=self._allowed_keys or None,
+                allow_clicks=self._allow_mouse, viewport=self._viewport).actions)
             if any(action.get("action") in {"report_broken", "wait"} for action in normalized):
                 raise ValueError("controller may not report a game broken; use an empty action to wait")
             if self._allowed_keys:
@@ -321,15 +418,21 @@ class IsolatedControllerRuntime:
                     max_horizon_s=5.0)
             except (ActionProgramError, TypeError, ValueError) as exc:
                 raise ValueError(f"invalid controller macro: {exc}") from exc
+        release_inputs = raw.get("release_inputs", False)
+        if not isinstance(release_inputs, bool):
+            raise ValueError("release_inputs must be boolean")
         return GeneratedControllerResult(tuple(normalized), macro,
                                          float(progress) if progress is not None else None,
                                          float(confidence) if confidence is not None else None,
-                                         handoff or None, raw)
+                                         handoff or None, raw, release_inputs=release_inputs)
 
     async def _send(self, value: dict[str, Any]) -> None:
         if self.process is None or self.process.stdin is None:
             raise RuntimeError("controller worker stdin is closed")
-        self.process.stdin.write(json.dumps(value, separators=(",", ":")).encode() + b"\n")
+        message = json.dumps(value, separators=(",", ":")).encode() + b"\n"
+        if len(message) > MAX_IPC_MESSAGE_BYTES:
+            raise ValueError("controller IPC message exceeds configured limit")
+        self.process.stdin.write(message)
         await self.process.stdin.drain()
 
     async def _read(self, *, timeout_s: float) -> dict[str, Any]:
@@ -360,13 +463,17 @@ class IsolatedControllerRuntime:
         if self._closed:
             return
         self._closed = True
+        self._decision_generation += 1
         self.termination_reason = reason
         self.terminated_at_monotonic_s = time.monotonic()
+        self._cleanup_task = asyncio.create_task(self._cleanup())
+
+    async def _cleanup(self) -> None:
         process = self.process
         if process is not None and process.returncode is None:
             if process.stdin is not None and not process.stdin.is_closing():
                 try:
-                    await self._send({"op": "terminate", "reason": reason})
+                    await self._send({"op": "terminate", "reason": self.termination_reason or "closed"})
                     await asyncio.wait_for(self.process.stdout.readline(), timeout=0.1)
                 except (TimeoutError, BrokenPipeError, RuntimeError):
                     pass
@@ -390,7 +497,12 @@ class IsolatedControllerRuntime:
             self._stderr_task.cancel()
             await asyncio.gather(self._stderr_task, return_exceptions=True)
 
+    async def wait_closed(self, timeout_s: float = 3.0) -> None:
+        if self._cleanup_task is not None:
+            await asyncio.wait_for(asyncio.shield(self._cleanup_task), timeout=timeout_s)
+
 
 __all__ = ["ControllerSourceError", "DECISION_BUDGET_S", "GeneratedControllerResult",
            "GeneratedControllerSpec", "IsolatedControllerRuntime",
-           "controller_context", "serialize_observation", "validate_controller_source"]
+           "controller_context", "effective_decision_budget_s", "serialize_observation",
+           "validate_controller_source"]

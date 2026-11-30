@@ -25,6 +25,7 @@ from gca.gga import (
 )
 from gca.gga_benchmark import (
     GeneratedInputTimeTracker,
+    same_owned_held_action,
     _adapt_gga_actions,
     _game_context,
     _sample_frames,
@@ -122,6 +123,24 @@ def test_frame_sampler_stops_without_waiting_for_one_second_sample_period(tmp_pa
         assert time.monotonic() - start < 0.1
 
     asyncio.run(run())
+
+
+def test_repeated_held_action_uses_executor_state_and_controller_ownership() -> None:
+    class Executor:
+        _pressed_keys = {"a"}
+        @staticmethod
+        def _parse_action(action):
+            return action
+
+    action = {"action": "set_keys", "keys": ["a"]}
+    executor = Executor()
+    assert same_owned_held_action(action, executor,
+        {"controller_id": "generated:old"}, "generated:old")
+    assert not same_owned_held_action(action, executor,
+        {"controller_id": "generated:old"}, "generated:new")
+    executor._pressed_keys.clear()
+    assert not same_owned_held_action(action, executor,
+        {"controller_id": "generated:old"}, "generated:old")
 
 
 def test_generated_controller_input_time_pairs_numeric_mouse_buttons_and_keys() -> None:

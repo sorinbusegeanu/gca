@@ -7,11 +7,12 @@ import base64
 import io
 import sys
 import traceback
+import contextlib
 from typing import Any
 from PIL import Image
 
 
-ALLOWED_IMPORTS = {"math", "statistics", "random", "collections", "itertools", "PIL", "vision"}
+ALLOWED_IMPORTS = {"math", "statistics", "random", "collections", "itertools", "PIL", "vision", "numpy", "cv2"}
 
 
 def _safe_import(name: str, globals=None, locals=None, fromlist=(), level=0):
@@ -61,20 +62,25 @@ def main() -> int:
             operation = message.get("op")
             if operation == "initialize":
                 context = message.get("context") or {}
+                context["initial_observation"] = message.get("observation") or {}
                 namespace = {"__builtins__": SAFE_BUILTINS, "__name__": "gca_generated_controller",
                              "vision": _Vision()}
-                exec(compile(message["source"], "<generated-controller>", "exec"), namespace, namespace)
+                with contextlib.redirect_stdout(sys.stderr):
+                    exec(compile(message["source"], "<generated-controller>", "exec"), namespace, namespace)
                 controller = namespace["Controller"]()
-                controller.initialize(context)
+                with contextlib.redirect_stdout(sys.stderr):
+                    controller.initialize(context)
                 reply({"ok": True, "api_version": "gca.controller.v1"})
             elif operation == "observe":
                 if controller is None:
                     raise RuntimeError("controller is not initialized")
-                output = controller.process(message.get("observation") or {})
+                with contextlib.redirect_stdout(sys.stderr):
+                    output = controller.process(message.get("observation") or {})
                 reply({"ok": True, "output": output})
             elif operation == "terminate":
                 if controller is not None:
-                    controller.terminate(str(message.get("reason") or "terminated"))
+                    with contextlib.redirect_stdout(sys.stderr):
+                        controller.terminate(str(message.get("reason") or "terminated"))
                 reply({"ok": True})
                 return 0
             else:

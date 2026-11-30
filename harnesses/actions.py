@@ -8,6 +8,7 @@ and the training data builder all read it from this module.
 from __future__ import annotations
 
 import re
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -158,6 +159,151 @@ OMITTED_DURATION = (
 
 class ActionContractError(ValueError):
     """Raised when a harness response violates its configured action contract."""
+
+
+def validate_competition_actions(
+    raw_actions: object, *, allowed_keys: Iterable[str] | None = None,
+    lifecycle_keys: Iterable[str] = (), allow_clicks: bool = True,
+    viewport: tuple[int, int] = (1280, 720), max_actions: int = 1,
+    max_simultaneous_keys: int = 8,
+) -> "ActionPlan":
+    """Normalize and validate actions at the screenshot/keyboard/mouse boundary.
+
+    This is shared by every controller path; nested key chunks are checked exactly
+    like top-level inputs before the single ActionExecutor receives them.
+    """
+    # Reject overlong/non-finite values before ActionContract's legacy clamping.
+    source_items = (raw_actions.actions if isinstance(raw_actions, ActionPlan) else
+                    raw_actions.get("actions") if isinstance(raw_actions, Mapping) and "actions" in raw_actions else
+                    [raw_actions] if isinstance(raw_actions, Mapping) else raw_actions)
+    if isinstance(source_items, (list, tuple)):
+        def check_raw(item: Any) -> None:
+            if not isinstance(item, Mapping):
+                return
+            if "duration" in item:
+                value = item["duration"]
+                if (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                        not math.isfinite(float(value)) or not 0 <= float(value) <= MAX_ACTION_DURATION_S):
+                    raise ActionContractError(f"duration must be finite and in [0, {MAX_ACTION_DURATION_S:g}]")
+            steps = item.get("steps", item.get("chunk", item.get("actions")))
+            if item.get("action") == "key_chunk" and isinstance(steps, (list, tuple)):
+                for step in steps:
+                    check_raw(step)
+        for item in source_items:
+            check_raw(item)
+    plan = ActionContract(max_actions=max_actions, duration_policy="optional").normalize(raw_actions)
+    permitted = None
+    if allowed_keys is not None:
+        permitted = {normalize_key(key) for key in (*allowed_keys, *lifecycle_keys)}
+        permitted.discard(None)
+    width, height = viewport
+    if width <= 0 or height <= 0 or max_simultaneous_keys <= 0:
+        raise ActionContractError("viewport and simultaneous-key limit must be positive")
+
+    def validate_one(action: Mapping[str, Any], *, nested: bool = False) -> Action:
+        kind = str(action.get("action", "")).lower()
+        if kind not in CANONICAL_ACTIONS:
+            raise ActionContractError(f"unsupported competition action: {kind or '(missing)'}")
+        if kind == "report_broken":
+            raise ActionContractError("report_broken is not a competition input")
+        if kind == "key_chunk":
+            steps = action.get("steps", action.get("chunk", action.get("actions")))
+            if not isinstance(steps, (list, tuple)) or not steps:
+                raise ActionContractError("key_chunk requires non-empty steps")
+            normalized_steps = []
+            for step in steps:
+                if not isinstance(step, Mapping):
+                    raise ActionContractError("key_chunk steps must be action objects")
+                keys = step.get("keys", step.get("key", ()))
+                if isinstance(keys, str):
+                    keys = split_keys(keys)
+                if not isinstance(keys, (tuple, list)):
+                    raise ActionContractError("key_chunk step keys must be a list")
+                normalized_keys = [normalize_key(key) for key in keys]
+                check_keys(normalized_keys)
+                duration = step.get("duration", DEFAULT_ACTION_DURATION)
+                check_duration(duration)
+                normalized_steps.append({"keys": normalized_keys, "duration": float(duration)})
+            result = dict(action)
+            result["steps"] = normalized_steps
+            return result
+        if kind in MOUSE_ACTIONS and not allow_clicks:
+            raise ActionContractError(f"mouse action {kind} is not permitted")
+        required_coordinates = {
+            "click": ("x", "y"), "click_hold": ("x", "y"),
+            "mouse_move": ("x", "y"), "drag": ("x1", "y1", "x2", "y2"),
+        }.get(kind, ())
+        if any(name not in action for name in required_coordinates):
+            raise ActionContractError(f"{kind} requires coordinates {', '.join(required_coordinates)}")
+        if kind in {"click", "click_hold", "drag"} and action.get("button", "left") not in MOUSE_BUTTONS:
+            raise ActionContractError("mouse button must be left, middle or right")
+        if kind in {"press_key", "press_keys", "set_keys"}:
+            keys = action.get("keys", ())
+            if kind == "press_key":
+                keys = [action.get("key")]
+            elif isinstance(keys, str):
+                keys = split_keys(keys)
+            if not isinstance(keys, (list, tuple)):
+                raise ActionContractError(f"{kind} keys must be a list")
+            normalized_keys = [normalize_key(key) for key in keys]
+            check_keys(normalized_keys)
+            if kind in {"press_key", "press_keys"} and not normalized_keys:
+                raise ActionContractError(f"{kind} requires at least one key")
+            if len(set(normalized_keys)) > max_simultaneous_keys:
+                raise ActionContractError("action exceeds maximum simultaneous keys")
+        if kind == "type":
+            text = action.get("text")
+            if not isinstance(text, str) or not text:
+                raise ActionContractError("type requires non-empty text")
+            if permitted is not None and any(normalize_key(char) not in permitted for char in text):
+                raise ActionContractError("typed text contains keys outside documented controls")
+            if "press_enter" in action and not isinstance(action["press_enter"], bool):
+                raise ActionContractError("press_enter must be boolean")
+        if kind == "scroll":
+            for name in ("delta_x", "delta_y"):
+                value = action.get(name, 0)
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                    raise ActionContractError(f"{name} must be finite")
+        for key in ("duration",):
+            if key in action:
+                check_duration(action[key])
+        coordinate_names = ("x", "y", "x1", "y1", "x2", "y2", "from_x", "from_y")
+        for coordinate in coordinate_names:
+            if coordinate in action:
+                value = action[coordinate]
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                    raise ActionContractError(f"{coordinate} must be finite")
+                if coordinate.startswith("x") and not 0 <= float(value) < width:
+                    raise ActionContractError(f"{coordinate} outside viewport")
+                if coordinate.startswith("y") and not 0 <= float(value) < height:
+                    raise ActionContractError(f"{coordinate} outside viewport")
+        result = dict(action)
+        if kind == "press_key":
+            result["key"] = normalize_key(action["key"])
+        elif kind in {"press_keys", "set_keys"}:
+            keys = action.get("keys", ())
+            result["keys"] = ([normalize_key(key) for key in split_keys(keys)]
+                               if isinstance(keys, str) else [normalize_key(key) for key in keys])
+        return result
+
+    def check_keys(keys: Iterable[str | None]) -> None:
+        keys = list(keys)
+        if any(not key for key in keys):
+            raise ActionContractError("keyboard action contains an empty or invalid key")
+        normalized = list(keys)
+        if any(key not in PLAYWRIGHT_KEYS for key in normalized):
+            raise ActionContractError("action contains an unsupported keyboard input")
+        if permitted is not None and any(key not in permitted for key in normalized):
+            raise ActionContractError("action contains a key outside documented controls")
+        if len(set(normalized)) > max_simultaneous_keys:
+            raise ActionContractError("action exceeds maximum simultaneous keys")
+
+    def check_duration(value: Any) -> None:
+        if (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                not math.isfinite(float(value)) or not 0 <= float(value) <= MAX_ACTION_DURATION_S):
+            raise ActionContractError(f"duration must be finite and in [0, {MAX_ACTION_DURATION_S:g}]")
+
+    return ActionPlan([validate_one(action) for action in plan.actions])
 
 
 @dataclass(slots=True)

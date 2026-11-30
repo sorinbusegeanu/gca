@@ -343,3 +343,15 @@ waiting time, and records generated source, activation/termination events, decis
 latency, handoff reason and attribution IDs in run artifacts. See
 [`docs/experiments/V6.md`](experiments/V6.md) for host-specific isolation limitations
 and the measured validation/benchmark results.
+
+V6.1 stages replacement controllers without transferring ownership early: the active
+controller remains authoritative until a fresh live runtime initializes successfully.
+Validation runs in a separate disposable process. Termination revokes authority and
+releases input immediately; bounded process/container cleanup runs asynchronously. The
+runner computes controller time from the actual next 200 ms boundary, and action
+validation is centralized across CPU, model, macro and generated-controller sources.
+Held-input transitions consult executor state and ownership rather than replay history.
+Coordinate-sensitive programs are checked against their relevant current screenshot
+region. Assessment continues during controller ownership, while CPU action selection stays
+suppressed. See [`docs/experiments/V6.1.md`](experiments/V6.1.md) for regression scope,
+the pinned NumPy/OpenCV runtime dependencies and deployment caveats.

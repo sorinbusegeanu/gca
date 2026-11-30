@@ -199,6 +199,7 @@ class AdaptiveExplorer:
     async def decide(
         self, observation: HarnessObservation,
         *, before_select: Callable[[AssessmentSignal, str], None] | None = None,
+        select_action: bool = True,
     ) -> ControllerProposal:
         started = time.monotonic()
         signal = await self.assessor.assess(self._last_observation, observation)
@@ -258,6 +259,22 @@ class AdaptiveExplorer:
             self.recovery_count += 1
             self._active_trial_action = None
             self._active_trial_remaining = 0
+        if not select_action:
+            # Preserve visual assessment, scene detection and verified outcome
+            # attribution while another exclusive controller owns action selection.
+            self._last_observation = observation
+            self._last_features = features
+            self._last_signal = signal
+            self._decision_index += 1
+            return ControllerProposal(
+                controller_id=self.controller_id,
+                decision=Decision(plan=ActionPlan.empty(), note="assessment only; another controller owns input"),
+                episode_id=observation.episode_id, observation_id=observation.observation_id,
+                source_observation_monotonic_s=observation.captured_at_monotonic_s,
+                created_at_monotonic_s=max(time.monotonic(), started),
+                valid_until_monotonic_s=max(time.monotonic(), started) + 1.0,
+                max_observation_age_s=1.0,
+            )
         if self._active_trial_action is not None and self._active_trial_remaining > 0 and not recovering:
             action_index = self._active_trial_action
             self._active_trial_remaining -= 1
