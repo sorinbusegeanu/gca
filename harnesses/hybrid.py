@@ -15,6 +15,7 @@ import math
 import re
 import time
 import uuid
+from functools import lru_cache
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -171,6 +172,96 @@ V6_RESPONSE_SCHEMA["properties"]["controller"]["properties"]["source"]["maxLengt
 for _field in ("mechanics", "expected_progress", "termination_conditions", "handoff_conditions"):
     V6_RESPONSE_SCHEMA["properties"]["controller"]["properties"][_field]["maxItems"] = 8
     V6_RESPONSE_SCHEMA["properties"]["controller"]["properties"][_field]["items"]["maxLength"] = 120
+
+COMPACT_RESPONSE_SCHEMA_VERSION = "gca-compact-v1"
+COMPACT_RESPONSE_INSTRUCTIONS = """Return only the compact JSON response required by the schema. `objective` is the immediate gameplay objective supported by the current screenshot and public game brief. `preferred_actions` and `ineffective_actions` must copy exact candidate IDs from the supplied list; use empty arrays when uncertain. `macro` is either null or a short action DSL program (maximum five seconds) using only listed controls. The complete DSL is: `tap KEY [COUNT [INTERVAL_MS]]`; `hold KEYS DURATION_MS`; `click X Y [BUTTON]`; `move X Y`; `drag X1 Y1 X2 Y2 DURATION_MS [BUTTON]`; `wait DURATION_MS`. Separate commands with semicolons. Valid examples: `tap Space`; `hold ArrowRight 800; tap Space`; `click 320 240`. Do not use CPU candidate action names such as `set_keys` in the macro. Prefer null when autonomous CPU exploration is more appropriate. Coordinate values use pixels from the current screenshot. No extra fields and no prose outside JSON."""
+
+
+@lru_cache(maxsize=128)
+def _cached_structured_schema(contract_version: str, candidate_ids: tuple[str, ...]) -> dict[str, Any]:
+    """Cache dynamic response schemas by contract revision and candidate vocabulary."""
+    if contract_version == COMPACT_RESPONSE_SCHEMA_VERSION:
+        candidate_enum = list(candidate_ids) or [""]
+        return {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "objective": {"type": "string", "maxLength": 160},
+                "preferred_actions": {"type": "array", "maxItems": 5,
+                    "items": {"type": "string", "enum": candidate_enum}},
+                "ineffective_actions": {"type": "array", "maxItems": 5,
+                    "items": {"type": "string", "enum": candidate_enum}},
+                "macro": {"type": ["string", "null"], "maxLength": 500},
+            },
+            "required": ["objective", "preferred_actions", "ineffective_actions", "macro"],
+        }
+    if contract_version != "gca-v6":
+        raise ValueError(f"unknown cached response schema version: {contract_version}")
+    schema = copy.deepcopy(V6_RESPONSE_SCHEMA)
+    ids = list(candidate_ids) or [""]
+    for field_name in ("preferred_actions", "ineffective_actions"):
+        schema["properties"]["guidance"]["properties"][field_name]["items"]["enum"] = ids
+    return schema
+
+
+def structured_response_schema(contract_version: str, candidate_ids: set[str] | tuple[str, ...]) -> dict[str, Any]:
+    """Return an isolated schema copy; callers cannot mutate the bounded cache."""
+    return copy.deepcopy(_cached_structured_schema(contract_version, tuple(sorted(candidate_ids))))
+
+
+def validate_compact_response(value: Any, *, candidate_ids: set[str]) -> dict[str, Any]:
+    """Validate compact Game2Player output and translate it to the shared proposal shape."""
+    if not isinstance(value, dict) or set(value) != {"objective", "preferred_actions", "ineffective_actions", "macro"}:
+        raise ValueError("compact response fields do not match compact contract")
+    objective = value["objective"]
+    if not isinstance(objective, str) or len(objective) > 160:
+        raise ValueError("objective must be a string of at most 160 characters")
+    guidance: dict[str, Any] = {}
+    for field_name in ("preferred_actions", "ineffective_actions"):
+        values = value[field_name]
+        if (not isinstance(values, list) or len(values) > 5 or
+                any(not isinstance(item, str) or item not in candidate_ids for item in values)):
+            raise ValueError(f"{field_name} contains invalid candidate IDs")
+        guidance[field_name] = list(dict.fromkeys(values))
+    guidance["recommended_trial_duration_s"] = None
+    macro = value["macro"]
+    if macro is not None and (not isinstance(macro, str) or len(macro) > 500):
+        raise ValueError("macro must be null or a string of at most 500 characters")
+    program_source = macro.strip() if isinstance(macro, str) else ""
+    return {
+        "action": "wait", "mode": "macro" if program_source else "cpu",
+        "scene_interpretation": "compact model response",
+        "objective": objective, "sub_objective": objective,
+        "progress_evidence": "", "mechanics": [], "landmarks": [],
+        "action_assessment": "compact structured guidance", "confidence": 0.5,
+        "provenance": "current visual observation", "reason": "compact response",
+        "program": {"source": program_source, "scene_dependent": True,
+            "applicability": "current screenshot context", "max_age_s": 30.0,
+            "conditions": {"scene_id": None, "screenshot_similarity_max_distance": 0.8,
+                "visual_state": "any", "held_keys": None,
+                "remaining_time_min_s": None, "remaining_time_max_s": None}},
+        "guidance": guidance,
+    }
+
+
+def _request_audit_payload(serialized: str | None) -> dict[str, Any] | None:
+    """Decode the exact backend request and redact only embedded image bytes."""
+    if not serialized:
+        return None
+    try:
+        payload = json.loads(serialized)
+    except (TypeError, json.JSONDecodeError):
+        return {"serialized": serialized[:30000]}
+    for message in payload.get("messages", ()) if isinstance(payload, dict) else ():
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            image = item.get("image_url")
+            if isinstance(image, dict) and isinstance(image.get("url"), str):
+                image["url"] = f"[redacted image data URL; {len(image['url'])} characters]"
+    return payload
 
 V6_INSTRUCTIONS = """V6 supports four execution modes: cpu (autonomous explorer), strategic (guide CPU candidates), macro (short DSL program), and controller (Python closed-loop controller). Choose a generated controller only when current pixels and action history support a repeatable observation-to-action algorithm; otherwise choose the safest useful mode. CPU observations continue while a generated controller owns actions, but CPU action selection is suspended during that ownership.
 
@@ -593,7 +684,7 @@ class HybridHarness:
         self.guidance_max_age_s = guidance_max_age_s
         self.immediate_max_age_s = immediate_max_age_s
         self.macro_horizon_s = macro_horizon_s
-        if response_mode not in {"strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured"}:
+        if response_mode not in {"strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "native-qwen"}:
             raise ValueError("unknown hybrid response mode")
         if controller_generation_probe and response_mode != "v6-structured":
             raise ValueError("controller-generation probe requires the V6 structured response mode")
@@ -618,18 +709,26 @@ class HybridHarness:
         self.controller_memory_limit_mb = controller_memory_limit_mb
         self.controller_generation_probe = bool(controller_generation_probe)
         vlm_config = config or VLMConfig()
-        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured"}:
+        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured"}:
             # V5's selector owns the image budget; avoid double-sending overlapping
             # VLMHistory screenshots and retain a compact textual interaction tail.
             vlm_config = replace(vlm_config, images_max=0,
                                  history_steps=min(vlm_config.history_steps, 12))
+        elif response_mode == "native-qwen":
+            # Keep the pretrained Qwen format but leave room below SGLang's multimodal
+            # KV-cache context ceiling for the current image and model output. The
+            # temporal-memory selector below is the sole historical-image source.
+            vlm_config = replace(vlm_config, images_max=0,
+                                 history_steps=min(vlm_config.history_steps, 8))
         response_instructions = (
+            None if response_mode == "native-qwen" else
             V6_INSTRUCTIONS + "\n\nFor this controller-generation validation probe, once active gameplay is visible, "
             "choose mode=controller and return a concise, screenshot-conditioned controller "
             "that uses public controls; use CPU or one macro only for title/restart handling."
             if response_mode == "v6-structured" and self.controller_generation_probe else
             V51_INSTRUCTIONS if response_mode == "v5.1-structured" else
             V6_INSTRUCTIONS if response_mode == "v6-structured" else
+            COMPACT_RESPONSE_INSTRUCTIONS if response_mode == "compact-structured" else
             V5_INSTRUCTIONS if response_mode == "v5-structured" else
             MACRO_FIRST_INSTRUCTIONS if response_mode == "macro-first" else GUIDANCE_INSTRUCTIONS
         )
@@ -637,12 +736,14 @@ class HybridHarness:
             model_id=model_id,
             config=replace(vlm_config, prompt_suffix=response_instructions),
         )
-        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured"}:
+        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured"}:
             self.vlm.action_contract = replace(
                 self.vlm.action_contract, structured_schema=(
                     V6_RESPONSE_SCHEMA if response_mode == "v6-structured" else
+                    structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "compact-structured" else
                     V51_RESPONSE_SCHEMA if response_mode == "v5.1-structured" else V5_RESPONSE_SCHEMA),
-                structured_name="gameplay_response", note=False,
+                structured_name=("compact_gameplay_response" if response_mode == "compact-structured"
+                                 else "gameplay_response"), note=False,
             )
         if response_mode in {"v5.1-structured", "v6-structured"}:
             explorer_config = replace(explorer_config or ExplorerConfig(),
@@ -683,6 +784,8 @@ class HybridHarness:
             "proposal_expirations": 0, "proposal_scene_invalidations": 0,
             "proposal_parsing_failures": 0, "proposal_execution_failures": 0,
             "immediate_overrides": 0, "immediate_rejections": 0,
+            "native_actions_proposed": 0, "native_actions_accepted": 0,
+            "native_actions_rejected": 0,
             "decisions_influenced": 0, "guidance_influence_proposals": 0,
             "model_calls": 0, "tokens": {},
             "inference_latency_s": [], "inference_errors": [], "rejection_reasons": {},
@@ -693,9 +796,10 @@ class HybridHarness:
             "macro_parse_failures": 0, "macro_execution_failures": 0,
             "macro_seconds": 0.0, "macro_duration_samples_s": [],
             "cpu_fallback_decisions": 0, "model_responses_received": 0,
+            "schema_preparation_s": [], "schema_cache_hits": 0, "schema_cache_misses": 0,
             "macro_generation_attempts": 0, "raw_model_outputs": [],
             "response_modes": {"macro": 0, "cpu": 0, "strategic": 0,
-                                "controller": 0},
+                                "controller": 0, "native-qwen": 0},
             "structured_response_attempts": 0, "structured_response_valid": 0,
             "structured_response_invalid": 0, "structured_response_received": 0,
             "context_image_counts": [],
@@ -707,6 +811,7 @@ class HybridHarness:
             "inference_requests_started": 0, "inference_requests_completed": 0,
             "inference_requests_cancelled": 0, "inference_requests_timed_out": 0,
             "proposal_ids": [], "macro_ids": [],
+            "model_response_events": [],
             "inference_events": [], "proposal_events": [], "macro_events": [],
             "macro_normalizations": [],
             "applicability_rejections": 0, "ineffective_memory_applied": 0,
@@ -911,22 +1016,33 @@ class HybridHarness:
         if completed is not None and completed.response_mode in {"macro", "cpu"}:
             immediate = None
         if immediate is not None and immediate.immediate_action is not None:
-            if immediate.is_valid_for(observation, time.monotonic()) and self._compatible(
-                    immediate.immediate_action, observation):
+            validity_now = time.monotonic()
+            immediate_valid = immediate.is_valid_for(observation, validity_now)
+            native_failures = (
+                self._applicability_failures(immediate, observation)
+                if immediate_valid and immediate.response_mode == "native-qwen" else [])
+            if (immediate_valid and not native_failures and self._compatible(
+                    immediate.immediate_action, observation)):
                 selected_plan = ActionPlan([immediate.immediate_action])
                 self.explorer.discard_pending_outcome()
                 immediate_used = True
                 self.metrics["immediate_overrides"] += 1
+                if immediate.response_mode == "native-qwen":
+                    self.metrics["native_actions_accepted"] += 1
             else:
                 self.metrics["proposals_rejected"] += 1
                 self.metrics["immediate_rejections"] += 1
+                if immediate.response_mode == "native-qwen":
+                    self.metrics["native_actions_rejected"] += 1
                 age = time.monotonic() - immediate.request.observation_monotonic_s
                 if (age > immediate.max_observation_age_s or
                         time.monotonic() > immediate.request.deadline_monotonic_s):
                     self.metrics["proposal_expirations"] += 1
                     self._record_rejection("immediate_action_expired")
                 else:
-                    self._record_rejection("immediate_action_incompatible")
+                    reason = ("native_action_context_invalid:" + ",".join(native_failures)
+                              if native_failures else "immediate_action_incompatible")
+                    self._record_rejection(reason)
 
         macro_proposal = None
         if completed is not None and completed.action_program is not None:
@@ -1013,6 +1129,17 @@ class HybridHarness:
             controller_release_inputs = True
             controller_just_activated = True
             preserve_active_controller = False
+            if immediate_used:
+                self.metrics.setdefault("immediate_events", []).append({
+                    "proposal_id": completed.proposal_id if completed else None,
+                    "state": "suppressed", "reason": "suppressed_by_controller_activation",
+                })
+                immediate_used = False
+            if macro_proposal is not None:
+                self._record_macro_terminal(
+                    macro_proposal, state="rejected",
+                    reason="suppressed_by_controller_activation")
+                macro_proposal = None
         if preserve_active_controller:
             # A failed replacement or explicit continue cannot leak a macro/immediate
             # action into the active controller's exclusive ownership interval.
@@ -1148,6 +1275,10 @@ class HybridHarness:
                     generated_controller_id = None
                     controller_release_inputs = True
                     controller_terminated_this_decision = True
+            else:
+                # The generated controller's already-dispatched program still owns
+                # inputs between observations. Do not leak this interval's CPU plan.
+                selected_plan = ActionPlan.empty()
         if controller_terminated_this_decision:
             # Assessment, reward attribution and temporal memory have already run
             # once above. Reuse that signal and select a CPU action in this same slot.
@@ -1185,6 +1316,21 @@ class HybridHarness:
                 0, int(self.metrics["immediate_overrides"]) - 1
             )
 
+        # Select the executable plan only after arbitration has resolved ownership.
+        # Macro programs are dispatched by the runner; their ordinary plan must be
+        # empty so a CPU/native action cannot execute alongside them.
+        if controller_just_activated:
+            selected_plan = ActionPlan.empty()
+        elif macro_proposal is not None:
+            selected_plan = ActionPlan.empty()
+            immediate_used = False
+        elif generated_controller_id is not None:
+            selected_plan = (ActionPlan(list(generated_result.actions))
+                             if generated_result is not None and generated_result.actions
+                             else ActionPlan.empty())
+        elif not controller_terminated_this_decision and not immediate_used:
+            selected_plan = cpu.decision.plan
+
         guidance = self._proposal.guidance if current_guidance_valid and self._proposal else None
         guidance_effect = dict(self.explorer.last_guidance_effect)
         influenced = bool(
@@ -1202,7 +1348,8 @@ class HybridHarness:
                   else cpu.decision.note),
         )
         result = replace(cpu, controller_id=(generated_controller_id or self.controller_id),
-                         candidate_id=(None if generated_controller_id else cpu.candidate_id),
+                         candidate_id=(None if (generated_controller_id or immediate_used or macro_proposal)
+                                       else cpu.candidate_id),
                          release_inputs=controller_release_inputs,
                          decision=decision,
                          macro_proposal=macro_proposal)
@@ -1278,7 +1425,7 @@ class HybridHarness:
             self.metrics["inference_requests_completed"] += 1
             self.metrics["inference_events"].append({"request_id": request_id,
                 "state": "parsing_failed", "reason": str(exc)[:300]})
-            if self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured"}:
+            if self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured"}:
                 self.metrics["structured_response_invalid"] += 1
             return None
         except Exception as exc:
@@ -1592,13 +1739,18 @@ class HybridHarness:
             observation.observation_id or f"step:{observation.step_index}"
             )
         candidates = self.explorer.action_candidates()
-        if self.response_mode == "v6-structured":
+        if self.response_mode in {"v6-structured", "compact-structured"}:
             # Constrain local SGLang JSON-schema decoding to the actual candidate
             # vocabulary for this game and observation.
-            schema = copy.deepcopy(V6_RESPONSE_SCHEMA)
-            candidate_ids = sorted(str(candidate["id"]) for candidate in candidates)
-            for field in ("preferred_actions", "ineffective_actions"):
-                schema["properties"]["guidance"]["properties"][field]["items"]["enum"] = candidate_ids
+            schema_started = time.monotonic()
+            candidate_ids = {str(candidate["id"]) for candidate in candidates}
+            contract_version = COMPACT_RESPONSE_SCHEMA_VERSION if self.response_mode == "compact-structured" else "gca-v6"
+            cache_before = _cached_structured_schema.cache_info()
+            schema = structured_response_schema(contract_version, candidate_ids)
+            cache_after = _cached_structured_schema.cache_info()
+            self.metrics["schema_preparation_s"].append(time.monotonic() - schema_started)
+            self.metrics["schema_cache_hits"] += cache_after.hits - cache_before.hits
+            self.metrics["schema_cache_misses"] += cache_after.misses - cache_before.misses
             dynamic_contract = replace(self.vlm.action_contract, structured_schema=schema)
             self.vlm.action_contract = dynamic_contract
             # VLMHarness builds its persistent client at episode reset; update that
@@ -1650,17 +1802,19 @@ class HybridHarness:
                                        json.dumps(self.strategic_state, ensure_ascii=False),
                                        float(self.strategic_state.get("confidence", 0.5)),
                                        observation.observation_id))
+        history_image_limit = 1 if self.response_mode == "native-qwen" else 6
+        history_effect_limit = 4 if self.response_mode == "native-qwen" else 12
         memory_context = tuple(self.temporal_memory.historical_context(
             Path(observation.screenshot_path),
             current_archive_path=observation.screenshot_archive_path,
-            max_images=6, max_effects=12
+            max_images=history_image_limit, max_effects=history_effect_limit
         )) if self.temporal_memory_enabled and observation.screenshot_path else ()
         all_context = tuple(memory_context)
         self.metrics["context_image_counts"].append(
             1 + sum(e.type == "image" for e in all_context))  # plus current screenshot
         self.metrics["context_text_chars"].append(sum(len(e.text or "") for e in all_context))
         self.metrics["temporal_memory_bytes"].append(sum(
-            item.screenshot.stat().st_size for item in self.temporal_memory.selected(max_images=6)
+            item.screenshot.stat().st_size for item in self.temporal_memory.selected(max_images=history_image_limit)
             if item.screenshot.is_file()))
         public_info = dict(observation.public_info or {})
         public_info["cpu_action_candidates"] = candidates
@@ -1718,7 +1872,7 @@ class HybridHarness:
         """AsyncStrategicReasoner implementation using the selected profile/backend."""
         started = time.monotonic()
         self.metrics["model_calls"] += 1
-        structured_mode = self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured"}
+        structured_mode = self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured"}
         if structured_mode:
             self.metrics["structured_response_attempts"] += 1
         timeout_s = max(0.001, request.deadline_monotonic_s - time.monotonic())
@@ -1734,14 +1888,35 @@ class HybridHarness:
         self.metrics["model_responses_received"] = int(
             self.metrics.get("model_responses_received", 0)
         ) + 1
+        request_profile_builder = getattr(self.vlm, "_request_profile", None)
+        requested_profile = (request_profile_builder(
+            self._harness_context.seed if self._harness_context else None)
+            if callable(request_profile_builder) else None)
+        self.metrics["model_response_events"].append({
+            "request_id": request.request_id,
+            "observation_id": request.observation_id,
+            "source_scene_id": request.source_scene_id,
+            "latency_s": round(inference_duration, 6),
+            "finish_reason": decision.finish_reason,
+            "thinking_level_requested": getattr(getattr(self.vlm, "config", None), "thinking", None),
+            "chat_template_kwargs": (requested_profile.request_options.get("chat_template_kwargs", {})
+                                     if requested_profile else {}),
+            "thinking_observed": bool(decision.thinking),
+            "thinking": (decision.thinking or "")[:4000],
+            "raw_text": (decision.model_output or "")[:24000],
+            "actions": list(decision.plan.actions),
+            "structured_response": decision.structured_response,
+            "request_payload_audit": _request_audit_payload(decision.model_request),
+            "usage": dict(decision.usage or {}),
+        })
         for key, value in (decision.usage or {}).items():
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 self.metrics["tokens"][key] = self.metrics["tokens"].get(key, 0) + int(value)
         try:
             response_mode, response_reason = "strategic", None
-            self.metrics["macro_generation_attempts"] += int(self.response_mode in {"macro-first", "v5-structured", "v5.1-structured", "v6-structured"})
+            self.metrics["macro_generation_attempts"] += int(self.response_mode in {"macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured"})
             self.metrics["raw_model_outputs"].append(
-                decision.structured_response if structured_mode else decision.note)
+                decision.structured_response if structured_mode else decision.model_output or decision.note)
             applicability = ""
             max_program_age_s = self.immediate_max_age_s
             staged_update = None
@@ -1749,8 +1924,11 @@ class HybridHarness:
             guidance_candidate_ids: tuple[str, ...] = ()
             generated_controller: GeneratedControllerSpec | None = None
             if structured_mode:
-                response = (validate_v6_response(
+                response = (validate_compact_response(
                     decision.structured_response, candidate_ids=set(request.candidate_ids))
+                    if self.response_mode == "compact-structured" else
+                    validate_v6_response(
+                        decision.structured_response, candidate_ids=set(request.candidate_ids))
                     if self.response_mode == "v6-structured" else
                     validate_v5_response(
                         decision.structured_response,
@@ -1758,7 +1936,7 @@ class HybridHarness:
                         v51=self.response_mode == "v5.1-structured"))
                 response_mode = response["mode"]
                 response_reason = response["reason"]
-                cpu_guidance = response.get("guidance", {}) if self.response_mode in {"v5.1-structured", "v6-structured"} else {}
+                cpu_guidance = response.get("guidance", {}) if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured"} else {}
                 preferred = tuple(cpu_guidance.get("preferred_actions", ()))
                 ineffective = tuple(cpu_guidance.get("ineffective_actions", ()))
                 trial_duration = cpu_guidance.get("recommended_trial_duration_s")
@@ -1800,7 +1978,7 @@ class HybridHarness:
                 program_source = response["program"]["source"] or None
                 scene_dependent = response["program"]["scene_dependent"]
                 max_program_age_s = min(30.0, response["program"]["max_age_s"])
-                if self.response_mode in {"v5.1-structured", "v6-structured"}:
+                if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured"}:
                     applicability_conditions = response["program"]["conditions"]
                     guidance_candidate_ids = tuple((*preferred, *ineffective))
                 if self.response_mode == "v6-structured":
@@ -1843,6 +2021,17 @@ class HybridHarness:
             elif self.response_mode == "macro-first":
                 response_mode, guidance, program_source, scene_dependent, response_reason = parse_macro_first_response(decision.note)
                 self.metrics["response_modes"][response_mode] += 1
+            elif self.response_mode == "native-qwen":
+                guidance = StrategicGuidance(
+                    scene_interpretation="native model action",
+                    immediate_objective="act on the current game screen",
+                    rationale="native Game2Player action response",
+                    scene_dependent=True,
+                )
+                program_source = None
+                scene_dependent = True
+                response_mode = "native-qwen"
+                self.metrics["response_modes"][response_mode] += 1
             else:
                 guidance, program_source, scene_dependent = parse_strategic_response(decision.note)
         except (ValueError, TypeError, json.JSONDecodeError):
@@ -1853,6 +2042,20 @@ class HybridHarness:
             normalized = self._contract.normalize(decision.plan.actions)
             if normalized.actions and normalized.actions[0].get("action") != "wait":
                 immediate = normalized.actions[0]
+                if self.response_mode == "native-qwen":
+                    self.metrics["native_actions_proposed"] += 1
+        native_action_age_s = self.immediate_max_age_s
+        native_conditions: dict[str, Any] = {}
+        if self.response_mode == "native-qwen" and immediate is not None:
+            # Native keyboard decisions are strategic inputs that may remain useful
+            # across slow local inference only while the episode scene is stable.
+            # Pointer actions remain tightly bound to their source screenshot.
+            coordinate_action = immediate.get("action") in {"click", "click_hold", "mouse_move", "drag"}
+            native_action_age_s = (self.immediate_max_age_s if coordinate_action else
+                                   min(self.guidance_max_age_s, 30.0))
+            native_conditions = {"scene_id": request.source_scene_id}
+            if coordinate_action:
+                native_conditions["screenshot_similarity_max_distance"] = 0.12
         action_program: CompiledActionProgram | None = None
         macro_id: str | None = None
         macro_compile_error: str | None = None
@@ -1874,7 +2077,7 @@ class HybridHarness:
             try:
                 compile_source = (normalize_provider_program(program_source,
                     max_horizon_s=self.macro_horizon_s)
-                    if self.response_mode in {"v5.1-structured", "v6-structured"} else program_source)
+                    if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured"} else program_source)
                 if compile_source != program_source:
                     self.metrics["macro_normalizations"].append({
                         "macro_id": macro_id, "model_source": program_source,
@@ -1994,7 +2197,7 @@ class HybridHarness:
             plan=ActionPlan([immediate] if immediate else []),
             created_at_monotonic_s=max(started, time.monotonic()),
             usage=decision.usage or {}, rationale=guidance.rationale,
-            max_observation_age_s=self.immediate_max_age_s,
+            max_observation_age_s=native_action_age_s,
             guidance=guidance, immediate_action=immediate,
             guidance_max_age_s=self.guidance_max_age_s,
             action_program=action_program,
@@ -2004,7 +2207,7 @@ class HybridHarness:
             proposal_id=proposal_id,
             macro_id=macro_id,
             staged_strategic_update=staged_update,
-            applicability_conditions=applicability_conditions,
+            applicability_conditions=(native_conditions or applicability_conditions),
             context_fingerprint=request.source_scene_hash,
             guidance_candidate_ids=guidance_candidate_ids,
             generated_controller=generated_controller,
@@ -2205,6 +2408,9 @@ class HybridHarness:
                 "controller_id": runtime.controller_id,
                 "state": "cleanup_finished", "cleanup_status": status,
                 "cleanup_forced": bool(getattr(runtime, "cleanup_forced", False)),
+                "container_absence_verified": getattr(runtime, "container_absence_verified", None),
+                "docker_rm_client_returncodes": list(
+                    getattr(runtime, "docker_rm_client_returncodes", ())),
                 "cleanup_errors": errors,
                 "terminated_at_monotonic_s": runtime.terminated_at_monotonic_s,
                 "cleanup_finished_monotonic_s": getattr(

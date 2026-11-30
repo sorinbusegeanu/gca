@@ -17,7 +17,9 @@ from harnesses.actions import ActionContract, ActionPlan
 from harnesses.base import Decision, HarnessContext, HarnessObservation
 from harnesses.cpu import AdaptiveExplorer
 from harnesses.hybrid import (HybridHarness, parse_guidance,
-                              parse_macro_first_response, parse_strategic_response)
+                              parse_macro_first_response, parse_strategic_response,
+                              validate_compact_response, structured_response_schema,
+                              COMPACT_RESPONSE_SCHEMA_VERSION, _request_audit_payload)
 from harnesses.macros import compile_action_program
 from harnesses.runtime import StrategicGuidance, StrategicProposal, StrategicRequest
 from gca.gga import load_practice_games
@@ -56,6 +58,135 @@ def test_model_independent_response_parses_optional_macro_program() -> None:
     assert guidance.immediate_objective == "start"
     assert compiled.actions[0]["action"] == "click"
     assert compiled.scene_dependent
+
+
+def test_native_qwen_hybrid_preserves_original_action_codec_without_structured_schema() -> None:
+    controller = HybridHarness(
+        model_id="catalog/models/game2player-4b.yaml",
+        response_mode="native-qwen",
+    )
+    assert controller.vlm.profile.codec == "qwen"
+    assert controller.vlm.action_contract.structured_schema is None
+    assert controller.vlm.config.prompt_suffix is None
+    assert controller.vlm.config.history_steps <= 8
+    assert controller.vlm.config.images_max == 0
+
+
+def test_compact_structured_contract_validates_and_translates_candidate_guidance():
+    ids = {"move-left", "jump"}
+    raw = {"objective": "reach the exit", "preferred_actions": ["jump"],
+           "ineffective_actions": ["move-left"], "macro": None}
+    response = validate_compact_response(raw, candidate_ids=ids)
+    assert response["mode"] == "cpu"
+    assert response["guidance"]["preferred_actions"] == ["jump"]
+    assert response["guidance"]["ineffective_actions"] == ["move-left"]
+    assert response["sub_objective"] == "reach the exit"
+    macro = validate_compact_response({**raw, "macro": "tap Space 2"}, candidate_ids=ids)
+    assert macro["mode"] == "macro" and macro["program"]["source"] == "tap Space 2"
+    try:
+        validate_compact_response({**raw, "preferred_actions": ["invented"]}, candidate_ids=ids)
+    except ValueError as exc:
+        assert "candidate IDs" in str(exc)
+    else:
+        raise AssertionError("unknown candidate ID was accepted")
+
+
+def test_compact_mode_uses_matching_prompt_schema_name_and_decoder_contract():
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+                            response_mode="compact-structured")
+    assert harness.vlm.action_contract.structured_name == "compact_gameplay_response"
+    assert harness.vlm.action_contract.structured_schema["required"] == [
+        "objective", "preferred_actions", "ineffective_actions", "macro"]
+    assert "The complete DSL is" in harness.vlm.config.prompt_suffix
+    assert "Do not use CPU candidate action names" in harness.vlm.config.prompt_suffix
+
+
+def test_native_qwen_decoder_converts_normalized_tool_coordinates_to_viewport_pixels():
+    actions, _ = parse_qwen_action(
+        '<tool_call>{"name":"computer_use","arguments":{"action":"click",'
+        '"coordinate":[500,250]}}</tool_call>', 640, 480)
+    assert actions == [{"action": "click", "x": 320, "y": 120}]
+
+
+def test_dynamic_response_schemas_are_cached_per_contract_and_candidate_set():
+    first = structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, {"a", "b"})
+    second = structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, {"b", "a"})
+    changed = structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, {"a", "c"})
+    assert first == second
+    assert first["properties"]["preferred_actions"]["items"]["enum"] == ["a", "b"]
+    assert changed["properties"]["preferred_actions"]["items"]["enum"] == ["a", "c"]
+    first["properties"]["objective"]["maxLength"] = 1
+    assert structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, {"a", "b"})["properties"]["objective"]["maxLength"] == 160
+
+
+def test_compact_macro_adapter_normalizes_qwen_key_action_vocabulary():
+    from harnesses.macros import normalize_provider_program
+    assert normalize_provider_program("set_keys Space") == "hold Space 200"
+    assert normalize_provider_program("press_keys [ArrowUp, ArrowRight]") == "hold ArrowUp+ArrowRight 200"
+    assert normalize_provider_program("set_keys [ArrowRight, ArrowUp] duration 0.2") == "hold ArrowRight+ArrowUp 200"
+    assert normalize_provider_program("Space; ArrowDown 0.2; ArrowLeft 200ms") == "tap Space; hold ArrowDown 200; hold ArrowLeft 200"
+
+
+def test_model_request_audit_keeps_prompts_and_redacts_image_bytes():
+    payload = {"messages": [{"role": "system", "content": "the assembled prompt"},
+        {"role": "user", "content": [{"type": "text", "text": "controls"},
+         {"type": "image_url", "image_url": {"url": "data:image/png;base64,ABCDEF"}}]}],
+        "chat_template_kwargs": {"enable_thinking": False}}
+    audit = _request_audit_payload(json.dumps(payload))
+    assert audit["messages"][0]["content"] == "the assembled prompt"
+    assert audit["messages"][1]["content"][0]["text"] == "controls"
+    assert "redacted image" in audit["messages"][1]["content"][1]["image_url"]["url"]
+    assert audit["chat_template_kwargs"]["enable_thinking"] is False
+
+
+def test_native_qwen_response_becomes_scene_bound_delayed_keyboard_proposal() -> None:
+    async def run() -> None:
+        controller = HybridHarness(
+            model_id="catalog/models/game2player-4b.yaml",
+            response_mode="native-qwen",
+            immediate_max_age_s=1.0,
+            guidance_max_age_s=30.0,
+        )
+        controller.vlm = _NativeQwenVLM()
+        controller.scene_id = "scene:stable"
+        with TemporaryDirectory() as temporary:
+            frame = Path(temporary) / "frame.png"
+            Image.new("RGB", (64, 64), "black").save(frame)
+            observation = HarnessObservation(
+                4, 4.0, screenshot_path=frame, remaining_s=90,
+                episode_id="ep", observation_id="ep:4",
+                captured_at_monotonic_s=time.monotonic(),
+            )
+            request = StrategicRequest(
+                request_id="request-1", episode_id="ep", observation_id="ep:4",
+                observation_monotonic_s=time.monotonic() - 10,
+                deadline_monotonic_s=time.monotonic() + 30,
+                objective="advance gameplay", source_scene_id="scene:stable",
+                source_screenshot_path=str(frame),
+            )
+            proposal = await controller.propose(request, observation)
+            assert proposal.response_mode == "native-qwen"
+            assert proposal.immediate_action == {"action": "press_key", "key": "Space"}
+            assert proposal.max_observation_age_s == 30.0
+            assert proposal.applicability_conditions == {"scene_id": "scene:stable"}
+            assert proposal.is_valid_for(observation, time.monotonic())
+            assert controller.metrics["native_actions_proposed"] == 1
+            assert controller.metrics["model_response_events"][0]["thinking_observed"] is False
+        await controller.close()
+
+    asyncio.run(run())
+
+
+class _NativeQwenVLM:
+    async def step(self, _observation):
+        return Decision(
+            plan=ActionPlan([{"action": "press_key", "key": "Space"}]),
+            model_output='<tool_call>{"name":"computer_use","arguments":{"action":"press_key","key":"Space"}}</tool_call>',
+            finish_reason="stop",
+        )
+
+    async def close(self):
+        return None
 
 
 def test_macro_first_contract_requires_explicit_macro_or_cpu_mode() -> None:
@@ -98,7 +229,8 @@ def test_qwen_tool_call_decodes_shared_guidance_note() -> None:
 def test_qwen_backend_prompt_includes_current_hybrid_context(monkeypatch) -> None:
     profile = load_model("game2player-4b")
     from dataclasses import replace
-    profile = replace(profile, base_url="http://127.0.0.1:30000/v1")
+    profile = replace(profile, base_url="http://127.0.0.1:30000/v1",
+                      request_options=profile.thinking_request("off"))
     note = json.dumps({"scene_interpretation": "arena", "immediate_objective": "survive"})
     response_text = "<tool_call>" + json.dumps({
         "name": "computer_use", "arguments": {"action": "wait", "note": note},
@@ -124,6 +256,8 @@ def test_qwen_backend_prompt_includes_current_hybrid_context(monkeypatch) -> Non
     user_content = sent["messages"][-1]["content"]
     assert any("cpu_action_candidates" in part.get("text", "") for part in user_content)
     assert any("Game time remaining" in part.get("text", "") for part in user_content)
+    assert "response_format" not in sent and "tools" not in sent
+    assert sent["chat_template_kwargs"] == {"enable_thinking": False}
     assert turn.actions == [{"action": "wait"}]
 
 
@@ -157,6 +291,21 @@ def test_qwen_backend_sends_sglang_json_schema_mode_for_structured_responses(mon
     assert "tools" not in sent
     assert turn.actions == []
     assert structured_response_arguments(turn.response, "gameplay_response") == expected
+
+
+def test_qwen_native_decoder_rejects_truncated_tool_calls(monkeypatch) -> None:
+    profile = load_model("game2player-4b")
+    profile = __import__("dataclasses").replace(profile, base_url="http://127.0.0.1:30000/v1")
+    import agents.backends as backend_module
+    monkeypatch.setattr(backend_module, "_post_json", lambda *_args, **_kwargs: {
+        "choices": [{"finish_reason": "length", "message": {"content":
+            '<tool_call>{"name":"computer_use","arguments":{"action":"press_key","key":"a"}}</tool_call>'}}]})
+    turn = HttpChatBackend().run(
+        profile, Observation(Path("unused.png"), 320, 240,
+            "data:image/png;base64,AA==", "AA=="), "native prompt", [], ActionContract())
+    assert turn.actions == []
+    assert turn.error == "model response truncated at output-token limit"
+    assert turn.finish_reason == "length"
 
 
 def test_game2player_profiles_are_configured_for_sglang() -> None:

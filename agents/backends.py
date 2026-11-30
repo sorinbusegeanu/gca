@@ -380,6 +380,14 @@ class HttpChatBackend(Backend):
         choices = response.get("choices") or []
         choice = choices[0] if choices and isinstance(choices[0], dict) else {}
         finish_reason = choice.get("finish_reason")
+        # Do not execute a syntactically complete fragment from an output that the
+        # provider explicitly reports as truncated. Native tool calls in particular
+        # must include the closing protocol marker and complete arguments.
+        if finish_reason == "length":
+            return ModelTurn(
+                actions=[], error="model response truncated at output-token limit",
+                request=payload, response=response, finish_reason="length",
+            )
         if profile.codec == "canonical_tool":
             actions, reasoning = parse_chat_tool_action(response)
         elif profile.codec == "qwen":

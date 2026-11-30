@@ -187,6 +187,7 @@ def test_v63_local_model_profile_and_run_overrides(tmp_path, monkeypatch, capsys
     assert resolved["model"] == "game2player-4b"
     assert resolved["base_url"] == "http://127.0.0.1:30000/v1"
     assert resolved["max_tokens"] == 2048
+    assert resolved["thinking"]["on"]["max_tokens"] == 2048
     source_profile = yaml.safe_load(
         (profile.parents[2] / "catalog/models/game2player-4b.yaml").read_text(encoding="utf-8"))
     assert source_profile["max_tokens"] == 512
@@ -205,6 +206,73 @@ def test_v63_local_model_profile_and_run_overrides(tmp_path, monkeypatch, capsys
     assert config["hybrid_response_mode"] == "v6-structured"
     assert config["model_endpoint"] == "http://127.0.0.1:30000/v1"
     assert config["model_max_tokens"] == 2048
+
+
+def test_v63_native_profile_selects_qwen_actions_and_original_budget(tmp_path, capsys) -> None:
+    import json
+    import asyncio
+    from gca.gga_benchmark import run_gga_benchmark
+
+    args = parser().parse_args([
+        "--suite", "gga-practice", "--agent", "hybrid", "--hybrid-config", "V6.3-4B-Native",
+        "--model-endpoint", "http://127.0.0.1:30000/v1", "--dry-run",
+        "--run-id", "v63-native-dry", "--output", str(tmp_path / "native-dry"),
+    ])
+    async def run():
+        assert await run_gga_benchmark(args) == 0
+    asyncio.run(run())
+    config = json.loads(capsys.readouterr().out)
+    assert config["model"] == "game2player-4b"
+    assert config["model_thinking"] == "off"
+    assert config["hybrid_response_mode"] == "native-qwen"
+    assert config["model_max_tokens"] == 512
+
+
+@pytest.mark.parametrize(("profile", "default_mode", "default_tokens"), [
+    ("V6.4-4B-Native", "native-qwen", 512),
+    ("V6.4-4B-Structured", "compact-structured", 256),
+])
+def test_v64_profiles_resolve_defaults_and_allow_cli_overrides(
+        tmp_path, capsys, profile, default_mode, default_tokens):
+    import asyncio
+    import json
+    from gca.gga_benchmark import run_gga_benchmark
+
+    def parse(name, suffix):
+        args = parser().parse_args([
+            "--suite", "gga-practice", "--agent", "hybrid", "--hybrid-config", name,
+            "--model-endpoint", "http://127.0.0.1:30000/v1", "--dry-run",
+            "--run-id", f"{name.lower()}-{suffix}", "--output", str(tmp_path / f"{name}-{suffix}"),
+            *(suffix.split() if suffix else []),
+        ])
+        asyncio.run(run_gga_benchmark(args))
+        return json.loads(capsys.readouterr().out)
+
+    defaults = parse(profile, "")
+    assert defaults["resolved_inference_configuration"]["response_mode"] == default_mode
+    assert defaults["resolved_inference_configuration"]["thinking"] == "off"
+    assert defaults["resolved_inference_configuration"]["max_output_tokens"] == default_tokens
+    override = parse(profile, "--hybrid-response-mode v6-structured --model-thinking low --model-max-tokens 1024")
+    resolved = override["resolved_inference_configuration"]
+    assert resolved["response_mode"] == "v6-structured"
+    assert resolved["thinking"] == "low"
+    assert resolved["max_output_tokens"] == 1024
+
+
+@pytest.mark.parametrize(("profile", "expected"), [
+    ("V5.1", "v5.1-structured"), ("V6", "v6-structured"),
+])
+def test_legacy_hybrid_config_defaults_survive_optional_response_mode(
+        tmp_path, capsys, profile, expected):
+    import asyncio
+    import json
+    from gca.gga_benchmark import run_gga_benchmark
+    args = parser().parse_args([
+        "--suite", "gga-practice", "--agent", "hybrid", "--hybrid-config", profile,
+        "--dry-run", "--run-id", f"{profile}-compat", "--output", str(tmp_path / profile),
+    ])
+    asyncio.run(run_gga_benchmark(args))
+    assert json.loads(capsys.readouterr().out)["hybrid_response_mode"] == expected
 
 
 def test_standard_metric_aggregation_defines_coverage_latency_and_actions() -> None:

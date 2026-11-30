@@ -355,3 +355,15 @@ Coordinate-sensitive programs are checked against their relevant current screens
 region. Assessment continues during controller ownership, while CPU action selection stays
 suppressed. See [`docs/experiments/V6.1.md`](experiments/V6.1.md) for regression scope,
 the pinned NumPy/OpenCV runtime dependencies and deployment caveats.
+
+V6.4 keeps native Qwen computer-use output and structured strategic output as distinct
+protocols. `V6.4-4B-Native` uses the upstream Game2Player `<tool_call>` format; the
+compact structured profile uses a candidate-constrained JSON schema with an objective,
+preferred/ineffective CPU candidate IDs and an optional action macro. Both are decoded
+into the existing provider-neutral proposal and arbitrate through the same CPU explorer
+and `ActionExecutor`. Structured schemas are cached by contract version and candidate
+vocabulary. Final executable plans are selected after ownership arbitration, so a newly
+activated or running generated controller suppresses competing CPU/model actions. Docker
+cleanup verifies container absence independently of the Docker CLI's exit state. See
+[`docs/experiments/V6.4.md`](experiments/V6.4.md) for exact resolved profiles and live
+compatibility results.

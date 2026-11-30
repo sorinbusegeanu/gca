@@ -8,6 +8,7 @@ import json
 import math
 import os
 import shutil
+import csv
 import time
 import uuid
 from collections import deque
@@ -88,9 +89,15 @@ def _hybrid_profile(model: str, effort: str, endpoint: str | None = None,
         if max_tokens < 1:
             raise ValueError("model max output tokens must be positive")
         resolved["max_tokens"] = int(max_tokens)
+        # A thinking preset may itself carry a token limit. Preserve the explicit
+        # run/profile budget regardless of which thinking mode is selected.
+        for thinking_options in resolved.get("thinking", {}).values():
+            if isinstance(thinking_options, dict) and "max_tokens" in thinking_options:
+                thinking_options["max_tokens"] = int(max_tokens)
     cache = PROJECT_ROOT / ".cache" / "model_profiles"
     cache.mkdir(parents=True, exist_ok=True)
-    target = cache / f"{_slug(model)}-{effort}-hybrid.yaml"
+    token_suffix = f"-tokens-{int(max_tokens)}" if max_tokens is not None else ""
+    target = cache / f"{_slug(model)}-{effort}-hybrid{token_suffix}.yaml"
     target.write_text(yaml.safe_dump(resolved, sort_keys=False), encoding="utf-8")
     return target
 
@@ -1299,8 +1306,23 @@ async def _run_game(
         normalized = None if raw_best is None else normalize_gga_score(
             raw_best, game.reference, game.direction, game.floor
         )
+        controller_artifacts: list[str] = []
         if isinstance(harness, HybridHarness):
             await harness.finish_episode()
+            response_events = list(harness.metrics.get("model_response_events", []))
+            response_artifact = None
+            if response_events:
+                response_path = episode_dir / "model_responses.jsonl"
+                for response_event in response_events:
+                    _write_jsonl(response_path, response_event)
+                response_artifact = str(response_path)
+            harness.metrics["model_response_count"] = len(response_events)
+            harness.metrics["native_thinking_observed"] = sum(
+                bool(event.get("thinking_observed")) for event in response_events)
+            harness.metrics["thinking_request_options"] = (
+                response_events[0].get("chat_template_kwargs", {}) if response_events else {})
+            harness.metrics["model_response_artifact"] = response_artifact
+            harness.metrics.pop("model_response_events", None)
             controller_dir = episode_dir / "controllers"
             controller_artifacts = []
             for source_record in harness.metrics.get("controller_sources", []):
@@ -1453,6 +1475,51 @@ def _latency_distribution(values: list[float]) -> dict[str, float | int | None]:
     }
 
 
+async def _sample_gpu(stop: asyncio.Event, samples: list[dict[str, Any]],
+                      interval_s: float = 2.0) -> None:
+    """Sample local NVIDIA memory and utilization without blocking game decisions."""
+    while not stop.is_set():
+        process = None
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "nvidia-smi", "--query-gpu=index,name,memory.used,memory.total,utilization.gpu,utilization.memory",
+                "--format=csv,noheader,nounits", stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            output, _ = await asyncio.wait_for(process.communicate(), timeout=5.0)
+            if process.returncode == 0:
+                timestamp = datetime.now(timezone.utc).isoformat()
+                for line in output.decode("utf-8", errors="replace").splitlines():
+                    fields = [field.strip() for field in line.split(",", 5)]
+                    if len(fields) != 6:
+                        continue
+                    try:
+                        samples.append({
+                            "timestamp_utc": timestamp,
+                            "gpu_index": int(fields[0]),
+                            "gpu_name": fields[1],
+                            "memory_used_mb": int(fields[2]),
+                            "memory_total_mb": int(fields[3]),
+                            "gpu_utilization_pct": int(fields[4]),
+                            "memory_utilization_pct": int(fields[5]),
+                        })
+                    except ValueError:
+                        continue
+        except (FileNotFoundError, TimeoutError, OSError):
+            if process is None:
+                return
+        finally:
+            if process is not None and process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                with contextlib.suppress(Exception):
+                    await process.wait()
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval_s)
+        except TimeoutError:
+            pass
+
+
 async def run_gga_benchmark(args) -> int:
     games = load_practice_games()
     selected_ids = tuple(value.strip() for value in (args.games or ",".join(OFFICIAL_GAME_ORDER)).split(",") if value.strip())
@@ -1474,15 +1541,32 @@ async def run_gga_benchmark(args) -> int:
             "V5.1": ("gpt-6-luna", "medium"),
             "V6": ("gpt-6-luna", "medium"),
             "V6.3-4B": ("game2player-4b", "medium"),
+            "V6.3-4B-Native": ("game2player-4b", "medium"),
+            "V6.4-4B-Native": ("game2player-4b", "medium"),
+            "V6.4-4B-Structured": ("game2player-4b", "medium"),
         }[hybrid_config]
         args.model, args.reasoning_effort = preset
-        if hybrid_config == "V5.1" and getattr(args, "hybrid_response_mode", "strategic") == "strategic":
+        if hybrid_config == "V5.1" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
             args.hybrid_response_mode = "v5.1-structured"
-        if hybrid_config == "V6" and getattr(args, "hybrid_response_mode", "strategic") == "strategic":
+        if hybrid_config == "V6" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
             args.hybrid_response_mode = "v6-structured"
         if hybrid_config == "V6.3-4B":
             args.hybrid_response_mode = "v6-structured"
             args.model_thinking = "off"
+        if hybrid_config == "V6.3-4B-Native":
+            args.hybrid_response_mode = "native-qwen"
+            args.model_thinking = "off"
+            if getattr(args, "model_max_tokens", None) is None:
+                args.model_max_tokens = 512
+        if hybrid_config in {"V6.4-4B-Native", "V6.4-4B-Structured"}:
+            # Experiment settings are profile defaults. Explicit CLI values win.
+            native = hybrid_config.endswith("Native")
+            if getattr(args, "hybrid_response_mode", None) is None:
+                args.hybrid_response_mode = "native-qwen" if native else "compact-structured"
+            if getattr(args, "model_thinking", None) is None:
+                args.model_thinking = "off"
+            if getattr(args, "model_max_tokens", None) is None:
+                args.model_max_tokens = 512 if native else 256
     dry_endpoint = getattr(args, "model_endpoint", None) or os.environ.get(
         f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT"
     ) or os.environ.get("GCA_MODEL_ENDPOINT")
@@ -1519,7 +1603,17 @@ async def run_gga_benchmark(args) -> int:
             "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
             "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
             "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),
-            "hybrid_response_mode": getattr(args, "hybrid_response_mode", "strategic"),
+            "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+            "resolved_inference_configuration": {
+                "response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+                "thinking": (getattr(args, "model_thinking", None) or
+                             ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
+                              else load_model(args.model).resolve_thinking(None)
+                              if agent_kind == "hybrid" else None)),
+                "max_output_tokens": getattr(args, "model_max_tokens", None),
+                "model": args.model if agent_kind == "hybrid" else None,
+                "endpoint": dry_endpoint if agent_kind == "hybrid" else None,
+            },
             "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
             "v51_features": _v51_features(args),
             "discrete_key_interval_ms": getattr(args, "discrete_key_interval_ms", 200),
@@ -1558,7 +1652,14 @@ async def run_gga_benchmark(args) -> int:
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
         "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
         "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),
-        "hybrid_response_mode": getattr(args, "hybrid_response_mode", "strategic"),
+        "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+        "resolved_inference_configuration": {
+            "response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+            "thinking": selected_thinking,
+            "max_output_tokens": resolved_profile.max_tokens if resolved_profile else None,
+            "model": args.model if agent_kind == "hybrid" else None,
+            "endpoint": dry_endpoint if agent_kind == "hybrid" else None,
+        },
         "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
         "generated_controller": {
             "decision_budget_ms": getattr(args, "controller_decision_budget_ms", 150.0),
@@ -1593,6 +1694,13 @@ async def run_gga_benchmark(args) -> int:
             "stagnation_window": 6,
         } if agent_kind in {"cpu-explorer", "hybrid"} else None),
     }
+    gpu_samples: list[dict[str, Any]] = []
+    gpu_stop = asyncio.Event()
+    gpu_sampler = None
+    if (agent_kind == "hybrid" and resolved_profile and resolved_profile.serve and
+            resolved_profile.serve.engine == "sglang"):
+        config["gpu_telemetry"] = "nvidia-smi sampled every 2 seconds when available"
+        gpu_sampler = asyncio.create_task(_sample_gpu(gpu_stop, gpu_samples))
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     all_runs: list[dict[str, Any]] = []
     for run_index in range(run_count):
@@ -1606,7 +1714,7 @@ async def run_gga_benchmark(args) -> int:
             guidance_max_age_s=args.hybrid_guidance_max_age_s,
             immediate_max_age_s=args.hybrid_immediate_max_age_s,
             macro_horizon_s=getattr(args, "macro_horizon_s", 5.0),
-            response_mode=getattr(args, "hybrid_response_mode", "strategic"),
+            response_mode=getattr(args, "hybrid_response_mode", None) or "strategic",
             discrete_key_interval_ms=getattr(args, "discrete_key_interval_ms", 200),
             temporal_memory_enabled=getattr(args, "v51_temporal_memory", True),
             strategic_context_enabled=getattr(args, "v51_strategic_context", True),
@@ -1658,6 +1766,28 @@ async def run_gga_benchmark(args) -> int:
         run_score = aggregate_gga_scores({row["game_id"]: row.get("normalized_score") for row in game_results})
         all_runs.append({"run_id": current_run_id, "seed": current_seed,
                          "aggregate_score": run_score, "games": game_results})
+    gpu_telemetry = None
+    if gpu_sampler is not None:
+        gpu_stop.set()
+        await gpu_sampler
+        if gpu_samples:
+            gpu_path = output / "gpu_telemetry.csv"
+            fields = list(gpu_samples[0])
+            with gpu_path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(gpu_samples)
+            gpu_telemetry = {
+                "sample_count": len(gpu_samples),
+                "gpu_name": gpu_samples[-1]["gpu_name"],
+                "memory_total_mb": max(row["memory_total_mb"] for row in gpu_samples),
+                "memory_used_mean_mb": _mean([float(row["memory_used_mb"]) for row in gpu_samples]),
+                "memory_used_peak_mb": max(row["memory_used_mb"] for row in gpu_samples),
+                "gpu_utilization_mean_pct": _mean([float(row["gpu_utilization_pct"]) for row in gpu_samples]),
+                "gpu_utilization_peak_pct": max(row["gpu_utilization_pct"] for row in gpu_samples),
+                "memory_utilization_mean_pct": _mean([float(row["memory_utilization_pct"]) for row in gpu_samples]),
+                "artifact": str(gpu_path),
+            }
     results = {
         "schema_version": 2,
         "status": "complete" if all(
@@ -1670,6 +1800,8 @@ async def run_gga_benchmark(args) -> int:
         "aggregate_score": _mean([run["aggregate_score"] for run in all_runs if run["aggregate_score"] is not None]),
         "metrics": aggregate_gga_metrics(all_runs),
     }
+    if gpu_telemetry is not None:
+        results["gpu_telemetry"] = gpu_telemetry
     if agent_kind == "hybrid":
         rows = [row for run in all_runs for row in run["games"]]
         hybrid_rows = [row.get("hybrid") or {} for row in rows]
@@ -1697,6 +1829,15 @@ async def run_gga_benchmark(args) -> int:
             "proposals_rejected": sum(int(row.get("proposals_rejected", 0)) for row in hybrid_rows),
             "immediate_overrides": sum(int(row.get("immediate_overrides", 0)) for row in hybrid_rows),
             "immediate_rejections": sum(int(row.get("immediate_rejections", 0)) for row in hybrid_rows),
+            "native_actions_proposed": sum(int(row.get("native_actions_proposed", 0)) for row in hybrid_rows),
+            "native_actions_accepted": sum(int(row.get("native_actions_accepted", 0)) for row in hybrid_rows),
+            "native_actions_rejected": sum(int(row.get("native_actions_rejected", 0)) for row in hybrid_rows),
+            "model_response_events": sum(int(row.get("model_response_count", 0)) for row in hybrid_rows),
+            "native_thinking_observed": sum(int(row.get("native_thinking_observed", 0)) for row in hybrid_rows),
+            "thinking_request_options": next((row.get("thinking_request_options") for row in hybrid_rows
+                                               if row.get("thinking_request_options")), {}),
+            "model_response_artifacts": [row.get("model_response_artifact") for row in hybrid_rows
+                                          if row.get("model_response_artifact")],
             "cpu_decisions_influenced": sum(int(row.get("decisions_influenced", 0)) for row in hybrid_rows),
             "background_inference_latency_s": _latency_distribution(strategic_latencies),
             "macros_generated": sum(int(row.get("macros_generated", 0)) for row in hybrid_rows),
@@ -1869,6 +2010,22 @@ async def run_gga_benchmark(args) -> int:
                 f"{hybrid['action_effect_samples']} action-effect samples; "
                 f"unchanged effects: {hybrid['unchanged_action_effects']}",
             ])
+        if hybrid.get("model_response_events"):
+            lines.append(
+                f"- Native model actions proposed / accepted / rejected: "
+                f"{hybrid['native_actions_proposed']} / {hybrid['native_actions_accepted']} / "
+                f"{hybrid['native_actions_rejected']}; observed thinking responses: "
+                f"{hybrid['native_thinking_observed']}; request options: "
+                f"`{json.dumps(hybrid['thinking_request_options'], sort_keys=True)}`; "
+                f"raw responses: `{hybrid['model_response_artifacts']}`"
+            )
+    if gpu_telemetry:
+        lines.append(
+            f"- GPU telemetry: {gpu_telemetry['sample_count']} samples; peak memory "
+            f"{gpu_telemetry['memory_used_peak_mb']} / {gpu_telemetry['memory_total_mb']} MB; "
+            f"mean/peak GPU utilization {gpu_telemetry['gpu_utilization_mean_pct']} / "
+            f"{gpu_telemetry['gpu_utilization_peak_pct']}%; CSV `{gpu_telemetry['artifact']}`"
+        )
     lines.extend([
         "", "| Run | Game | Status | Raw score | Normalized | Calls | Screenshot ms mean/p95 | Decision s mean/p95 | O2A s mean/p95 | Actions/s | Score reader |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
@@ -1888,7 +2045,18 @@ async def run_gga_benchmark(args) -> int:
             )
     (output / "results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     if benchmark_version:
-        append_gga_result_row(results, benchmark_version)
+        native_inference_errors = any(
+            (row.get("hybrid") or {}).get("inference_errors")
+            for run in all_runs for row in run.get("games", [])
+        ) if agent_kind == "hybrid" and getattr(args, "hybrid_response_mode", "") == "native-qwen" else False
+        if results["status"] != "complete" or native_inference_errors:
+            print(
+                "Skipping consolidated benchmark-table update because the run is incomplete "
+                "or native model inference recorded errors.",
+                file=sys.stderr,
+            )
+        else:
+            append_gga_result_row(results, benchmark_version)
     print(json.dumps({"status": results["status"], "aggregate_score": results["aggregate_score"], "output": str(output)}, indent=2))
     return 0 if results["status"] == "complete" else 2
 

@@ -281,6 +281,7 @@ class VLMHarness:
                     finish_reason=finish_reason,
                     report=str(actions[0].get("reason") or "").strip() or "(no reason given)",
                     usage=usage,
+                    model_request=trace.get("raw_message_sent"),
                 )
             note = arguments.get("note")
             structured = None
@@ -300,6 +301,7 @@ class VLMHarness:
                 structured_response=structured,
                 finish_reason=finish_reason,
                 usage=usage,
+                model_request=trace.get("raw_message_sent"),
             )
         finally:
             self._steps += 1

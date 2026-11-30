@@ -22,6 +22,8 @@ measured results from the previous baseline.
 | V5.1 | Correctness, execution reliability and regression fixes | Implemented; 132 tests pass; corrected 4×600 s baseline complete at 0.127105 with 4/4 scoring coverage. See [`docs/experiments/V5.1.md`](docs/experiments/V5.1.md). |
 | V6 | Runtime-generated closed-loop controllers (F4–F8) | Implemented and benchmarked at 0.130329; see [`docs/experiments/V6.md`](docs/experiments/V6.md). |
 | V6.1 | Closed-loop correctness and runtime reliability | Ownership, lifecycle, validation, freshness and telemetry fixes implemented; 159-test suite passes. Benchmark artifacts are preserved; see [`docs/experiments/V6.1.md`](docs/experiments/V6.1.md). |
+| V6.3 | Local Game2Player-4B compatibility | Native Qwen adapter and local benchmark work documented in [`docs/experiments/V6.3.md`](docs/experiments/V6.3.md); standard run requires a clean rerun after prompt-context corrections. |
+| V6.4 | Local response protocols and controller arbitration | Native and compact structured smokes validated; all unit/regression tests pass. Compact macro generation remains unreliable and no standard benchmark was run. See [`docs/experiments/V6.4.md`](docs/experiments/V6.4.md). |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
@@ -217,6 +219,12 @@ same `ActionExecutor` used by the CPU explorer and macros. Run a V6 experiment w
 `.venv/bin/python -m gca.benchmark --suite gga-practice --agent hybrid --hybrid-config V6`.
 The default profile is GPT-6-Luna/medium. See [`docs/experiments/V6.md`](docs/experiments/V6.md)
 for sandbox limits, reproducible commands, validation evidence and benchmark status.
+
+For local Game2Player-4B compatibility checks, use `--hybrid-config V6.4-4B-Native`
+for upstream Qwen computer-use output, or `V6.4-4B-Structured` for the compact
+candidate-guidance JSON schema. The profile chooses response mode, thinking and output
+budget; explicit `--hybrid-response-mode`, `--model-thinking` and `--model-max-tokens`
+flags override those defaults. See [`docs/experiments/V6.4.md`](docs/experiments/V6.4.md).
 
 ## Project layout
 

@@ -211,6 +211,8 @@ class IsolatedControllerRuntime:
         self.termination_reason: str | None = None
         self.smoke_result: GeneratedControllerResult | None = None
         self.container_name: str | None = None
+        self.container_absence_verified: bool | None = None
+        self.docker_rm_client_returncodes: list[int | None] = []
         self._decision_generation = 0
         self._sent_history_ids: set[str] = set()
         self._cleanup_task: asyncio.Task | None = None
@@ -505,6 +507,73 @@ class IsolatedControllerRuntime:
         if errors is not None:
             errors.append(f"{stage}: {exc}"[:300])
 
+    async def _container_exists(self) -> bool | None:
+        """Return verified container presence; None means Docker state is unknown."""
+        if not self.container_name:
+            self.container_absence_verified = True
+            return False
+        client = None
+        try:
+            client = await asyncio.wait_for(asyncio.create_subprocess_exec(
+                "docker", "inspect", self.container_name,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            ), timeout=0.5)
+            _, stderr = await asyncio.wait_for(client.communicate(), timeout=0.75)
+            if client.returncode == 0:
+                self.container_absence_verified = False
+                return True
+            message = (stderr or b"").decode(errors="replace").lower()
+            if "no such container" in message or "no such object" in message:
+                self.container_absence_verified = True
+                return False
+            self.container_absence_verified = None
+            self._cleanup_error("container_inspect", f"{client.returncode}: {message[-200:]}")
+            return None
+        except Exception as exc:
+            self.container_absence_verified = None
+            self._cleanup_error("container_inspect", exc)
+            if client is not None and client.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    client.kill()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(client.wait(), timeout=0.25)
+            return None
+
+    async def _remove_and_verify_container(self) -> bool:
+        """Retry forced removal and independently verify the container is absent."""
+        if not self.container_name:
+            return True
+        for attempt in range(2):
+            command = None
+            try:
+                command = await asyncio.wait_for(asyncio.create_subprocess_exec(
+                    "docker", "rm", "-f", self.container_name,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                ), timeout=0.5)
+                _, stderr = await asyncio.wait_for(command.communicate(), timeout=1.0)
+                self.docker_rm_client_returncodes.append(command.returncode)
+                if command.returncode != 0:
+                    message = (stderr or b"").decode(errors="replace").lower()
+                    if "no such container" not in message and "no such object" not in message:
+                        self._cleanup_error("docker_rm_exit", f"{command.returncode}: {message[-200:]}")
+            except Exception as exc:
+                self.docker_rm_client_returncodes.append(
+                    command.returncode if command is not None else None)
+                self.cleanup_forced = True
+                self._cleanup_error("docker_rm_client", exc)
+                if command is not None and command.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        command.kill()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(command.wait(), timeout=0.25)
+            present = await self._container_exists()
+            if present is False:
+                return True
+            if attempt == 0:
+                self.cleanup_forced = True
+        self._cleanup_error("container_removal_unverified", "container still exists or Docker state is unknown")
+        return False
+
     async def _cleanup(self) -> None:
         process = self.process
         worker_was_running = process is not None and process.returncode is None
@@ -559,37 +628,8 @@ class IsolatedControllerRuntime:
                     self._cleanup_error("worker_exit", f"unexpected return code {process.returncode}")
         except Exception as exc:
             self._cleanup_error("worker_cleanup", exc)
-        try:
-            if self.container_name:
-                rm = await asyncio.wait_for(asyncio.create_subprocess_exec(
-                    "docker", "rm", "-f", self.container_name,
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                ), timeout=0.5)
-                try:
-                    stdout, stderr = await asyncio.wait_for(rm.communicate(), timeout=1.5)
-                    if rm.returncode != 0:
-                        error_text = (stderr or b"").decode(errors="replace").lower()
-                        # Docker reports an already-removed container as an error;
-                        # that state satisfies cleanup and is safe to treat as removed.
-                        if "no such container" not in error_text and "no such object" not in error_text:
-                            self._cleanup_error("docker_rm_exit", f"{rm.returncode}: {error_text[-300:]}")
-                except TimeoutError:
-                    self.cleanup_forced = True
-                    with contextlib.suppress(ProcessLookupError):
-                        rm.kill()
-                    try:
-                        await asyncio.wait_for(rm.wait(), timeout=0.5)
-                    except TimeoutError as exc:
-                        self._cleanup_error("docker_rm_kill_wait", exc)
-                except Exception as exc:
-                    self._cleanup_error("docker_rm_wait", exc)
-                    self.cleanup_forced = True
-                    with contextlib.suppress(ProcessLookupError):
-                        rm.kill()
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(rm.wait(), timeout=0.5)
-        except Exception as exc:
-            self._cleanup_error("container_cleanup", exc)
+        if self.container_name:
+            await self._remove_and_verify_container()
         if self._stderr_task is not None:
             self._stderr_task.cancel()
             try:
@@ -599,13 +639,14 @@ class IsolatedControllerRuntime:
                 self._cleanup_error("stderr_drain", exc)
         self.cleanup_finished_monotonic_s = time.monotonic()
         worker_resolved = process is None or process.returncode is not None
-        if self.cleanup_forced and worker_resolved:
+        container_resolved = await self._container_exists() is False if self.container_name else True
+        if self.cleanup_forced and worker_resolved and container_resolved:
             self.cleanup_status = "forced_with_errors" if self.cleanup_errors else "forced"
         elif self.cleanup_errors:
             self.cleanup_status = "failed"
-        elif worker_was_running and graceful_worker_exit:
+        elif worker_was_running and graceful_worker_exit and container_resolved:
             self.cleanup_status = "graceful"
-        elif not worker_was_running:
+        elif not worker_was_running and container_resolved:
             self.cleanup_status = "completed"
         else:
             self.cleanup_status = "failed"
@@ -625,32 +666,13 @@ class IsolatedControllerRuntime:
                 await asyncio.wait_for(process.wait(), timeout=1.0)
             except Exception as exc:
                 self._cleanup_error("forced_worker_termination", exc)
-        if self.container_name:
-            rm = None
-            try:
-                rm = await asyncio.wait_for(asyncio.create_subprocess_exec(
-                    "docker", "rm", "-f", self.container_name,
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE),
-                    timeout=0.5)
-                _, stderr = await asyncio.wait_for(rm.communicate(), timeout=1.0)
-                if rm.returncode != 0:
-                    error_text = (stderr or b"").decode(errors="replace").lower()
-                    if "no such container" not in error_text and "no such object" not in error_text:
-                        self._cleanup_error("forced_container_exit", f"{rm.returncode}: {error_text[-300:]}")
-            except Exception as exc:
-                self._cleanup_error("forced_container_termination", exc)
-                if rm is not None and rm.returncode is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        rm.kill()
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(rm.wait(), timeout=0.5)
+        container_resolved = await self._remove_and_verify_container()
         self.cleanup_finished_monotonic_s = time.monotonic()
         if self.cleanup_errors and self.cleanup_forced:
             self.cleanup_status = "forced_with_errors"
         elif self.cleanup_errors:
             self.cleanup_status = "failed"
-        elif ((process is None or process.returncode is not None) and
-              (self.container_name is None or rm is not None)):
+        elif ((process is None or process.returncode is not None) and container_resolved):
             self.cleanup_status = "forced"
         else:
             self.cleanup_status = "failed"

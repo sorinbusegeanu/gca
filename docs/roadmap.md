@@ -19,6 +19,8 @@ from completed or experimentally validated capabilities.
 | V6 | Runtime-generated closed-loop controllers (F4–F8) | Implemented and measured; corrected standard aggregate 0.130329; `docs/experiments/V6.md` |
 | V6.1 | Closed-loop correctness and runtime reliability | Ownership/arbitration, lifecycle, validation and attribution corrections; full unit/regression suite 159 passed. No new gameplay benchmark; `docs/experiments/V6.1.md` |
 | V6.2 | Remaining controller correctness fixes | Strategic termination provenance, absolute decision deadlines, same-interval CPU fallback, applicability phases, bounded cleanup and macro lifecycle accounting; unit-test validation only; `docs/experiments/V6.2.md` |
+| V6.3 | Local Game2Player-4B compatibility | Native Qwen protocol adapter and constrained structured-response feasibility; benchmark artifacts and compatibility limits in `docs/experiments/V6.3.md` |
+| V6.4 | Local response modes and arbitration correctness | Implemented; 196 regression tests and native/compact local smokes pass. Compact model macros remain invalid often enough to defer the standard benchmark; `docs/experiments/V6.4.md` |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Planned |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Knowledge types established; algorithms/model planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |

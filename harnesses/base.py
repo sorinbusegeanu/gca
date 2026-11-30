@@ -141,6 +141,9 @@ class Decision:
     usage: dict[str, Any] | None = None
     # Dedicated structured provider response, kept separate from explanatory notes.
     structured_response: dict[str, Any] | None = None
+    # Exact serialized backend request captured for reproducibility/audit; callers
+    # should redact embedded image bytes before persisting it.
+    model_request: str | None = None
     # GCA addition: wall-clock time spent obtaining this agent decision.
     inference_latency_s: float | None = None
     stop: bool = False

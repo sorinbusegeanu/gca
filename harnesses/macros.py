@@ -105,6 +105,45 @@ def normalize_provider_program(source: str, *, max_horizon_s: float = MAX_MACRO_
     natural = []
     changed = False
     for segment in source.split(";"):
+        key_command = re.fullmatch(
+            r"\s*(set_keys|press_keys)\s+(.+?)\s*", segment, flags=re.IGNORECASE)
+        if key_command:
+            name, body = key_command.groups()
+            duration_ms = 200
+            duration_match = re.search(
+                r"\s+duration(?:\s*=|\s+)\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s)?\s*$",
+                body, flags=re.IGNORECASE)
+            if duration_match:
+                amount, unit = duration_match.groups()
+                duration = float(amount)
+                duration_ms = round(duration if unit and unit.lower() == "ms" else duration * 1000)
+                body = body[:duration_match.start()].strip()
+            keys = body.strip().strip("[](){}").replace(",", "+").replace(" ", "+")
+            keys = re.sub(r"\++", "+", keys).strip("+")
+            if not keys or any(not part for part in keys.split("+")):
+                raise ActionProgramError("provider key action has no valid key list")
+            if duration_ms <= 0 or duration_ms > round(max_horizon_s * 1000):
+                raise ActionProgramError("provider key action duration is outside the macro horizon")
+            natural.append(f"hold {keys} {duration_ms}")
+            changed = True
+            continue
+        shorthand = re.fullmatch(
+            r"\s*([A-Za-z][A-Za-z0-9]*)"
+            r"(?:\s+([0-9]+(?:\.[0-9]+)?)\s*(ms|s)?)?\s*",
+            segment, flags=re.IGNORECASE)
+        if shorthand:
+            raw_key, amount, unit = shorthand.groups()
+            key = normalize_key(raw_key)
+            if key in PLAYWRIGHT_KEYS:
+                if amount is None:
+                    natural.append(f"tap {key}")
+                else:
+                    duration = float(amount) / 1000.0 if unit and unit.lower() == "ms" else float(amount)
+                    if not math.isfinite(duration) or duration <= 0 or duration > max_horizon_s:
+                        raise ActionProgramError("provider key duration is outside the macro horizon")
+                    natural.append(f"hold {key} {max(1, round(duration * 1000))}")
+                changed = True
+                continue
         match = re.fullmatch(
             r"\s*press\s+([A-Za-z][A-Za-z0-9]*)"
             r"(?:\s+(?:for\s+)?([0-9]+(?:\.[0-9]+)?)\s*(ms|s)?)?\s*",

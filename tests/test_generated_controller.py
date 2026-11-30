@@ -478,10 +478,25 @@ def test_hybrid_activates_generated_controller_and_attributes_live_feedback(tmp_
         pending_activation = harness._pending_controller_activation
         assert pending_activation is not None
         await pending_activation[3]
+        from harnesses.macros import compile_action_program
+        racing_macro = replace(proposal, response_mode="strategic", generated_runtime=None,
+            generated_controller=None, controller_decision="continue",
+            immediate_action={"action": "press_key", "key": "a", "duration": 0.05},
+            action_program=compile_action_program(
+                "wait 100", allowed_keys={"a"}, allow_mouse=False, width=24, height=24,
+                scene_dependent=True), macro_id="macro-raced-activation")
+        harness._task_request_id = "macro-race-request"
+        harness._task = asyncio.get_running_loop().create_future()
+        harness._task.set_result(racing_macro)
         activation = await harness.decide(first)
         assert activation.controller_id.startswith("generated:")
         assert activation.release_inputs is True
         assert activation.decision.plan.actions == []
+        assert activation.macro_proposal is None
+        assert harness.metrics["immediate_events"][-1]["reason"] == "suppressed_by_controller_activation"
+        terminal = [event for event in harness.metrics["macro_events"]
+                    if event.get("macro_id") == "macro-raced-activation" and event.get("state") == "rejected"]
+        assert len(terminal) == 1 and terminal[0]["reason"] == "suppressed_by_controller_activation"
         clean_first = replace(first, held_state={"keys": [], "buttons": []})
         first_action = await harness.decide(clean_first)
         assert first_action.controller_id.startswith("generated:"), {
@@ -937,17 +952,20 @@ def test_container_cleanup_verifies_removal_result(monkeypatch, returncode, stde
     import harnesses.generated_controller as generated
 
     class DockerCommand:
-        def __init__(self):
-            self.returncode = returncode
+        def __init__(self, args):
+            self.args = args
+            self.returncode = 1 if args[1] == "inspect" and expected == "completed" else returncode
         async def communicate(self):
+            if self.args[1] == "inspect":
+                detail = b"Error: No such container: gca-controller-test" if expected == "completed" else b"cannot connect to Docker daemon"
+                return b"", detail
             return (b"gca-controller-test\n" if returncode == 0 else b"", stderr)
 
     async def run():
         async def start(*args, **kwargs):
-            assert args[:3] == ("docker", "rm", "-f")
             assert kwargs["stdout"] == asyncio.subprocess.PIPE
             assert kwargs["stderr"] == asyncio.subprocess.PIPE
-            return DockerCommand()
+            return DockerCommand(args)
         monkeypatch.setattr(generated.asyncio, "create_subprocess_exec", start)
         runtime = IsolatedControllerRuntime(SOURCE)
         runtime.container_name = "gca-controller-test"
@@ -957,7 +975,40 @@ def test_container_cleanup_verifies_removal_result(monkeypatch, returncode, stde
         await runtime._cleanup()
         assert runtime.cleanup_status == expected
         assert bool(runtime.cleanup_errors) == (expected == "failed")
+        assert runtime.container_absence_verified is (True if expected == "completed" else None)
+        assert runtime.docker_rm_client_returncodes
 
+    asyncio.run(run())
+
+
+def test_container_cleanup_retries_when_rm_client_exits_but_container_remains(monkeypatch):
+    import harnesses.generated_controller as generated
+    calls = {"rm": 0, "inspect": 0}
+    class DockerCommand:
+        def __init__(self, args):
+            self.args = args
+            self.returncode = 0 if args[1] == "rm" else (0 if calls["inspect"] == 0 else 1)
+        async def communicate(self):
+            if self.args[1] == "inspect":
+                calls["inspect"] += 1
+                return (b"{}", b"") if calls["inspect"] == 1 else (b"", b"No such container")
+            calls["rm"] += 1
+            return b"name\n", b""
+    async def run():
+        async def start(*args, **_kwargs):
+            return DockerCommand(args)
+        monkeypatch.setattr(generated.asyncio, "create_subprocess_exec", start)
+        runtime = IsolatedControllerRuntime(SOURCE)
+        runtime.container_name = "gca-controller-test"
+        runtime.cleanup_errors = []
+        runtime.cleanup_forced = False
+        runtime._stderr_task = None
+        await runtime._cleanup()
+        assert calls == {"rm": 2, "inspect": 3}
+        assert runtime.cleanup_status == "forced"
+        assert not runtime.cleanup_errors
+        assert runtime.container_absence_verified is True
+        assert runtime.docker_rm_client_returncodes == [0, 0]
     asyncio.run(run())
 
 

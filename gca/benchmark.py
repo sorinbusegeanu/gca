@@ -454,8 +454,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset", "cpu-smoke"), default="v0", help="benchmark suite; V0 remains the default")
     result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid"), default="vlm",
                         help="GGA agent implementation (only applies to --suite gga-practice)")
-    result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B"),
-                        help="named hybrid experiment profile; V6.3-4B selects local Game2Player-4B")
+    result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B", "V6.3-4B-Native", "V6.4-4B-Native", "V6.4-4B-Structured"),
+                        help="named hybrid experiment profile; V6.3-4B-Native uses the native Qwen action format")
     result.add_argument("--games", help="comma-separated game ids; defaults to the selected suite")
     result.add_argument("--tasks", help="comma-separated exact task ids or numeric suffixes; defaults to all")
     result.add_argument("--model", default=baseline.get("model", DEFAULT_MODEL), help="model id/profile used by the selected agent")
@@ -471,7 +471,7 @@ def parser() -> argparse.ArgumentParser:
                         help="maximum source-observation age for one-step model action overrides")
     result.add_argument("--macro-horizon-s", type=float, default=5.0,
                         help="maximum V4 action-program runtime, capped at five seconds")
-    result.add_argument("--hybrid-response-mode", choices=("strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured"), default="strategic",
+    result.add_argument("--hybrid-response-mode", choices=("strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "native-qwen", "compact-structured"), default=None,
                         help="versioned hybrid response contract; v5-structured uses a dedicated schema tool response")
     result.add_argument("--controller-decision-budget-ms", type=float, default=150.0,
                         help="generated-controller compute deadline per 200 ms decision grid (maximum 200)")
