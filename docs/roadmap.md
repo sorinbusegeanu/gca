@@ -23,7 +23,7 @@ from completed or experimentally validated capabilities.
 | V6.4 | Local response modes and arbitration correctness | Implemented; 196 regression tests and native/compact local smokes pass. Compact model macros remain invalid often enough to defer the standard benchmark; `docs/experiments/V6.4.md` |
 | V6.5 | Benchmark observability and trace analysis | Implemented across GGA and automated V0 sessions; 205 tests pass; CPU smoke reports 6.91 ms writer overhead in 10 s; legacy V6.4 artifacts render through marked reconstruction; `docs/experiments/V6.5.md` |
 | V6.6 | Live benchmark observability dashboard | Implemented as a separate read-only FastAPI/SSE process with historical replay; V7 remains next gameplay milestone; validation and overhead in `docs/experiments/V6.6.md` |
-| V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Implemented and measured; standard 4×600 s Game2Player-4B aggregate 0.089392; below V3-A and V6.6; see `docs/experiments/V7.md` |
+| V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Implemented and measured; standard 4×600 s aggregates: Game2Player-4B 0.089392, GPT-6-Luna medium 0.113557; below prior GPT baselines; see `docs/experiments/V7.md` |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Knowledge types established; algorithms/model planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
 | V10 | Objective-aligned reward extraction (F8) | Planned |
