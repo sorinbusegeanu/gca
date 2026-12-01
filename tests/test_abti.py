@@ -256,7 +256,11 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     assert len(calls)==1 and data["configuration_validity"]=="valid"
     assert data["per_game"]["off_line"]["score_progression"][0]["visibility"]=="evaluator_only"
     for directory in (root/"abti",tmp_path/"abti"/"sample-run"):
-        assert {p.name for p in directory.glob("*.md")}=={"benchmark-report.md","trace-analysis.md","improvements.md"}
+        assert {p.name for p in directory.glob("*.md")}=={"abti-summary.md","benchmark-report.md","trace-analysis.md","improvements.md"}
+    for name in ("abti-summary.md","benchmark-report.md","trace-analysis.md","improvements.md"):
+        assert (root/"abti"/name).read_bytes()==(tmp_path/"abti"/"sample-run"/name).read_bytes()
+    summary=(root/"abti"/"abti-summary.md").read_text()
+    assert "Effective checklist coverage" in summary and "Aggregate normalized score" in summary
     structured=json.loads((root/"abti"/"analysis.json").read_text())
     assert structured["investigation"]["duration_s"]==2.5
     assert structured["investigation"]["token_usage"]["input_tokens"]==20
@@ -277,7 +281,7 @@ def test_old_reports_are_archived_before_replacement(tmp_path, monkeypatch):
     analysis.analyse_artifacts(root,references=[])
     assert (out/"legacy"/"abti-summary.md").read_text()=="old summary"
     assert (out/"legacy"/"benchmark-report.md").read_text()=="old benchmark"
-    assert not (out/"abti-summary.md").exists()
+    assert (out/"abti-summary.md").is_file()
 
 
 def test_benchmark_cli_captures_verbose_subprocess_and_analysis_output(tmp_path, monkeypatch, capsys):

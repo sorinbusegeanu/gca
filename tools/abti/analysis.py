@@ -436,12 +436,52 @@ def _archive_prior_reports(directory: Path) -> None:
             shutil.copy2(original,archived)
 
 
+def _summary_report(data: dict[str, Any]) -> str:
+    benchmark = data.get("benchmark", {})
+    metrics = benchmark.get("metrics", {})
+    score = benchmark.get("aggregate_score")
+    coverage = benchmark.get("scoring_coverage")
+    checks = data.get("checks", [])
+    counts = {status: sum(row.get("status") == status for row in checks)
+              for status in ("PASS", "WARNING", "FAIL", "INSUFFICIENT_EVIDENCE", "NOT_APPLICABLE")}
+    findings = [row for row in checks if row.get("status") == "FAIL" or
+                row.get("status") == "WARNING" and row.get("severity") in {"critical", "high"}]
+    if not findings:
+        findings = [row for row in checks if row.get("status") == "WARNING"][:5]
+    lines = ["# ABTI Summary", "", f"- **Run:** `{benchmark.get('config', {}).get('benchmark_version') or 'unknown'}` / `"
+             f"{benchmark.get('config', {}).get('run_id') or Path(data.get('artifact_directory', '.')).name}`",
+             f"- **Configuration:** {data.get('configuration_validity', 'unknown')}",
+             f"- **Benchmark status:** {benchmark.get('status', 'unknown')}",
+             f"- **Aggregate normalized score:** {score if score is not None else 'N/A'}",
+             f"- **Scoring coverage:** {coverage if coverage is not None else 'N/A'}",
+             f"- **Effective checklist coverage:** {len(checks)} / {len(checks)} registered checks evaluated",
+             f"- **Checklist results:** {counts['PASS']} pass, {counts['WARNING']} warning, "
+             f"{counts['FAIL']} fail, {counts['INSUFFICIENT_EVIDENCE']} insufficient evidence, "
+             f"{counts['NOT_APPLICABLE']} not applicable",
+             f"- **Model calls:** {metrics.get('model_calls', 'N/A')}", "",
+             "## Critical findings", ""]
+    if findings:
+        for row in findings[:8]:
+            lines.append(f"- **{row.get('status')} {row.get('check_id')}:** {row.get('description')} — {row.get('explanation')}")
+    else:
+        lines.append("- No failing or warning checks were reported.")
+    lines.extend(["", "## Prioritized next activities", ""])
+    if findings:
+        for row in findings[:5]:
+            lines.append(f"1. Resolve **{row.get('check_id')}** ({row.get('status')}): {row.get('explanation')}")
+    else:
+        lines.append("1. Preserve this run as the current validated baseline and review its detailed reports.")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, Any]) -> None:
     out=root/"abti"
     run_id=str(data["benchmark"]["config"].get("run_id") or root.name)
     mirrors=(out,ROOT/"abti"/run_id)
     for directory in mirrors: _archive_prior_reports(directory)
     benchmark=_benchmark_report(data)
+    summary=_summary_report(data)
     trace=_deterministic_report(data["checks"])
     if investigation.get("status") in {"complete", "limited"}:
         trace += "\n## Codex Investigation\n\n"+investigation["trace_analysis"].rstrip()+"\n"
@@ -458,10 +498,10 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
             "review deterministic findings in `trace-analysis.md`.\n")
     for directory in mirrors:
         directory.mkdir(parents=True,exist_ok=True)
+        (directory/"abti-summary.md").write_text(summary,encoding="utf-8")
         (directory/"benchmark-report.md").write_text(benchmark,encoding="utf-8")
         (directory/"trace-analysis.md").write_text(trace,encoding="utf-8")
         (directory/"improvements.md").write_text(improvements,encoding="utf-8")
-        (directory/"abti-summary.md").unlink(missing_ok=True)
     data["investigation"]={key:investigation.get(key) for key in (
         "status", "artifact_access", "inspected_games", "evidence_references",
         "evidence_limitations", "failure_reason", "duration_s", "token_usage",
