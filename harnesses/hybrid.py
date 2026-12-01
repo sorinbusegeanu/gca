@@ -1108,7 +1108,7 @@ class HybridHarness:
         self.learned_rejections: list[dict[str, Any]] = []
         self._rejection_dispatch_history = []
         self._ambiguous_rejections = []
-        self._lifecycle_macro_context = None
+        self._lifecycle_macro_proposal = None
         self.discrete_key_interval_ms = discrete_key_interval_ms
         self.controller_decision_budget_s = controller_decision_budget_s
         self.controller_max_lifetime_s = controller_max_lifetime_s
@@ -1340,7 +1340,7 @@ class HybridHarness:
         self.learned_rejections = []
         self._rejection_dispatch_history = []
         self._ambiguous_rejections = []
-        self._lifecycle_macro_context = None
+        self._lifecycle_macro_proposal = None
         self._proposal = None
         self._accepted_guidance_ids.clear()
         self._task = None
@@ -1586,13 +1586,23 @@ class HybridHarness:
                         self.explorer._context_key(self.explorer.assessor.last_features))):
                     self.metrics["repeated_ineffective_action_effects"] += 1
 
-        lifecycle_context = (self.lifecycle_manager.recovery_context_state, current_scene_id,
-                             self.lifecycle_manager._evidence_key)
-
         def recovery_applicable(proposal):
             request = proposal.request
-            return (request.lifecycle_state, request.source_scene_id,
-                    request.lifecycle_evidence_key) == lifecycle_context
+            state = self.lifecycle_manager.recovery_context_state
+            if (not lifecycle_decision.control_required or
+                    request.episode_id != observation.episode_id or
+                    request.source_scene_id != current_scene_id or
+                    request.lifecycle_state in (None, "active")):
+                return False
+            key = self.lifecycle_manager._evidence_key
+            own_refinement = any(
+                match.get("kind") == "lifecycle" and match.get("label") == state
+                and match.get("signature_id") == key[0]
+                and match.get("observation_id") == request.observation_id
+                for match in visual_matches)
+            if request.lifecycle_state != state:
+                return request.lifecycle_state in {"unknown", "uncertain", "recovery"} and own_refinement
+            return request.lifecycle_evidence_key == key or own_refinement
 
         strategic_recovery = bool(lifecycle_decision.control_required and completed
                                   and recovery_applicable(completed))
@@ -1678,6 +1688,7 @@ class HybridHarness:
         preserve_active_controller = False
         if (completed is not None and self.response_mode in {"v6-structured", *V7_RESPONSE_MODES}
                 and recovery_context_valid
+                and self._lifecycle_macro_proposal is None
                 and (not lifecycle_decision.control_required or strategic_recovery)):
             controller_decision = completed.controller_decision
             if controller_decision == "continue" and active_before_arbitration is not None:
@@ -1690,7 +1701,8 @@ class HybridHarness:
                 else:
                     controller_release_inputs = True
                     controller_terminated_this_decision = True
-            elif controller_decision == "replace":
+            elif (controller_decision == "replace"
+                    and not self.lifecycle_manager.recovery_program_running):
                 spec, runtime = completed.generated_controller, completed.generated_runtime
                 rejection = await self._queue_controller_replacement(
                     completed, observation, current_scene_id)
@@ -1721,7 +1733,8 @@ class HybridHarness:
         pending_activation = self._pending_controller_activation
         if pending_activation is not None and self.lifecycle_enabled:
             pending_recovery = pending_activation[2].request.lifecycle_state not in (None, "active")
-            if (lifecycle_decision.control_required and not recovery_applicable(pending_activation[2])
+            if (self._lifecycle_macro_proposal is not None
+                    or lifecycle_decision.control_required and not recovery_applicable(pending_activation[2])
                     or not lifecycle_decision.control_required and pending_recovery):
                 await self._discard_pending_activation("lifecycle_context_changed")
         activated_now = await self._finish_pending_activation(observation, current_scene_id)
@@ -1953,6 +1966,8 @@ class HybridHarness:
             recovery_controller = False
         recovery_macro = strategic_recovery and macro_proposal is completed and completed is not None
         recovery_immediate = strategic_recovery and immediate_used
+        if self.lifecycle_manager._awaiting_transition or self.lifecycle_manager.recovery_program_running:
+            recovery_macro = recovery_immediate = False
         if recovery_macro:
             recovery_macro = self.lifecycle_manager.accept_alternative(
                 repr(macro_proposal.action_program.actions))
@@ -1965,29 +1980,39 @@ class HybridHarness:
         if recovery_controller and controller_just_activated:
             recovery_controller = self.lifecycle_manager.accept_alternative(
                 self._active_generated_spec.source)
-        continuing_macro = (lifecycle_control and lifecycle_context == self._lifecycle_macro_context
-                            and self.lifecycle_manager._awaiting_transition)
-        if lifecycle_control and (recovery_controller or recovery_macro or recovery_immediate):
+        active_recovery_macro = self._lifecycle_macro_proposal
+        continuing_macro = bool(active_recovery_macro is not None and
+            self.lifecycle_manager.recovery_program_running and recovery_applicable(active_recovery_macro)
+            and not self._applicability_failures(active_recovery_macro, observation, during_execution=True, phase="ongoing"))
+        if active_recovery_macro is not None and not continuing_macro:
+            self.lifecycle_manager.finish_recovery_program(observation)
+            controller_release_inputs = True
+
+        if lifecycle_control and continuing_macro:
+            if macro_proposal is not None:
+                self._record_macro_terminal(macro_proposal, state="rejected",
+                                            reason="lifecycle_recovery_in_progress")
+            macro_proposal = None
+            controller_release_inputs = False
             self.explorer.discard_pending_outcome()
-            if recovery_macro or (recovery_controller and macro_proposal is not None):
-                self._lifecycle_macro_context = lifecycle_context
-                self.lifecycle_manager.track_strategic_dispatch(observation, {},
-                    owner=macro_proposal.macro_id, source_id=macro_proposal.request.observation_id)
+            selected_plan = ActionPlan.empty()
+        elif lifecycle_control and (recovery_controller or recovery_macro or recovery_immediate):
+            self.explorer.discard_pending_outcome()
+            self._lifecycle_macro_proposal = None
+            if recovery_macro:
+                self._lifecycle_macro_proposal = macro_proposal
+                self.lifecycle_manager.begin_recovery_program(macro_proposal.macro_id,
+                    deadline=time.monotonic() + self.macro_horizon_s + 0.4, macro=True)
                 controller_release_inputs = True
             elif recovery_immediate:
                 self.lifecycle_manager.track_strategic_dispatch(observation, selected_plan.actions[0])
                 controller_release_inputs = True
-            elif selected_plan.actions:
-                self.lifecycle_manager.track_strategic_dispatch(observation, {}, owner=generated_controller_id)
-        elif lifecycle_control and continuing_macro:
-            if macro_proposal is not None:
-                self._record_macro_terminal(macro_proposal, state="rejected",
-                                            reason="lifecycle_recovery_in_progress")
-                macro_proposal = None
-            self.explorer.discard_pending_outcome()
-            selected_plan = ActionPlan.empty()
+            elif controller_just_activated:
+                lifetime = min(self._active_generated_spec.max_lifetime_s, self.controller_max_lifetime_s)
+                self.lifecycle_manager.begin_recovery_program(generated_controller_id,
+                    deadline=self._active_generated_started_s + lifetime, macro=False)
         elif lifecycle_control:
-            self._lifecycle_macro_context = None
+            self._lifecycle_macro_proposal = None
             # Lifecycle recovery owns this action slot. Revoke other controller
             # ownership and ask the single runner executor to release held inputs.
             if macro_proposal is not None:
@@ -2005,16 +2030,25 @@ class HybridHarness:
                              else ActionPlan.empty())
             controller_release_inputs = True
 
-        if not lifecycle_control and (self._lifecycle_macro_context is not None or (
+        if not lifecycle_control and (self._lifecycle_macro_proposal is not None or (
                 self._active_generated_proposal is not None and
                 self._active_generated_proposal.request.lifecycle_state not in (None, "active"))):
-            self._lifecycle_macro_context = None
+            self._lifecycle_macro_proposal = None
             await self._stop_generated_controller("lifecycle_gameplay_confirmed")
             generated_controller_id = None
             macro_proposal = None
             controller_release_inputs = True
             cpu = self.explorer.select_from_assessment(observation)
             selected_plan = cpu.decision.plan
+
+        program = self.lifecycle_manager._recovery_program
+        if program is not None and not program.macro and (
+                self._active_generated_runtime is None or
+                self._active_generated_runtime.controller_id != program.owner):
+            self.lifecycle_manager.finish_recovery_program(observation, verify=True)
+            if lifecycle_control:
+                self.lifecycle_manager._pending_action = None
+                selected_plan = ActionPlan.empty()
 
         guidance = self._proposal.guidance if current_guidance_valid and self._proposal else None
         guidance_effect = dict(self.explorer.last_guidance_effect)

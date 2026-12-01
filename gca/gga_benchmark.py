@@ -1070,11 +1070,12 @@ async def _run_game(
                     "execution_id": (active_macro_proposal.macro_id if active_macro_proposal else "macro"),
                     "controller_id": (getattr(active_macro_proposal, "controller_id", None)
                                       or getattr(harness, "controller_id", "hybrid")),
-                    "state": ("failed" if completion_status == "execution_failed" else
+                    "state": ("failed" if completion_status in {"execution_failed", "horizon_exhausted"} else
                               "cancelled" if completion_status == "interrupted" else macro_status),
                     "completion_status": macro_reason,
                     "duration_s": duration,
-                    "completed_at_monotonic_s": now,
+                    "completed_at_monotonic_s": (macro_executor.terminated_at_monotonic_s
+                        if macro_executor else None) or now,
                     "source_observation_id": (active_macro_proposal.request.observation_id
                                               if active_macro_proposal else None),
                 })
@@ -1692,6 +1693,12 @@ async def _run_game(
                                       if active_runtime is not None and
                                       not getattr(active_runtime, "_closed", True) else None)
                     if original_macro is not None:
+                        execution_events_since_observation.append({
+                            "execution_id": original_macro.macro_id,
+                            "state": "failed",
+                            "completed_at_monotonic_s": time.monotonic(),
+                            "source_observation_id": original_macro.request.observation_id,
+                        })
                         harness._set_macro_effective_mode(original_macro,
                             mode="controller" if retained_owner else "cpu",
                             reason="runtime_macro_rejected", execution_owner=retained_owner or harness.controller_id)

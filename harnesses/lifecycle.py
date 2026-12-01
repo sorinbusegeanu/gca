@@ -42,6 +42,15 @@ class LifecycleDecision:
     escalate: bool = False
 
 
+@dataclass(slots=True)
+class RecoveryProgram:
+    owner: str
+    deadline: float
+    macro: bool
+    dispatch_ids: set[str | float]
+    first_dispatch: float | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class VisualSignature:
     signature_id: str
@@ -333,7 +342,7 @@ class VisualLifecycleManager:
         self._text_source: _OcrResult | None = None
         self._initial_hash: str | None = None
         self._pending_action: dict[str, Any] | None = None
-        self._pending_owner = None
+        self._recovery_program: RecoveryProgram | None = None
         self._pending_observation_id: str | None = None
         self._attempts = 0
         self._failed_attempts = 0
@@ -354,7 +363,8 @@ class VisualLifecycleManager:
                 "start_attempts": 0, "restart_attempts": 0,
                 "successful_transitions": 0, "recovery_failures": 0,
                 "recovery_exhaustions": 0, "recovery_latency_s": [],
-                "confirmed_lifecycle_dispatches": 0, "failed_lifecycle_dispatches": 0}
+                "confirmed_lifecycle_dispatches": 0, "failed_lifecycle_dispatches": 0,
+                "recovery_program_attempts": 0}
 
     def reset(self) -> None:
         if self._task and not self._task.done():
@@ -367,7 +377,7 @@ class VisualLifecycleManager:
         self.state = "unknown"
         self._initial_hash = None
         self._pending_action = None
-        self._pending_owner = None
+        self._recovery_program = None
         self._pending_observation_id = None
         self._attempts = 0
         self._failed_attempts = 0
@@ -429,15 +439,76 @@ class VisualLifecycleManager:
             self._task = asyncio.create_task(asyncio.to_thread(_ocr_image, Path(path), self.ocr_executable))
             self._last_ocr_schedule = now
 
+    @property
+    def recovery_program_running(self) -> bool:
+        return self._recovery_program is not None
+
+    def begin_recovery_program(self, owner: str, *, deadline: float, macro: bool) -> None:
+        self._pending_action = None
+        self._recovery_program = RecoveryProgram(owner, deadline, macro, set())
+
+    def finish_recovery_program(self, observation, *, verify: bool = False,
+                                completed_at: float | None = None) -> None:
+        program = self._recovery_program
+        if program is None:
+            return
+        self._recovery_program = None
+        if program.first_dispatch is None:
+            self._failed_attempts += 1
+            self._last_failed_t = float(observation.t)
+            self.metrics["failed_lifecycle_dispatches"] += 1
+        else:
+            self._attempts += 1
+            self._last_dispatch_t = float(observation.t)
+            capture = observation.captured_at_monotonic_s
+            if completed_at is not None and capture is not None:
+                self._last_dispatch_t -= max(0.0, capture - completed_at)
+        self._awaiting_transition = verify and program.first_dispatch is not None
+
+    def _observe_recovery_program(self, observation) -> None:
+        program = self._recovery_program
+        if program is None:
+            return
+        capture = observation.captured_at_monotonic_s
+        for event in _dispatch_events(observation):
+            timestamp = event.get("input_dispatch_monotonic_s")
+            owner = event.get("parent_execution_id" if program.macro else "controller_id")
+            if (owner != program.owner or timestamp is None or
+                    capture is not None and timestamp > capture or
+                    event.get("event") not in {"keydown", "mousedown", "mousemove"}):
+                continue
+            dispatch_id = event.get("execution_id") or event.get("event_id") or timestamp
+            if dispatch_id in program.dispatch_ids:
+                continue
+            program.dispatch_ids.add(dispatch_id)
+            self.metrics["confirmed_lifecycle_dispatches"] += 1
+            if program.first_dispatch is None:
+                program.first_dispatch = timestamp
+                self._last_dispatch_monotonic_s = timestamp
+                self.metrics["recovery_program_attempts"] += 1
+                self.metrics["start_attempts" if self.state == "title" else "restart_attempts"] += 1
+        outcome = observation.action_outcome
+        if program.macro and outcome is not None:
+            for event in outcome.execution_events:
+                completed_at = event.get("completed_at_monotonic_s")
+                if (event.get("execution_id") != program.owner or
+                        capture is not None and completed_at is not None and completed_at > capture):
+                    continue
+                state = event.get("state")
+                if state in {"completed", "cancelled", "failed", "horizon_exhausted", "interrupted"}:
+                    self.finish_recovery_program(observation, verify=state == "completed",
+                                                 completed_at=completed_at)
+                    return
+        if capture is not None and capture >= program.deadline:
+            self.finish_recovery_program(observation)
+
     def _confirm_pending_dispatch(self, observation) -> None:
         if self._pending_action is None:
             return
         events = _dispatch_events(observation)
         matched = next((event for event in events
             if event.get("source_observation_id") == self._pending_observation_id and
-               (_dispatch_matches(self._pending_action, event) if self._pending_owner is None else
-                self._pending_owner in (event.get("controller_id"), event.get("parent_execution_id")) and
-                event.get("event") in {"keydown", "mousedown", "mousemove"})), None)
+               _dispatch_matches(self._pending_action, event)), None)
         self._last_action = self._pending_action
         if matched is not None:
             self._attempts += 1
@@ -456,7 +527,6 @@ class VisualLifecycleManager:
             self._last_failed_t = float(observation.t)
             self._awaiting_transition = False
         self._pending_action = None
-        self._pending_owner = None
         self._pending_observation_id = None
 
     @property
@@ -473,10 +543,9 @@ class VisualLifecycleManager:
         self._escalated_key = None
         return True
 
-    def track_strategic_dispatch(self, observation, action, *, owner=None, source_id=None):
+    def track_strategic_dispatch(self, observation, action):
         self._pending_action = action
-        self._pending_owner = owner
-        self._pending_observation_id = source_id or observation.observation_id
+        self._pending_observation_id = observation.observation_id
 
     @staticmethod
     def _typed_action(raw, region, *, controls, lifecycle, allow_mouse, viewport):
@@ -508,6 +577,7 @@ class VisualLifecycleManager:
             return LifecycleDecision(self.state, control_required=False)
         now = time.monotonic()
         scene_id = scene_id or getattr(observation, "scene_id", None)
+        self._observe_recovery_program(observation)
         self._confirm_pending_dispatch(observation)
         self._consume_ocr(observation, scene_id, now, features)
         controls = {self._canonical(str(key)) for key in allowed_keys}
@@ -626,6 +696,8 @@ class VisualLifecycleManager:
         self._last_t = float(observation.t)
 
         if state == "active" and (previous_state != "active" or self._awaiting_transition):
+            if self.recovery_program_running:
+                self.finish_recovery_program(observation)
             self.metrics["successful_transitions"] += int(previous_state != "active")
             capture = observation.captured_at_monotonic_s
             dispatch = self._last_dispatch_monotonic_s
@@ -641,6 +713,8 @@ class VisualLifecycleManager:
         self.state = state
         self.metrics["states"][state] = self.metrics["states"].get(state, 0) + 1
 
+        if self.recovery_program_running:
+            action = None
         if state == "recovery_exhausted":
             action = None
             recovery_failed = True
