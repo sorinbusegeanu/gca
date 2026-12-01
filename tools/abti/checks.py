@@ -73,11 +73,13 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
         "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna"}
     version = str(config.get("benchmark_version") or "")
     if version in {"V7.1", "V8.0", "V8.0-corrected", "V8.1"}:
-        contract_version = ("gca-v8.0-objectives-v2" if version in {"V8.0-corrected", "V8.1"} else
+        contract_version = ("gca-v8.1-objectives-visual-v3" if version == "V8.1" else
+                            "gca-v8.0-objectives-v2" if version == "V8.0-corrected" else
                             "gca-v8.0-objectives-v1" if version == "V8.0" else
                             "gca-v7.1-coaching-v1")
         expected.update({"agent": "hybrid", "hybrid_config": "V8.0" if version == "V8.0-corrected" else version,
-            "hybrid_response_mode": "v8.0-coaching" if version in {"V8.0", "V8.0-corrected", "V8.1"} else "v7.1-coaching",
+            "hybrid_response_mode": "v8.1-coaching" if version == "V8.1" else
+                "v8.0-coaching" if version in {"V8.0", "V8.0-corrected"} else "v7.1-coaching",
             "response_contract_version": contract_version,
             "backend": "codex_cli", "reasoning_effort": "medium", "model_thinking": "medium"})
         if version == "V8.1":

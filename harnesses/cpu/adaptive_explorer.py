@@ -449,6 +449,12 @@ class AdaptiveExplorer:
             for key, value in penalties.items()
             if math.isfinite(float(value)) and float(value) > 0
         }
+        if self._active_trial_action is not None and self._active_trial_action < len(self.candidates):
+            active_id = self._action_id(self._active_trial_action,
+                                        self.candidates[self._active_trial_action])
+            if self._action_penalties.get(active_id, 0.0) >= 0.75:
+                self._active_trial_action = None
+                self._active_trial_remaining = 0
 
     def action_candidates(self) -> tuple[dict[str, Any], ...]:
         return tuple({"id": self._action_id(index, action), "action": dict(action)}
@@ -468,14 +474,28 @@ class AdaptiveExplorer:
         counts = [self.stats.get((context, self._action_id(index, action)), [0.0, 0.0])[1]
                   for index, action in enumerate(self.candidates)]
         if force_explore:
-            unseen = [index for index, count in enumerate(counts) if count == 0]
+            eligible = [index for index in range(len(self.candidates))
+                        if self._action_penalties.get(
+                            self._action_id(index, self.candidates[index]), 0.0) < 0.75]
+            if eligible:
+                unseen = [index for index in eligible if counts[index] == 0]
+                eligible = unseen or eligible
+            else:
+                # If every alternative is temporarily rejected, select the least
+                # penalized candidate so the explorer remains live.
+                minimum_penalty = min((self._action_penalties.get(
+                    self._action_id(index, self.candidates[index]), 0.0)
+                    for index in range(len(self.candidates))), default=0.0)
+                eligible = [index for index in range(len(self.candidates))
+                            if self._action_penalties.get(
+                                self._action_id(index, self.candidates[index]), 0.0) == minimum_penalty]
             if self._guidance:
-                preferred = [index for index in unseen or range(len(self.candidates))
+                preferred = [index for index in eligible
                              if self._action_id(index, self.candidates[index])
                              in self._guidance.preferred_actions]
                 if preferred:
-                    unseen = preferred
-            index = self.rng.choice(unseen or list(range(len(self.candidates))))
+                    eligible = preferred
+            index = self.rng.choice(eligible)
             return index, "stagnation recovery: sampled an alternative action"
         total = max(1.0, sum(counts))
         scores = []

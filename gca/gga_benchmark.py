@@ -39,7 +39,8 @@ from harnesses.base import (
 from harnesses.actions import validate_competition_actions
 from harnesses.vlm import VLMConfig, VLMHarness
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
-from harnesses.hybrid import HybridHarness, V71_RESPONSE_SCHEMA_VERSION, V80_RESPONSE_SCHEMA_VERSION
+from harnesses.hybrid import (HybridHarness, V71_RESPONSE_SCHEMA_VERSION,
+    V80_RESPONSE_SCHEMA_VERSION, V81_RESPONSE_SCHEMA_VERSION)
 from harnesses.macros import (COORDINATE_REGION_MAX_DISTANCE,
                               CompiledActionProgram, MacroExecutor)
 from harnesses.runtime import GameplayController
@@ -66,7 +67,7 @@ _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 _VERSION_EXECUTION_PROFILES = {
     "V8.1": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
-        "reasoning_effort": "medium", "response_mode": "v8.0-coaching",
+        "reasoning_effort": "medium", "response_mode": "v8.1-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},
     "V8.0-corrected": {"hybrid_config": "V8.0", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.0-coaching",
@@ -1087,7 +1088,7 @@ async def _run_game(
                             "duration_s": duration,
                         })
                         if (completion_status == "completed" and
-                                getattr(harness, "response_mode", None) in {"v7.1-coaching", "v8.0-coaching"}):
+                                getattr(harness, "response_mode", None) in {"v7.1-coaching", "v8.0-coaching", "v8.1-coaching"}):
                             harness.metrics["macro_execution_successes"] += 1
                 _write_jsonl(macro_events_path, {
                     "status": macro_status,
@@ -1181,7 +1182,7 @@ async def _run_game(
                 nonlocal first_action, last_macro_action_completed_at
                 coordinate_sensitive = any(key in action for key in ("x", "y", "x1", "y1", "x2", "y2"))
                 if (coordinate_sensitive and isinstance(harness, HybridHarness) and
-                        getattr(harness, "response_mode", None) in {"v7.1-coaching", "v8.0-coaching"}):
+                        getattr(harness, "response_mode", None) in {"v7.1-coaching", "v8.0-coaching", "v8.1-coaching"}):
                     current_observation = _latest_observation(latest_observation, frames)
                     if (last_macro_action_completed_at is not None and
                             (current_observation is None or
@@ -1659,7 +1660,7 @@ async def _run_game(
                         harness.metrics["macros_accepted"] += 1
                         harness._record_macro_selection(macro_proposal, mode="macro",
                             execution_owner=f"macro:{active_macro_id}")
-                        if getattr(harness, "response_mode", None) in {"v7.1-coaching", "v8.0-coaching"}:
+                        if getattr(harness, "response_mode", None) in {"v7.1-coaching", "v8.0-coaching", "v8.1-coaching"}:
                             harness.metrics["macro_acceptance_successes"] += 1
                             harness.metrics["macro_execution_attempts"] += 1
                         harness.discard_pending_outcome()
@@ -2158,7 +2159,7 @@ async def run_gga_benchmark(args) -> int:
         if hybrid_config == "V7.1" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
             args.hybrid_response_mode = "v7.1-coaching"
         if hybrid_config == "V8.1" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
-            args.hybrid_response_mode = "v8.0-coaching"
+            args.hybrid_response_mode = "v8.1-coaching"
     dry_endpoint = getattr(args, "model_endpoint", None) or os.environ.get(
         f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT"
     ) or os.environ.get("GCA_MODEL_ENDPOINT")
@@ -2211,12 +2212,14 @@ async def run_gga_benchmark(args) -> int:
             "strategic_periodic_s": getattr(args, "strategic_periodic_s", 60.0),
             "strategic_context_token_budget": getattr(args, "strategic_context_token_budget", 32768),
             "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
-            "response_contract_version": (V80_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.0-coaching" else V71_RESPONSE_SCHEMA_VERSION
-                if getattr(args, "hybrid_response_mode", None) in {"v7.1-coaching", "v8.0-coaching"} else None),
+            "response_contract_version": (V81_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.1-coaching" else
+                V80_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.0-coaching" else
+                V71_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v7.1-coaching" else None),
             "resolved_inference_configuration": {
                 "response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
-                "response_contract_version": (V80_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.0-coaching" else V71_RESPONSE_SCHEMA_VERSION
-                    if getattr(args, "hybrid_response_mode", None) in {"v7.1-coaching", "v8.0-coaching"} else None),
+                "response_contract_version": (V81_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.1-coaching" else
+                    V80_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.0-coaching" else
+                    V71_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v7.1-coaching" else None),
                 "thinking": (getattr(args, "model_thinking", None) or
                              ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
                               else load_model(args.model).resolve_thinking(None)
@@ -2231,6 +2234,14 @@ async def run_gga_benchmark(args) -> int:
             },
             "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
             "v51_features": _v51_features(args),
+            "v81_features": {
+                "visual_lifecycle": (getattr(args, "v81_lifecycle", None)
+                                     if getattr(args, "v81_lifecycle", None) is not None
+                                     else hybrid_config == "V8.1"),
+                "action_rejection_feedback": (getattr(args, "v81_action_rejection", None)
+                                               if getattr(args, "v81_action_rejection", None) is not None
+                                               else hybrid_config == "V8.1"),
+                "ocr_backend": "optional local tesseract"},
             "discrete_key_interval_ms": getattr(args, "discrete_key_interval_ms", 200),
             "agent": agent_kind,
             "benchmark_version": benchmark_version,
@@ -2276,12 +2287,14 @@ async def run_gga_benchmark(args) -> int:
         "strategic_periodic_s": getattr(args, "strategic_periodic_s", 60.0),
         "strategic_context_token_budget": getattr(args, "strategic_context_token_budget", 32768),
         "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
-        "response_contract_version": (V80_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.0-coaching" else V71_RESPONSE_SCHEMA_VERSION
-            if getattr(args, "hybrid_response_mode", None) in {"v7.1-coaching", "v8.0-coaching"} else None),
+        "response_contract_version": (V81_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.1-coaching" else
+            V80_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.0-coaching" else
+            V71_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v7.1-coaching" else None),
         "resolved_inference_configuration": {
             "response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
-            "response_contract_version": (V80_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.0-coaching" else V71_RESPONSE_SCHEMA_VERSION
-                if getattr(args, "hybrid_response_mode", None) in {"v7.1-coaching", "v8.0-coaching"} else None),
+            "response_contract_version": (V81_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.1-coaching" else
+                V80_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.0-coaching" else
+                V71_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v7.1-coaching" else None),
                         "thinking": selected_thinking,
             "max_output_tokens": resolved_profile.max_tokens if resolved_profile else None,
             "model": args.model if agent_kind == "hybrid" else None,
@@ -2747,7 +2760,7 @@ async def run_gga_benchmark(args) -> int:
                 f"`{hybrid['context_budget_chars']['mean']}` / `{hybrid['context_budget_chars']['p95']}`",
                 f"- Coaching response normalizations: `{json.dumps(hybrid['coaching_response_normalizations'], sort_keys=True)}`",
             ])
-        if config.get("hybrid_response_mode") in {"v7.1-coaching", "v8.0-coaching"}:
+        if config.get("hybrid_response_mode") in {"v7.1-coaching", "v8.0-coaching", "v8.1-coaching"}:
             contract = hybrid.get("macro_contract", {})
             lines.append(
                 "- V7.1 macro contract validation / compilation / acceptance / execution: "
