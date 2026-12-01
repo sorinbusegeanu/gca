@@ -463,7 +463,20 @@ def _cached_structured_schema(
                         "region": {"type": "array", "minItems": 4, "maxItems": 4,
                             "items": {"type": "number", "minimum": 0, "maximum": 1}},
                         "visual_anchor": {"type": "string", "maxLength": 120},
-                        "associated_action": {"type": "string", "maxLength": 80},
+                        "associated_action": {"type": ["object", "null"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "action": {"type": "string", "enum": [
+                                    "press_key", "press_keys", "click", "click_hold", "mouse_move"]},
+                                "key": {"type": "string", "maxLength": 32},
+                                "keys": {"type": "array", "maxItems": 4,
+                                    "items": {"type": "string", "maxLength": 32}},
+                                "x": {"type": "number", "minimum": 0, "maximum": 1},
+                                "y": {"type": "number", "minimum": 0, "maximum": 1},
+                                "button": {"type": "string", "enum": ["left", "middle", "right"]},
+                                "duration": {"type": "number", "minimum": 0, "maximum": 10},
+                                "coordinate_space": {"type": "string", "enum": ["normalized"]}},
+                            "required": ["action"]},
                         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
                     },
                     "required": ["kind", "label", "meaning", "region", "visual_anchor",
@@ -505,7 +518,7 @@ def structured_response_schema(
         contract_version, tuple(sorted(candidate_ids)), macro_constraints))
 
 
-def validate_visual_findings(value: Any, *, allowed_keys: set[str]) -> list[dict[str, Any]]:
+def validate_visual_findings(value: Any, *, allowed_keys: set[str], allow_mouse: bool = True) -> list[dict[str, Any]]:
     """Validate VLM-local visual labels before retaining screenshot templates."""
     if not isinstance(value, list) or len(value) > 8:
         raise ValueError("visual_findings must be an array of at most eight findings")
@@ -520,7 +533,7 @@ def validate_visual_findings(value: Any, *, allowed_keys: set[str]) -> list[dict
         if not isinstance(item["label"], str) or not item["label"].strip() or len(item["label"]) > 48:
             raise ValueError(f"visual_findings[{index}].label must be a nonempty short string")
         if item["kind"] == "lifecycle" and item["label"] not in {
-                "title", "overlay", "active", "failure", "success", "recovery"}:
+                "title", "overlay", "loading", "active", "failure", "success", "recovery", "uncertain"}:
             raise ValueError(f"visual_findings[{index}] has an unknown lifecycle label")
         if not isinstance(item["meaning"], str) or not item["meaning"].strip() or len(item["meaning"]) > 200:
             raise ValueError(f"visual_findings[{index}].meaning must be a nonempty short string")
@@ -536,13 +549,35 @@ def validate_visual_findings(value: Any, *, allowed_keys: set[str]) -> list[dict
         if not isinstance(anchor, str) or not anchor.strip() or len(anchor) > 120:
             raise ValueError(f"visual_findings[{index}].visual_anchor must describe visible evidence")
         action = item["associated_action"]
-        if not isinstance(action, str) or len(action) > 80:
-            raise ValueError(f"visual_findings[{index}].associated_action must be a short string")
-        if action:
-            action = normalize_key(action)
+        if action is not None:
+            if not isinstance(action, dict) or not isinstance(action.get("action"), str):
+                raise ValueError(f"visual_findings[{index}].associated_action must be typed action or null")
+            kind = action["action"]
+            if kind not in {"press_key", "press_keys", "click", "click_hold", "mouse_move"}:
+                raise ValueError(f"visual_findings[{index}].associated_action.action is unsupported")
+            if kind in {"click", "click_hold", "mouse_move"} and not allow_mouse:
+                raise ValueError(f"visual_findings[{index}].associated_action requires unavailable mouse input")
             allowed = {normalize_key(key) for key in allowed_keys}
-            if not action or action not in allowed:
-                raise ValueError(f"visual_findings[{index}].associated_action is not an available public control")
+            if kind == "press_key":
+                key = normalize_key(action.get("key", ""))
+                if not key or key not in allowed:
+                    raise ValueError(f"visual_findings[{index}].associated_action.key is not a public control")
+                action = {"action": kind, "key": key, **({"duration": action["duration"]}
+                    if "duration" in action else {})}
+            elif kind == "press_keys":
+                keys = action.get("keys")
+                if not isinstance(keys, list) or not keys or any(normalize_key(key) not in allowed for key in keys):
+                    raise ValueError(f"visual_findings[{index}].associated_action.keys are not public controls")
+                action = {"action": kind, "keys": [normalize_key(key) for key in keys]}
+            else:
+                if any(name not in action for name in ("x", "y")):
+                    raise ValueError(f"visual_findings[{index}].associated_action requires normalized x/y")
+                if any(isinstance(action.get(name), bool) or not isinstance(action.get(name), (int, float))
+                       or not 0 <= action[name] <= 1 for name in ("x", "y")):
+                    raise ValueError(f"visual_findings[{index}].associated_action coordinates must be normalized")
+                action = {key: value for key, value in action.items()
+                          if key in {"action", "x", "y", "button", "duration", "coordinate_space"}}
+                action["coordinate_space"] = "normalized"
         confidence = item["confidence"]
         if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not math.isfinite(confidence) or not 0 <= confidence <= 1:
             raise ValueError(f"visual_findings[{index}].confidence must be between 0 and 1")
@@ -1092,10 +1127,11 @@ class HybridHarness:
         )
         if response_mode == "v8.1-coaching":
             response_instructions += ("\nFor `visual_findings`, inspect the current screenshot and identify only visible, localized evidence: "
-                "lifecycle labels title/overlay/active/failure/success/recovery; explicit action rejection indicators; "
+                "lifecycle labels title/overlay/loading/active/failure/success/recovery/uncertain; explicit action rejection indicators; "
                 "or reusable mechanics cues. Each finding must give a normalized screenshot region [x,y,width,height], "
-                "a visible visual_anchor, semantic meaning, confidence 0..1, and an associated_action that is either "
-                "an allowed public key or empty. Use an empty array when uncertain; never infer evaluator state. "
+                "a visible visual_anchor, semantic meaning, confidence 0..1, and an associated_action object or null. "
+                "Use canonical press_key/press_keys or click/click_hold/mouse_move actions only; mouse x/y are normalized "
+                "to the screenshot and grounded in the region. Use null or an empty array when uncertain; never infer evaluator state. "
                 "These findings are used to learn region templates, which the CPU will later match without model calls or OCR.")
         self.vlm = VLMHarness(
             model_id=model_id,
@@ -1454,17 +1490,20 @@ class HybridHarness:
             require_dispatched_input=self.response_mode in {"v5.1-structured", "v6-structured", *V7_RESPONSE_MODES})
         new_effects = list(self.temporal_memory.last_batch_effects)
         self.rejection_feedback.scene_changed(current_scene_id)
-        visual_matches = (self.visual_knowledge.recognize(observation.screenshot_path)
+        visual_matches = (self.visual_knowledge.recognize(observation.screenshot_path,
+                          scene_id=current_scene_id)
                           if self.response_mode == "v8.1-coaching" and observation.screenshot_path else [])
+        controls = getattr(getattr(getattr(self._game, "player", None), "controls", None), "allowed_keys", ())
+        lifecycle_keys = getattr(getattr(getattr(self._game, "player", None), "controls", None), "lifecycle_keys", ())
+        allow_mouse = bool(getattr(getattr(getattr(self._game, "player", None), "controls", None), "allow_clicks", True))
+        viewport = (int(getattr(self._game, "width", 1280)), int(getattr(self._game, "height", 720)))
         self.metrics["visual_signatures_recognized"] += len(visual_matches)
         lifecycle_decision = self.lifecycle_manager.observe(
             observation, features=self.explorer.assessor.last_features,
             visual_matches=visual_matches,
             public_instructions=str(getattr(self.explorer, "public_brief", "")),
-            allowed_keys=getattr(getattr(getattr(self._game, "player", None), "controls", None),
-                                 "allowed_keys", ()),
-            lifecycle_keys=getattr(getattr(getattr(self._game, "player", None), "controls", None),
-                                   "lifecycle_keys", ()))
+            allowed_keys=controls, lifecycle_keys=lifecycle_keys, allow_mouse=allow_mouse,
+            viewport=viewport, scene_id=current_scene_id)
         self.metrics["lifecycle"] = copy.deepcopy(self.lifecycle_manager.metrics)
         previous_effect = next((effect for effect in reversed(new_effects)
                                 if effect.actual_input and effect.actions), None)
@@ -1839,7 +1878,8 @@ class HybridHarness:
             selected_plan = cpu.decision.plan
 
         lifecycle_override = lifecycle_decision.action is not None
-        if lifecycle_override:
+        lifecycle_control = lifecycle_decision.control_required
+        if lifecycle_control:
             # Lifecycle recovery owns this action slot. Revoke other controller
             # ownership and ask the single runner executor to release held inputs.
             if macro_proposal is not None:
@@ -1853,7 +1893,8 @@ class HybridHarness:
                 controller_terminated_this_decision = True
             immediate_used = False
             self.explorer.discard_pending_outcome()
-            selected_plan = ActionPlan([lifecycle_decision.action])
+            selected_plan = (ActionPlan([lifecycle_decision.action]) if lifecycle_decision.action
+                             else ActionPlan.empty())
             controller_release_inputs = True
 
         guidance = self._proposal.guidance if current_guidance_valid and self._proposal else None
@@ -1871,7 +1912,7 @@ class HybridHarness:
                 self.metrics["coaching_influence_decisions"] += 1
         decision = replace(
             cpu.decision, plan=selected_plan,
-            note=(f"visual lifecycle {lifecycle_decision.state}; {lifecycle_decision.evidence}" if lifecycle_override
+            note=(f"visual lifecycle {lifecycle_decision.state}; {lifecycle_decision.evidence}" if lifecycle_control
                   else f"hybrid immediate override; {immediate.rationale or ''}" if immediate_used
                   else cpu.decision.note),
         )
@@ -1895,12 +1936,16 @@ class HybridHarness:
                      self.controller_id if selected_mode == "cpu" else selected_mode)
             self._record_macro_selection(completed, mode=selected_mode,
                 execution_owner=str(owner or selected_mode))
+        if lifecycle_decision.escalate:
+            self._emit_v81_event("lifecycle_intervention_required", observation, current_scene_id,
+                ("lifecycle_state=" + lifecycle_decision.state,
+                 *lifecycle_decision.evidence[:3]))
         if lifecycle_decision.recovery_failed:
             self._emit_v81_event("controller_failure", observation, current_scene_id,
                 ("lifecycle_recovery_failed", lifecycle_decision.state,
                  "bounded lifecycle retries exhausted"))
         result = replace(cpu, controller_id=(generated_controller_id or self.controller_id),
-                         candidate_id=(None if (lifecycle_override or generated_controller_id or immediate_used or macro_proposal)
+                         candidate_id=(None if (lifecycle_control or generated_controller_id or immediate_used or macro_proposal)
                                        else cpu.candidate_id),
                          release_inputs=controller_release_inputs,
                          decision=decision,
@@ -3079,7 +3124,8 @@ class HybridHarness:
                                 allowed_visual_keys.update(getattr(public_controls, "lifecycle_keys", ()) or ())
                                 try:
                                     visual_findings = validate_visual_findings(
-                                        raw_visual_findings, allowed_keys=allowed_visual_keys)
+                                        raw_visual_findings, allowed_keys=allowed_visual_keys,
+                                        allow_mouse=bool(getattr(public_controls, "allow_clicks", True)))
                                 except (TypeError, ValueError) as exc:
                                     self.metrics["visual_finding_validation_errors"] += 1
                                     self.metrics.setdefault("visual_finding_errors", []).append({

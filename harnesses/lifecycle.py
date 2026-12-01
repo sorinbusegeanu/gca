@@ -16,11 +16,14 @@ from typing import Any
 
 from PIL import Image, ImageChops, ImageStat
 
+from harnesses.actions import normalize_key, validate_competition_actions
+
 
 _START = re.compile(r"\b(title|press .{1,18} to start|click .{1,18} to start|start game|new game)\b", re.I)
 _FAIL = re.compile(r"\b(game over|you died|dead|try again|failed|failure|restart)\b", re.I)
 _SUCCESS = re.compile(r"\b(level complete|level completed|you win|victory|mission complete|success)\b", re.I)
 _OVERLAY = re.compile(r"\b(pause|paused|resume|continue|settings|confirm|cancel|dialog)\b", re.I)
+_LOADING = re.compile(r"\b(loading|please wait|connecting|starting|preparing)\b", re.I)
 _REJECTION = re.compile(r"\b(can't|cannot|invalid|not allowed|can't use|cannot use|blocked|no space|can't dig|cannot dig|failed interaction)\b", re.I)
 _PRESS_KEY = re.compile(r"\bpress\s+(space(?:bar)?|enter|return|escape|esc|[a-z])\b", re.I)
 
@@ -33,6 +36,8 @@ class LifecycleDecision:
     recovery_failed: bool = False
     confidence: float = 0.0
     evidence: tuple[str, ...] = ()
+    control_required: bool = False
+    escalate: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,19 +48,24 @@ class VisualSignature:
     meaning: str
     region: tuple[float, float, float, float]
     visual_anchor: str
-    associated_action: str
+    associated_action: dict[str, Any] | None
     observation_id: str
     scene_id: str | None
     confidence: float
     template_bytes: bytes
+    color_template_bytes: bytes
+    quality: float
 
 
 class VisualKnowledgeMemory:
     """Bounded per-episode visual signatures learned from VLM-grounded frames."""
 
-    def __init__(self, *, max_signatures: int = 48, similarity_threshold: float = 0.92):
+    def __init__(self, *, max_signatures: int = 48, similarity_threshold: float = 0.92,
+                 minimum_confidence: float = 0.6, conflict_margin: float = 0.035):
         self.max_signatures = max(1, max_signatures)
         self.similarity_threshold = similarity_threshold
+        self.minimum_confidence = minimum_confidence
+        self.conflict_margin = conflict_margin
         self._items: list[VisualSignature] = []
 
     def clear(self) -> None:
@@ -72,30 +82,38 @@ class VisualKnowledgeMemory:
                 for item in self._items]
 
     @staticmethod
-    def _template(path: Path, region: tuple[float, float, float, float]) -> bytes:
+    def _templates(path: Path, region: tuple[float, float, float, float]) -> tuple[bytes, bytes, float]:
         with Image.open(path) as source:
-            image = source.convert("L")
+            color = source.convert("RGB")
+            image = color.convert("L")
             width, height = image.size
             x, y, w, h = region
             bounds = (round(x * width), round(y * height), round((x + w) * width),
                       round((y + h) * height))
-            crop = image.crop((max(0, bounds[0]), max(0, bounds[1]),
-                               min(width, bounds[2]), min(height, bounds[3])))
-            return crop.resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+            box = (max(0, bounds[0]), max(0, bounds[1]), min(width, bounds[2]),
+                   min(height, bounds[3]))
+            gray_crop = image.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
+            color_crop = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
+            quality = sum(ImageStat.Stat(color_crop).stddev) / 3.0
+            return gray_crop.tobytes(), color_crop.tobytes(), quality
 
     def learn(self, path: Path | str, finding: dict[str, Any], *,
               observation_id: str, scene_id: str | None) -> VisualSignature | None:
         try:
             region = tuple(float(item) for item in finding["region"])
-            template = self._template(Path(path), region)
+            if float(finding["confidence"]) < self.minimum_confidence:
+                return None
+            template, color_template, quality = self._templates(Path(path), region)
+            if quality < 3.0:
+                return None
         except (KeyError, OSError, TypeError, ValueError):
             return None
         signature_id = hashlib.sha256((observation_id + repr(finding) +
             hashlib.sha256(template).hexdigest()).encode()).hexdigest()[:16]
         signature = VisualSignature(signature_id, finding["kind"], finding["label"],
             finding["meaning"], region, finding["visual_anchor"],
-            finding.get("associated_action", ""), observation_id, scene_id,
-            float(finding["confidence"]), template)
+            finding.get("associated_action"), observation_id, scene_id,
+            float(finding["confidence"]), template, color_template, quality)
         # Avoid retaining duplicate signatures from repeated strategic requests.
         for index, prior in enumerate(self._items):
             if (prior.kind, prior.label, prior.region) == (signature.kind, signature.label, signature.region):
@@ -108,19 +126,30 @@ class VisualKnowledgeMemory:
             self._items.pop(0)
         return signature
 
-    def recognize(self, path: Path | str) -> list[dict[str, Any]]:
+    def recognize(self, path: Path | str, *, scene_id: str | None = None) -> list[dict[str, Any]]:
         matches = []
         try:
             with Image.open(path) as source:
-                image = source.convert("L")
+                color = source.convert("RGB")
+                image = color.convert("L")
                 for signature in self._items:
+                    if signature.confidence < self.minimum_confidence or signature.quality < 3.0:
+                        continue
+                    if (signature.kind != "lifecycle" and signature.scene_id is not None and
+                            signature.scene_id != scene_id):
+                        continue
                     width, height = image.size
                     x, y, w, h = signature.region
-                    crop = image.crop((round(x * width), round(y * height),
-                        round((x + w) * width), round((y + h) * height)))
+                    box = (round(x * width), round(y * height),
+                           round((x + w) * width), round((y + h) * height))
+                    crop = image.crop(box)
                     current = crop.resize((32, 32), Image.Resampling.BILINEAR).tobytes()
-                    similarity = 1.0 - sum(abs(a - b) for a, b in
+                    gray_similarity = 1.0 - sum(abs(a - b) for a, b in
                         zip(signature.template_bytes, current)) / (255 * len(current))
+                    current_color = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+                    color_similarity = 1.0 - sum(abs(a - b) for a, b in
+                        zip(signature.color_template_bytes, current_color)) / (255 * len(current_color))
+                    similarity = 0.4 * gray_similarity + 0.6 * color_similarity
                     if similarity >= self.similarity_threshold:
                         matches.append({"signature_id": signature.signature_id,
                             "kind": signature.kind, "label": signature.label,
@@ -130,10 +159,17 @@ class VisualKnowledgeMemory:
                             "observation_id": signature.observation_id,
                             "scene_id": signature.scene_id,
                             "confidence": signature.confidence,
-                            "similarity": round(similarity, 4)})
+                            "similarity": round(similarity, 4),
+                            "scene_id": signature.scene_id})
         except (OSError, ValueError):
             return []
-        return sorted(matches, key=lambda item: item["similarity"], reverse=True)
+        matches.sort(key=lambda item: (item["similarity"] * item["confidence"]), reverse=True)
+        if len(matches) > 1:
+            first, second = matches[:2]
+            if (first["label"] != second["label"] and
+                    first["similarity"] - second["similarity"] < self.conflict_margin):
+                return []
+        return matches
 
 
 def _ocr_image(path: Path, executable: str) -> str:
@@ -144,252 +180,423 @@ def _ocr_image(path: Path, executable: str) -> str:
     return result.stdout[:4000] if result.returncode == 0 else ""
 
 
+@dataclass(frozen=True, slots=True)
+class _OcrResult:
+    text: str
+    observation_id: str | None
+    captured_at_monotonic_s: float | None
+    scene_id: str | None
+
+
+def _dispatch_events(observation) -> tuple[dict[str, Any], ...]:
+    outcome = getattr(observation, "action_outcome", None)
+    if outcome is not None:
+        return tuple(outcome.input_events)
+    result = getattr(observation, "previous_result", None) or {}
+    return tuple(result.get("actual_inputs", ()))
+
+
+def _dispatch_matches(action: dict[str, Any], event: dict[str, Any]) -> bool:
+    kind = str(action.get("action", ""))
+    event_kind = str(event.get("event", "")).casefold()
+    tagged_kind = str(event.get("action", "")).casefold()
+    if kind in {"press_key", "press_keys", "set_keys"}:
+        keys = action.get("keys", [action.get("key")])
+        if isinstance(keys, str):
+            keys = [keys]
+        return (event_kind in {"keydown", "key_down", "keyboarddown"} and
+                any(normalize_key(str(key)) == normalize_key(str(event.get("key", "")))
+                    for key in keys))
+    if kind in {"click", "click_hold"}:
+        return tagged_kind in {"click", "click_hold"} and event_kind in {"mousedown", "mouse_down"}
+    if kind == "mouse_move":
+        return tagged_kind == "mouse_move" and event_kind in {"mousemove", "mouse_move"}
+    return False
+
+
 class VisualLifecycleManager:
     """Bounded lifecycle state machine; no evaluator state or input authority."""
 
     MAX_ATTEMPTS = 3
+    RETRY_BACKOFF_S = 1.0
+    TRANSITION_GRACE_S = 1.0
+    OCR_MAX_AGE_S = 2.0
+    NON_GAMEPLAY = frozenset({"title", "overlay", "loading", "failure", "success",
+                              "recovery", "recovery_exhausted", "uncertain", "unknown"})
 
     def __init__(self, *, enabled: bool = True, ocr_executable: str | None = None):
         self.enabled = enabled
         self.ocr_executable = ocr_executable or shutil.which("tesseract")
         self.state = "unknown"
         self._task: asyncio.Task | None = None
+        self._task_source: tuple[str | None, float | None, str | None] | None = None
         self._last_ocr_schedule = 0.0
         self._text = ""
+        self._text_source: _OcrResult | None = None
         self._initial_hash: str | None = None
-        self._last_hash: str | None = None
-        self._start_key: str | None = None
-        self._restart_keys: tuple[str, ...] = ()
+        self._pending_action: dict[str, Any] | None = None
+        self._pending_observation_id: str | None = None
+        self._pending_since_t: float | None = None
         self._attempts = 0
         self._awaiting_transition = False
-        self._last_action_at: float | None = None
+        self._last_dispatch_t: float | None = None
         self._last_action: dict[str, Any] | None = None
-        self._last_rejection: tuple[str, float] | None = None
+        self._evidence_key: tuple[Any, ...] | None = None
         self._last_t: float | None = None
-        self.metrics = {"states": {}, "state_seconds": {}, "transitions": 0, "start_attempts": 0,
-                        "restart_attempts": 0, "successful_transitions": 0,
-                        "recovery_failures": 0, "recovery_latency_s": []}
+        self._escalated_key: tuple[Any, ...] | None = None
+        self.metrics = self._new_metrics()
+
+    @staticmethod
+    def _new_metrics():
+        return {"states": {}, "state_seconds": {}, "transitions": 0,
+                "start_attempts": 0, "restart_attempts": 0,
+                "successful_transitions": 0, "recovery_failures": 0,
+                "recovery_exhaustions": 0, "recovery_latency_s": [],
+                "confirmed_lifecycle_dispatches": 0, "failed_lifecycle_dispatches": 0}
 
     def reset(self) -> None:
         if self._task and not self._task.done():
             self._task.cancel()
         self._task = None
+        self._task_source = None
         self._last_ocr_schedule = 0.0
         self._text = ""
+        self._text_source = None
         self.state = "unknown"
-        self._initial_hash = self._last_hash = None
-        self._start_key = None
-        self._restart_keys = ()
+        self._initial_hash = None
+        self._pending_action = None
+        self._pending_observation_id = None
+        self._pending_since_t = None
         self._attempts = 0
         self._awaiting_transition = False
-        self._last_action_at = None
+        self._last_dispatch_t = None
         self._last_action = None
-        self._last_rejection = None
+        self._evidence_key = None
         self._last_t = None
-        self.metrics = {"states": {}, "state_seconds": {}, "transitions": 0,
-                        "start_attempts": 0, "restart_attempts": 0,
-                        "successful_transitions": 0, "recovery_failures": 0,
-                        "recovery_latency_s": []}
+        self._escalated_key = None
+        self.metrics = self._new_metrics()
 
     @staticmethod
     def classify_text(text: str) -> str | None:
-        if _SUCCESS.search(text):
-            return "success"
-        if _FAIL.search(text):
-            return "failure"
-        if _START.search(text):
-            return "title"
-        if _OVERLAY.search(text):
-            return "overlay"
+        if _SUCCESS.search(text): return "success"
+        if _FAIL.search(text): return "failure"
+        if _START.search(text): return "title"
+        if _OVERLAY.search(text): return "overlay"
+        if _LOADING.search(text): return "loading"
         return None
 
     @staticmethod
     def _canonical(key: str) -> str:
-        value = key.casefold()
-        return {"spacebar": "Space", "space": "Space", "esc": "Escape",
-                "return": "Enter"}.get(value, key)
+        return normalize_key(key) or key
 
-    def observe(self, observation, *, features=None, visual_matches=(), public_instructions: str = "",
-                allowed_keys=(), lifecycle_keys=()) -> LifecycleDecision:
-        if not self.enabled:
-            return LifecycleDecision(self.state)
+    def _consume_ocr(self, observation, scene_id: str | None, now: float) -> None:
         if self._task is not None and self._task.done():
+            source = self._task_source or (None, None, None)
             try:
-                self._text = self._task.result()
+                text = self._task.result()
             except Exception:
-                self._text = ""
+                text = ""
+            self._text_source = _OcrResult(text, *source)
+            self._text = text
             self._task = None
-        path = observation.screenshot_path
-        now = time.monotonic()
-        if self.ocr_executable and path and self._task is None and now - self._last_ocr_schedule >= 0.5:
-            # OCR work runs off-thread and is consumed on a later observation.
+            self._task_source = None
+        captured = getattr(observation, "captured_at_monotonic_s", None)
+        if self._text_source is not None:
+            src = self._text_source
+            age = now - src.captured_at_monotonic_s if src.captured_at_monotonic_s is not None else float("inf")
+            if (age < 0 or age > self.OCR_MAX_AGE_S or
+                    src.scene_id != scene_id or
+                    (src.observation_id and src.observation_id != getattr(observation, "observation_id", None)
+                     and age > self.RETRY_BACKOFF_S)):
+                self._text = ""
+                self._text_source = None
+        path = getattr(observation, "screenshot_path", None)
+        if (self.ocr_executable and path and self._task is None and
+                now - self._last_ocr_schedule >= 0.5):
+            self._task_source = (getattr(observation, "observation_id", None), captured, scene_id)
             self._task = asyncio.create_task(asyncio.to_thread(_ocr_image, Path(path), self.ocr_executable))
             self._last_ocr_schedule = now
-        digest = getattr(features, "perceptual_hash", None)
-        if self._initial_hash is None:
-            self._initial_hash = digest
-        previous_hash = self._last_hash
-        self._last_hash = digest
+
+    def _confirm_pending_dispatch(self, observation) -> None:
+        if self._pending_action is None:
+            return
+        events = _dispatch_events(observation)
+        matched = next((event for event in events
+            if event.get("source_observation_id") == self._pending_observation_id and
+               _dispatch_matches(self._pending_action, event)), None)
+        if matched is not None:
+            self._attempts += 1
+            self._awaiting_transition = True
+            self._last_dispatch_t = float(observation.t)
+            self._last_action = self._pending_action
+            self.metrics["confirmed_lifecycle_dispatches"] += 1
+            self.metrics["start_attempts" if self.state == "title" else "restart_attempts"] += 1
+        else:
+            self.metrics["failed_lifecycle_dispatches"] += 1
+            self._awaiting_transition = False
+            self._pending_since_t = None
+        self._pending_action = None
+        self._pending_observation_id = None
+
+    @staticmethod
+    def _typed_action(raw, region, *, controls, lifecycle, allow_mouse, viewport):
+        if not isinstance(raw, dict):
+            return None
+        action = dict(raw)
+        kind = action.get("action")
+        if kind in {"click", "click_hold", "mouse_move"}:
+            if not allow_mouse:
+                return None
+            if "x" not in action or "y" not in action:
+                x, y, width, height = region
+                action["x"], action["y"] = x + width / 2, y + height / 2
+            if action.pop("coordinate_space", "normalized") == "normalized":
+                action["x"] = round(float(action["x"]) * viewport[0])
+                action["y"] = round(float(action["y"]) * viewport[1])
+        try:
+            return validate_competition_actions([action], allowed_keys=controls,
+                lifecycle_keys=lifecycle, allow_clicks=allow_mouse,
+                viewport=viewport, max_actions=1).actions[0]
+        except (TypeError, ValueError):
+            return None
+
+    def observe(self, observation, *, features=None, visual_matches=(), public_instructions: str = "",
+                allowed_keys=(), lifecycle_keys=(), allow_mouse: bool = True,
+                viewport: tuple[int, int] = (1280, 720), scene_id: str | None = None,
+                positive_gameplay_evidence: bool = False) -> LifecycleDecision:
+        if not self.enabled:
+            return LifecycleDecision(self.state, control_required=False)
+        now = time.monotonic()
+        scene_id = scene_id or getattr(observation, "scene_id", None)
+        self._confirm_pending_dispatch(observation)
+        self._consume_ocr(observation, scene_id, now)
         controls = {self._canonical(str(key)) for key in allowed_keys}
         lifecycle = {self._canonical(str(key)) for key in lifecycle_keys}
         instructions = str(public_instructions)
-        self._start_key = next((self._canonical(match.group(1)) for match in [_PRESS_KEY.search(instructions)]
-                                if match and self._canonical(match.group(1)) in controls | lifecycle), None)
-        self._restart_keys = tuple(key for key in ("r", "Space", "Enter", "Escape")
-                                   if key in controls | lifecycle)
         text_state = self.classify_text(self._text)
-        visual_lifecycle = next((item for item in visual_matches
-                                 if item.get("kind") == "lifecycle" and
-                                 item.get("label") in {"title", "overlay", "active", "failure", "success", "recovery"}), None)
-        state = visual_lifecycle.get("label") if visual_lifecycle else text_state
+        ranked = [item for item in visual_matches if item.get("kind") == "lifecycle" and
+                  item.get("label") in {"title", "overlay", "loading", "active", "failure",
+                                        "success", "recovery", "uncertain"}]
+        ranked.sort(key=lambda item: float(item.get("similarity", 0)) * float(item.get("confidence", 0)),
+                    reverse=True)
+        visual = ranked[0] if ranked else None
+        state = visual.get("label") if visual else text_state
         evidence: list[str] = []
         if text_state:
-            evidence.append("ocr:" + text_state)
-        if visual_lifecycle:
-            evidence.append(f"visual_signature:{visual_lifecycle['signature_id']}:{visual_lifecycle['meaning']}")
-        try:
-            initial_distance = ((int(digest, 16) ^ int(self._initial_hash, 16)).bit_count() / 64.0
-                                if digest and self._initial_hash else 1.0)
-        except ValueError:
-            initial_distance = 1.0
-        initial_screen_match = bool(self._initial_hash and initial_distance <= 0.03 and self._start_key)
-        if state is None and self._initial_hash and (digest == self._initial_hash or
-                                                     (self.state == "active" and initial_screen_match)):
-            if self._attempts == 0 and self._start_key and re.search(r"\b(start|begin|press)\b", instructions, re.I):
-                state = "title"
-                evidence.append("initial frame plus public start instructions")
-            elif self._awaiting_transition:
-                state = "title"
-                evidence.append("start screen unchanged after lifecycle input")
+            evidence.append(f"ocr:{text_state}:{self._text_source.observation_id if self._text_source else 'unknown'}")
+        if visual:
+            evidence.append(f"signature:{visual.get('signature_id')}:{visual.get('meaning')}")
+        if state is None and self.state == "active" and not self._awaiting_transition:
+            state = "active"
+            evidence.append("continuity from previously confirmed gameplay")
+        if state is None and self.state in {"title", "overlay", "loading", "failure", "success", "recovery",
+                                           "recovery_exhausted"}:
+            state = self.state
+            evidence.append("non-gameplay state retained pending positive transition evidence")
+        if state is None and self.state == "unknown" and re.search(r"\b(start|begin|press)\b", instructions, re.I):
+            state = "title"
+            evidence.append("public start instructions on initial frame")
         if state is None:
-            if features is not None and getattr(features, "scene_change", False):
-                state = "active"
-                evidence.append("visual scene transition")
-            elif self.state == "active" or (features is not None and not getattr(features, "static", False)):
-                state = "active"
-                evidence.append("non-static gameplay frame")
-            else:
-                state = self.state if self.state != "unknown" else "unknown"
-        transition = f"{self.state}->{state}" if state != self.state else None
+            state = "uncertain"
+            evidence.append("no positive gameplay or lifecycle evidence")
+
+        evidence_key = (state, visual.get("signature_id") if visual else None,
+                        text_state, str(self._text).casefold()[:160] if text_state else None)
+        if self._evidence_key is not None and evidence_key != self._evidence_key:
+            # A genuinely new visual/semantic cue allows reassessment. Pixel motion alone does not.
+            if state != self.state or (visual and visual.get("signature_id") != self._evidence_key[1]):
+                self._attempts = 0
+                self._awaiting_transition = False
+                self._last_dispatch_t = None
+                self._escalated_key = None
+        self._evidence_key = evidence_key
+        previous_state = self.state
+        transition = f"{previous_state}->{state}" if previous_state != state else None
         if transition:
             self.metrics["transitions"] += 1
         if self._last_t is not None:
             spent = max(0.0, float(observation.t) - self._last_t)
             times = self.metrics["state_seconds"]
-            times[self.state] = times.get(self.state, 0.0) + spent
+            times[previous_state] = times.get(previous_state, 0.0) + spent
         self._last_t = float(observation.t)
+
+        if state == "active" and (previous_state != "active" or self._awaiting_transition):
+            self.metrics["successful_transitions"] += int(previous_state != "active")
+            if self._last_dispatch_t is not None:
+                self.metrics["recovery_latency_s"].append(max(0.0, observation.t - self._last_dispatch_t))
+            self._attempts = 0
+            self._awaiting_transition = False
+            self._last_dispatch_t = None
+            self._escalated_key = None
         self.state = state
         self.metrics["states"][state] = self.metrics["states"].get(state, 0) + 1
-        if state == "active" and self._awaiting_transition:
-            self.metrics["successful_transitions"] += 1
-            if self._last_action_at is not None:
-                self.metrics["recovery_latency_s"].append(max(0.0, observation.t - self._last_action_at))
-            self._awaiting_transition = False
-            self._attempts = 0
+
+        # State-specific transition action, all routed through the public action validator.
         action = None
-        failed = False
-        if state in {"title", "failure", "overlay"}:
-            if self._awaiting_transition:
-                # A new screenshot with unchanged title/failure is a failed attempt.
-                if digest is None or digest == previous_hash or text_state == state:
-                    if self._attempts >= self.MAX_ATTEMPTS:
-                        failed = True
-                        self.metrics["recovery_failures"] += 1
-                        self._awaiting_transition = False
-                    else:
-                        self._awaiting_transition = False
-            keys = ([self._start_key] if state == "title" else list(self._restart_keys)
-                    if state == "failure" else ["Enter", "Space", "Escape"])
-            learned_action = (self._canonical(str(visual_lifecycle.get("associated_action", "")))
-                              if visual_lifecycle else None)
-            key = (learned_action if learned_action in controls | lifecycle else
-                   next((candidate for candidate in keys if candidate and candidate in controls | lifecycle), None))
-            if state in {"title", "failure", "overlay"} and key is None and not self._awaiting_transition and not failed:
-                failed = True
+        recovery_failed = False
+        actionable = state in {"title", "overlay", "failure", "success", "recovery"}
+        if state == "title":
+            match = _PRESS_KEY.search(instructions)
+            key = self._canonical(match.group(1)) if match else None
+            if key in controls | lifecycle:
+                raw = {"action": "press_key", "key": key, "duration": 0.05}
+            elif visual and visual.get("associated_action"):
+                raw = visual["associated_action"]
+            else:
+                raw = None
+        elif state in {"failure", "overlay", "success", "recovery"}:
+            raw = visual.get("associated_action") if visual else None
+            if not raw and state == "failure":
+                key = next((item for item in ("r", "Space", "Enter") if item in controls | lifecycle), None)
+                raw = {"action": "press_key", "key": key, "duration": 0.05} if key else None
+            elif not raw and state == "overlay":
+                key = next((item for item in ("Escape", "Enter", "Space") if item in controls | lifecycle), None)
+                raw = {"action": "press_key", "key": key, "duration": 0.05} if key else None
+            elif not raw and state == "success":
+                match = _PRESS_KEY.search(self._text)
+                key = self._canonical(match.group(1)) if match else None
+                raw = {"action": "press_key", "key": key, "duration": 0.05} if key in controls | lifecycle else None
+            elif not raw and state == "recovery":
+                raw = self._last_action
+        else:
+            raw = None
+        if visual and visual.get("region"):
+            region = tuple(visual["region"])
+        else:
+            region = (0.0, 0.0, 1.0, 1.0)
+        if raw is not None:
+            action = self._typed_action(raw, region, controls=controls, lifecycle=lifecycle,
+                                        allow_mouse=allow_mouse, viewport=viewport)
+
+        if self._awaiting_transition and self._last_dispatch_t is not None:
+            elapsed = float(observation.t) - self._last_dispatch_t
+            if elapsed < self.TRANSITION_GRACE_S:
+                action = None
+            else:
+                self._awaiting_transition = False
+        if self._attempts >= self.MAX_ATTEMPTS and state != "active":
+            state = self.state = "recovery_exhausted"
+            action = None
+            recovery_failed = True
+            actionable = False
+            evidence.append("confirmed lifecycle dispatch retry limit exhausted")
+            if self._escalated_key != self._evidence_key:
+                self.metrics["recovery_exhaustions"] += 1
                 self.metrics["recovery_failures"] += 1
-            if key and not failed and (not self._awaiting_transition):
-                action = {"action": "press_key", "key": key, "duration": 0.05}
-                self._attempts += 1
-                self._awaiting_transition = True
-                self._last_action_at = observation.t
-                self._last_action = action
-                self.metrics["start_attempts" if state == "title" else "restart_attempts"] += 1
-        if state == "success":
-            self._awaiting_transition = False
-            continuation = next((self._canonical(match.group(1)) for match in [_PRESS_KEY.search(self._text)]
-                                 if match and self._canonical(match.group(1)) in controls | lifecycle), None)
-            if visual_lifecycle:
-                learned = self._canonical(str(visual_lifecycle.get("associated_action", "")))
-                if learned in controls | lifecycle:
-                    continuation = learned
-            if continuation and re.search(r"\b(continue|next level|next game|restart)\b", self._text, re.I):
-                action = {"action": "press_key", "key": continuation, "duration": 0.05}
-                self.metrics["restart_attempts"] += 1
-                self._last_action_at = observation.t
-            elif continuation and visual_lifecycle and visual_lifecycle.get("associated_action"):
-                action = {"action": "press_key", "key": continuation, "duration": 0.05}
-                self.metrics["restart_attempts"] += 1
-                self._last_action_at = observation.t
-        return LifecycleDecision(state, action, transition, failed,
-                                 0.95 if text_state else 0.65 if action else 0.35,
-                                 tuple(evidence))
+                self._escalated_key = self._evidence_key
+        elif actionable and not self._awaiting_transition and action is not None:
+            last = self._last_dispatch_t
+            if last is None or float(observation.t) - last >= self.RETRY_BACKOFF_S:
+                self._pending_action = action
+                self._pending_observation_id = getattr(observation, "observation_id", None)
+                self._pending_since_t = float(observation.t)
+            else:
+                action = None
+        control_required = state != "active"
+        escalate = (state in {"uncertain", "unknown", "recovery_exhausted"} or recovery_failed)
+        return LifecycleDecision(state, action, transition, recovery_failed,
+            float(visual.get("confidence", 0.0)) if visual else 0.75 if text_state else 0.2,
+            tuple(evidence), control_required=control_required, escalate=escalate)
 
 
 class RejectionFeedback:
-    """Correlates explicit visible rejection text to recently dispatched actions."""
+    """Deduplicates visual rejection onsets and penalizes matching action identities."""
 
     def __init__(self, *, enabled: bool = True, suppression_s: float = 30.0):
         self.enabled = enabled
         self.suppression_s = suppression_s
-        self._last_action: dict[str, Any] | None = None
+        self._active_cues: set[str] = set()
+        self._counts: dict[tuple[str, str, str], int] = {}
+        self._expires: dict[tuple[str, str, str], float] = {}
+        self._seen_execution_ids: set[str] = set()
         self._last_scene: str | None = None
-        self._target_counts: dict[tuple[str, str], int] = {}
-        self._expires: dict[tuple[str, str], float] = {}
         self.events: list[dict[str, Any]] = []
+
+    @staticmethod
+    def _coordinate(value: float, extent: float) -> float:
+        numeric = float(value)
+        return min(1.0, max(0.0, numeric if 0.0 <= numeric <= 1.0 else numeric / max(1.0, extent)))
+
+    @classmethod
+    def action_identity(cls, action: dict[str, Any], *, viewport=(1280, 720)) -> tuple[str, str]:
+        kind = str(action.get("action", "unknown")).casefold()
+        if kind in {"press_key", "press_keys", "set_keys", "key_chunk"}:
+            keys = action.get("keys", [action.get("key")])
+            if isinstance(keys, str): keys = [keys]
+            canonical = tuple(sorted(normalize_key(str(key)) or str(key).casefold()
+                                     for key in keys if key))
+            return "keys:" + "+".join(canonical), ""
+        if kind in {"click", "click_hold", "mouse_move", "drag"}:
+            x = action.get("x", action.get("x1"))
+            y = action.get("y", action.get("y1"))
+            if x is None or y is None:
+                return f"spatial:{kind}", "unknown"
+            nx, ny = cls._coordinate(x, viewport[0]), cls._coordinate(y, viewport[1])
+            # 5% bins tolerate rounding and normalized/pixel provenance differences.
+            region = f"{round(nx * 20)}:{round(ny * 20)}"
+            return f"spatial:{kind}:{action.get('button', 'left')}", region
+        stable = {key: value for key, value in action.items()
+                  if key not in {"duration", "candidate_id", "execution_id"}}
+        return "action:" + str(stable), ""
+
+    def begin_frame(self, *, text: str, visual_rejection: dict[str, Any] | None) -> tuple[str | None, bool]:
+        semantic = str(visual_rejection.get("meaning", "")) if visual_rejection else text
+        if not _REJECTION.search(semantic or text or "") and not visual_rejection:
+            self._active_cues.clear()
+            return None, False
+        cue = re.sub(r"\W+", " ", (semantic or text).casefold()).strip()[:160]
+        cue_id = "cue:" + cue
+        onset = cue_id not in self._active_cues
+        self._active_cues = {cue_id}
+        return cue_id, onset
 
     def observe(self, text: str, action: dict[str, Any] | None, *, scene_id: str,
                 now: float, confirmed_dispatch: bool,
-                visual_rejection: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        if (not self.enabled or (not _REJECTION.search(text or "") and not visual_rejection)
-                or not confirmed_dispatch or not action):
-            self._last_action = action
-            self._last_scene = scene_id
+                visual_rejection: dict[str, Any] | None = None,
+                observation_id: str | None = None, execution_id: str | None = None,
+                certainty: float = 1.0, viewport=(1280, 720), cue_onset: bool | None = None) -> dict[str, Any] | None:
+        cue_id, onset = self.begin_frame(text=text, visual_rejection=visual_rejection)
+        if cue_onset is not None:
+            onset = cue_onset
+        if (not self.enabled or cue_id is None or not onset or not confirmed_dispatch or
+                not action or certainty < 0.75):
             return None
-        candidate_id = str(action.get("candidate_id") or action.get("id") or action.get("action", "unknown"))
-        region = str(action.get("target_region") or action.get("target") or
-                     (f"{int(action['x'])//80}:{int(action['y'])//80}" if "x" in action and "y" in action else "global"))
-        key = (scene_id, region)
-        count = self._target_counts.get(key, 0) + 1
-        self._target_counts[key] = count
+        if execution_id and execution_id in self._seen_execution_ids:
+            return None
+        if execution_id:
+            self._seen_execution_ids.add(execution_id)
+        identity, region = self.action_identity(action, viewport=viewport)
+        key = (scene_id, identity, region)
+        count = self._counts.get(key, 0) + 1
+        self._counts[key] = count
         self._expires[key] = now + self.suppression_s
-        semantic_text = str(visual_rejection.get("meaning", "")) if visual_rejection else text
-        event = {"candidate_id": candidate_id, "target_region": region,
-                 "scene_id": scene_id, "count": count, "text": semantic_text[:240],
+        event = {"candidate_id": str(action.get("candidate_id", "")),
+                 "action_identity": identity, "target_region": region,
+                 "scene_id": scene_id, "count": count, "text": str(
+                     visual_rejection.get("meaning", text) if visual_rejection else text)[:240],
                  "signature_id": visual_rejection.get("signature_id") if visual_rejection else None,
-                 "confirmed": True}
+                 "observation_id": observation_id, "execution_id": execution_id,
+                 "certainty": certainty, "cue_id": cue_id, "confirmed": True}
         self.events.append(event)
         return event
 
     def penalties(self, *, scene_id: str, now: float,
-                  candidates: tuple[dict[str, Any], ...] = ()) -> dict[str, float]:
+                  candidates: tuple[dict[str, Any], ...] = (), viewport=(1280, 720)) -> dict[str, float]:
         if not self.enabled:
             return {}
-        result = {}
-        for event in self.events:
-            key = (event["scene_id"], event["target_region"])
-            if event["scene_id"] == scene_id and self._expires.get(key, 0) > now:
-                result[event["candidate_id"]] = min(2.0, 0.8 * event["count"])
-                for candidate in candidates:
-                    action = candidate.get("action", {})
-                    region = (f"{int(action['x'])//80}:{int(action['y'])//80}"
-                              if "x" in action and "y" in action else "global")
-                    if region == event["target_region"]:
-                        result[str(candidate.get("id"))] = min(2.0, 0.8 * event["count"])
+        result: dict[str, float] = {}
+        for (event_scene, identity, region), count in self._counts.items():
+            if event_scene != scene_id or self._expires.get((event_scene, identity, region), 0) <= now:
+                continue
+            value = min(2.0, 0.8 * count)
+            for candidate in candidates:
+                action_identity, candidate_region = self.action_identity(candidate.get("action", {}), viewport=viewport)
+                if action_identity == identity and candidate_region == region:
+                    result[str(candidate.get("id"))] = max(value, result.get(str(candidate.get("id")), 0.0))
         return result
 
     def scene_changed(self, scene_id: str) -> None:
         if scene_id != self._last_scene:
-            self._expires = {key: expiry for key, expiry in self._expires.items()
-                             if key[0] == scene_id}
             self._last_scene = scene_id
+            self._active_cues.clear()
 
