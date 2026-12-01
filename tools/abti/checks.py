@@ -72,14 +72,18 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     expected: dict[str, Any] = {"games": list(OFFICIAL_GAMES), "duration_s_per_game": 300,
         "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna"}
     version = str(config.get("benchmark_version") or "")
-    if version in {"V7.1", "V8.0", "V8.0-corrected"}:
-        contract_version = ("gca-v8.0-objectives-v2" if version == "V8.0-corrected" else
+    if version in {"V7.1", "V8.0", "V8.0-corrected", "V8.1"}:
+        contract_version = ("gca-v8.0-objectives-v2" if version in {"V8.0-corrected", "V8.1"} else
                             "gca-v8.0-objectives-v1" if version == "V8.0" else
                             "gca-v7.1-coaching-v1")
         expected.update({"agent": "hybrid", "hybrid_config": "V8.0" if version == "V8.0-corrected" else version,
-            "hybrid_response_mode": "v8.0-coaching" if version in {"V8.0", "V8.0-corrected"} else "v7.1-coaching",
+            "hybrid_response_mode": "v8.0-coaching" if version in {"V8.0", "V8.0-corrected", "V8.1"} else "v7.1-coaching",
             "response_contract_version": contract_version,
             "backend": "codex_cli", "reasoning_effort": "medium", "model_thinking": "medium"})
+        if version == "V8.1":
+            expected["v81_features"] = {"visual_lifecycle": True,
+                "action_rejection_feedback": True,
+                "ocr_backend": "optional local tesseract"}
     mismatches = []
     for key, value in expected.items():
         actual = config.get(key)
@@ -87,6 +91,8 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             same = sorted(actual or []) == sorted(value)
         elif key == "duration_s_per_game":
             same = isinstance(actual, (int, float)) and actual == value
+        elif key == "enabled_capabilities" and isinstance(actual, dict):
+            same = all(actual.get(name) == item for name, item in value.items())
         else:
             same = actual == value
         if not same:

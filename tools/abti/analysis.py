@@ -112,10 +112,17 @@ def _reference_info(results: dict[str, Any], config: dict[str, Any], references:
 def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malformed: list[str]) -> tuple[dict[str, Any], dict[str, Any]]:
     total = 0
     games = {}
+    all_lifecycle_seconds: dict[str, float] = {}
+    total_lifecycle_transitions = total_lifecycle_rejections = total_repeated_rejections = 0
     for episode, events in events_by_episode.items():
         total += len(events)
         game = next((str(e.get("game_id")) for e in events if e.get("game_id")), episode.rsplit("_",1)[-1])
         scores, actions, durations, inference = [], {}, [], []
+        lifecycle_seconds: dict[str, float] = {}
+        rejection_records: dict[str, dict[str, Any]] = {}
+        lifecycle_transitions = 0
+        last_lifecycle_state = None
+        last_lifecycle_t = None
         for event in events:
             p = event.get("payload") if isinstance(event.get("payload"),dict) else {}
             kind = event.get("event_type")
@@ -131,9 +138,41 @@ def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malform
                 if isinstance(action.get("duration"),(int,float)): durations.append(float(action["duration"]))
             elif kind == "model.inference_lifecycle":
                 inference.append({"state":p.get("state"),"latency_s":p.get("latency_s")})
+            elif kind == "agent.decision":
+                hybrid = p.get("hybrid") if isinstance(p.get("hybrid"), dict) else {}
+                lifecycle = hybrid.get("lifecycle") if isinstance(hybrid.get("lifecycle"), dict) else {}
+                state = lifecycle.get("state")
+                elapsed = event.get("elapsed_gameplay_s")
+                if state and isinstance(elapsed, (int, float)):
+                    if lifecycle.get("transition"):
+                        lifecycle_transitions += 1
+                    if last_lifecycle_state is not None and last_lifecycle_t is not None:
+                        delta = max(0.0, float(elapsed) - float(last_lifecycle_t))
+                        lifecycle_seconds[last_lifecycle_state] = lifecycle_seconds.get(last_lifecycle_state, 0.0) + delta
+                    last_lifecycle_state, last_lifecycle_t = str(state), float(elapsed)
+                for rejection in hybrid.get("action_rejections", ()):
+                    if not isinstance(rejection, dict):
+                        continue
+                    ident = "|".join(str(rejection.get(key, "")) for key in
+                                     ("observation_id", "candidate_id", "scene_id", "text"))
+                    rejection_records[ident] = rejection
+        for state, seconds in lifecycle_seconds.items():
+            all_lifecycle_seconds[state] = all_lifecycle_seconds.get(state, 0.0) + seconds
+        total_lifecycle_transitions += lifecycle_transitions
+        total_lifecycle_rejections += len(rejection_records)
+        total_repeated_rejections += sum(max(0, int(item.get("count", 1)) - 1)
+                                         for item in rejection_records.values())
         games[game] = {"episode_id":episode,"events":len(events),"score_progression":scores,"action_distribution":actions,
-            "action_duration_mean_s":statistics.fmean(durations) if durations else None,"inference_lifecycle":inference}
-    return {"episodes":len(events_by_episode),"events":total,"malformed_lines":malformed}, games
+            "action_duration_mean_s":statistics.fmean(durations) if durations else None,"inference_lifecycle":inference,
+            "lifecycle_state_seconds":lifecycle_seconds,"lifecycle_transitions":lifecycle_transitions,
+            "action_rejections":len(rejection_records),
+            "repeated_rejected_actions":sum(max(0, int(item.get("count", 1)) - 1)
+                                             for item in rejection_records.values())}
+    return {"episodes":len(events_by_episode),"events":total,"malformed_lines":malformed,
+        "v81_observability":{"lifecycle_state_seconds":all_lifecycle_seconds,
+            "lifecycle_transitions":total_lifecycle_transitions,
+            "action_rejections":total_lifecycle_rejections,
+            "repeated_rejected_actions":total_repeated_rejections}}, games
 
 
 def _benchmark_report(data: dict[str, Any]) -> str:
@@ -148,6 +187,12 @@ def _benchmark_report(data: dict[str, Any]) -> str:
     for game in OFFICIAL_GAME_ORDER:
         row = benchmark["games"].get(game,{})
         lines.append(f"| {game} | {row.get('status','missing')} | {row.get('raw_score','N/A')} | {row.get('normalized_score','N/A')} | {row.get('duration_s','N/A')} | {row.get('model_calls','N/A')} | {row.get('execution_errors',0)} | {row.get('decision_timeouts',0)} |")
+    observability = data.get("trace_summary", {}).get("v81_observability", {})
+    lines += ["", "## Visual lifecycle and rejection feedback", "",
+        f"- Lifecycle state time (decision-sampled): `{json.dumps(observability.get('lifecycle_state_seconds', {}), sort_keys=True)}` s",
+        f"- Lifecycle transitions: `{observability.get('lifecycle_transitions', 0)}`",
+        f"- Confirmed action rejections: `{observability.get('action_rejections', 0)}`",
+        f"- Repeated rejected-target actions: `{observability.get('repeated_rejected_actions', 0)}`"]
     lines += ["", f"Official aggregate: **{benchmark.get('aggregate_score','N/A')}**; scoring coverage `{benchmark.get('scoring_coverage','N/A')}`.", "",
         "## Performance and inference", "", "| Metric | Value |", "|---|---|"]
     for key in ("latency_s","effective_actions","effective_actions_per_s","model_calls","tokens","execution_errors","decision_timeouts","episodes","duration_s"):

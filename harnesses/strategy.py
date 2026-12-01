@@ -42,7 +42,7 @@ class StrategicEventDetector:
         "controller_handoff": 88,
         "scene_change": 85, "strategy_failure": 80, "visible_progress": 75,
         "strategy_success": 70, "mechanic_candidate": 60, "action_loop": 55,
-        "stagnation": 50, "periodic_review": 10,
+        "action_rejection": 65, "stagnation": 50, "periodic_review": 10,
     }
 
     def __init__(self, *, cooldown_s: float = 10.0, periodic_s: float = 60.0,
@@ -121,7 +121,10 @@ class StrategicEventDetector:
 
     def can_request(self, now: float | None = None) -> bool:
         now = time.monotonic() if now is None else now
-        return bool(self.pending and (self._last_request_s is None or
+        urgent_lifecycle = any(item.kind == "controller_failure" and
+                                "lifecycle_recovery_failed" in item.evidence
+                                for item in self.pending)
+        return bool(self.pending and (urgent_lifecycle or self._last_request_s is None or
                                       now - self._last_request_s >= self.cooldown_s))
 
     def take_for_request(self, now: float | None = None, *, limit: int = 8) -> tuple[StrategicEvent, ...]:

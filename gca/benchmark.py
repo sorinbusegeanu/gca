@@ -456,7 +456,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset", "cpu-smoke"), default="v0", help="benchmark suite; V0 remains the default")
     result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid"), default="vlm",
                         help="GGA agent implementation (only applies to --suite gga-practice)")
-    result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B", "V6.3-4B-Native", "V6.4-4B-Native", "V6.4-4B-Structured", "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7", "V7.1", "V8.0"),
+    result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B", "V6.3-4B-Native", "V6.4-4B-Native", "V6.4-4B-Structured", "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7", "V7.1", "V8.0", "V8.1"),
                         help="named hybrid experiment profile; V6.3-4B-Native uses the native Qwen action format")
     result.add_argument("--games", help="comma-separated game ids; defaults to the selected suite")
     result.add_argument("--tasks", help="comma-separated exact task ids or numeric suffixes; defaults to all")
@@ -495,6 +495,10 @@ def parser() -> argparse.ArgumentParser:
                     "strategic-guidance", "macro-execution"):
         result.add_argument(f"--v51-{feature}", action=argparse.BooleanOptionalAction, default=True,
                             help=f"enable V5.1 {feature.replace('-', ' ')}")
+    result.add_argument("--v81-lifecycle", action=argparse.BooleanOptionalAction, default=None,
+                        help="enable or disable V8.1 visual lifecycle management (profile default: enabled)")
+    result.add_argument("--v81-action-rejection", action=argparse.BooleanOptionalAction, default=None,
+                        help="enable or disable V8.1 visual action rejection feedback (profile default: enabled)")
     result.add_argument("--discrete-key-interval-ms", type=int, default=200,
                         help="key-down to next key-down cadence for repeated discrete presses")
     result.add_argument("--seed", type=int, default=(baseline.get("seeds") or [DEFAULT_SEED])[0])

@@ -35,6 +35,12 @@ def test_v80_profile_resolves_and_rejects_mismatched_model():
     assert _resolve_version_execution_profile(corrected, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.0"
     assert corrected.hybrid_response_mode == "v8.0-coaching"
+    v81 = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+        "--benchmark-version", "V8.1", "--model", "gpt-6-luna", "--reasoning-effort", "medium"])
+    assert _resolve_version_execution_profile(v81, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=1, base_seed=67) == "V8.1"
+    assert v81.hybrid_response_mode == "v8.0-coaching"
+    assert v81.v81_lifecycle is None and v81.v81_action_rejection is None
 
 
 def claim(text="reach exit", source="documented", evidence="public rules", confidence=0.8):
@@ -99,6 +105,48 @@ def test_unsupported_high_confidence_replacement_cannot_degrade_evidence():
     update["primary"] = claim("collect every coin", "hypothesis", "guess", .99)
     update["refinement_reason"] = "new thought"
     assert merge_objectives(old, update)["primary"] == old["primary"]
+
+
+def test_obsolete_claim_is_replaced_only_with_explicit_stronger_evidence():
+    old = validate_objective_model(model())
+    update = model()
+    update["success_conditions"] = [claim("collect the key", "documented", "updated level rules", .95)]
+    update["refinement_reason"] = "supersedes: exit reached; the updated rules require the key"
+    merged = merge_objectives(old, update)
+    assert [item["text"] for item in merged["success_conditions"]] == ["collect the key"]
+    weaker = model()
+    weaker["success_conditions"] = [claim("collect the key", "hypothesis", "guess", .99)]
+    weaker["refinement_reason"] = "supersedes: exit reached; I suspect this changed"
+    assert merge_objectives(old, weaker)["success_conditions"] == old["success_conditions"]
+
+
+def test_objective_capacity_eviction_protects_current_and_uses_priority_and_evidence():
+    old = model()
+    old["intermediate"] = [
+        {"id": f"item-{i}", "priority": 10, "claim": claim(
+            f"old objective {i}", "hypothesis", f"prior {i}", .2)} for i in range(6)]
+    old["current_id"] = "item-0"
+    update = model()
+    update["intermediate"] = [
+        {"id": "item-0", "priority": 10, "claim": claim("old objective 0", "hypothesis", "prior 0", .2)},
+        {"id": "new-important", "priority": 1,
+         "claim": claim("new objective", "documented", "public instructions", .9)}]
+    update["current_id"] = "item-0"
+    update["refinement_reason"] = "new prioritized objective from public evidence"
+    merged = merge_objectives(old, update)
+    ids = {item["id"] for item in merged["intermediate"]}
+    assert len(ids) == 6 and "item-0" in ids and "new-important" in ids
+
+
+def test_resource_importance_can_decrease_with_new_evidence():
+    old = model()
+    old["resources"] = [{"id": "battery", "importance": "critical",
+        "claim": claim("battery", "documented", "initial rules", .8)}]
+    update = model()
+    update["resources"] = [{"id": "battery", "importance": "low",
+        "claim": claim("battery", "documented", "updated rules", .95)}]
+    update["refinement_reason"] = "updated rules establish battery is optional"
+    assert merge_objectives(old, update)["resources"][0]["importance"] == "low"
 
 
 def test_objective_validation_failure_does_not_discard_valid_coaching():

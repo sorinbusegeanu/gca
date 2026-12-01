@@ -39,6 +39,7 @@ from harnesses.generated_controller import (DECISION_BUDGET_S, GeneratedControll
     IsolatedControllerRuntime, validate_controller_source)
 from harnesses.strategy import StrategicEventDetector, StrategyTrial, assess_trial_outcome
 from harnesses.objectives import OBJECTIVE_SCHEMA, validate_objective_model, merge_objectives
+from harnesses.lifecycle import VisualLifecycleManager, RejectionFeedback
 
 
 GUIDANCE_MAX_AGE_S = 30.0
@@ -956,7 +957,9 @@ class HybridHarness:
                  controller_generation_probe: bool = False,
                  strategic_event_cooldown_s: float = 10.0,
                  strategic_periodic_s: float = 60.0,
-                 strategic_context_token_budget: int = 32768):
+                 strategic_context_token_budget: int = 32768,
+                 lifecycle_enabled: bool = False,
+                 action_rejection_enabled: bool = False):
         if guidance_max_age_s <= 0 or immediate_max_age_s <= 0:
             raise ValueError("proposal ages must be positive")
         if not 0 < macro_horizon_s <= 5.0:
@@ -983,6 +986,11 @@ class HybridHarness:
         self.action_effect_adaptation_enabled = action_effect_adaptation_enabled
         self.strategic_guidance_enabled = strategic_guidance_enabled
         self.macro_execution_enabled = macro_execution_enabled
+        self.lifecycle_enabled = bool(lifecycle_enabled)
+        self.action_rejection_enabled = bool(action_rejection_enabled)
+        self.lifecycle_manager = VisualLifecycleManager(enabled=self.lifecycle_enabled)
+        self.rejection_feedback = RejectionFeedback(enabled=self.action_rejection_enabled)
+        self.learned_rejections: list[dict[str, Any]] = []
         self.discrete_key_interval_ms = discrete_key_interval_ms
         self.controller_decision_budget_s = controller_decision_budget_s
         self.controller_max_lifetime_s = controller_max_lifetime_s
@@ -1009,7 +1017,7 @@ class HybridHarness:
             if response_mode == "v6-structured" and self.controller_generation_probe else
             V51_INSTRUCTIONS if response_mode == "v5.1-structured" else
             V6_INSTRUCTIONS if response_mode == "v6-structured" else
-            (V71_COACHING_INSTRUCTIONS + "\nDerive objective_model from public instructions, controls, the current screenshot and established knowledge. Keep the primary objective identity stable; preserve established claims verbatim unless a supported refinement is justified. Keep the same IDs for intermediate objectives and resource definitions; IDs represent identity, not wording. Each claim requires verifiable evidence {kind, reference, observation_id}: cite public_instruction/control_definition with a source reference, or screenshot with the exact current observation ID. Do not replace documented evidence with weaker visual/hypothesis evidence; explain evidence-backed refinements. Omit unknown claims with empty text or arrays, and do not repeat current resource quantities as persistent resource definitions. Resource definitions require importance critical/high/medium/low; dynamic quantities belong in transient scene interpretation. List prioritized intermediate objectives (1 is highest), select current_id, and set addressed_objective_id to that exact objective. Make coaching objective, guidance, strategy, and expected outcomes serve the accepted primary objective and addressed intermediate objective. Progress indicators are observable evidence, never evaluator scores.") if response_mode == "v8.0-coaching" else
+            (V71_COACHING_INSTRUCTIONS + "\nDerive objective_model from public instructions, controls, the current screenshot and established knowledge. Keep the primary objective identity stable; preserve established claims verbatim unless a supported refinement is justified. Keep the same IDs for intermediate objectives and resource definitions; IDs represent identity, not wording. Each claim requires verifiable evidence {kind, reference, observation_id}: cite public_instruction/control_definition with a source reference, or screenshot with the exact current observation ID. Do not replace documented evidence with weaker visual/hypothesis evidence. When later evidence explicitly invalidates prior knowledge, set refinement_reason to `supersedes: <exact prior claim text>` for claim lists or `supersedes: id:<stable-id>` for intermediate objectives/resources, followed by the supporting reason. Only supersede a claim when cited evidence supports the contradiction. Omit unknown claims with empty text or arrays, and do not repeat current resource quantities as persistent resource definitions. Resource definitions require importance critical/high/medium/low; raise or lower importance when supporting evidence justifies it. Dynamic quantities belong in transient scene interpretation. List prioritized intermediate objectives (1 is highest), select current_id, and set addressed_objective_id to that exact objective. Make coaching objective, guidance, strategy, and expected outcomes serve the accepted primary objective and addressed intermediate objective. Progress indicators are observable evidence, never evaluator scores.") if response_mode == "v8.0-coaching" else
             V71_COACHING_INSTRUCTIONS if response_mode == "v7.1-coaching" else
             V7_COACHING_INSTRUCTIONS if response_mode == "v7-coaching" else
             COMPACT_RESPONSE_INSTRUCTIONS if response_mode == "compact-structured" else
@@ -1140,6 +1148,11 @@ class HybridHarness:
             "controller_waiting_s": 0.0, "controller_ownership_s": 0.0,
             "controller_sources": [],
             "penalty_selection_changes": 0,
+            "lifecycle": {"states": {}, "transitions": 0, "start_attempts": 0,
+                "restart_attempts": 0, "successful_transitions": 0,
+                "recovery_failures": 0, "recovery_latency_s": []},
+            "action_rejections": 0, "repeated_rejected_actions": 0,
+            "rejection_selection_changes": 0, "learned_constraints": [],
             "strategic_events": {}, "strategic_event_log": [],
             "strategic_event_to_request_s": [], "strategic_event_to_intervention_s": [],
             "strategy_lifecycles": [], "strategy_assessments": {},
@@ -1188,6 +1201,9 @@ class HybridHarness:
         self._episode_id = None
         self._game = context.game
         self._closed = False
+        self.lifecycle_manager.reset()
+        self.rejection_feedback = RejectionFeedback(enabled=self.action_rejection_enabled)
+        self.learned_rejections = []
         self._proposal = None
         self._accepted_guidance_ids.clear()
         self._task = None
@@ -1278,6 +1294,9 @@ class HybridHarness:
                 visual = self.explorer.assessor.last_features
                 context_key = self.explorer._context_key(visual)
                 penalties = self._ineffective_penalties(scene_id, context_key)
+                penalties.update(self.rejection_feedback.penalties(
+                    scene_id=scene_id, now=time.monotonic(),
+                    candidates=self.explorer.action_candidates()))
                 self.explorer.set_action_penalties(penalties)
                 self.metrics["ineffective_memory_applied"] = len(penalties)
             if candidate is not None:
@@ -1342,6 +1361,8 @@ class HybridHarness:
         penalty_effect = dict(self.explorer.last_penalty_effect)
         if penalty_effect.get("selection_changed"):
             self.metrics["penalty_selection_changes"] += 1
+            if self.rejection_feedback.events:
+                self.metrics["rejection_selection_changes"] += 1
         if (completed is not None and completed.generated_runtime is not None and
                 completed is not self._proposal and
                 completed.generated_runtime is not self._active_generated_runtime):
@@ -1354,6 +1375,36 @@ class HybridHarness:
             visual_features=self.explorer.assessor.last_features,
             require_dispatched_input=self.response_mode in {"v5.1-structured", "v6-structured", *V7_RESPONSE_MODES})
         new_effects = list(self.temporal_memory.last_batch_effects)
+        self.rejection_feedback.scene_changed(current_scene_id)
+        lifecycle_decision = self.lifecycle_manager.observe(
+            observation, features=self.explorer.assessor.last_features,
+            public_instructions=str(getattr(self.explorer, "public_brief", "")),
+            allowed_keys=getattr(getattr(getattr(self._game, "player", None), "controls", None),
+                                 "allowed_keys", ()),
+            lifecycle_keys=getattr(getattr(getattr(self._game, "player", None), "controls", None),
+                                   "lifecycle_keys", ()))
+        self.metrics["lifecycle"] = copy.deepcopy(self.lifecycle_manager.metrics)
+        previous_effect = next((effect for effect in reversed(new_effects)
+                                if effect.actual_input and effect.actions), None)
+        if previous_effect is not None:
+            action_record = dict(previous_effect.actions[0])
+            action_record["candidate_id"] = previous_effect.candidate_id
+            rejection = self.rejection_feedback.observe(
+                self.lifecycle_manager._text, action_record, scene_id=current_scene_id,
+                now=observation.captured_at_monotonic_s or time.monotonic(),
+                confirmed_dispatch=previous_effect.actual_input)
+            if rejection:
+                self.metrics["action_rejections"] += 1
+                if rejection["count"] > 1:
+                    self.metrics["repeated_rejected_actions"] += 1
+                self.learned_rejections.append(rejection)
+                rejection["observation_id"] = observation.observation_id
+                self.learned_rejections = self.learned_rejections[-24:]
+                self.metrics["learned_constraints"] = copy.deepcopy(self.learned_rejections)
+                self._emit_v81_event("action_rejection", observation, current_scene_id,
+                    ("explicit visual rejection", rejection["text"],
+                     f"candidate={rejection['candidate_id']}",
+                     f"target={rejection['target_region']}"))
         for effect in new_effects:
             if not effect.actual_input or not effect.candidate_id:
                 continue
@@ -1699,6 +1750,24 @@ class HybridHarness:
         elif not controller_terminated_this_decision and not immediate_used:
             selected_plan = cpu.decision.plan
 
+        lifecycle_override = lifecycle_decision.action is not None
+        if lifecycle_override:
+            # Lifecycle recovery owns this action slot. Revoke other controller
+            # ownership and ask the single runner executor to release held inputs.
+            if macro_proposal is not None:
+                self._record_macro_terminal(macro_proposal, state="rejected",
+                                            reason="lifecycle_action_priority")
+                macro_proposal = None
+            if generated_controller_id is not None or self._active_generated_runtime is not None:
+                await self._stop_generated_controller("lifecycle_action_priority")
+                generated_controller_id = None
+                generated_result = None
+                controller_terminated_this_decision = True
+            immediate_used = False
+            self.explorer.discard_pending_outcome()
+            selected_plan = ActionPlan([lifecycle_decision.action])
+            controller_release_inputs = True
+
         guidance = self._proposal.guidance if current_guidance_valid and self._proposal else None
         guidance_effect = dict(self.explorer.last_guidance_effect)
         influenced = bool(
@@ -1714,7 +1783,8 @@ class HybridHarness:
                 self.metrics["coaching_influence_decisions"] += 1
         decision = replace(
             cpu.decision, plan=selected_plan,
-            note=(f"hybrid immediate override; {immediate.rationale or ''}" if immediate_used
+            note=(f"visual lifecycle {lifecycle_decision.state}; {lifecycle_decision.evidence}" if lifecycle_override
+                  else f"hybrid immediate override; {immediate.rationale or ''}" if immediate_used
                   else cpu.decision.note),
         )
         if immediate_used and completed is not None:
@@ -1737,8 +1807,12 @@ class HybridHarness:
                      self.controller_id if selected_mode == "cpu" else selected_mode)
             self._record_macro_selection(completed, mode=selected_mode,
                 execution_owner=str(owner or selected_mode))
+        if lifecycle_decision.recovery_failed:
+            self._emit_v81_event("controller_failure", observation, current_scene_id,
+                ("lifecycle_recovery_failed", lifecycle_decision.state,
+                 "bounded lifecycle retries exhausted"))
         result = replace(cpu, controller_id=(generated_controller_id or self.controller_id),
-                         candidate_id=(None if (generated_controller_id or immediate_used or macro_proposal)
+                         candidate_id=(None if (lifecycle_override or generated_controller_id or immediate_used or macro_proposal)
                                        else cpu.candidate_id),
                          release_inputs=controller_release_inputs,
                          decision=decision,
@@ -1758,6 +1832,7 @@ class HybridHarness:
                 controller_terminated=controller_terminated_this_decision,
                 immediate_used=immediate_used,
                 requested_mode=completed.response_mode if completed is not None else None),
+            "execution_lifecycle_owner": "lifecycle" if lifecycle_override else None,
             "guidance_influenced_cpu": influenced,
             "guidance_effect": dict(self.explorer.last_guidance_effect),
             "scene_changed": scene_changed,
@@ -1790,6 +1865,13 @@ class HybridHarness:
                 "decision_latency_s": generated_result.decision_latency_s,
             } if generated_result else None),
             "learned_penalty_effect": penalty_effect,
+            "lifecycle": {"state": lifecycle_decision.state,
+                "transition": lifecycle_decision.transition,
+                "action": lifecycle_decision.action,
+                "recovery_failed": lifecycle_decision.recovery_failed,
+                "confidence": lifecycle_decision.confidence,
+                "evidence": list(lifecycle_decision.evidence)},
+            "action_rejections": copy.deepcopy(self.learned_rejections[-8:]),
         }
         if self.response_mode in V7_RESPONSE_MODES:
             self._observe_strategic_events(observation, current_scene_id, new_effects)
@@ -1863,6 +1945,27 @@ class HybridHarness:
             "request_id": proposal.request.request_id, "state": "produced"})
         self._proposal = proposal
         return proposal
+
+    def _emit_v81_event(self, kind: str, observation: HarnessObservation,
+                        scene_id: str, evidence: tuple[str, ...]) -> None:
+        event = self.strategic_event_detector.emit(
+            kind, observation_id=observation.observation_id or f"step:{observation.step_index}",
+            scene_id=scene_id, evidence=evidence)
+        if event is None:
+            return
+        self.metrics["strategic_events"][kind] = int(
+            self.metrics["strategic_events"].get(kind, 0)) + 1
+        record = {"event_id": event.event_id, "kind": event.kind,
+            "priority": event.priority, "observation_id": event.observation_id,
+            "scene_id": event.scene_id, "monotonic_s": event.monotonic_s,
+            "evidence": list(event.evidence)}
+        self.metrics["strategic_event_log"].append(record)
+        self.metrics["reflection_events"].append(record)
+        writer = getattr(self, "trace_writer", None)
+        if writer is not None:
+            writer.emit("strategy.event", record, elapsed_s=observation.t,
+                correlations={"observation_id": event.observation_id},
+                critical=event.priority >= 75)
 
     def _observe_strategic_events(self, observation: HarnessObservation,
                                   scene_id: str, effects: list[Any]) -> None:
@@ -2477,6 +2580,16 @@ class HybridHarness:
         facts = list(observation.game_knowledge.facts if observation.game_knowledge else ())
         facts.append(KnowledgeFact("cpu_action_candidates", json.dumps(candidates), 1.0,
                                    observation.observation_id))
+        if self.learned_rejections:
+            facts.append(KnowledgeFact("confirmed_action_rejection_history",
+                json.dumps(self.learned_rejections[-8:], ensure_ascii=False), 1.0,
+                observation.observation_id))
+        lifecycle_state = self.lifecycle_manager.state
+        if self.lifecycle_enabled:
+            facts.append(KnowledgeFact("visual_lifecycle_state", json.dumps({
+                "state": lifecycle_state, "last_text": self.lifecycle_manager._text[:300],
+                "attempts": self.lifecycle_manager._attempts,
+            }), 1.0, observation.observation_id))
         latency_values = sorted(float(value) for value in self.metrics["inference_latency_s"]
                                 if isinstance(value, (int, float)))
         known_latency = None

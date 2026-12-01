@@ -65,6 +65,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 _VERSION_EXECUTION_PROFILES = {
+    "V8.1": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "response_mode": "v8.0-coaching",
+        "duration_s_per_game": 300.0, "agent": "hybrid"},
     "V8.0-corrected": {"hybrid_config": "V8.0", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.0-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},
@@ -1539,8 +1542,11 @@ async def _run_game(
             # Ownership revocation and physical release are immediate on the control
             # path; only the successor's new press waits for its 200 ms grid boundary.
             if proposal is not None and proposal.release_inputs:
+                handoff_reason = ("lifecycle_action_priority"
+                                  if "visual lifecycle" in str(proposal.decision.note or "")
+                                  else "controller_handoff")
                 if active_macro is not None:
-                    await interrupt_active_macro("controller_handoff")
+                    await interrupt_active_macro(handoff_reason)
                 elif program is not None and not program.done():
                     program.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -2117,6 +2123,7 @@ async def run_gga_benchmark(args) -> int:
             "V7": ("game2player-4b", "medium"),
             "V7.1": ("gpt-6-luna", "medium"),
             "V8.0": ("gpt-6-luna", "medium"),
+            "V8.1": ("gpt-6-luna", "medium"),
         }[hybrid_config]
         args.model, args.reasoning_effort = preset
         if hybrid_config == "V5.1" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
@@ -2150,6 +2157,8 @@ async def run_gga_benchmark(args) -> int:
                 args.model_max_tokens = 1024
         if hybrid_config == "V7.1" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
             args.hybrid_response_mode = "v7.1-coaching"
+        if hybrid_config == "V8.1" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
+            args.hybrid_response_mode = "v8.0-coaching"
     dry_endpoint = getattr(args, "model_endpoint", None) or os.environ.get(
         f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT"
     ) or os.environ.get("GCA_MODEL_ENDPOINT")
@@ -2217,7 +2226,7 @@ async def run_gga_benchmark(args) -> int:
                 "model": args.model if agent_kind == "hybrid" else None,
                 "endpoint": dry_endpoint if agent_kind == "hybrid" else None,
                 "context_capacity": (65536 if hybrid_config in {
-                    "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7", "V7.1", "V8.0"} else
+                    "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7", "V7.1", "V8.0", "V8.1"} else
                     dry_profile.context_capacity if dry_profile else None),
             },
             "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
@@ -2280,7 +2289,7 @@ async def run_gga_benchmark(args) -> int:
                          if agent_kind == "hybrid" and resolved_profile else
                          dry_endpoint if agent_kind == "hybrid" else None),
             "context_capacity": (65536 if hybrid_config in {
-                "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7", "V7.1", "V8.0"} else
+                "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7", "V7.1", "V8.0", "V8.1"} else
                 resolved_profile.context_capacity if resolved_profile else None),
         },
         "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
@@ -2293,6 +2302,14 @@ async def run_gga_benchmark(args) -> int:
             "network": "disabled", "filesystem": "read-only + bounded tmpfs",
         },
         "v51_features": _v51_features(args),
+        "v81_features": {
+            "visual_lifecycle": (getattr(args, "v81_lifecycle", None)
+                                 if getattr(args, "v81_lifecycle", None) is not None
+                                 else hybrid_config == "V8.1"),
+            "action_rejection_feedback": (getattr(args, "v81_action_rejection", None)
+                                           if getattr(args, "v81_action_rejection", None) is not None
+                                           else hybrid_config == "V8.1"),
+            "ocr_backend": "optional local tesseract"},
         "discrete_key_interval_ms": getattr(args, "discrete_key_interval_ms", 200),
         "reasoning_effort": (args.reasoning_effort if agent_kind == "vlm" or
                               (resolved_profile and resolved_profile.backend == "codex_cli") else None),
@@ -2315,9 +2332,21 @@ async def run_gga_benchmark(args) -> int:
         "enabled_capabilities": {
             "agent": agent_kind, "hybrid_config": hybrid_config,
             "v51_features": _v51_features(args),
+        "v81_features": {
+            "visual_lifecycle": (getattr(args, "v81_lifecycle", None)
+                                 if getattr(args, "v81_lifecycle", None) is not None
+                                 else hybrid_config == "V8.1"),
+            "action_rejection_feedback": (getattr(args, "v81_action_rejection", None)
+                                           if getattr(args, "v81_action_rejection", None) is not None
+                                           else hybrid_config == "V8.1"),
+            "ocr_backend": "optional local tesseract"},
             "controller_generation": bool(getattr(args, "v6_controller_generation_probe", False)),
             "macro_execution": bool(getattr(args, "v51_macro_execution", True)),
             "strategic_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+            "visual_lifecycle": bool(getattr(args, "v81_lifecycle", None)
+                if getattr(args, "v81_lifecycle", None) is not None else hybrid_config == "V8.1"),
+            "action_rejection_feedback": bool(getattr(args, "v81_action_rejection", None)
+                if getattr(args, "v81_action_rejection", None) is not None else hybrid_config == "V8.1"),
         },
         "headless": True,
         "controller_config": ({
@@ -2365,6 +2394,12 @@ async def run_gga_benchmark(args) -> int:
             strategic_event_cooldown_s=float(getattr(args, "strategic_event_cooldown_s", 10.0)),
             strategic_periodic_s=float(getattr(args, "strategic_periodic_s", 60.0)),
             strategic_context_token_budget=int(getattr(args, "strategic_context_token_budget", 32768)),
+            lifecycle_enabled=(getattr(args, "v81_lifecycle", None)
+                               if getattr(args, "v81_lifecycle", None) is not None
+                               else hybrid_config == "V8.1"),
+            action_rejection_enabled=(getattr(args, "v81_action_rejection", None)
+                                      if getattr(args, "v81_action_rejection", None) is not None
+                                      else hybrid_config == "V8.1"),
         ) if agent_kind == "hybrid" else VLMHarness(
             model_id=str(profile),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images),
@@ -2696,7 +2731,7 @@ async def run_gga_benchmark(args) -> int:
                 f"{hybrid['action_effect_samples']} action-effect samples; "
                 f"unchanged effects: {hybrid['unchanged_action_effects']}",
             ])
-        if config.get("hybrid_config") in {"V7", "V7.1", "V8.0"}:
+        if config.get("hybrid_config") in {"V7", "V7.1", "V8.0", "V8.1"}:
             request_dist = hybrid["strategic_event_to_request_s"]
             intervention_dist = hybrid["strategic_event_to_intervention_s"]
             lines.extend([

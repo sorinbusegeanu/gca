@@ -135,6 +135,15 @@ def _text_key(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().casefold())
 
 
+def _superseded_texts(reason: str) -> set[str]:
+    """Read explicit obsolete-claim targets from the existing refinement field."""
+    match = re.search(r"\bsupersedes\s*:\s*(.+)$", reason, re.I)
+    if not match:
+        return set()
+    return {_text_key(item.strip().strip('"\' ')) for item in match.group(1).split(";")
+            if item.strip()}
+
+
 def _supported_replacement(old: dict[str, Any], new: dict[str, Any], reason: str) -> bool:
     if not new.get("text", "").strip() or not reason.strip():
         return False
@@ -152,15 +161,38 @@ def _merge_claim_list(old: list[dict[str, Any]], new: list[dict[str, Any]], reas
                       *, limit: int = 6) -> list[dict[str, Any]]:
     result = copy.deepcopy(old)
     indexes = {_text_key(item["text"]): i for i, item in enumerate(result)}
+    superseded = _superseded_texts(reason)
     for item in new:
         if not item["text"].strip():
             continue
         key = _text_key(item["text"])
         index = indexes.get(key)
         if index is None:
-            if len(result) < limit:
+            obsolete_index = next((i for i, previous in enumerate(result)
+                                   if _text_key(previous["text"]) in superseded and
+                                   _supported_replacement(previous, item, reason)), None)
+            is_explicit_supersession = any(
+                target in superseded and any(_text_key(previous["text"]) == target for previous in result)
+                for target in superseded)
+            if obsolete_index is not None:
+                indexes.pop(_text_key(result[obsolete_index]["text"]), None)
+                result[obsolete_index] = copy.deepcopy(item)
+                indexes[key] = obsolete_index
+            elif is_explicit_supersession:
+                continue
+            elif len(result) < limit:
                 indexes[key] = len(result)
                 result.append(copy.deepcopy(item))
+            elif reason.strip():
+                # A newly evidenced claim may replace the weakest established
+                # claim only when it is not supported by stronger evidence.
+                weakest = min(range(len(result)), key=lambda i: (
+                    _SOURCE_RANK[result[i]["source"]], result[i]["confidence"], -i))
+                if (_SOURCE_RANK[item["source"]] >= _SOURCE_RANK[result[weakest]["source"]]
+                        and item["confidence"] >= result[weakest]["confidence"]):
+                    indexes.pop(_text_key(result[weakest]["text"]), None)
+                    result[weakest] = copy.deepcopy(item)
+                    indexes[key] = weakest
         elif _supported_replacement(result[index], item, reason):
             result[index] = copy.deepcopy(item)
     return result
@@ -177,6 +209,14 @@ def merge_objectives(previous: dict[str, Any] | None, proposed: dict[str, Any]) 
     for key in ("success_conditions", "failure_conditions", "constraints", "progress_indicators", "unknowns"):
         result[key] = _merge_claim_list(old[key], result[key], reason)
     merged_resources = copy.deepcopy(old["resources"])
+    superseded = _superseded_texts(reason)
+    for prior in list(merged_resources):
+        if (f"id:{prior['id']}" in superseded and
+                any(_SOURCE_RANK[item["claim"]["source"]] >= _SOURCE_RANK[prior["claim"]["source"]]
+                    and item["claim"]["confidence"] >= prior["claim"]["confidence"]
+                    and item["claim"]["evidence"] != prior["claim"]["evidence"]
+                    for item in result["resources"])):
+            merged_resources.remove(prior)
     resource_indexes = {item["id"]: i for i, item in enumerate(merged_resources)}
     for item in result["resources"]:
         index = resource_indexes.get(item["id"])
@@ -184,15 +224,38 @@ def merge_objectives(previous: dict[str, Any] | None, proposed: dict[str, Any]) 
             if len(merged_resources) < 6:
                 resource_indexes[item["id"]] = len(merged_resources)
                 merged_resources.append(copy.deepcopy(item))
+            elif reason.strip():
+                weakest = min(range(len(merged_resources)), key=lambda i: (
+                    {"critical": 3, "high": 2, "medium": 1, "low": 0}[merged_resources[i]["importance"]],
+                    _SOURCE_RANK[merged_resources[i]["claim"]["source"]],
+                    merged_resources[i]["claim"]["confidence"], -i))
+                candidate_rank = ({"critical": 3, "high": 2, "medium": 1, "low": 0}[item["importance"]],
+                                  _SOURCE_RANK[item["claim"]["source"]],
+                                  item["claim"]["confidence"])
+                prior = merged_resources[weakest]
+                prior_rank = ({"critical": 3, "high": 2, "medium": 1, "low": 0}[prior["importance"]],
+                              _SOURCE_RANK[prior["claim"]["source"]],
+                              prior["claim"]["confidence"])
+                if candidate_rank > prior_rank:
+                    resource_indexes.pop(prior["id"], None)
+                    merged_resources[weakest] = copy.deepcopy(item)
+                    resource_indexes[item["id"]] = weakest
         else:
             prior = merged_resources[index]
-            if (_supported_replacement(prior["claim"], item["claim"], reason) and
-                    {"critical": 3, "high": 2, "medium": 1, "low": 0}[item["importance"]] >=
-                    {"critical": 3, "high": 2, "medium": 1, "low": 0}[prior["importance"]]):
+            if _supported_replacement(prior["claim"], item["claim"], reason):
+                # Importance can move either direction; the evidence-backed
+                # claim replacement, not the old rating, determines acceptance.
                 merged_resources[index] = copy.deepcopy(item)
     result["resources"] = merged_resources
     old_intermediate = {item["id"]: item for item in old["intermediate"]}
     merged_intermediate = copy.deepcopy(old["intermediate"])
+    for prior in list(merged_intermediate):
+        if (f"id:{prior['id']}" in superseded and
+                any(_SOURCE_RANK[item["claim"]["source"]] >= _SOURCE_RANK[prior["claim"]["source"]]
+                    and item["claim"]["confidence"] >= prior["claim"]["confidence"]
+                    and item["claim"]["evidence"] != prior["claim"]["evidence"]
+                    for item in result["intermediate"])):
+            merged_intermediate.remove(prior)
     indexes = {item["id"]: i for i, item in enumerate(merged_intermediate)}
     for item in result["intermediate"]:
         index = indexes.get(item["id"])
@@ -200,11 +263,32 @@ def merge_objectives(previous: dict[str, Any] | None, proposed: dict[str, Any]) 
             if len(merged_intermediate) < 6:
                 indexes[item["id"]] = len(merged_intermediate)
                 merged_intermediate.append(copy.deepcopy(item))
+            elif reason.strip():
+                protected_id = result["current_id"] or old["current_id"]
+                evictable = [i for i, old_item in enumerate(merged_intermediate)
+                             if old_item["id"] != protected_id]
+                if evictable:
+                    weakest = min(evictable, key=lambda i: (
+                        -merged_intermediate[i]["priority"],
+                        _SOURCE_RANK[merged_intermediate[i]["claim"]["source"]],
+                        merged_intermediate[i]["claim"]["confidence"], -i))
+                    prior = merged_intermediate[weakest]
+                    candidate_rank = (-item["priority"], _SOURCE_RANK[item["claim"]["source"]],
+                                      item["claim"]["confidence"])
+                    prior_rank = (-prior["priority"], _SOURCE_RANK[prior["claim"]["source"]],
+                                  prior["claim"]["confidence"])
+                    if candidate_rank > prior_rank:
+                        indexes.pop(prior["id"], None)
+                        merged_intermediate[weakest] = copy.deepcopy(item)
+                        indexes[item["id"]] = weakest
         elif _supported_replacement(old_intermediate[item["id"]]["claim"], item["claim"], reason):
             merged_intermediate[index] = copy.deepcopy(item)
     result["intermediate"] = sorted(merged_intermediate, key=lambda item: (item["priority"], item["id"]))
     proposed_current = result["current_id"]
-    if proposed_current not in indexes:
+    retained_ids = {item["id"] for item in merged_intermediate}
+    if proposed_current not in retained_ids:
         result["current_id"] = old["current_id"]
+    if result["current_id"] not in retained_ids:
+        result["current_id"] = next((item["id"] for item in merged_intermediate), "")
     result["refinement_reason"] = reason or old["refinement_reason"]
     return result
