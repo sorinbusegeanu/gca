@@ -113,8 +113,7 @@ def test_lifecycle_mouse_action_is_normalized_validated_and_region_grounded():
     manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
     match = {"kind": "lifecycle", "label": "title", "meaning": "Start button",
         "signature_id": "title-click", "region": (.25, .4, .5, .2),
-        "associated_action": {"action": "click", "x": .5, "y": .5,
-                              "coordinate_space": "normalized"}, "confidence": .95}
+        "associated_action": {"action": "click"}, "confidence": .95}
     decision = manager.observe(_observation(0), features=_features("title"), visual_matches=[match],
         allowed_keys=(), allow_mouse=True, viewport=(200, 100))
     assert decision.action == {"action": "click", "x": 100, "y": 50}
@@ -319,6 +318,15 @@ def test_vlm_visual_finding_schema_and_validation_are_explicit():
         "confidence": 0.9}
     valid = validate_visual_findings([finding], allowed_keys={"Space"})
     assert valid[0]["associated_action"]["key"] == "Space"
+    mouse = dict(finding, associated_action={"action": "click", "x": .5, "y": .5,
+        "coordinate_space": "normalized"})
+    assert validate_visual_findings([mouse], allowed_keys={"Space"})[0]["associated_action"]["action"] == "click"
+    try:
+        validate_visual_findings([mouse], allowed_keys={"Space"}, allow_mouse=False)
+    except ValueError as exc:
+        assert "mouse input" in str(exc)
+    else:
+        raise AssertionError("unavailable mouse lifecycle action was accepted")
     invalid = dict(finding, associated_action={"action": "press_key", "key": "F12"})
     try:
         validate_visual_findings([invalid], allowed_keys={"Space"})
@@ -366,6 +374,20 @@ def test_learned_visual_rejection_is_correlated_to_actual_dispatched_action():
         observation_id="obs-2", cue_onset=onset)
     assert result["signature_id"] == "sig-1"
     assert result["candidate_id"] == "dig"
+
+
+def test_duplicate_rejection_representation_is_deduplicated_by_observation_and_execution():
+    feedback = RejectionFeedback(enabled=True)
+    action = {"action": "press_key", "key": "ArrowDown"}
+    cue = {"signature_id": "cue-1", "meaning": "Cannot dig here"}
+    result = feedback.observe("", action, scene_id="cave", now=1,
+        confirmed_dispatch=True, visual_rejection=cue, observation_id="obs-1",
+        execution_id="exec-1", cue_onset=True)
+    repeated = feedback.observe("", action, scene_id="cave", now=1,
+        confirmed_dispatch=True, visual_rejection=cue, observation_id="obs-1",
+        execution_id="exec-1", cue_onset=True)
+    assert result is not None and repeated is None
+    assert len(feedback.events) == 1
 
 
 def test_accepted_visual_findings_are_stored_in_episode_memory(tmp_path: Path):

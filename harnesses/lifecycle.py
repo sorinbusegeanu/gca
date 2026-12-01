@@ -63,7 +63,7 @@ class VisualKnowledgeMemory:
     """Bounded per-episode visual signatures learned from VLM-grounded frames."""
 
     def __init__(self, *, max_signatures: int = 48, similarity_threshold: float = 0.95,
-                 minimum_confidence: float = 0.6, conflict_margin: float = 0.035):
+                 minimum_confidence: float = 0.7, conflict_margin: float = 0.035):
         self.max_signatures = max(1, max_signatures)
         self.similarity_threshold = similarity_threshold
         self.minimum_confidence = minimum_confidence
@@ -156,7 +156,8 @@ class VisualKnowledgeMemory:
                     threshold = self.similarity_threshold
                     if cross_scene and signature.kind == "rejection":
                         threshold = max(threshold, 0.97)
-                    if similarity >= threshold:
+                    score = similarity * signature.confidence
+                    if similarity >= threshold and score >= 0.7:
                         matches.append({"signature_id": signature.signature_id,
                             "kind": signature.kind, "label": signature.label,
                             "meaning": signature.meaning, "region": signature.region,
@@ -166,7 +167,7 @@ class VisualKnowledgeMemory:
                             "scene_id": signature.scene_id,
                             "confidence": signature.confidence,
                             "quality": round(signature.quality, 3),
-                            "score": round(similarity * signature.confidence, 5),
+                            "score": round(score, 5),
                             "similarity": round(similarity, 4),
                             "scene_id": signature.scene_id})
         except (OSError, ValueError):

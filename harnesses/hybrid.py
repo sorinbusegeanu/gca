@@ -1277,6 +1277,7 @@ class HybridHarness:
                 "restart_attempts": 0, "successful_transitions": 0,
                 "recovery_failures": 0, "recovery_latency_s": []},
             "action_rejections": 0, "repeated_rejected_actions": 0,
+            "unattributed_rejection_cues": 0,
             "rejection_selection_changes": 0, "learned_constraints": [],
             "visual_signatures_learned": 0, "visual_signatures_recognized": 0,
             "visual_finding_validation_errors": 0, "visual_finding_errors": [],
@@ -1528,6 +1529,8 @@ class HybridHarness:
         input_actions = causal_dispatched_actions(observation, viewport=viewport)
         causal_action, attribution_confidence = select_causal_dispatch(
             input_actions, captured_at_monotonic_s=observation.captured_at_monotonic_s)
+        if cue_id and cue_onset and (causal_action is None or attribution_confidence < 0.75):
+            self.metrics["unattributed_rejection_cues"] += 1
         if cue_id and cue_onset and causal_action is not None:
             action_record = dict(causal_action)
             rejection = self.rejection_feedback.observe(
