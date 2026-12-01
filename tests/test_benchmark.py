@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,8 @@ from catalog.tasks import load_task
 from gca.benchmark import (
     _inference_mode_for_suite, build_results, parser, read_decision_metrics, select_cases,
 )
-from gca.gga_benchmark import _latest_observation, _macro_completion_status
+from gca.gga_benchmark import (_latest_observation, _macro_completion_status,
+                               _wait_for_post_action_observation)
 from harnesses.actions import ActionContract
 from harnesses.base import Decision, HarnessObservation, PublicTaskInstructions
 from tools.session_runner.automated import AutomatedTrajectoryRecorder
@@ -52,6 +54,29 @@ def test_coordinate_macro_revalidation_selects_newest_available_frame(tmp_path):
     assert current is not None
     assert current.screenshot_path == new
     assert current.screenshot_archive_path == new
+
+
+def test_coordinate_macro_waits_for_observation_after_previous_action(tmp_path):
+    async def run():
+        old = tmp_path / "old-after-action.png"
+        new = tmp_path / "new-after-action.png"
+        old.touch()
+        new.touch()
+        current = [HarnessObservation(0, 1.0, screenshot_path=old,
+            screenshot_archive_path=old, captured_at_monotonic_s=10.0)]
+        updated = asyncio.Event()
+        task = asyncio.create_task(_wait_for_post_action_observation(
+            lambda: current[0], deque(), updated, after_monotonic_s=10.05))
+        await asyncio.sleep(0)
+        assert not task.done()
+        current[0] = HarnessObservation(1, 1.1, screenshot_path=new,
+            screenshot_archive_path=new, captured_at_monotonic_s=10.1)
+        updated.set()
+        result = await task
+        assert result.screenshot_archive_path == new
+        assert result.captured_at_monotonic_s > 10.05
+
+    asyncio.run(run())
 
 
 def test_catalog_contains_all_bundled_tasks() -> None:

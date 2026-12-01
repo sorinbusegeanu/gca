@@ -334,6 +334,10 @@ def test_v71_invalid_macro_keeps_guidance_and_records_validation_fallback(tmp_pa
         assert proposal.response_mode == "cpu"
         assert "fallback" in proposal.response_reason
         assert proposal.controller_decision == "continue"
+        assert harness.metrics["response_modes"]["cpu"] == 1
+        assert harness.metrics["response_modes"]["macro"] == 0
+        assert harness.metrics["response_mode_events"][-1]["requested_mode"] == "macro"
+        assert harness.metrics["response_mode_events"][-1]["effective_mode"] == "cpu"
         strategy_update = proposal.staged_strategic_update["scene_state"]["strategy"]
         assert strategy_update["execution_mode"] == "cpu"
         assert strategy_update["controller_requested"] is False
@@ -389,6 +393,10 @@ def test_v71_compilation_failure_updates_staged_mode_and_preserves_controller_de
         assert proposal.action_program is None
         assert proposal.response_mode == "cpu"
         assert proposal.controller_decision == "continue"
+        assert harness.metrics["response_modes"]["cpu"] == 1
+        assert harness.metrics["response_modes"]["macro"] == 0
+        assert harness.metrics["response_mode_events"][-1]["requested_mode"] == "macro"
+        assert harness.metrics["response_mode_events"][-1]["effective_mode"] == "cpu"
         assert proposal.staged_strategic_update["scene_state"]["strategy"]["execution_mode"] == "cpu"
         assert proposal.staged_strategic_update["scene_state"]["strategy"]["controller_requested"] is False
         await harness.close()
@@ -433,10 +441,23 @@ def test_v71_coordinate_macro_survives_one_second_when_latest_target_is_unchange
         proposal = await harness.propose(request, observation)
         assert proposal.action_program is not None
         assert proposal.action_program.max_observation_age_s == 30.0
+        assert harness.metrics["macro_compilation_attempts"] == 1
+        assert harness.metrics["macro_compilation_successes"] == 0
+        assert harness.metrics["response_modes"]["macro"] == 1
         from harnesses.macros import COORDINATE_REGION_MAX_DISTANCE
         assert proposal.applicability_conditions["screenshot_similarity_max_distance"] == COORDINATE_REGION_MAX_DISTANCE
         assert proposal.is_action_program_valid_for(observation, now + 1.5, scene_id="ep:0")
         assert harness._applicability_failures(proposal, observation) == []
+        harness._commit_strategic_update(proposal)
+        scene_state_before_rejection = harness.strategic_state["scene_state"].copy()
+        assert scene_state_before_rejection["strategy"]["execution_mode"] == "macro"
+        assert harness._record_macro_terminal(proposal, state="rejected", reason="test arbitration rejection")
+        scene_state_after_rejection = harness.strategic_state["scene_state"]
+        assert scene_state_after_rejection["objective"] == "reach the exit"
+        assert scene_state_after_rejection["strategy"]["execution_mode"] == "cpu"
+        assert harness.metrics["response_modes"]["macro"] == 0
+        assert harness.metrics["response_modes"]["cpu"] == 1
+        assert harness.metrics["response_mode_events"][-1]["effective_mode"] == "cpu"
         await harness.close()
 
     asyncio.run(run())

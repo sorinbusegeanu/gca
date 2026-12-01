@@ -18,7 +18,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -282,6 +282,27 @@ def _adapt_compiled_macro(game_id: str, program: CompiledActionProgram,
     return replace(program, actions=tuple(actions), duration_s=duration_s)
 
 
+def _adapt_and_validate_macro(
+    harness: HybridHarness,
+    proposal,
+    program: CompiledActionProgram,
+    *,
+    game_id: str,
+    max_horizon_s: float,
+    validate_action: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+) -> CompiledActionProgram:
+    """Complete runtime adaptation and validation before recording compile success."""
+    try:
+        adapted = _adapt_compiled_macro(game_id, program, max_horizon_s=max_horizon_s)
+        validated = tuple(validate_action([action])[0] for action in adapted.actions)
+    except (TypeError, ValueError) as exc:
+        harness._record_runtime_macro_compilation(proposal, success=False, reason=str(exc))
+        raise
+    adapted = replace(adapted, actions=validated)
+    harness._record_runtime_macro_compilation(proposal, success=True)
+    return adapted
+
+
 def _macro_completion_status(*, errors: bool, horizon_reached: bool,
                              completed_actions: int, total_actions: int,
                              interrupted: bool = False) -> str:
@@ -303,9 +324,29 @@ def _latest_observation(observation: HarnessObservation | None,
     if observation is None:
         return None
     if frames and frames[-1][0] > observation.t:
-        path = frames[-1][1]
-        return replace(observation, screenshot_path=path, screenshot_archive_path=path)
+        frame_t, path = frames[-1]
+        captured_at = observation.captured_at_monotonic_s
+        if captured_at is not None:
+            captured_at += frame_t - observation.t
+        return replace(observation, t=frame_t, captured_at_monotonic_s=captured_at,
+                       screenshot_path=path, screenshot_archive_path=path)
     return observation
+
+
+async def _wait_for_post_action_observation(
+    get_latest: Callable[[], HarnessObservation | None],
+    frames: deque[tuple[float, Path]],
+    updated: asyncio.Event,
+    *, after_monotonic_s: float,
+) -> HarnessObservation:
+    """Wait inside the macro execution budget until a newer image is persisted."""
+    while True:
+        updated.clear()
+        observation = _latest_observation(get_latest(), frames)
+        if (observation is not None and observation.captured_at_monotonic_s is not None and
+                observation.captured_at_monotonic_s > after_monotonic_s):
+            return observation
+        await updated.wait()
 
 
 def _game_context(game, seed: int, action_contract) -> HarnessContext:
@@ -703,6 +744,8 @@ async def _run_game(
     held_execution: dict[str, Any] = {}
     frames: deque[tuple[float, Path]] = deque(maxlen=8)
     latest_observation: HarnessObservation | None = None
+    latest_observation_updated = asyncio.Event()
+    last_macro_action_completed_at: float | None = None
     frame_counter = [0]
     try:
         if isinstance(harness, HybridHarness):
@@ -962,11 +1005,18 @@ async def _run_game(
             first_action = True
 
             async def execute_one(action: dict[str, Any]) -> None:
-                nonlocal first_action
+                nonlocal first_action, last_macro_action_completed_at
                 coordinate_sensitive = any(key in action for key in ("x", "y", "x1", "y1", "x2", "y2"))
                 if (coordinate_sensitive and isinstance(harness, HybridHarness) and
                         getattr(harness, "response_mode", None) == "v7.1-coaching"):
                     current_observation = _latest_observation(latest_observation, frames)
+                    if (last_macro_action_completed_at is not None and
+                            (current_observation is None or
+                             current_observation.captured_at_monotonic_s is None or
+                             current_observation.captured_at_monotonic_s <= last_macro_action_completed_at)):
+                        current_observation = await _wait_for_post_action_observation(
+                            lambda: latest_observation, frames, latest_observation_updated,
+                            after_monotonic_s=last_macro_action_completed_at)
                     failures = (harness._applicability_failures(
                         active_macro_proposal, current_observation, during_execution=True,
                         actions=[action]) if current_observation is not None and
@@ -989,6 +1039,7 @@ async def _run_game(
                 first_action = False
                 if errors:
                     raise RuntimeError(str(errors[0].get("reason", "macro action failed")))
+                last_macro_action_completed_at = time.monotonic()
 
             await macro_executor.run(compiled, execute_one)
 
@@ -1094,6 +1145,7 @@ async def _run_game(
                 frame_number=round(obs_t * 20),
             )
             latest_observation = observation
+            latest_observation_updated.set()
             observations += 1
             _write_jsonl(observation_path, {
                 "step": observations - 1,
@@ -1348,12 +1400,11 @@ async def _run_game(
                     macro_proposal.action_program is not None):
                 macro = macro_proposal.action_program
                 try:
-                    macro = _adapt_compiled_macro(
-                        game.game_id, macro,
-                        max_horizon_s=getattr(harness, "macro_horizon_s", 5.0))
-                except ValueError as exc:
-                    harness._record_macro_terminal(
-                        macro_proposal, state="compilation_failed", reason=str(exc))
+                    macro = _adapt_and_validate_macro(
+                        harness, macro_proposal, macro, game_id=game.game_id,
+                        max_horizon_s=getattr(harness, "macro_horizon_s", 5.0),
+                        validate_action=validate_actions)
+                except (TypeError, ValueError) as exc:
                     _write_jsonl(macro_events_path, {
                         "status": "rejected", "reason": str(exc),
                         "elapsed_s": round(time.monotonic() - started, 4),
@@ -1394,6 +1445,7 @@ async def _run_game(
                         await _release_inputs(executor)
                         active_macro = macro
                         active_macro_proposal = macro_proposal
+                        last_macro_action_completed_at = None
                         active_macro_started_at = time.monotonic()
                         active_macro_id = macro_proposal.macro_id or uuid.uuid4().hex
                         held_execution.clear()

@@ -55,6 +55,7 @@ historical 600-second record.
 | Version | Agent / model configuration | Asteroid Capitalist (raw / norm) | Blarglike (raw / norm) | Cavebots (raw / norm) | Off Line (raw / norm) | Official aggregate normalized | Comparable aggregate (scored games) | Scoring coverage | Screenshot latency mean/p95 (ms) | Decision latency mean/p95 (s) | Observation-to-action mean/p95 (s) | Actions/s | Model calls | Total tokens | Errors/timeouts |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | V7-300s | hybrid CPU explorer + gpt-6-luna / medium | 560.000 / 0.097222 | 2.000 / 0.001110 | 130.000 / 0.216667 | 0.000 / 0.000000 | 0.078750 | 0.078750 | 4/4 | 73.651 / 140.683 | 0.031 / 0.046 | 0.206 / 0.216 | 3.6350 | 110 | 3419444 | 0 errors / 0 timeouts |
+| V7.1 | hybrid CPU explorer + gpt-6-luna / medium | 860.000 / 0.149306 | 1.000 / 0.000000 | 196.000 / 0.326667 | 0.000 / 0.000000 | 0.118993 | 0.118993 | 4/4 | 75.247 / 126.619 | 0.031 / 0.043 | 0.201 / 0.205 | 3.1633 | 98 | 6370268 | 0 errors / 0 timeouts |
 
 ## Metric definitions and historical availability
 

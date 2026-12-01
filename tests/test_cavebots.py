@@ -15,11 +15,16 @@ from gca.gga import load_practice_games, normalize_gga_score
 from gca.gga_benchmark import (
     SCORE_READ_SCRIPT,
     _adapt_gga_actions,
+    _adapt_and_validate_macro,
     _adapt_compiled_macro,
     _prepare_game_directory,
     _score_improves,
 )
 from harnesses.macros import MacroRuntimeConstraints, compile_typed_macro
+from harnesses.actions import ActionContract, validate_competition_actions
+from harnesses.hybrid import HybridHarness
+from harnesses.runtime import StrategicProposal, StrategicRequest
+from harnesses.runtime import StrategicProposal, StrategicRequest
 
 
 def test_cavebots_headless_render_score_clock_and_restart() -> None:
@@ -124,6 +129,46 @@ def test_cavebots_macro_adaptation_uses_click_hold_duration_and_adapted_horizon(
     )
     with pytest.raises(ValueError, match="adapted macro duration"):
         _adapt_compiled_macro("cavebots", many_clicks)
+
+
+def test_v71_compilation_success_waits_for_runtime_adaptation_and_validation() -> None:
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    request = StrategicRequest("r-compile", "ep", "ep:0", 1.0, 10.0, "start")
+    click = compile_typed_macro([{"command": "click", "x": 10, "y": 20,
+                                 "button": "left"}], MacroRuntimeConstraints())
+    proposal = StrategicProposal(request, ActionContract().normalize([]), 1.0,
+        proposal_id="p-compile", macro_id="m-compile", action_program=click,
+        response_mode="macro")
+    harness.metrics["macro_compilation_attempts"] = 1
+    assert harness.metrics["macro_compilation_successes"] == 0
+
+    def validate(actions):
+        return validate_competition_actions(actions, allow_clicks=True,
+            viewport=(1280, 720)).actions
+
+    adapted = _adapt_and_validate_macro(
+        harness, proposal, click, game_id="cavebots", max_horizon_s=5.0,
+        validate_action=validate)
+    assert adapted.actions[0]["action"] == "click_hold"
+    assert adapted.duration_s == 0.2
+    assert harness.metrics["macro_compilation_successes"] == 1
+
+    oversized = compile_typed_macro(
+        [{"command": "click", "x": 10, "y": 20, "button": "left"} for _ in range(26)],
+        MacroRuntimeConstraints(max_commands=30))
+    failed_proposal = StrategicProposal(request, ActionContract().normalize([]), 1.0,
+        proposal_id="p-oversized", macro_id="m-oversized", action_program=oversized,
+        response_mode="macro")
+    harness.metrics["macro_compilation_attempts"] += 1
+    harness.metrics["macro_events"].append({"macro_id": "m-oversized", "state": "generated"})
+    with pytest.raises(ValueError, match="adapted macro duration"):
+        _adapt_and_validate_macro(
+            harness, failed_proposal, oversized, game_id="cavebots", max_horizon_s=5.0,
+            validate_action=validate)
+    assert harness.metrics["macro_compilation_successes"] == 1
+    assert harness.metrics["macro_compilation_failure_reasons"][
+        "adapted macro duration 5.200s exceeds 5.000s horizon"] == 1
+    assert harness.metrics["macro_events"][-1]["state"] == "compilation_failed"
 
 
 def test_best_score_does_not_drop_on_new_battle_clock() -> None:

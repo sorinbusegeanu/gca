@@ -1084,6 +1084,7 @@ class HybridHarness:
             "macro_generation_attempts": 0, "raw_model_outputs": [],
             "response_modes": {"macro": 0, "cpu": 0, "strategic": 0,
                                 "controller": 0, "native-qwen": 0},
+            "response_mode_events": [],
             "structured_response_attempts": 0, "structured_response_valid": 0,
             "structured_response_invalid": 0, "structured_response_received": 0,
             "context_image_counts": [],
@@ -1853,6 +1854,56 @@ class HybridHarness:
         reasons = self.metrics.setdefault("rejection_reasons", {})
         reasons[reason] = int(reasons.get(reason, 0)) + 1
 
+    def _set_macro_effective_mode(self, proposal: StrategicProposal, *,
+                                  mode: str, reason: str) -> None:
+        update = proposal.staged_strategic_update
+        if update:
+            strategy = update.get("scene_state", {}).get("strategy")
+            if isinstance(strategy, dict):
+                strategy["execution_mode"] = mode
+        if proposal.proposal_id in self._committed_update_ids:
+            strategy = self.strategic_state.get("scene_state", {}).get("strategy")
+            if isinstance(strategy, dict):
+                strategy["execution_mode"] = mode
+        event = next((item for item in reversed(self.metrics["response_mode_events"])
+                      if item.get("proposal_id") == proposal.proposal_id), None)
+        if event is None:
+            return
+        previous_mode = event.get("effective_mode")
+        if previous_mode != mode:
+            modes = self.metrics["response_modes"]
+            if previous_mode in modes:
+                modes[previous_mode] = max(0, int(modes[previous_mode]) - 1)
+            modes[mode] = int(modes.get(mode, 0)) + 1
+            event["effective_mode"] = mode
+        event["effective_reason"] = reason
+
+    def _record_runtime_macro_compilation(self, proposal: StrategicProposal, *,
+                                          success: bool, reason: str | None = None) -> None:
+        """Finish V7.1 compilation accounting after GGA runtime adaptation and validation."""
+        if self.response_mode != "v7.1-coaching":
+            return
+        if success:
+            if any(event.get("macro_id") == proposal.macro_id and event.get("state") == "compiled"
+                   for event in self.metrics["macro_events"]):
+                return
+            self.metrics["macro_compilation_successes"] += 1
+            self.metrics["macro_events"].append({
+                "macro_id": proposal.macro_id, "proposal_id": proposal.proposal_id,
+                "state": "compiled", "reason": None,
+            })
+            return
+        failure = (reason or "runtime macro adaptation failed")[:300]
+        self.metrics["macro_parse_failures"] += 1
+        self.metrics["macro_failure_reasons"][failure] = int(
+            self.metrics["macro_failure_reasons"].get(failure, 0)) + 1
+        self.metrics["macro_compilation_failure_reasons"][failure] = int(
+            self.metrics["macro_compilation_failure_reasons"].get(failure, 0)) + 1
+        self.metrics["macro_recent_failures"].append(failure)
+        del self.metrics["macro_recent_failures"][:-32]
+        self._record_rejection(f"macro_parse_error:{failure}")
+        self._record_macro_terminal(proposal, state="compilation_failed", reason=failure)
+
     def _record_macro_terminal(self, proposal: StrategicProposal | None = None, *,
                                state: str, reason: str,
                                macro_id: str | None = None,
@@ -1872,6 +1923,10 @@ class HybridHarness:
         })
         counter = MACRO_TERMINAL_COUNTERS[state]
         self.metrics[counter] = int(self.metrics.get(counter, 0)) + 1
+        if proposal is not None and state in {
+                "interrupted", "execution_failed", "rejected", "expired",
+                "validation_failed", "compilation_failed"}:
+            self._set_macro_effective_mode(proposal, mode="cpu", reason=reason)
         return True
 
     def _termination_directive_rejection(
@@ -2200,6 +2255,7 @@ class HybridHarness:
             if not points:
                 return None
             distances = []
+            target_center_distances = []
             width, height = source.size
             for x, y in points:
                 left, top = max(0, int(x) - 24), max(0, int(y) - 24)
@@ -2209,7 +2265,15 @@ class HybridHarness:
                 delta = ImageChops.difference(source.crop((left, top, right, bottom)),
                                               current.crop((left, top, right, bottom)))
                 distances.append(sum(ImageStat.Stat(delta).mean) / (3 * 255.0))
-            return max(distances)
+                # The regional mean can dilute a small sprite or cursor-sized UI
+                # target. Compare the 3x3 patch centered on the intended point too.
+                center_left = max(left, min(right - 3, int(x) - 1))
+                center_top = max(top, min(bottom - 3, int(y) - 1))
+                target_delta = delta.crop((center_left - left, center_top - top,
+                                           center_left - left + 3, center_top - top + 3))
+                target_center_distances.append(
+                    sum(ImageStat.Stat(target_delta).mean) / (3 * 255.0))
+            return max(*distances, *target_center_distances)
         except (OSError, ValueError, TypeError):
             return None
 
@@ -2593,6 +2657,7 @@ class HybridHarness:
                 self.metrics["tokens"][key] = self.metrics["tokens"].get(key, 0) + int(value)
         typed_macro_commands: Any = None
         macro_contract_error: str | None = None
+        requested_response_mode: str | None = None
         try:
             response_mode, response_reason = "strategic", None
             self.metrics["macro_generation_attempts"] += int(self.response_mode in {"macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES})
@@ -2680,6 +2745,7 @@ class HybridHarness:
                         candidate_ids=set(request.candidate_ids),
                         v51=self.response_mode == "v5.1-structured"))
                 response_mode = response["mode"]
+                requested_response_mode = response_mode
                 response_reason = response["reason"]
                 cpu_guidance = response.get("guidance", {}) if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES} else {}
                 preferred = tuple(cpu_guidance.get("preferred_actions", ()))
@@ -2780,11 +2846,9 @@ class HybridHarness:
                             "expected_progress": list(generated_controller.expected_progress),
                         })
                 self.metrics["structured_response_valid"] += 1
-                self.metrics["response_modes"][response_mode] = int(
-                    self.metrics["response_modes"].get(response_mode, 0)) + 1
             elif self.response_mode == "macro-first":
                 response_mode, guidance, program_source, scene_dependent, response_reason = parse_macro_first_response(decision.note)
-                self.metrics["response_modes"][response_mode] += 1
+                requested_response_mode = response_mode
             elif self.response_mode == "native-qwen":
                 guidance = StrategicGuidance(
                     scene_interpretation="native model action",
@@ -2795,7 +2859,7 @@ class HybridHarness:
                 program_source = None
                 scene_dependent = True
                 response_mode = "native-qwen"
-                self.metrics["response_modes"][response_mode] += 1
+                requested_response_mode = response_mode
             else:
                 guidance, program_source, scene_dependent = parse_strategic_response(decision.note)
         except (ValueError, TypeError, json.JSONDecodeError):
@@ -2846,7 +2910,6 @@ class HybridHarness:
                     action_program = compile_typed_macro(
                         typed_macro_commands, self._macro_runtime_constraints(),
                         scene_dependent=scene_dependent)
-                    self.metrics["macro_compilation_successes"] += 1
                 else:
                     compile_source = (normalize_provider_program(program_source,
                         max_horizon_s=self.macro_horizon_s)
@@ -2976,6 +3039,7 @@ class HybridHarness:
                 response_reason = "generated controller rejected; autonomous CPU fallback"
             self.metrics["controller_generation_latency_s"].append(
                 round(time.monotonic() - validation_started, 6))
+        requested_response_mode = requested_response_mode or response_mode
         proposal_id = uuid.uuid4().hex
         proposal = StrategicProposal(
             request=request,
@@ -3000,8 +3064,15 @@ class HybridHarness:
             controller_decision=response.get("controller_decision", "continue")
                 if structured_mode and self.response_mode in {"v6-structured", *V7_RESPONSE_MODES} else "continue",
         )
+        self.metrics["response_modes"][response_mode] = int(
+            self.metrics["response_modes"].get(response_mode, 0)) + 1
+        self.metrics["response_mode_events"].append({
+            "request_id": request.request_id, "proposal_id": proposal_id,
+            "requested_mode": requested_response_mode,
+            "effective_mode": response_mode, "reason": response_reason,
+        })
         if macro_id:
-            if action_program is not None:
+            if action_program is not None and self.response_mode != "v7.1-coaching":
                 self.metrics["macro_events"].append({"macro_id": macro_id,
                     "proposal_id": proposal_id, "state": "compiled",
                     "reason": macro_compile_error})
