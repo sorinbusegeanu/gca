@@ -24,7 +24,6 @@ from harnesses.macros import MacroRuntimeConstraints, compile_typed_macro
 from harnesses.actions import ActionContract, validate_competition_actions
 from harnesses.hybrid import HybridHarness
 from harnesses.runtime import StrategicProposal, StrategicRequest
-from harnesses.runtime import StrategicProposal, StrategicRequest
 
 
 def test_cavebots_headless_render_score_clock_and_restart() -> None:
