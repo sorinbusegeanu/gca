@@ -12,11 +12,11 @@ def _object(properties: dict[str, Any]) -> dict[str, Any]:
             "additionalProperties": False}
 
 
-EVIDENCE_SCHEMA = _object({
+EVIDENCE_SCHEMA = {"type": "object", "properties": {
     "kind": {"type": "string", "enum": ["public_instruction", "control_definition", "screenshot", "prior_knowledge"]},
     "reference": {"type": "string", "maxLength": 160},
     "observation_id": {"type": ["string", "null"], "maxLength": 80},
-})
+}, "required": ["kind", "reference"], "additionalProperties": False}
 CLAIM_SCHEMA = _object({
     "text": {"type": "string", "maxLength": 200},
     "source": {"type": "string", "enum": ["documented", "visual", "hypothesis"]},
@@ -44,6 +44,9 @@ _SOURCE_RANK = {"hypothesis": 0, "visual": 1, "documented": 2}
 
 
 def validate_objective_model(value: Any, *, observation_ids: set[str] | None = None) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != set(OBJECTIVE_SCHEMA["properties"]):
+        raise ValueError("objective_model must contain exactly the required fields")
+    value = copy.deepcopy(value)
     def claim(item: Any, path: str) -> None:
         if not isinstance(item, dict) or set(item) != {"text", "source", "evidence", "confidence"}:
             raise ValueError(f"{path} must contain text, source, evidence and confidence")
@@ -52,8 +55,10 @@ def validate_objective_model(value: Any, *, observation_ids: set[str] | None = N
         if item["source"] not in _SOURCE_RANK:
             raise ValueError(f"{path}.source must be documented, visual or hypothesis")
         evidence = item["evidence"]
-        if not isinstance(evidence, dict) or set(evidence) != {"kind", "reference", "observation_id"}:
-            raise ValueError(f"{path}.evidence must contain kind, reference and observation_id")
+        if (not isinstance(evidence, dict) or not {"kind", "reference"} <= set(evidence) or
+                set(evidence) - {"kind", "reference", "observation_id"}):
+            raise ValueError(f"{path}.evidence must contain kind and reference, with optional observation_id")
+        evidence.setdefault("observation_id", None)
         if evidence["kind"] not in {"public_instruction", "control_definition", "screenshot", "prior_knowledge"}:
             raise ValueError(f"{path}.evidence.kind is invalid")
         reference = evidence["reference"]
@@ -83,8 +88,6 @@ def validate_objective_model(value: Any, *, observation_ids: set[str] | None = N
         if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not math.isfinite(confidence) or not 0 <= confidence <= 1:
             raise ValueError(f"{path}.confidence must be between 0 and 1")
 
-    if not isinstance(value, dict) or set(value) != set(OBJECTIVE_SCHEMA["properties"]):
-        raise ValueError("objective_model must contain exactly the required fields")
     claim(value["primary"], "primary")
     for key in ("success_conditions", "failure_conditions", "constraints", "progress_indicators", "unknowns"):
         if not isinstance(value[key], list) or len(value[key]) > 6:

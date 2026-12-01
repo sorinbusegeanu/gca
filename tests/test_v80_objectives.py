@@ -178,6 +178,17 @@ def test_resource_importance_and_structured_evidence_provenance_are_required():
     assert parsed["primary"]["evidence"]["reference"] == "rules#objective"
 
 
+def test_non_visual_evidence_may_omit_observation_id_but_screenshot_may_not():
+    value = model()
+    del value["primary"]["evidence"]["observation_id"]
+    parsed = validate_objective_model(value, observation_ids={"ep:0"})
+    assert parsed["primary"]["evidence"]["observation_id"] is None
+    value["primary"]["source"] = "visual"
+    value["primary"]["evidence"] = {"kind": "screenshot", "reference": "HUD", "observation_id": "ep:other"}
+    with pytest.raises(ValueError, match="unavailable observation"):
+        validate_objective_model(value, observation_ids={"ep:0"})
+
+
 def test_paraphrasing_same_objective_identity_does_not_reset_cpu_trial():
     from harnesses.runtime import StrategicGuidance
     from harnesses.cpu.adaptive_explorer import AdaptiveExplorer
@@ -225,6 +236,7 @@ def test_objective_proposal_commit_and_episode_isolation(tmp_path: Path):
         harness._episode_id = "ep"
         ids = ("right", "jump", "idle")
         response = _response(macro=[], objective_model=model(), addressed_objective_id="move")
+        del response["objective_model"]["primary"]["evidence"]["observation_id"]
         class Backend:
             action_contract = harness.vlm.action_contract
             _client = None
@@ -239,6 +251,7 @@ def test_objective_proposal_commit_and_episode_isolation(tmp_path: Path):
         req = StrategicRequest("r", "ep", "ep:0", now, now + 90, "objective", candidate_ids=ids)
         proposal = await harness.propose(req, obs)
         assert proposal.guidance.immediate_objective == "move right"
+        assert not harness.metrics["objective_validation_errors"]
         assert harness.strategic_state == {}
         harness._commit_strategic_update(proposal)
         assert harness.strategic_state["objective_model"]["current_id"] == "move"
