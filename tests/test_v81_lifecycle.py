@@ -58,6 +58,17 @@ def test_lifecycle_recognizes_terminal_and_overlay_text():
     assert VisualLifecycleManager.classify_text("Press Space to start") == "title"
 
 
+def test_learned_lifecycle_signature_supplies_its_public_transition_action():
+    manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
+    item = {"kind": "lifecycle", "label": "title", "meaning": "Start menu",
+        "signature_id": "title-1", "associated_action": "Enter"}
+    result = manager.observe(_observation(0), features=_features("title"),
+        visual_matches=[item], public_instructions="Start when ready",
+        allowed_keys={"Enter"}, lifecycle_keys={"Enter"})
+    assert result.state == "title"
+    assert result.action["key"] == "Enter"
+
+
 def test_rejection_feedback_requires_dispatch_and_penalizes_only_same_scene_target():
     feedback = RejectionFeedback(enabled=True, suppression_s=30)
     action = {"action": "click", "x": 400, "y": 160, "candidate_id": "click-a"}
@@ -110,7 +121,7 @@ def test_vlm_learned_visual_signature_is_cpu_recognizable_without_ocr(tmp_path: 
     image = Image.new("RGB", (64, 64), "black")
     for x in range(10, 54):
         for y in range(8, 24):
-            image.putpixel((x, y), "white")
+            image.putpixel((x, y), (255, 255, 255))
     image.save(title)
     image.save(replay)
     changed_image = Image.new("RGB", (64, 64), "black")
@@ -136,6 +147,25 @@ def test_learned_visual_rejection_is_correlated_to_actual_dispatched_action():
         confirmed_dispatch=True, visual_rejection=signature)
     assert result["signature_id"] == "sig-1"
     assert result["candidate_id"] == "dig"
+
+
+def test_accepted_visual_findings_are_stored_in_episode_memory(tmp_path: Path):
+    image_path = tmp_path / "known.png"
+    Image.new("RGB", (32, 32), "white").save(image_path)
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1-coaching")
+    harness._episode_id = "ep"
+    proposal = SimpleNamespace(
+        request=SimpleNamespace(episode_id="ep", observation_id="ep:1",
+            source_scene_id="scene:1", source_screenshot_path=str(image_path)),
+        staged_strategic_update={"persistent_knowledge": {}, "scene_state": {},
+            "visual_findings": [{"kind": "rejection", "label": "can't dig",
+                "meaning": "The target cannot be dug", "region": [0, 0, 1, 1],
+                "visual_anchor": "red error banner", "associated_action": "",
+                "confidence": 0.9}]},
+        proposal_id="p1")
+    harness._commit_strategic_update(proposal)
+    assert harness.metrics["visual_signatures_learned"] == 1
+    assert harness.visual_knowledge.recognize(image_path)[0]["meaning"] == "The target cannot be dug"
 
 
 def test_deterministic_rejection_replay_reduces_rejected_candidate_selection_by_over_80_percent():

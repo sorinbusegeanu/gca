@@ -39,7 +39,7 @@ def test_v80_profile_resolves_and_rejects_mismatched_model():
         "--benchmark-version", "V8.1", "--model", "gpt-6-luna", "--reasoning-effort", "medium"])
     assert _resolve_version_execution_profile(v81, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
-    assert v81.hybrid_response_mode == "v8.0-coaching"
+    assert v81.hybrid_response_mode == "v8.1-coaching"
     assert v81.v81_lifecycle is None and v81.v81_action_rejection is None
 
 

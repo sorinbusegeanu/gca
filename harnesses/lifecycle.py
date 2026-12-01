@@ -318,7 +318,15 @@ class VisualLifecycleManager:
             self._awaiting_transition = False
             continuation = next((self._canonical(match.group(1)) for match in [_PRESS_KEY.search(self._text)]
                                  if match and self._canonical(match.group(1)) in controls | lifecycle), None)
+            if visual_lifecycle:
+                learned = self._canonical(str(visual_lifecycle.get("associated_action", "")))
+                if learned in controls | lifecycle:
+                    continuation = learned
             if continuation and re.search(r"\b(continue|next level|next game|restart)\b", self._text, re.I):
+                action = {"action": "press_key", "key": continuation, "duration": 0.05}
+                self.metrics["restart_attempts"] += 1
+                self._last_action_at = observation.t
+            elif continuation and visual_lifecycle and visual_lifecycle.get("associated_action"):
                 action = {"action": "press_key", "key": continuation, "duration": 0.05}
                 self.metrics["restart_attempts"] += 1
                 self._last_action_at = observation.t

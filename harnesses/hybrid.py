@@ -1479,8 +1479,8 @@ class HybridHarness:
                 confirmed_dispatch=previous_effect.actual_input,
                 visual_rejection=rejection_signature)
             if rejection:
-                rejection["target_region"] = (str(rejection_signature.get("region"))
-                    if rejection_signature else rejection["target_region"])
+                rejection["visual_region"] = (rejection_signature.get("region")
+                    if rejection_signature else None)
                 rejection["target_signature"] = rejection_signature.get("signature_id") if rejection_signature else None
                 self.metrics["action_rejections"] += 1
                 if rejection["count"] > 1:

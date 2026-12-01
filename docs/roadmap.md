@@ -27,6 +27,7 @@ from completed or experimentally validated capabilities.
 | V7.1 | Typed macro response contract and deterministic compilation (F6, F7) | Implementation and regression suite complete; GPT macro smoke passed 2/2; 4B/SGLang did not propose a macro; standard benchmark stopped at owner's request (partial first game only); `docs/experiments/V7.1.md` |
 | ABTI (post-V7.1 workflow) | Automated benchmark, trace analysis and improvement recommendations | Initial 300-second V7 reference and historical trace analysis; mandatory evaluation path for subsequent functional development |
 | V8.0 | Structured objective understanding (F1) | Development benchmark complete; aggregate regressed against V7.1, with objective correctness and resource-importance gaps; `docs/experiments/V8.0.md` |
+| V8.1 | Visual lifecycle management and action rejection feedback (F2, F4, F7–F9) | VLM visual-finding contract and CPU-reusable episode signatures implemented; focused tests pass. Benchmark was stopped at owner's request and was not rerun; impact remains unmeasured. `docs/experiments/V8.1.md` |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Knowledge types established; algorithms/model planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
 | V10 | Objective-aligned reward extraction (F8) | Planned |
