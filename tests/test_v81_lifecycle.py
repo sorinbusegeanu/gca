@@ -631,3 +631,17 @@ def test_production_strategic_recovery_dispatch_and_visual_confirmation(tmp_path
         await harness.close()
 
     asyncio.run(run())
+
+
+def test_recovery_latency_uses_capture_time_and_ignores_pre_dispatch_frame():
+    manager = VisualLifecycleManager()
+    options = dict(public_instructions="Press Space to start", allowed_keys={"Space"})
+    manager.observe(_observation(0), **options)
+    dispatched = _dispatched_observation(1, source_step=0, t=9)
+    event = dict(dispatched.action_outcome.input_events[0], input_dispatch_monotonic_s=50.0)
+    stale = replace(dispatched, captured_at_monotonic_s=49.9,
+                    action_outcome=ActionOutcome(input_events=(event,)))
+    assert manager.observe(stale, positive_gameplay_evidence=True, **options).state == "title"
+    fresh = replace(_observation(2), t=25, captured_at_monotonic_s=50.4)
+    assert manager.observe(fresh, positive_gameplay_evidence=True, **options).state == "active"
+    assert abs(manager.metrics["recovery_latency_s"][0] - .4) < 1e-9

@@ -587,7 +587,7 @@ def validate_visual_findings(value: Any, *, allowed_keys: set[str], allow_mouse:
                 if ("x" in action) != ("y" in action):
                     raise ValueError(f"visual_findings[{index}].associated_action requires both normalized x/y")
                 if any(isinstance(action.get(name), bool) or not isinstance(action.get(name), (int, float))
-                       or not 0 <= action[name] <= 1 for name in ("x", "y")):
+                       or not 0 <= action[name] <= 1 for name in ("x", "y") if name in action):
                     raise ValueError(f"visual_findings[{index}].associated_action coordinates must be normalized")
                 action = {key: value for key, value in action.items()
                           if key in {"action", "x", "y", "button", "duration", "coordinate_space"}}
@@ -1598,7 +1598,9 @@ class HybridHarness:
                                   and recovery_applicable(completed))
         immediate_used = False
         selected_plan = cpu.decision.plan
-        immediate = completed
+        completed_is_recovery = bool(completed and completed.request.lifecycle_state not in (None, "active"))
+        recovery_context_valid = not completed_is_recovery or strategic_recovery
+        immediate = completed if recovery_context_valid else None
         if completed is not None and completed.response_mode in {"macro", "cpu"} and not strategic_recovery:
             immediate = None
         if immediate is not None and immediate.immediate_action is not None:
@@ -1610,7 +1612,10 @@ class HybridHarness:
             grounded_recovery = strategic_recovery and any(
                 match.get("label") == "uncertain" and match.get("observation_id") == immediate.request.observation_id
                 and match.get("associated_action") for match in visual_matches)
-            if (immediate_valid and not native_failures and (grounded_recovery or self._compatible(
+            coordinate_recovery = strategic_recovery and immediate.immediate_action.get("action") in {
+                "click", "click_hold", "mouse_move", "drag"}
+            if (immediate_valid and not native_failures and (grounded_recovery or
+                    not coordinate_recovery and self._compatible(
                     immediate.immediate_action, observation))):
                 selected_plan = ActionPlan([immediate.immediate_action])
                 self.explorer.discard_pending_outcome()
@@ -1638,7 +1643,7 @@ class HybridHarness:
             if self.response_mode in {"v7.1-coaching", "v8.0-coaching", "v8.1-coaching"}:
                 self.metrics["macro_acceptance_attempts"] += 1
             validity_now = time.monotonic()
-            provenance_valid = completed.is_action_program_valid_for(
+            provenance_valid = recovery_context_valid and completed.is_action_program_valid_for(
                 observation, validity_now, scene_id=current_scene_id,
             )
             applicability_failures = self._applicability_failures(completed, observation)
@@ -1672,6 +1677,7 @@ class HybridHarness:
         active_before_arbitration = self._active_generated_runtime
         preserve_active_controller = False
         if (completed is not None and self.response_mode in {"v6-structured", *V7_RESPONSE_MODES}
+                and recovery_context_valid
                 and (not lifecycle_decision.control_required or strategic_recovery)):
             controller_decision = completed.controller_decision
             if controller_decision == "continue" and active_before_arbitration is not None:
@@ -1943,6 +1949,8 @@ class HybridHarness:
         lifecycle_control = lifecycle_decision.control_required
         recovery_controller = (self._active_generated_proposal is not None and
             recovery_applicable(self._active_generated_proposal) and generated_controller_id is not None)
+        if recovery_controller and lifecycle_decision.recovery_failed and not controller_just_activated:
+            recovery_controller = False
         recovery_macro = strategic_recovery and macro_proposal is completed and completed is not None
         recovery_immediate = strategic_recovery and immediate_used
         if recovery_macro:
@@ -1961,7 +1969,7 @@ class HybridHarness:
                             and self.lifecycle_manager._awaiting_transition)
         if lifecycle_control and (recovery_controller or recovery_macro or recovery_immediate):
             self.explorer.discard_pending_outcome()
-            if recovery_macro:
+            if recovery_macro or (recovery_controller and macro_proposal is not None):
                 self._lifecycle_macro_context = lifecycle_context
                 self.lifecycle_manager.track_strategic_dispatch(observation, {},
                     owner=macro_proposal.macro_id, source_id=macro_proposal.request.observation_id)
@@ -1972,6 +1980,10 @@ class HybridHarness:
             elif selected_plan.actions:
                 self.lifecycle_manager.track_strategic_dispatch(observation, {}, owner=generated_controller_id)
         elif lifecycle_control and continuing_macro:
+            if macro_proposal is not None:
+                self._record_macro_terminal(macro_proposal, state="rejected",
+                                            reason="lifecycle_recovery_in_progress")
+                macro_proposal = None
             self.explorer.discard_pending_outcome()
             selected_plan = ActionPlan.empty()
         elif lifecycle_control:

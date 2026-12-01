@@ -335,7 +335,6 @@ class VisualLifecycleManager:
         self._pending_action: dict[str, Any] | None = None
         self._pending_owner = None
         self._pending_observation_id: str | None = None
-        self._pending_since_t: float | None = None
         self._attempts = 0
         self._failed_attempts = 0
         self._last_dispatch_monotonic_s = None
@@ -345,7 +344,6 @@ class VisualLifecycleManager:
         self._strategic_alternatives = set()
         self._last_action: dict[str, Any] | None = None
         self._evidence_key: tuple[Any, ...] | None = None
-        self._exhausted_cue_key: tuple[Any, ...] | None = None
         self._last_t: float | None = None
         self._escalated_key: tuple[Any, ...] | None = None
         self.metrics = self._new_metrics()
@@ -371,7 +369,6 @@ class VisualLifecycleManager:
         self._pending_action = None
         self._pending_owner = None
         self._pending_observation_id = None
-        self._pending_since_t = None
         self._attempts = 0
         self._failed_attempts = 0
         self._last_dispatch_monotonic_s = None
@@ -381,7 +378,6 @@ class VisualLifecycleManager:
         self._last_action = None
         self._strategic_alternatives.clear()
         self._evidence_key = None
-        self._exhausted_cue_key = None
         self._last_t = None
         self._escalated_key = None
         self.metrics = self._new_metrics()
@@ -446,8 +442,12 @@ class VisualLifecycleManager:
         if matched is not None:
             self._attempts += 1
             self._awaiting_transition = True
-            self._last_dispatch_t = float(observation.t)
             self._last_dispatch_monotonic_s = matched.get("input_dispatch_monotonic_s")
+            capture = observation.captured_at_monotonic_s
+            dispatch = self._last_dispatch_monotonic_s
+            self._last_dispatch_t = float(observation.t)
+            if capture is not None and dispatch is not None:
+                self._last_dispatch_t -= max(0.0, capture - dispatch)
             self.metrics["confirmed_lifecycle_dispatches"] += 1
             self.metrics["start_attempts" if self.state == "title" else "restart_attempts"] += 1
         else:
@@ -455,7 +455,6 @@ class VisualLifecycleManager:
             self._failed_attempts += 1
             self._last_failed_t = float(observation.t)
             self._awaiting_transition = False
-            self._pending_since_t = None
         self._pending_action = None
         self._pending_owner = None
         self._pending_observation_id = None
@@ -492,8 +491,8 @@ class VisualLifecycleManager:
                 x, y, width, height = region
                 action["x"], action["y"] = x + width / 2, y + height / 2
             if action.pop("coordinate_space", "normalized") == "normalized":
-                action["x"] = round(float(action["x"]) * viewport[0])
-                action["y"] = round(float(action["y"]) * viewport[1])
+                action["x"] = min(viewport[0] - 1, round(float(action["x"]) * viewport[0]))
+                action["y"] = min(viewport[1] - 1, round(float(action["y"]) * viewport[1]))
         try:
             return validate_competition_actions([action], allowed_keys=controls,
                 lifecycle_keys=lifecycle, allow_clicks=allow_mouse,
@@ -552,11 +551,14 @@ class VisualLifecycleManager:
                    repr(visual.get("associated_action")) if visual else None, text_state,
                    str(self._text).casefold()[:160] if text_state else None,
                    instructions.casefold()[:120], tuple(sorted(controls | lifecycle)))
+        if (not visual and not text_state and self._evidence_key is not None
+                and state in (self.state, "recovery_exhausted")
+                and cue_key[-2:] == self._evidence_key[-2:]):
+            cue_key = self._evidence_key
         if cue_key != self._evidence_key:
             self._strategic_alternatives.clear()
             self._attempts = self._failed_attempts = 0
             self._last_failed_t = None
-            self._exhausted_cue_key = None
             self._escalated_key = None
         self._evidence_key = cue_key
         if state == "recovery_exhausted":
@@ -593,6 +595,9 @@ class VisualLifecycleManager:
                 raw = self._last_action
         else:
             raw = None
+        if state == "uncertain" and visual and visual.get("associated_action"):
+            raw = visual["associated_action"]
+            actionable = True
         if visual and visual.get("region"):
             region = tuple(visual["region"])
         else:
@@ -650,7 +655,6 @@ class VisualLifecycleManager:
             if last is None or float(observation.t) - last >= self.RETRY_BACKOFF_S:
                 self._pending_action = action
                 self._pending_observation_id = getattr(observation, "observation_id", None)
-                self._pending_since_t = float(observation.t)
             else:
                 action = None
         control_required = state != "active"
