@@ -65,6 +65,7 @@ class AdaptiveExplorer:
         self.rng = __import__("random").Random(self.config.seed)
         self.candidates: list[dict[str, Any]] = []
         self.stats: dict[tuple[str, str], list[float]] = {}
+        self.last_reward_updates: list[dict[str, Any]] = []
         self.duration_levels: dict[str, int] = {}
         self._pending: tuple[str, str, float] | None = None
         self._last_observation: HarnessObservation | None = None
@@ -202,6 +203,7 @@ class AdaptiveExplorer:
         select_action: bool = True,
     ) -> ControllerProposal:
         started = time.monotonic()
+        self.last_reward_updates = []
         signal = await self.assessor.assess(self._last_observation, observation)
         features = self.assessor.last_features
         if features and features.scene_change:
@@ -247,6 +249,12 @@ class AdaptiveExplorer:
                 values = self.stats.setdefault((context_key, action_id), [0.0, 0.0])
                 values[0] += reward
                 values[1] += 1.0
+                self.last_reward_updates.append({
+                    "candidate_id": action_id, "context_key": context_key,
+                    "reward": reward, "stagnated": bool(signal.stagnated),
+                    "execution_verified": bool((dispatched or held) and matching),
+                    "reward_scope": "internal visual novelty and controllability; not evaluator score",
+                })
                 self._update_duration_level(action_id, reward, bool(signal.stagnated))
         # Never carry an unverified reward forward to an unrelated subsequent action.
         if has_outcome or not self.config.require_verified_execution:

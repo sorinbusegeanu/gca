@@ -1,279 +1,1096 @@
 # Trace Analysis
 
-- **F1-01 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Primary objective initialized; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F1-02 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Objective updates preserve provenance; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F1-03 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Objective consistency across strategy updates; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F1-04 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Intermediate objectives have observable completion criteria; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F1-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Objective changes have supporting evidence; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F1-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Completed or obsolete objectives are retired appropriately; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F2-01 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Screenshot availability and integrity; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F2-02 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Screenshot freshness at decision time; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F2-03 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Repeated or frozen screenshots; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F2-04 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Black, blank or loading-screen persistence; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F2-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Visual feature validity and numerical bounds; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F2-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Scene-change detection consistency; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F2-07 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Visual detection confidence and coverage; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F2-08 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Visual processing latency and missed observations; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F3-01 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Episode and scene isolation of world state; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F3-02 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Observation provenance of stored facts; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F3-03 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Stale world-state information; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F3-04 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Contradictory structured knowledge; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F3-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Confidence updates and supporting evidence; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F3-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Temporal consistency of tracked entities and state; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F3-07 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Relevant memory retrieval and context duplication; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F4-01 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Action-effect attribution to actual executed inputs; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F4-02 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Input-to-effect temporal consistency; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F4-03 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Repeated mechanics experiments without new evidence; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F4-04 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Mechanics claims with supporting observations; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F4-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Contradictory mechanics hypotheses; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F4-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Predicted versus observed action effects; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F4-07 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Utilization of previously confirmed mechanics; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F5-01 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Strategic request trigger validity; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F5-02 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Event deduplication and cooldown effectiveness; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F5-03 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Strategic proposal freshness; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F5-04 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Strategic proposal applicability; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F5-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Strategy lifetime and premature replacement; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F5-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Objective and strategy churn; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F5-07 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Guidance references valid action candidates; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F5-08 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Expected outcomes are subsequently assessed; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F5-09 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Actual influence of strategic guidance; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F5-10 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Strategy continuation, replacement and recovery effectiveness; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F6-01 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Macro response contract validity; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F6-02 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Macro compilation correctness; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F6-03 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Macro timing and execution horizon; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F6-04 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Macro activation and rejection reasons; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F6-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Macro completion and interruption consistency; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F6-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Generated-controller source validation; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F6-07 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Generated-controller activation and initialization; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F6-08 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Controller action validity and applicability; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F6-09 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Controller failure, termination and fallback; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F6-10 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Actual controller utilization and gameplay contribution; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-01 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Decision cadence against the 200 ms target; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-02 WARNING (medium, statistical_anomaly)** — Missed decision boundaries and scheduling gaps; occurrences=10; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-03 WARNING (medium, statistical_anomaly)** — Screenshot capture latency; occurrences=2; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-04 PASS (medium, evidence_coverage)** — Decision computation latency; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Observation-to-action latency; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Exclusive execution ownership; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-07 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Intended versus dispatched input consistency; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-08 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Execution completion and cancellation; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-09 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Key and mouse release correctness; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-10 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Action duration and repeat timing; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-11 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Fallback execution after failures; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F7-12 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Episode termination and runtime resource cleanup; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F8-01 PASS (medium, evidence_coverage)** — Assessment availability and coverage; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F8-02 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Reward validity and numerical bounds; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F8-03 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Reward attribution to executed actions; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F8-04 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Reward correlation with evaluator-side progress; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F8-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Positive rewards during objective regression; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F8-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Negative rewards during objective improvement; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F8-07 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Potentially false stagnation assessments; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F8-08 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Strategy success and failure evidence; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F8-09 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Assessment horizon adequacy; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F8-10 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Consistency between expected and observed outcomes; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F9-01 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Learning updates supported by actual execution; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F9-02 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Repeated ineffective actions; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F9-03 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Repeated unsuccessful strategies; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F9-04 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Penalty applicability and contextual consistency; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F9-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Penalty effectiveness against objective progress; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F9-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Exploration and exploitation balance; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F9-07 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Utilization of successful actions and strategies; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **F9-08 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Behavioural improvement over the episode; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **M-01 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Model request and response completeness; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **M-02 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Response contract and schema validity; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **M-03 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Output truncation; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **M-04 WARNING (medium, correctness_violation)** — Inference failures, retries and cancellations; occurrences=8; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **M-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Inference latency and latency outliers; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **M-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Context budget utilization; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **M-07 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Redundant prompts, screenshots and history; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **M-08 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Useful proposal generation relative to inference workload; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **T-01 PASS (medium, evidence_coverage)** — Trace schema and required fields; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **T-02 PASS (medium, evidence_coverage)** — Event ID uniqueness; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **T-03 PASS (medium, evidence_coverage)** — Event sequence integrity; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **T-04 PASS (medium, evidence_coverage)** — Timestamp consistency; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **T-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Correlation ID and reference integrity; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **T-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Request, proposal and execution lifecycle reconciliation; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **T-07 PASS (medium, evidence_coverage)** — Trace drops, persistence errors and completeness; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **T-08 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Consistency between traces and reported aggregate metrics; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **B-01 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Benchmark configuration matches declared protocol; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **B-02 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Game and episode coverage; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **B-03 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Gameplay duration and seed correctness; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **B-04 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Score validity and normalization; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **B-05 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Aggregate score and metric calculation; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
-- **B-06 INSUFFICIENT_EVIDENCE (medium, evidence_coverage)** — Historical comparison compatibility; occurrences=0; games=asteroid_capitalist,blarglike,cavebots,off_line
+Effective coverage: 18/100 registered checks; 95 applicable.
+
+## Medium severity
+
+### F1-01 — Primary objective initialized (INSUFFICIENT_EVIDENCE)
+
+Expected: Primary objective initialized is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F1-02 — Objective updates preserve provenance (INSUFFICIENT_EVIDENCE)
+
+Expected: Objective updates preserve provenance is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F1-03 — Objective consistency across strategy updates (INSUFFICIENT_EVIDENCE)
+
+Expected: Objective consistency across strategy updates is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F1-04 — Intermediate objectives have observable completion criteria (INSUFFICIENT_EVIDENCE)
+
+Expected: Intermediate objectives have observable completion criteria is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F1-05 — Objective changes have supporting evidence (INSUFFICIENT_EVIDENCE)
+
+Expected: Objective changes have supporting evidence is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F1-06 — Completed or obsolete objectives are retired appropriately (INSUFFICIENT_EVIDENCE)
+
+Expected: Completed or obsolete objectives are retired appropriately is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F2-01 — Screenshot availability and integrity (INSUFFICIENT_EVIDENCE)
+
+Expected: Screenshot availability and integrity is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F2-02 — Screenshot freshness at decision time (INSUFFICIENT_EVIDENCE)
+
+Expected: Screenshot freshness at decision time is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F2-03 — Repeated or frozen screenshots (INSUFFICIENT_EVIDENCE)
+
+Expected: Repeated or frozen screenshots is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F2-04 — Black, blank or loading-screen persistence (INSUFFICIENT_EVIDENCE)
+
+Expected: Black, blank or loading-screen persistence is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F2-05 — Visual feature validity and numerical bounds (INSUFFICIENT_EVIDENCE)
+
+Expected: Visual feature validity and numerical bounds is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F2-06 — Scene-change detection consistency (INSUFFICIENT_EVIDENCE)
+
+Expected: Scene-change detection consistency is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F2-07 — Visual detection confidence and coverage (INSUFFICIENT_EVIDENCE)
+
+Expected: Visual detection confidence and coverage is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F2-08 — Visual processing latency and missed observations (INSUFFICIENT_EVIDENCE)
+
+Expected: Visual processing latency and missed observations is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F3-01 — Episode and scene isolation of world state (INSUFFICIENT_EVIDENCE)
+
+Expected: Episode and scene isolation of world state is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F3-02 — Observation provenance of stored facts (INSUFFICIENT_EVIDENCE)
+
+Expected: Observation provenance of stored facts is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F3-03 — Stale world-state information (INSUFFICIENT_EVIDENCE)
+
+Expected: Stale world-state information is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F3-04 — Contradictory structured knowledge (INSUFFICIENT_EVIDENCE)
+
+Expected: Contradictory structured knowledge is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F3-05 — Confidence updates and supporting evidence (INSUFFICIENT_EVIDENCE)
+
+Expected: Confidence updates and supporting evidence is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F3-06 — Temporal consistency of tracked entities and state (INSUFFICIENT_EVIDENCE)
+
+Expected: Temporal consistency of tracked entities and state is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F3-07 — Relevant memory retrieval and context duplication (INSUFFICIENT_EVIDENCE)
+
+Expected: Relevant memory retrieval and context duplication is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F4-01 — Action-effect attribution to actual executed inputs (INSUFFICIENT_EVIDENCE)
+
+Expected: Action-effect attribution to actual executed inputs is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F4-02 — Input-to-effect temporal consistency (INSUFFICIENT_EVIDENCE)
+
+Expected: Input-to-effect temporal consistency is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F4-03 — Repeated mechanics experiments without new evidence (INSUFFICIENT_EVIDENCE)
+
+Expected: Repeated mechanics experiments without new evidence is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F4-04 — Mechanics claims with supporting observations (INSUFFICIENT_EVIDENCE)
+
+Expected: Mechanics claims with supporting observations is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F4-05 — Contradictory mechanics hypotheses (INSUFFICIENT_EVIDENCE)
+
+Expected: Contradictory mechanics hypotheses is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F4-06 — Predicted versus observed action effects (INSUFFICIENT_EVIDENCE)
+
+Expected: Predicted versus observed action effects is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F4-07 — Utilization of previously confirmed mechanics (INSUFFICIENT_EVIDENCE)
+
+Expected: Utilization of previously confirmed mechanics is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F5-01 — Strategic request trigger validity (INSUFFICIENT_EVIDENCE)
+
+Expected: Strategic request trigger validity is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F5-02 — Event deduplication and cooldown effectiveness (INSUFFICIENT_EVIDENCE)
+
+Expected: Event deduplication and cooldown effectiveness is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F5-03 — Strategic proposal freshness (INSUFFICIENT_EVIDENCE)
+
+Expected: Strategic proposal freshness is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F5-04 — Strategic proposal applicability (INSUFFICIENT_EVIDENCE)
+
+Expected: Strategic proposal applicability is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F5-05 — Strategy lifetime and premature replacement (INSUFFICIENT_EVIDENCE)
+
+Expected: Strategy lifetime and premature replacement is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F5-06 — Objective and strategy churn (INSUFFICIENT_EVIDENCE)
+
+Expected: Objective and strategy churn is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F5-07 — Guidance references valid action candidates (INSUFFICIENT_EVIDENCE)
+
+Expected: Guidance references valid action candidates is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F5-08 — Expected outcomes are subsequently assessed (INSUFFICIENT_EVIDENCE)
+
+Expected: Expected outcomes are subsequently assessed is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F5-09 — Actual influence of strategic guidance (INSUFFICIENT_EVIDENCE)
+
+Expected: Actual influence of strategic guidance is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F5-10 — Strategy continuation, replacement and recovery effectiveness (INSUFFICIENT_EVIDENCE)
+
+Expected: Strategy continuation, replacement and recovery effectiveness is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: strategy.lifecycle
+
+### F6-01 — Macro response contract validity (INSUFFICIENT_EVIDENCE)
+
+Expected: Macro response contract validity is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: controller.lifecycle, macro.lifecycle
+
+### F6-02 — Macro compilation correctness (INSUFFICIENT_EVIDENCE)
+
+Expected: Macro compilation correctness is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: controller.lifecycle, macro.lifecycle
+
+### F6-03 — Macro timing and execution horizon (INSUFFICIENT_EVIDENCE)
+
+Expected: Macro timing and execution horizon is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: controller.lifecycle, macro.lifecycle
+
+### F6-04 — Macro activation and rejection reasons (INSUFFICIENT_EVIDENCE)
+
+Expected: Macro activation and rejection reasons is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: controller.lifecycle, macro.lifecycle
+
+### F6-05 — Macro completion and interruption consistency (INSUFFICIENT_EVIDENCE)
+
+Expected: Macro completion and interruption consistency is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required telemetry is missing: controller.lifecycle, macro.lifecycle
+
+### F6-06 — Generated-controller source validation (NOT_APPLICABLE)
+
+Expected: Generated-controller source validation is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `N/A`.
+
+Explanation: Generated-controller capability is disabled by the saved run configuration.
+
+### F6-07 — Generated-controller activation and initialization (NOT_APPLICABLE)
+
+Expected: Generated-controller activation and initialization is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `N/A`.
+
+Explanation: Generated-controller capability is disabled by the saved run configuration.
+
+### F6-08 — Controller action validity and applicability (NOT_APPLICABLE)
+
+Expected: Controller action validity and applicability is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `N/A`.
+
+Explanation: Generated-controller capability is disabled by the saved run configuration.
+
+### F6-09 — Controller failure, termination and fallback (NOT_APPLICABLE)
+
+Expected: Controller failure, termination and fallback is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `N/A`.
+
+Explanation: Generated-controller capability is disabled by the saved run configuration.
+
+### F6-10 — Actual controller utilization and gameplay contribution (NOT_APPLICABLE)
+
+Expected: Actual controller utilization and gameplay contribution is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `N/A`.
+
+Explanation: Generated-controller capability is disabled by the saved run configuration.
+
+### F7-01 — Decision cadence against the 200 ms target (PASS)
+
+Expected: Decision cadence against the 200 ms target is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.
+
+### F7-02 — Missed decision boundaries and scheduling gaps (WARNING)
+
+Expected: Missed decision boundaries and scheduling gaps is supported by trace evidence.
+
+Finding class: `statistical_anomaly`; occurrences: `14`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.; missed decision boundaries=5; missed decision boundaries=1
+
+Evidence: `['3defabd1357d4bbdb0da9fe73d8c5fc5', 'f95ed1c5b7454fea920e55a554f7663e', '94a50063b3aa4e3aadc523858fbdd3f2', 'cda8d26d0a804669896094d90687bab9', 'c30dd9f1d9534b63b51b26aa5d8d604f', '8d9d539737eb421e8ebd8d57359a7d68', '1d7799607dc9415fb14442baca98f4bf', '3da4c00311a749cc9cbc15fecb6ebeed', 'd9185a9dd79b41b4acfec84d965bbdfc', 'ea62012966cd4815ac771883a16231dd']` at `[1.4004427999989275, 20.000394890999814, 38.60071104999952, 62.600606680000055, 65.60114658999919, 80.60062305700012, 87.81896777699876, 95.20056357700014, 109.60299256500002, 276.80044391999945]` in `['episodes/20261201_1331_r01_cavebots/trace.jsonl']`; observed `missed decision boundaries=5; missed decision boundaries=1`.
+
+Source: `gca/gga_benchmark.py:926` at recorded revision `ada35286e6e4e5ccd00baf7e05a1cce1486700ad` (dirty source tree: `True`).
+
+### F7-03 — Screenshot capture latency (PASS)
+
+Expected: Screenshot capture latency is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.
+
+### F7-04 — Decision computation latency (PASS)
+
+Expected: Decision computation latency is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.
+
+### F7-05 — Observation-to-action latency (INSUFFICIENT_EVIDENCE)
+
+Expected: Observation-to-action latency is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F7-06 — Exclusive execution ownership (PASS)
+
+Expected: Exclusive execution ownership is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.
+
+### F7-07 — Intended versus dispatched input consistency (INSUFFICIENT_EVIDENCE)
+
+Expected: Intended versus dispatched input consistency is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F7-08 — Execution completion and cancellation (INSUFFICIENT_EVIDENCE)
+
+Expected: Execution completion and cancellation is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F7-09 — Key and mouse release correctness (INSUFFICIENT_EVIDENCE)
+
+Expected: Key and mouse release correctness is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F7-10 — Action duration and repeat timing (INSUFFICIENT_EVIDENCE)
+
+Expected: Action duration and repeat timing is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F7-11 — Fallback execution after failures (INSUFFICIENT_EVIDENCE)
+
+Expected: Fallback execution after failures is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F7-12 — Episode termination and runtime resource cleanup (PASS)
+
+Expected: Episode termination and runtime resource cleanup is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.
+
+### F8-01 — Assessment availability and coverage (PASS)
+
+Expected: Assessment availability and coverage is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.
+
+### F8-02 — Reward validity and numerical bounds (INSUFFICIENT_EVIDENCE)
+
+Expected: Reward validity and numerical bounds is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F8-03 — Reward attribution to executed actions (INSUFFICIENT_EVIDENCE)
+
+Expected: Reward attribution to executed actions is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F8-04 — Reward correlation with evaluator-side progress (INSUFFICIENT_EVIDENCE)
+
+Expected: Reward correlation with evaluator-side progress is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F8-05 — Positive rewards during objective regression (INSUFFICIENT_EVIDENCE)
+
+Expected: Positive rewards during objective regression is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F8-06 — Negative rewards during objective improvement (INSUFFICIENT_EVIDENCE)
+
+Expected: Negative rewards during objective improvement is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F8-07 — Potentially false stagnation assessments (INSUFFICIENT_EVIDENCE)
+
+Expected: Potentially false stagnation assessments is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F8-08 — Strategy success and failure evidence (INSUFFICIENT_EVIDENCE)
+
+Expected: Strategy success and failure evidence is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F8-09 — Assessment horizon adequacy (INSUFFICIENT_EVIDENCE)
+
+Expected: Assessment horizon adequacy is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F8-10 — Consistency between expected and observed outcomes (INSUFFICIENT_EVIDENCE)
+
+Expected: Consistency between expected and observed outcomes is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F9-01 — Learning updates supported by actual execution (INSUFFICIENT_EVIDENCE)
+
+Expected: Learning updates supported by actual execution is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F9-02 — Repeated ineffective actions (INSUFFICIENT_EVIDENCE)
+
+Expected: Repeated ineffective actions is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F9-03 — Repeated unsuccessful strategies (INSUFFICIENT_EVIDENCE)
+
+Expected: Repeated unsuccessful strategies is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F9-04 — Penalty applicability and contextual consistency (INSUFFICIENT_EVIDENCE)
+
+Expected: Penalty applicability and contextual consistency is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F9-05 — Penalty effectiveness against objective progress (INSUFFICIENT_EVIDENCE)
+
+Expected: Penalty effectiveness against objective progress is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F9-06 — Exploration and exploitation balance (INSUFFICIENT_EVIDENCE)
+
+Expected: Exploration and exploitation balance is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F9-07 — Utilization of successful actions and strategies (INSUFFICIENT_EVIDENCE)
+
+Expected: Utilization of successful actions and strategies is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### F9-08 — Behavioural improvement over the episode (INSUFFICIENT_EVIDENCE)
+
+Expected: Behavioural improvement over the episode is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### M-01 — Model request and response completeness (INSUFFICIENT_EVIDENCE)
+
+Expected: Model request and response completeness is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### M-02 — Response contract and schema validity (INSUFFICIENT_EVIDENCE)
+
+Expected: Response contract and schema validity is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### M-03 — Output truncation (INSUFFICIENT_EVIDENCE)
+
+Expected: Output truncation is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### M-04 — Inference failures, retries and cancellations (WARNING)
+
+Expected: Inference failures, retries and cancellations is supported by trace evidence.
+
+Finding class: `correctness_violation`; occurrences: `2`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.; request 5225d910ae8443c5b0514de1ffa40d12 inference state=parsing_failed; reason=Expecting value: line 1 column 1 (char 0); request 313e0984dda24e89b5d338b6cb7d8584 inference state=parsing_failed; reason=Expecting value: line 1 column 1 (char 0)
+
+Evidence: `['cb36cfa963a14306a45ac8189d153a10']` at `[300.4408333089996]` in `['episodes/20261201_1331_r01_blarglike/trace.jsonl']`; observed `request 5225d910ae8443c5b0514de1ffa40d12 inference state=parsing_failed; reason=Expecting value: line 1 column 1 (char 0)`.
+
+Evidence: `['f8fb050aab034669ac1ea28bd4770e49']` at `[300.3163573719994]` in `['episodes/20261201_1331_r01_cavebots/trace.jsonl']`; observed `request 313e0984dda24e89b5d338b6cb7d8584 inference state=parsing_failed; reason=Expecting value: line 1 column 1 (char 0)`.
+
+Source: `gca/gga_benchmark.py:1457` at recorded revision `ada35286e6e4e5ccd00baf7e05a1cce1486700ad` (dirty source tree: `True`).
+
+### M-05 — Inference latency and latency outliers (INSUFFICIENT_EVIDENCE)
+
+Expected: Inference latency and latency outliers is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### M-06 — Context budget utilization (INSUFFICIENT_EVIDENCE)
+
+Expected: Context budget utilization is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### M-07 — Redundant prompts, screenshots and history (INSUFFICIENT_EVIDENCE)
+
+Expected: Redundant prompts, screenshots and history is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### M-08 — Useful proposal generation relative to inference workload (INSUFFICIENT_EVIDENCE)
+
+Expected: Useful proposal generation relative to inference workload is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### T-01 — Trace schema and required fields (PASS)
+
+Expected: Trace schema and required fields is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required deterministic integrity evidence was present and valid.
+
+### T-02 — Event ID uniqueness (PASS)
+
+Expected: Event ID uniqueness is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required deterministic integrity evidence was present and valid.
+
+### T-03 — Event sequence integrity (PASS)
+
+Expected: Event sequence integrity is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required deterministic integrity evidence was present and valid.
+
+### T-04 — Timestamp consistency (PASS)
+
+Expected: Timestamp consistency is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required deterministic integrity evidence was present and valid.
+
+### T-05 — Correlation ID and reference integrity (INSUFFICIENT_EVIDENCE)
+
+Expected: Correlation ID and reference integrity is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### T-06 — Request, proposal and execution lifecycle reconciliation (INSUFFICIENT_EVIDENCE)
+
+Expected: Request, proposal and execution lifecycle reconciliation is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### T-07 — Trace drops, persistence errors and completeness (PASS)
+
+Expected: Trace drops, persistence errors and completeness is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Required deterministic integrity evidence was present and valid.
+
+### T-08 — Consistency between traces and reported aggregate metrics (INSUFFICIENT_EVIDENCE)
+
+Expected: Consistency between traces and reported aggregate metrics is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
+
+### B-01 — Benchmark configuration matches declared protocol (FAIL)
+
+Expected: Benchmark configuration matches declared protocol is supported by trace evidence.
+
+Finding class: `correctness_violation`; occurrences: `1`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: hybrid_config: actual=None; expected='V7.1'; hybrid_response_mode: actual='strategic'; expected='v7.1-coaching'; response_contract_version: actual=None; expected='gca-v7.1-coaching-v1'; enabled_capabilities.hybrid_config: actual=None; expected='V7.1'; enabled_capabilities.strategic_response_mode: actual='strategic'; expected='v7.1-coaching'; resolved_inference_configuration.response_mode: actual='strategic'; expected='v7.1-coaching'; resolved_inference_configuration.response_contract_version: actual=None; expected='gca-v7.1-coaching-v1'
+
+Evidence: `['benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config']` at `[None, None, None, None, None, None, None]` in `['episodes/20261201_1331_r01_asteroid_capitalist/trace.jsonl']`; observed `hybrid_config: actual=None; expected='V7.1'; hybrid_response_mode: actual='strategic'; expected='v7.1-coaching'; response_contract_version: actual=None; expected='gca-v7.1-coaching-v1'; enabled_capabilities.hybrid_config: actual=None; expected='V7.1'; enabled_capabilities.strategic_response_mode: actual='strategic'; expected='v7.1-coaching'; resolved_inference_configuration.response_mode: actual='strategic'; expected='v7.1-coaching'; resolved_inference_configuration.response_contract_version: actual=None; expected='gca-v7.1-coaching-v1'`.
+
+Evidence: `['benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config']` at `[None, None, None, None, None, None, None]` in `['episodes/20261201_1331_r01_blarglike/trace.jsonl']`; observed `hybrid_config: actual=None; expected='V7.1'; hybrid_response_mode: actual='strategic'; expected='v7.1-coaching'; response_contract_version: actual=None; expected='gca-v7.1-coaching-v1'; enabled_capabilities.hybrid_config: actual=None; expected='V7.1'; enabled_capabilities.strategic_response_mode: actual='strategic'; expected='v7.1-coaching'; resolved_inference_configuration.response_mode: actual='strategic'; expected='v7.1-coaching'; resolved_inference_configuration.response_contract_version: actual=None; expected='gca-v7.1-coaching-v1'`.
+
+Evidence: `['benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config']` at `[None, None, None, None, None, None, None]` in `['episodes/20261201_1331_r01_cavebots/trace.jsonl']`; observed `hybrid_config: actual=None; expected='V7.1'; hybrid_response_mode: actual='strategic'; expected='v7.1-coaching'; response_contract_version: actual=None; expected='gca-v7.1-coaching-v1'; enabled_capabilities.hybrid_config: actual=None; expected='V7.1'; enabled_capabilities.strategic_response_mode: actual='strategic'; expected='v7.1-coaching'; resolved_inference_configuration.response_mode: actual='strategic'; expected='v7.1-coaching'; resolved_inference_configuration.response_contract_version: actual=None; expected='gca-v7.1-coaching-v1'`.
+
+Evidence: `['benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config', 'benchmark-config']` at `[None, None, None, None, None, None, None]` in `['episodes/20261201_1331_r01_off_line/trace.jsonl']`; observed `hybrid_config: actual=None; expected='V7.1'; hybrid_response_mode: actual='strategic'; expected='v7.1-coaching'; response_contract_version: actual=None; expected='gca-v7.1-coaching-v1'; enabled_capabilities.hybrid_config: actual=None; expected='V7.1'; enabled_capabilities.strategic_response_mode: actual='strategic'; expected='v7.1-coaching'; resolved_inference_configuration.response_mode: actual='strategic'; expected='v7.1-coaching'; resolved_inference_configuration.response_contract_version: actual=None; expected='gca-v7.1-coaching-v1'`.
+
+Source: `gca/gga_benchmark.py:1723` at recorded revision `ada35286e6e4e5ccd00baf7e05a1cce1486700ad` (dirty source tree: `True`).
+
+Source: `tools/abti/cli.py:113` at recorded revision `ada35286e6e4e5ccd00baf7e05a1cce1486700ad` (dirty source tree: `True`).
+
+### B-02 — Game and episode coverage (PASS)
+
+Expected: Game and episode coverage is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.
+
+### B-03 — Gameplay duration and seed correctness (PASS)
+
+Expected: Gameplay duration and seed correctness is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.
+
+### B-04 — Score validity and normalization (PASS)
+
+Expected: Score validity and normalization is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.
+
+### B-05 — Aggregate score and metric calculation (PASS)
+
+Expected: Aggregate score and metric calculation is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: The required evidence was present and within the configured deterministic threshold.
+
+### B-06 — Historical comparison compatibility (INSUFFICIENT_EVIDENCE)
+
+Expected: Historical comparison compatibility is supported by trace evidence.
+
+Finding class: `evidence_coverage`; occurrences: `0`; games: `asteroid_capitalist, blarglike, cavebots, off_line`.
+
+Explanation: Relevant events exist, but required field-level evidence is not sufficient to verify this behavior.
 
 ## Intelligent investigation
 
 {
   "findings": [
     {
-      "classification": "gameplay intelligence gap",
-      "title": "Cavebots repeatedly samples visually ineffective actions before establishing gameplay",
+      "classification": "confirmed_defect",
+      "title": "The run was recorded as V7.1 but executed the strategic response mode",
       "evidence": [
-        "Episode 20261201_1331_r01_cavebots, controller hybrid-cpu-explorer-async-vlm-v3: at 1.31s, decision event 402eb658b54e4eb2aa0c85c71552b4bb selects mouse_move to (800,675); screenshot observation_000000.png is referenced by observation event f41324d270c54efeb42e690494c60a41. The assessment reports zero visual change.",
-        "Adjacent decisions at 1.46s, 1.66s, 1.87s and 2.10s try ArrowDown+ArrowLeft, ArrowLeft+ArrowUp, r, and ArrowDown. The first four actions have stagnant effects in the bounded package; recovery_count rises to 3. The r press completes, but no visible change is recorded.",
-        "The evaluator first reports an active battle score of 18 at 24.778s (event 32353bc1ca63452983a8c97a9e7bc4b8); later scores rise to 196 by 195.849s. This establishes eventual progress, but the early action sequence itself is not evidenced as useful.",
-        "Cavebots normalized score is 0.3267, up 0.1100 from the duration-compatible 300-second V7.1 reference. That improvement coexists with the initial ineffective-action interval."
+        "The benchmark configuration is explicitly invalid: hybrid_config=null, hybrid_response_mode=strategic, and response_contract_version=null; V7.1 expected hybrid_config=V7.1, v7.1-coaching, and gca-v7.1-coaching-v1.",
+        "The mismatch appears in all four episodes and in the resolved inference configuration. The comparison with V7-300s is marked incompatible, so its score delta is not a valid version comparison.",
+        "ABTI source excerpt: tools/abti/cli.py:113 forwards hybrid_config and response_mode only when supplied; the supplied benchmark config shows neither required V7.1 value took effect."
       ],
-      "confidence": 0.91,
+      "confidence": 1,
       "reproduction": [
-        "Open episodes/20261201_1331_r01_cavebots/trace.jsonl and follow observations 0\u20134, decision events 402eb658b54e4eb2aa0c85c71552b4bb, f02584b83acb4111ac8973b56591e524, 4fe8f8b8dc5d4a6cbd39e64ca3df05bf, b6791406486746f184d8df2612afdaf5, and ff705b2c17f64b6484dfd5d412fed80f.",
-        "Inspect corresponding screenshots/observation_000000.png and adjacent saved observations; correlate actions with input events and evaluator events around 24.778s."
+        "Inspect the supplied run config and B-01 evidence for each episode."
       ],
-      "recommendation": "Use game instructions and visual affordances to prioritize likely start/attack controls, then treat repeated no-change feedback as evidence to abandon an action family. Preserve the later successful behavior for comparison."
+      "recommendation": "Correct the benchmark invocation/configuration and verify the resolved response mode and contract before treating a run as V7.1 or comparing it with V7-300s.",
+      "root_cause_assessment": "Confirmed protocol/configuration mismatch. The available excerpt does not establish whether the initiating cause was omitted CLI arguments, a profile/default interaction, or dirty unarchived source.",
+      "files": [
+        "data/experiments/V7.1/20261201_1331/config.json",
+        "gca/gga_benchmark.py",
+        "tools/abti/cli.py"
+      ],
+      "functions": [
+        "run_gga_benchmark",
+        "main"
+      ],
+      "related_checks": [
+        "B-01"
+      ],
+      "minimal_correction": "Pass hybrid_config=V7.1 and hybrid_response_mode=v7.1-coaching; require the resolved response_contract_version to equal gca-v7.1-coaching-v1 before benchmark launch.",
+      "tests": [
+        "Configuration preflight rejects a V7.1 run when any required resolved field is absent or mismatched."
+      ],
+      "acceptance_criteria": [
+        "All four episode configs record the V7.1 preset, coaching response mode, and contract version.",
+        "Version comparison is eligible only after configuration validation passes."
+      ],
+      "priority": "high"
     },
     {
-      "classification": "gameplay intelligence gap",
-      "title": "Cavebots score resets after a high-scoring battle, with only partial recovery",
+      "classification": "further_investigation",
+      "title": "Blarglike scored zero after the opening action sequence failed to make progress",
       "evidence": [
-        "In the cavebots evaluator trace, battle 1 progresses from score 18 at 24.778s to 189 at 195.849s; best reaches 196. Event f26b95aee35d436c9645b2f447c6dc77 records the 189 reading.",
-        "At 220.377s, evaluator event 3756f82cebd547cdbf8bde882f5c1f82 reports battle_id 2 and current score 11 while best remains 196. Scores later rise to 35 at 244.78s and 59 at 269.175s, with no further new best in the provided events.",
-        "The episode ends at raw score 196 and normalized score 0.3267. The score reset and battle ID change are confirmed; whether the transition was a death, defeat, or deliberate restart is not established by these evaluator readings alone.",
-        "After 276.6s, input event 6e7e8a0424894855a7146aa0b1be53df records a keyup for e, and action event bcd30c39130d4b5f894196b1cd1bcce2 records completion of press_key e. The bounded evidence does not establish that this action caused recovery."
+        "Evaluator-only score samples show score 1 by 43.513 s and score 1 at every later sample through 299.358 s; these values were not gameplay-agent observations.",
+        "The supplied opening trace window links observation 0 to candidate action:0d44223ff9a2d01f and ArrowDown; that action is assessed stagnant. The next observation uses ArrowUp and is assessed changed. This does not establish why score remained at 1.",
+        "The opened observation_001108.png shows a mission-success screen, while the cited model request near 231.864 s references observation 001108 and includes a prompt fragment with duration 0.0. Without the response, proposal and execution records, it is unclear whether the agent was stuck on a terminal screen, restarted, or acted on stale observations.",
+        "M-04 reports request 5225d910ae8443c5b0514de1ffa40d12 parsing_failed at 300.441 s, after the final score sample."
       ],
-      "confidence": 0.95,
+      "confidence": 0.78,
       "reproduction": [
-        "Inspect the evaluator.score events at 195.849s, 220.377s, 244.78s and 269.175s in episodes/20261201_1331_r01_cavebots/trace.jsonl.",
-        "Review adjacent state and screenshot artifacts around 195\u2013221s to distinguish defeat, restart, or another battle transition; the supplied package does not resolve the cause."
+        "Retrieve blarglike decisions.jsonl, inputs.jsonl, states.jsonl, model_requests.jsonl, model_responses.jsonl, macros.jsonl, and trace.jsonl around 20–45 s, 218–245 s, and 299–300.5 s.",
+        "Correlate request 5225d910ae8443c5b0514de1ffa40d12 and observation 20261201_1331_r01_blarglike:1158 through its response, proposal, decision, input/execution, and lifecycle events; inspect screenshots 001108 and adjacent observations."
       ],
-      "recommendation": "Detect battle transitions and score resets explicitly, preserve the prior battle's successful policy, and evaluate whether the restart/recovery sequence is intentional and score maximizing."
+      "recommendation": "Determine whether the terminal-state image was acted on, whether restart input was sent, and what game instructions say drives score. Then correct the observed decision or terminal-state handling based on that evidence.",
+      "root_cause_assessment": "Zero score is confirmed. A game-start/terminal-state or ineffective-control explanation is plausible but unproven. The final parse failure cannot explain the preceding score plateau.",
+      "files": [
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_blarglike/decisions.jsonl",
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_blarglike/model_requests.jsonl",
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_blarglike/model_responses.jsonl",
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_blarglike/screenshots/observation_001108.png"
+      ],
+      "functions": [
+        "HybridHarness inference and proposal lifecycle (source attribution pending)"
+      ],
+      "related_checks": [
+        "M-04",
+        "B-01"
+      ],
+      "minimal_correction": "After correlation, make the smallest targeted correction: ensure the initial start input is valid and detect/recover from a terminal or mission-success screen instead of repeating ineffective play.",
+      "tests": [
+        "Replay the bounded saved event window offline to verify request-to-response-to-proposal-to-execution correlation and the selected correction."
+      ],
+      "acceptance_criteria": [
+        "The plateau is tied to a specific observed state/action chain; any proposed cause is supported by linked artifacts.",
+        "No evaluator-only score or state is represented as agent-visible."
+      ],
+      "priority": "high"
     },
     {
-      "classification": "optimization opportunity",
-      "title": "Benchmark aggregate improves against the compatible V7.1 run, driven by cavebots and asteroid_capitalist",
+      "classification": "further_investigation",
+      "title": "Off Line remained at zero despite repeated movement inputs",
       "evidence": [
-        "Current aggregate score is 0.118993 versus 0.078750 for the duration-compatible V7.1 300-second reference, a reported gain of 0.040243.",
-        "Asteroid Capitalist rises from normalized 0.09722 to 0.14931 (+0.05208); Cavebots rises from 0.21667 to 0.32667 (+0.11000).",
-        "Blarglike falls from 0.00111 to 0, and off_line remains 0. The overall improvement therefore does not indicate gains across all games.",
-        "The V3 comparison is marked duration-incompatible and has large per-game differences; it should not be treated as a controlled version comparison."
-      ],
-      "confidence": 0.99,
-      "reproduction": [
-        "Compare the supplied run summary with reference /home/zodrak/gca/data/experiments/V7-300s/abti-300s, using only the compatible 300-second comparison.",
-        "Verify that per-game normalized scores use the same scoring protocol before attributing changes to a harness capability."
-      ],
-      "recommendation": "Retain the Cavebots and Asteroid Capitalist changes as candidates for follow-up, then repeat the fixed benchmark to test whether the gains persist while addressing the zero-score games."
-    },
-    {
-      "classification": "gameplay intelligence gap",
-      "title": "Blarglike receives nearly five actions per second but scores zero",
-      "evidence": [
-        "The current Blarglike episode has raw score 1 and normalized score 0, with 1,498 effective actions (4.993/s), all press_key, and mean action duration 0.05s.",
-        "Compared with the compatible V7.1 reference, the tiny positive normalized score 0.00111 falls to zero despite essentially the same repeated press_key pattern. The separate V3 comparison is duration-incompatible.",
-        "No per-action decisions, screenshots, score progression, or game-specific request/response evidence for Blarglike are present in the supplied focused packages; the cause of the score is therefore unconfirmed."
+        "Evaluator-only samples show score 0 from 0.002 s through 299.740 s; they are not agent-visible.",
+        "The initial screenshot explicitly says “press space to start,” says score is time spent on the line, and explains arrow-key movement plus green-line, blue-square, and orange-square effects.",
+        "The supplied opening inputs use set_keys with ArrowRight+ArrowUp, then combinations including opposing ArrowDown+ArrowUp. Their nearby effects are assessed stagnant. This suggests the agent may not have started the game or may be issuing contradictory controls, but the bounded evidence does not link the full-game state or score transitions to those actions.",
+        "The trace summary says 29 model calls and 1,227 effective actions, with no execution errors; activity alone does not show that gameplay started or that controls were effective."
       ],
       "confidence": 0.88,
       "reproduction": [
-        "Inspect the Blarglike episode summary and inputs.jsonl for the repeated key and action cadence.",
-        "Use its states.jsonl, decisions.jsonl, and screenshots to identify whether the repeated key changes the scene or advances the objective; those event-level contents were not included in the supplied package."
+        "Retrieve off_line decisions.jsonl, inputs.jsonl, states.jsonl, model_requests.jsonl, model_responses.jsonl, macros.jsonl, and trace.jsonl for the first 30 s and representative later intervals.",
+        "Follow each startup observation/request/response/proposal into dispatched key events and subsequent screenshots; check for Space and inspect whether the avatar reaches the green line."
       ],
-      "recommendation": "Review the game instructions and visual state transitions, then test a small set of distinct key/action hypotheses and stop repeating actions that produce no measurable progress."
+      "recommendation": "Verify that the controller sends Space to start, uses non-conflicting movement keys, and bases navigation on visible line and hazard geometry. Identify the exact failed transition before changing policy.",
+      "root_cause_assessment": "Startup omission or contradictory key selection is a strong hypothesis from the visible instructions and initial action sample, but the complete startup decision/response chain was not supplied.",
+      "files": [
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_off_line/screenshots/observation_000000.png",
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_off_line/inputs.jsonl",
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_off_line/decisions.jsonl"
+      ],
+      "functions": [
+        "HybridHarness decision and action execution (source attribution pending)"
+      ],
+      "related_checks": [
+        "B-01"
+      ],
+      "minimal_correction": "If the linked startup trace confirms it, issue Space before movement and prevent simultaneous opposing direction keys.",
+      "tests": [
+        "Offline correlation confirms start-screen observation, model response/proposal, Space dispatch, and resulting gameplay screenshot."
+      ],
+      "acceptance_criteria": [
+        "Startup and movement behavior are supported by the linked observation/action/effect chain.",
+        "Evaluator-only score remains excluded from agent context."
+      ],
+      "priority": "high"
     },
     {
-      "classification": "gameplay intelligence gap",
-      "title": "Off_line remains at zero despite a large increase in input activity",
+      "classification": "further_investigation",
+      "title": "Cavebots made sustained progress, then began a second battle with a lower current score",
       "evidence": [
-        "The current off_line episode scores 0 and issues 1,228 set_keys actions (4.09/s); the compatible V7.1 reference also scores 0 but records 1,227 actions.",
-        "The duration-incompatible V3 comparison reports a positive reference score of 0.07426 and only 254 set_keys actions, so it is not direct evidence of a regression under matched conditions.",
-        "The supplied evidence contains no off_line event-level screenshots, key values, decisions, or score progression, so the effective strategy and reason for the zero score cannot be determined."
+        "Evaluator-only samples rise to 189 at 195.849 s; at 220.377 s the evaluator reports battle_id=2 and current score 11 while best remains 196. At 299.785 s current score is 90. These evaluator readings are not agent-visible.",
+        "The bounded opening trace links observation 0 to a mouse_move at (800,675), assessed stagnant; observation 1 to ArrowDown+ArrowLeft, also assessed stagnant. Later supplied decision evidence includes ArrowLeft+ArrowRight, another contradictory pair, and a learned action-effect table with several low-effect candidates.",
+        "F7-02 reports 14 missed decision boundaries, including a startup event missing five ticks and repeated one-tick gaps. The supplied trace excerpt attributes the count to capture scheduling in gca/gga_benchmark.py:926; measured jitter is small, so missed boundaries appear associated with capture/loop timing rather than excessive reported scheduling jitter.",
+        "Request 313e0984dda24e89b5d338b6cb7d8584 was created at 39.933 s from observation 191, but its response/proposal/execution chain is not in the focused event window."
       ],
-      "confidence": 0.83,
+      "confidence": 0.84,
       "reproduction": [
-        "Inspect episodes/20261201_1331_r01_off_line/inputs.jsonl, decisions.jsonl, states.jsonl and screenshots to establish which keys are held and how the board changes.",
-        "Compare against the V7.1 compatible episode under the same seed and scoring rules; treat the V3 result as an exploratory clue only."
+        "Retrieve cavebots trace.jsonl windows around 1.31–1.7 s, 19.7–20.1 s, 38.4–40.2 s, 195–221 s, and 276–300.4 s, plus matching screenshots and decision/input/request/response/proposal artifacts.",
+        "Follow request 313e0984dda24e89b5d338b6cb7d8584 through completion/parsing, proposal lifecycle, decision use, input execution, and resulting observations.",
+        "Correlate battle transition events around 195.849–220.377 s with nearby screenshots and actions; do not feed evaluator readings back into the agent-side causal explanation."
       ],
-      "recommendation": "Check whether the set_keys sequence changes game state and whether the evaluator captures the intended objective. Use observed board changes to select and retain actions that advance it."
+      "recommendation": "First establish whether battle 1 ended in defeat and whether the agent recognized the new battle from permitted visuals. Separately address contradictory direction candidates if the linked decisions confirm they were selected. Inspect capture/decision-loop timing before attributing missed ticks to a specific source cause.",
+      "root_cause_assessment": "Battle transition and score reset are observed evaluator facts, not proof of death or agent knowledge. Contradictory controls and missed boundaries may reduce effectiveness, but the correlation evidence is insufficient to claim either caused the reset or lower score.",
+      "files": [
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_cavebots/trace.jsonl",
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_cavebots/model_requests.jsonl",
+        "gca/gga_benchmark.py"
+      ],
+      "functions": [
+        "run_gga_benchmark"
+      ],
+      "related_checks": [
+        "F7-02",
+        "M-04",
+        "B-01"
+      ],
+      "minimal_correction": "Use linked evidence to correct only the confirmed issue; if contradictory movement is confirmed, filter opposite directions before dispatch and update action-effect selection to avoid repeatedly ineffective candidates.",
+      "tests": [
+        "Offline trace correlation covers battle transition, request 313e0984dda24e89b5d338b6cb7d8584, and missed-boundary events without gameplay replay."
+      ],
+      "acceptance_criteria": [
+        "Transition cause is distinguished from evaluator score reporting and tied to visible observations/actions.",
+        "Missed-boundary events are explained by capture/decision timing evidence.",
+        "Source attribution acknowledges the missing dirty diff."
+      ],
+      "priority": "medium"
     },
     {
-      "classification": "architectural weakness",
-      "title": "Strategic guidance and action-effect feedback do not demonstrably align with reward",
+      "classification": "further_investigation",
+      "title": "Asteroid Capitalist reached its best score early but repeatedly returned to zero current score",
       "evidence": [
-        "For all four current games, the summary reports zero reward samples and null reward mean; current strategy_events are empty.",
-        "In the cavebots decisions included here, guidance_valid is false, guidance is null, guidance_influenced_cpu is false, and learned_penalty_effect.selection_changed is false. These events show no guidance influence in the inspected decisions.",
-        "The run summary reports 98 model calls and 6,370,268 total tokens, while the hybrid configuration and strategy assessments are absent or empty. This does not prove guidance failed elsewhere, but the supplied telemetry cannot connect model advice, action effects, or reward to score changes."
+        "Evaluator-only samples reach best 860 by 145.801 s; current score later reads zero at 170.147, 194.552, and 267.735 s, while later samples show nonzero current score. These readings are not agent-visible.",
+        "The supplied opening effect record ties observation 0 to click_hold at (800,850), followed by observation 1 with ArrowRight and a stagnant visual assessment. The provided evidence does not include the intervening screenshots or later action/request chains around score transitions.",
+        "There are 24 model calls and 606 effective actions with zero execution errors/timeouts. A final request is cancelled by episode lifecycle, which is consistent with episode shutdown and does not itself establish a gameplay defect."
       ],
-      "confidence": 0.94,
+      "confidence": 0.72,
       "reproduction": [
-        "Inspect each episode's decisions.jsonl and trace.jsonl for guidance, proposal, reward and evaluator events; the supplied cavebots events include decision-level evidence at 1.31\u20132.10s.",
-        "Cross-correlate any advice with request_id, response artifact, proposal_id, selected action, resulting input events, and subsequent evaluator scores."
+        "Retrieve asteroid_capitalist states.jsonl, decisions.jsonl, inputs.jsonl, model_requests.jsonl, model_responses.jsonl, macros.jsonl, and screenshots around 42–50 s, 127–171 s, 213–220 s, and 256–270 s.",
+        "Correlate observations, requests, responses, proposals, input executions, and lifecycle events around evaluator score samples; inspect screenshots before and after each apparent reset."
       ],
-      "recommendation": "Record accepted and rejected guidance with request/response and proposal correlations, the selected versus counterfactual action, subsequent visual/evaluator effects, and reward attribution. Keep score and reward definitions distinct."
+      "recommendation": "Determine whether zero readings reflect a player death/restart, a game-state transition, or evaluator behavior by correlating visible screens and inputs. If repeated deaths are confirmed, identify the immediately preceding visible hazard and action before changing control policy.",
+      "root_cause_assessment": "Score progression and resets are confirmed as evaluator-side facts. Their gameplay cause cannot be inferred from the provided coarse samples; no agent-visible score use is established.",
+      "files": [
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_asteroid_capitalist/trace.jsonl",
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_asteroid_capitalist/screenshots/observation_000000.png",
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_asteroid_capitalist/model_requests.jsonl"
+      ],
+      "functions": [
+        "HybridHarness decision and action execution (source attribution pending)"
+      ],
+      "related_checks": [
+        "B-01"
+      ],
+      "minimal_correction": "Correlate visible reset/death state and prior inputs first; make only the narrow correction supported by that sequence.",
+      "tests": [
+        "Offline correlation of score-transition windows to screenshots, decisions, model lifecycle, and dispatched inputs."
+      ],
+      "acceptance_criteria": [
+        "Each proposed reset cause has a visible and correlated event chain.",
+        "Evaluator-only values are not described as agent-visible."
+      ],
+      "priority": "investigate"
     },
     {
-      "classification": "telemetry deficiency",
-      "title": "Score progression and strategy lifecycle coverage are incomplete in the benchmark summary",
+      "classification": "confirmed_defect",
+      "title": "Two model requests failed response parsing near episode boundaries",
       "evidence": [
-        "The summary's score_progression arrays are empty for every game, although the cavebots focused package contains a sequence of evaluator scores and the asteroid focused package contains multiple score readings.",
-        "Current strategy_events are empty for all games, and the available focused events provide no complete response text, screenshot sequence, or full lifecycle for proposals/macros/controllers.",
-        "The evidence package supports a confirmed cavebots best score of 196 and an asteroid best score of 860, but does not supply enough event-level material to audit all score-stagnant intervals or repeated strategies in the other episodes."
+        "M-04 records parsing_failed with “Expecting value: line 1 column 1 (char 0)” for Blarglike request 5225d910ae8443c5b0514de1ffa40d12 at 300.441 s and Cavebots request 313e0984dda24e89b5d338b6cb7d8584 at 300.316 s.",
+        "The supplied trace excerpt at gca/gga_benchmark.py:1457–end-of-episode shows finish_episode followed by inference lifecycle emission, but does not establish why the Codex CLI output was empty or unparsable."
       ],
       "confidence": 0.99,
       "reproduction": [
-        "Compare the episode trace evaluator.score records with score_progression in the summary.",
-        "Inspect the bounded evidence index and each episode's decisions, states, requests, responses, macros and inputs to determine which lifecycle and score correlations were omitted."
+        "Retrieve the exact request/response records and trace events for both request IDs, including process exit status, stdout/stderr, response artifact and lifecycle order."
       ],
-      "recommendation": "Populate score progression from evaluator events and preserve correlation IDs through request, response, proposal, selection, input execution, state change and score updates. Report missing artifacts explicitly."
+      "recommendation": "Classify whether the empty output is caused by deadline/episode cancellation, CLI failure, or parser assumptions before changing retry behavior; preserve the raw response and error context in diagnostics.",
+      "root_cause_assessment": "Parsing failures are confirmed; their cause and any gameplay impact are unresolved. Both occurred at approximately episode expiry, so they do not explain the earlier score plateaus.",
+      "files": [
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_blarglike/model_requests.jsonl",
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_blarglike/model_responses.jsonl",
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_cavebots/model_requests.jsonl",
+        "data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_cavebots/model_responses.jsonl",
+        "gca/gga_benchmark.py"
+      ],
+      "functions": [
+        "finish_episode"
+      ],
+      "related_checks": [
+        "M-04"
+      ],
+      "minimal_correction": "Add an explicit lifecycle/deadline guard and retain raw CLI output/exit status so episode-boundary cancellation is distinguishable from malformed model output.",
+      "tests": [
+        "Offline tests cover empty stdout, nonzero CLI exit, valid response, and episode-expiry cancellation as separate lifecycle outcomes."
+      ],
+      "acceptance_criteria": [
+        "Each parse failure is assigned a supported cause and linked request/response IDs.",
+        "Retry or cancellation behavior is documented and does not misclassify episode expiry."
+      ],
+      "priority": "medium"
     },
     {
-      "classification": "performance regression",
-      "title": "Cavebots startup capture delay and scheduling gaps reduce early control opportunities",
+      "classification": "further_investigation",
+      "title": "Historical source attribution is limited by the unarchived dirty diff",
       "evidence": [
-        "At 1.31s in Cavebots, observation event f41324d270c54efeb42e690494c60a41 records screenshot_capture_latency_s of 1.109256s, above the supplied 0.500s warning threshold. The correlated decision event 402eb658b54e4eb2aa0c85c71552b4bb sees that observation and returns in 0.032078s.",
-        "At 1.4004s, event 3defabd1357d4bbdb0da9fe73d8c5fc5 records five missed decision boundaries between ticks 1 and 7. The remaining supplied cavebots boundary events record further misses at 20.0004, 38.6007, 62.6006, 65.6011, 80.6006, 87.8190, 95.2006, 109.6030 and 276.8004s.",
-        "Aggregate observation-to-action mean is 0.20091s (p95 0.20461s); the first screenshot capture is a clear outlier, while the provided benchmark summary reports zero execution errors and zero decision timeouts."
+        "The supplied source excerpts identify recorded revision ada35286e6e4e5ccd00baf7e05a1cce1486700ad but mark source_tree_dirty=true and historical_patch_available=false.",
+        "The excerpt at gca/gga_benchmark.py:926 shows capture occurs before the next decision boundary and logs missed ticks; it supports the recorded code path, but cannot prove the dirty working-tree version matched the excerpt at run time."
       ],
-      "confidence": 0.98,
+      "confidence": 1,
       "reproduction": [
-        "Follow observation event f41324d270c54efeb42e690494c60a41 through request add928f89ddb4fa0b9c1ecddd13a73bd, decision event 402eb658b54e4eb2aa0c85c71552b4bb and its dispatched mouse_move input event 1096f43f82ad4157a52f0aef54d4c074.",
-        "Review all ten listed runtime.missed_decision_boundaries IDs in the Cavebots trace and inspect neighboring scheduling and action events."
+        "Recover the exact run environment archive, dirty diff, or source snapshot if one exists; compare it with the recorded revision before assigning implementation-level causes."
       ],
-      "recommendation": "Investigate the first capture delay separately from steady-state capture and determine why boundaries are skipped. Preserve missed-boundary counts and capture timing in per-episode reports."
-    },
-    {
-      "classification": "performance regression",
-      "title": "Cavebots action completion can extend past the nominal 0.2-second trial horizon",
-      "evidence": [
-        "At 38.4529\u201338.7583s, execution fd7e8ac6d185415281910863da04af71:b0bf5b8e completes a right-button click_hold at (800,450) in 0.2340s, exceeding the 0.2s trial horizon recorded in the decision payload.",
-        "At 276.6016\u2013276.9070s, execution 8d74decfc6a14a15a854d1b7d9fceb35:2fc01f93 completes press_key e in 0.1905s. These are examples, not proof that all actions are late.",
-        "Aggregate action dispatch latency is low (mean 0.00610s, p95 0.01886s); the measured concern is action completion/trial duration, not dispatch overhead."
+      "recommendation": "Treat behavioral findings as artifact-grounded and source attribution as provisional until the run's dirty diff or exact source snapshot is recovered.",
+      "root_cause_assessment": "Historical run behavior is recorded; implementation attribution remains uncertain because the dirty diff was not archived.",
+      "files": [
+        "gca/gga_benchmark.py",
+        "tools/abti/cli.py"
       ],
-      "confidence": 0.9,
-      "reproduction": [
-        "Follow correlation execution_id fd7e8ac6d185415281910863da04af71:b0bf5b8e from input event 2cf64eaa4e0b4d63ab9999a36da9b8b1 to action event 004eec7a2e2443de94c1af692f69e3dc.",
-        "Follow execution_id 8d74decfc6a14a15a854d1b7d9fceb35:2fc01f93 from event 6e7e8a0424894855a7146aa0b1be53df to action event bcd30c39130d4b5f894196b1cd1bcce2."
+      "functions": [
+        "run_gga_benchmark",
+        "main"
       ],
-      "recommendation": "Compare action completion time with observation cadence and determine whether in-flight actions delay or overlap subsequent decisions. Record completion-latency distributions by action type."
-    },
-    {
-      "classification": "telemetry deficiency",
-      "title": "End-of-episode inference cancellations are not enough to establish lost gameplay work",
-      "evidence": [
-        "M-04 flags two cancellation events per game near the episode boundary: at 283.0836 and 300.5493s for Asteroid Capitalist; 290.6833 and 300.4409s for Blarglike; 293.5377 and 300.3167s for Cavebots; and 298.6375 and 300.3328s for off_line.",
-        "Each game records one cancelled inference in its lifecycle totals. The supplied adjacent lifecycle evidence does not include request IDs, cancellation reasons, response artifacts, or whether a useful response was discarded.",
-        "Cancellation near an episode deadline may be expected cleanup; classify as an observability concern rather than a confirmed correctness defect."
+      "related_checks": [
+        "B-01",
+        "F7-02",
+        "M-04"
       ],
-      "confidence": 0.86,
-      "reproduction": [
-        "For each listed episode, follow the cancellation event ID in trace.jsonl to adjacent model.inference_lifecycle events and model_requests.jsonl/model_responses.jsonl.",
-        "Check whether the request was still relevant before the episode deadline and whether its response would have scheduled an action."
+      "minimal_correction": "Archive the exact source diff or clean source snapshot alongside future benchmark artifacts.",
+      "tests": [
+        "Artifact packaging check verifies revision and dirty diff/source snapshot are preserved."
       ],
-      "recommendation": "Log cancellation reason, request age, deadline remaining, response state and whether cancellation was episode cleanup or interrupted decision work."
-    },
-    {
-      "classification": "architectural weakness",
-      "title": "Current macro and generated-controller telemetry does not demonstrate a usable controller path",
-      "evidence": [
-        "The benchmark configuration has macro_execution enabled but controller_generation false.",
-        "For current episodes, lifecycle totals show no macro lifecycle events; the supplied cavebots decisions have action_program, proposal_id, macro_id and generated_controller_id all null, with macro_runtime inactive.",
-        "The compatible V7.1 comparison records macro lifecycle activity for Blarglike (17 generated, 15 compilation failures, 2 compiled and accepted) and off_line (28 generated, all 28 compilation failures). The current run has fewer model calls and no reported macro attempts, but no matched event-level evidence establishes why or whether this was beneficial."
+      "acceptance_criteria": [
+        "Future run artifacts identify the exact executed source tree, including dirty changes."
       ],
-      "confidence": 0.91,
-      "reproduction": [
-        "Inspect current macros.jsonl and decisions.jsonl for lifecycle records and correlate any request/response with proposal or macro IDs.",
-        "For the V7.1 reference, inspect the reported Blarglike and off_line macro lifecycle events and verify generated, compiled, accepted and started transitions."
-      ],
-      "recommendation": "Report macro generation, compilation, acceptance, start, completion and rejection reasons with IDs. Separate a controller capability being enabled from evidence that it actually ran."
+      "priority": "low"
     }
   ],
-  "summary": "The 300-second V7.1-compatible aggregate improves by 0.040243 to 0.118993, with gains in Cavebots and Asteroid Capitalist; Blarglike regresses to zero and off_line remains zero. Cavebots reaches a best score of 196, then starts battle 2 at 220.377s with score 11 and only recovers to 59 in the supplied later readings. Early Cavebots exploration includes several no-change actions, while its first screenshot takes 1.109s and the trace records ten missed decision-boundary events. Reward samples and current strategy events are absent, limiting conclusions about guidance, learning, and reward alignment. All reproduction paths refer to the supplied event packages and artifact names; causes not established by adjacent events are labeled as hypotheses or telemetry gaps.",
+  "summary": "Findings are grounded in the supplied bounded evidence and the screenshots opened. The V7.1 configuration mismatch is confirmed and invalidates the historical version comparison. Blarglike and Off Line are confirmed zero-normalized-score episodes, but their gameplay root causes remain unresolved because linked later event windows and response/proposal chains are not included. Cavebots and Asteroid Capitalist show meaningful evaluator-side progress with score resets/transitions whose causes cannot be assigned to the agent from the supplied samples. Evaluator values are not treated as agent-visible. Source-level attribution remains provisional because the run was dirty and its diff was not archived.",
   "status": "complete"
 }

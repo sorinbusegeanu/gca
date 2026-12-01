@@ -16,7 +16,7 @@ import re
 import time
 import uuid
 from functools import lru_cache
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -1700,6 +1700,8 @@ class HybridHarness:
                                              if completed else None),
             "inference_pending": bool(self._task and not self._task.done()),
             "temporal_memory": self.temporal_memory.summary(),
+            "action_effects": [asdict(effect) for effect in new_effects],
+            "internal_reward_updates": list(self.explorer.last_reward_updates),
             "generated_controller_id": generated_controller_id,
             "generated_controller_result": ({
                 "actions": list(generated_result.actions),

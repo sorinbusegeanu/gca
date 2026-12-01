@@ -4,6 +4,7 @@ import asyncio
 import math
 import time
 from collections import deque
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,8 +31,30 @@ from gca.gga_benchmark import (
     _game_context,
     _sample_frames,
     _score_improves,
+    _resolve_version_execution_profile,
 )
 from harnesses.actions import ActionContract
+
+
+def test_version_profile_resolves_v71_and_rejects_inconsistent_protocol() -> None:
+    args = SimpleNamespace(benchmark_version="V7.1", agent="hybrid", hybrid_config=None,
+        model="gpt-6-luna", reasoning_effort="medium", hybrid_response_mode=None)
+    assert _resolve_version_execution_profile(args,
+        selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67) == "V7.1"
+    assert args.hybrid_config == "V7.1"
+    assert args.hybrid_response_mode == "v7.1-coaching"
+
+    args = SimpleNamespace(benchmark_version="V7.1", agent="hybrid", hybrid_config=None,
+        model="gpt-6-luna", reasoning_effort="medium", hybrid_response_mode="strategic")
+    with pytest.raises(SystemExit, match="requires four official games, 300 seconds"):
+        _resolve_version_execution_profile(args,
+            selected_ids=OFFICIAL_GAME_ORDER, duration_s=600, run_count=1, base_seed=67)
+
+    args = SimpleNamespace(benchmark_version="V7.1", agent="hybrid", hybrid_config="V7",
+        model="gpt-6-luna", reasoning_effort="medium", hybrid_response_mode=None)
+    with pytest.raises(SystemExit, match="requires hybrid_config=V7.1"):
+        _resolve_version_execution_profile(args,
+            selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
 def test_public_practice_catalog_matches_official_four_games() -> None:

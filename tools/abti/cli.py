@@ -71,7 +71,7 @@ def _parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--hybrid-config")
     benchmark.add_argument("--model", default="gpt-6-luna")
     benchmark.add_argument("--reasoning-effort", default="medium")
-    benchmark.add_argument("--response-mode", choices=("strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "native-qwen", "compact-structured", "v7-coaching"))
+    benchmark.add_argument("--response-mode", choices=("strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "native-qwen", "compact-structured", "v7-coaching", "v7.1-coaching"))
     benchmark.add_argument("--seed", type=int, default=67)
     benchmark.add_argument("--duration-s", type=float, default=300)
     benchmark.add_argument("--output", type=Path)

@@ -1,310 +1,147 @@
 # Improvements
 
-## IMP-20B0425AF8 — Inspect gca/gga_benchmark.py and implement a focused correction for F7-02; add a regression test that reproduces the evidence.
+## Actionable improvements
 
-Priority: medium · Confidence: 0.5 · Effort: medium
+### IMP-ABTI-B01-V71-CONFIG — The run is labelled V7.1 but its saved configuration used no V7.1 hybrid profile and the strategic response contract.
 
-Problem: Missed decision boundaries and scheduling gaps
+Priority: **critical**; expected benefit: Version labels describe the actual agent, response contract and protocol; invalid historical scores cannot be presented as controlled V7.1 results.
 
-Root cause hypothesis: Validate during implementation; deterministic evidence alone does not establish root cause.
+Related findings: B-01
 
-Implementation: Inspect gca/gga_benchmark.py and implement a focused correction for F7-02; add a regression test that reproduces the evidence.
+Root-cause assessment: Confirmed from config.json and trace evidence: run_gga_benchmark accepted the V7.1 label without deriving the V7.1 hybrid profile; the execution profile was therefore recorded as hybrid_config=null and response_mode=strategic.
 
-Files: gca/gga_benchmark.py
+Evidence: ["data/experiments/V7.1/20261201_1331/config.json: hybrid_config=null, hybrid_response_mode=strategic, response_contract_version absent", "data/experiments/V7.1/20261201_1331/results.json: original per-game scores and aggregate retained", "The benchmark configuration is explicitly invalid: hybrid_config=null, hybrid_response_mode=strategic, and response_contract_version=null; V7.1 expected hybrid_config=V7.1, v7.1-coaching, and gca-v7.1-coaching-v1.", "The mismatch appears in all four episodes and in the resolved inference configuration. The comparison with V7-300s is marked incompatible, so its score delta is not a valid version comparison.", "ABTI source excerpt: tools/abti/cli.py:113 forwards hybrid_config and response_mode only when supplied; the supplied benchmark config shows neither required V7.1 value took effect."]
 
-Tests: ["Add a synthetic trace regression test for F7-02.", "Run the focused benchmark and trace test suites."]
+Files/functions: gca/gga_benchmark.py, tools/abti/cli.py, tools/abti/checks.py — _resolve_version_execution_profile, run_gga_benchmark, _benchmark_config_mismatches
 
-Experiment: Reanalyse the affected historical episode, then compare a controlled four-game run.
+Proposed code change: Resolve V7.1 to hybrid_config=V7.1 and response_mode=v7.1-coaching before profile/model creation; validate model, contract version, enabled V7.1 capabilities, four-game 300-second protocol, seed 67, one run and headless execution before creating the output directory.
 
-Acceptance: ["The reproduced F7-02 finding is resolved or accurately classified as insufficient evidence.", "No trace drops or benchmark scoring regressions."]
+Regression tests: ["tests/test_gga.py::test_version_profile_resolves_v71_and_rejects_inconsistent_protocol", "tests/test_abti.py::test_v71_configuration_profile_detects_recorded_strategic_run"]
 
-Codex instruction: Inspect gca/gga_benchmark.py; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
+Acceptance criteria: ["Resolved V7.1 configuration matches the declared execution profile before gameplay starts.", "B-01 is FAIL for 20261201_1331 without changing its saved scores.", "B-01 is PASS for a fully matching V7.1 configuration."]
 
-Evidence: [{"check_id": "F7-02", "functional_category": "F7", "status": "WARNING", "severity": "medium", "affected_games": ["cavebots"], "affected_episodes": ["20261201_1331_r01_cavebots"], "occurrence_count": 10, "observed_value": "missed decision boundaries=5; missed decision boundaries=1", "expected_behaviour": "Missed decision boundaries and scheduling gaps is supported by trace evidence.", "timestamps": [1.4004427999989275, 20.000394890999814, 38.60071104999952, 62.600606680000055, 65.60114658999919, 80.60062305700012, 87.81896777699876, 95.20056357700014, 109.60299256500002, 276.80044391999945], "event_ids": ["3defabd1357d4bbdb0da9fe73d8c5fc5", "f95ed1c5b7454fea920e55a554f7663e", "94a50063b3aa4e3aadc523858fbdd3f2", "cda8d26d0a804669896094d90687bab9", "c30dd9f1d9534b63b51b26aa5d8d604f", "8d9d539737eb421e8ebd8d57359a7d68", "1d7799607dc9415fb14442baca98f4bf", "3da4c00311a749cc9cbc15fecb6ebeed", "d9185a9dd79b41b4acfec84d965bbdfc", "ea62012966cd4815ac771883a16231dd"], "artifact_references": ["episodes/20261201_1331_r01_cavebots/trace.jsonl"], "explanation": "missed decision boundaries=5; missed decision boundaries=1", "source_location": null, "finding_class": "statistical_anomaly"}]
+Complete Codex instruction:
 
-## IMP-196ADAB04C — Inspect gca/gga_benchmark.py and implement a focused correction for F7-03; add a regression test that reproduces the evidence.
+In gca/gga_benchmark.py::_resolve_version_execution_profile and tools/abti/cli.py::main, derive the V7.1 execution profile from --benchmark-version before gameplay. Reject explicit conflicts with a field-specific SystemExit. Record response_contract_version and validate the same profile in tools/abti/checks.py::_benchmark_config_mismatches. Add tests for automatic resolution, each rejected mismatch, and B-01 detection of the historical null/strategic configuration. Do not edit the historical results.json or scores. Acceptance: a dry-run V7.1 config records V7.1, v7.1-coaching, gca-v7.1-coaching-v1, gpt-6-luna/medium and all protocol values; B-01 fails on the preserved 20261201_1331 run and passes for the resolved profile.
 
-Priority: medium · Confidence: 0.5 · Effort: medium
+### IMP-63CCD24E01 — Two model requests failed response parsing near episode boundaries
 
-Problem: Screenshot capture latency
+Priority: **medium**; expected benefit: Classify whether the empty output is caused by deadline/episode cancellation, CLI failure, or parser assumptions before changing retry behavior; preserve the raw response and error context in diagnostics.
 
-Root cause hypothesis: Validate during implementation; deterministic evidence alone does not establish root cause.
+Related findings: M-04
 
-Implementation: Inspect gca/gga_benchmark.py and implement a focused correction for F7-03; add a regression test that reproduces the evidence.
+Root-cause assessment: Parsing failures are confirmed; their cause and any gameplay impact are unresolved. Both occurred at approximately episode expiry, so they do not explain the earlier score plateaus.
 
-Files: gca/gga_benchmark.py
+Evidence: ["M-04 records parsing_failed with “Expecting value: line 1 column 1 (char 0)” for Blarglike request 5225d910ae8443c5b0514de1ffa40d12 at 300.441 s and Cavebots request 313e0984dda24e89b5d338b6cb7d8584 at 300.316 s.", "The supplied trace excerpt at gca/gga_benchmark.py:1457–end-of-episode shows finish_episode followed by inference lifecycle emission, but does not establish why the Codex CLI output was empty or unparsable."]
 
-Tests: ["Add a synthetic trace regression test for F7-03.", "Run the focused benchmark and trace test suites."]
+Files/functions: data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_blarglike/model_requests.jsonl, data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_blarglike/model_responses.jsonl, data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_cavebots/model_requests.jsonl, data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_cavebots/model_responses.jsonl, gca/gga_benchmark.py — finish_episode
 
-Experiment: Reanalyse the affected historical episode, then compare a controlled four-game run.
+Proposed code change: Add an explicit lifecycle/deadline guard and retain raw CLI output/exit status so episode-boundary cancellation is distinguishable from malformed model output.
 
-Acceptance: ["The reproduced F7-03 finding is resolved or accurately classified as insufficient evidence.", "No trace drops or benchmark scoring regressions."]
+Regression tests: ["Offline tests cover empty stdout, nonzero CLI exit, valid response, and episode-expiry cancellation as separate lifecycle outcomes."]
 
-Codex instruction: Inspect gca/gga_benchmark.py; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
+Acceptance criteria: ["Each parse failure is assigned a supported cause and linked request/response IDs.", "Retry or cancellation behavior is documented and does not misclassify episode expiry."]
 
-Evidence: [{"check_id": "F7-03", "functional_category": "F7", "status": "WARNING", "severity": "medium", "affected_games": ["cavebots"], "affected_episodes": ["20261201_1331_r01_cavebots"], "occurrence_count": 2, "observed_value": "F7-03 latency 1.109s exceeds 0.500s", "expected_behaviour": "Screenshot capture latency is supported by trace evidence.", "timestamps": [1.31, 1.31], "event_ids": ["f41324d270c54efeb42e690494c60a41", "402eb658b54e4eb2aa0c85c71552b4bb"], "artifact_references": ["episodes/20261201_1331_r01_cavebots/trace.jsonl"], "explanation": "F7-03 latency 1.109s exceeds 0.500s", "source_location": null, "finding_class": "statistical_anomaly"}]
+Complete Codex instruction:
 
-## IMP-8DD5AF6BF2 — Inspect catalog/models/ and harnesses/vlm/ and implement a focused correction for M-04; add a regression test that reproduces the evidence.
+Classify whether the empty output is caused by deadline/episode cancellation, CLI failure, or parser assumptions before changing retry behavior; preserve the raw response and error context in diagnostics. Files: data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_blarglike/model_requests.jsonl, data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_blarglike/model_responses.jsonl, data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_cavebots/model_requests.jsonl, data/experiments/V7.1/20261201_1331/episodes/20261201_1331_r01_cavebots/model_responses.jsonl, gca/gga_benchmark.py. Functions: finish_episode. Regression tests: Offline tests cover empty stdout, nonzero CLI exit, valid response, and episode-expiry cancellation as separate lifecycle outcomes.. Acceptance: Each parse failure is assigned a supported cause and linked request/response IDs.; Retry or cancellation behavior is documented and does not misclassify episode expiry.
 
-Priority: medium · Confidence: 0.5 · Effort: medium
 
-Problem: Inference failures, retries and cancellations
+## Findings requiring further investigation
 
-Root cause hypothesis: Validate during implementation; deterministic evidence alone does not establish root cause.
+### F7-02 — The required evidence was present and within the configured deterministic threshold.; missed decision boundaries=5; missed decision boundaries=1
+### M-04 — The required evidence was present and within the configured deterministic threshold.; request 5225d910ae8443c5b0514de1ffa40d12 inference state=parsing_failed; reason=Expecting value: line 1 column 1 (char 0); request 313e0984dda24e89b5d338b6cb7d8584 inference state=parsing_failed; reason=Expecting value: line 1 column 1 (char 0)
+### Blarglike scored zero after the opening action sequence failed to make progress — Blarglike scored zero after the opening action sequence failed to make progress
+### Off Line remained at zero despite repeated movement inputs — Off Line remained at zero despite repeated movement inputs
+### Cavebots made sustained progress, then began a second battle with a lower current score — Cavebots made sustained progress, then began a second battle with a lower current score
+### Asteroid Capitalist reached its best score early but repeatedly returned to zero current score — Asteroid Capitalist reached its best score early but repeatedly returned to zero current score
+### Historical source attribution is limited by the unarchived dirty diff — Historical source attribution is limited by the unarchived dirty diff
+### zero-score:blarglike — blarglike completed with normalized score 0.0.
+### zero-score:off_line — off_line completed with normalized score 0.0.
 
-Implementation: Inspect catalog/models/ and harnesses/vlm/ and implement a focused correction for M-04; add a regression test that reproduces the evidence.
+Classification: `further_investigation`; priority: `medium`.
+Evidence: [{"check_id": "F7-02", "functional_category": "F7", "status": "WARNING", "severity": "medium", "affected_games": ["cavebots"], "affected_episodes": ["20261201_1331_r01_cavebots"], "occurrence_count": 14, "observed_value": "missed decision boundaries=5; missed decision boundaries=1", "expected_behaviour": "Missed decision boundaries and scheduling gaps is supported by trace evidence.", "timestamps": [1.4004427999989275, 20.000394890999814, 38.60071104999952, 62.600606680000055, 65.60114658999919, 80.60062305700012, 87.81896777699876, 95.20056357700014, 109.60299256500002, 276.80044391999945], "event_ids": ["3defabd1357d4bbdb0da9fe73d8c5fc5", "f95ed1c5b7454fea920e55a554f7663e", "94a50063b3aa4e3aadc523858fbdd3f2", "cda8d26d0a804669896094d90687bab9", "c30dd9f1d9534b63b51b26aa5d8d604f", "8d9d539737eb421e8ebd8d57359a7d68", "1d7799607dc9415fb14442baca98f4bf", "3da4c00311a749cc9cbc15fecb6ebeed", "d9185a9dd79b41b4acfec84d965bbdfc", "ea62012966cd4815ac771883a16231dd"], "artifact_references": ["episodes/20261201_1331_r01_cavebots/trace.jsonl"], "explanation": "missed decision boundaries=5; missed decision boundaries=1", "source_location": null, "finding_class": "statistical_anomaly"}]
 
-Files: catalog/models/ and harnesses/vlm/
+Investigation steps:
 
-Tests: ["Add a synthetic trace regression test for M-04.", "Run the focused benchmark and trace test suites."]
+- Inspect the cited trace interval and adjacent lifecycle events.
+- Follow observation, request, proposal, input and execution correlation IDs.
+- Inspect the source excerpt for the recorded revision and identify any unarchived dirty-tree uncertainty.
+- Classify the outcome as a confirmed defect, performance anomaly, gameplay weakness or missing telemetry before proposing code changes.
 
-Experiment: Reanalyse the affected historical episode, then compare a controlled four-game run.
 
-Acceptance: ["The reproduced M-04 finding is resolved or accurately classified as insufficient evidence.", "No trace drops or benchmark scoring regressions."]
+Classification: `further_investigation`; priority: `medium`.
+Evidence: [{"check_id": "M-04", "functional_category": "Model integration", "status": "WARNING", "severity": "medium", "affected_games": ["blarglike"], "affected_episodes": ["20261201_1331_r01_blarglike"], "occurrence_count": 1, "observed_value": "request 5225d910ae8443c5b0514de1ffa40d12 inference state=parsing_failed; reason=Expecting value: line 1 column 1 (char 0)", "expected_behaviour": "Inference failures, retries and cancellations is supported by trace evidence.", "timestamps": [300.4408333089996], "event_ids": ["cb36cfa963a14306a45ac8189d153a10"], "artifact_references": ["episodes/20261201_1331_r01_blarglike/trace.jsonl"], "explanation": "request 5225d910ae8443c5b0514de1ffa40d12 inference state=parsing_failed; reason=Expecting value: line 1 column 1 (char 0)", "source_location": null, "finding_class": "correctness_violation"}, {"check_id": "M-04", "functional_category": "Model integration", "status": "WARNING", "severity": "medium", "affected_games": ["cavebots"], "affected_episodes": ["20261201_1331_r01_cavebots"], "occurrence_count": 1, "observed_value": "request 313e0984dda24e89b5d338b6cb7d8584 inference state=parsing_failed; reason=Expecting value: line 1 column 1 (char 0)", "expected_behaviour": "Inference failures, retries and cancellations is supported by trace evidence.", "timestamps": [300.3163573719994], "event_ids": ["f8fb050aab034669ac1ea28bd4770e49"], "artifact_references": ["episodes/20261201_1331_r01_cavebots/trace.jsonl"], "explanation": "request 313e0984dda24e89b5d338b6cb7d8584 inference state=parsing_failed; reason=Expecting value: line 1 column 1 (char 0)", "source_location": null, "finding_class": "correctness_violation"}]
 
-Codex instruction: Inspect catalog/models/ and harnesses/vlm/; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
+Investigation steps:
 
-Evidence: [{"check_id": "M-04", "functional_category": "Model integration", "status": "WARNING", "severity": "medium", "affected_games": ["asteroid_capitalist"], "affected_episodes": ["20261201_1331_r01_asteroid_capitalist"], "occurrence_count": 2, "observed_value": "model inference lifecycle state=cancelled", "expected_behaviour": "Inference failures, retries and cancellations is supported by trace evidence.", "timestamps": [283.0835873819997, 300.5492648629988], "event_ids": ["265fbe7f8d364fd980a26568b5afb176", "6998fa9b70634157903eb44d05474701"], "artifact_references": ["episodes/20261201_1331_r01_asteroid_capitalist/trace.jsonl"], "explanation": "model inference lifecycle state=cancelled", "source_location": null, "finding_class": "correctness_violation"}, {"check_id": "M-04", "functional_category": "Model integration", "status": "WARNING", "severity": "medium", "affected_games": ["blarglike"], "affected_episodes": ["20261201_1331_r01_blarglike"], "occurrence_count": 2, "observed_value": "model inference lifecycle state=cancelled", "expected_behaviour": "Inference failures, retries and cancellations is supported by trace evidence.", "timestamps": [290.6832509390006, 300.440946181001], "event_ids": ["0522e1286e0b4a2eb7b2aafd8ff651c2", "d6fa53d0f16e4115925ca83778d88e6b"], "artifact_references": ["episodes/20261201_1331_r01_blarglike/trace.jsonl"], "explanation": "model inference lifecycle state=cancelled", "source_location": null, "finding_class": "correctness_violation"}, {"check_id": "M-04", "functional_category": "Model integration", "status": "WARNING", "severity": "medium", "affected_games": ["cavebots"], "affected_episodes": ["20261201_1331_r01_cavebots"], "occurrence_count": 2, "observed_value": "model inference lifecycle state=cancelled", "expected_behaviour": "Inference failures, retries and cancellations is supported by trace evidence.", "timestamps": [293.5377084869997, 300.31665301700014], "event_ids": ["299550e419b54edeb27bf4c6f9bd0b9d", "a0878c34ccf94b0e99928939926281f0"], "artifact_references": ["episodes/20261201_1331_r01_cavebots/trace.jsonl"], "explanation": "model inference lifecycle state=cancelled", "source_location": null, "finding_class": "correctness_violation"}, {"check_id": "M-04", "functional_category": "Model integration", "status": "WARNING", "severity": "medium", "affected_games": ["off_line"], "affected_episodes": ["20261201_1331_r01_off_line"], "occurrence_count": 2, "observed_value": "model inference lifecycle state=cancelled", "expected_behaviour": "Inference failures, retries and cancellations is supported by trace evidence.", "timestamps": [298.6374576070011, 300.3328178009997], "event_ids": ["1b865695704246cf9c73c94f62c23864", "dfb4c4cecf4d49aab6724cb0ca3565bc"], "artifact_references": ["episodes/20261201_1331_r01_off_line/trace.jsonl"], "explanation": "model inference lifecycle state=cancelled", "source_location": null, "finding_class": "correctness_violation"}]
+- Inspect the cited trace interval and adjacent lifecycle events.
+- Follow observation, request, proposal, input and execution correlation IDs.
+- Inspect the source excerpt for the recorded revision and identify any unarchived dirty-tree uncertainty.
+- Classify the outcome as a confirmed defect, performance anomaly, gameplay weakness or missing telemetry before proposing code changes.
 
-## IMP-0D5B0CB7F4 — Cavebots repeatedly samples visually ineffective actions before establishing gameplay
 
-Priority: review · Confidence: 0.91 · Effort: medium
+Classification: `further_investigation`; priority: `high`.
+Evidence: ["Evaluator-only score samples show score 1 by 43.513 s and score 1 at every later sample through 299.358 s; these values were not gameplay-agent observations.", "The supplied opening trace window links observation 0 to candidate action:0d44223ff9a2d01f and ArrowDown; that action is assessed stagnant. The next observation uses ArrowUp and is assessed changed. This does not establish why score remained at 1.", "The opened observation_001108.png shows a mission-success screen, while the cited model request near 231.864 s references observation 001108 and includes a prompt fragment with duration 0.0. Without the response, proposal and execution records, it is unclear whether the agent was stuck on a terminal screen, restarted, or acted on stale observations.", "M-04 reports request 5225d910ae8443c5b0514de1ffa40d12 parsing_failed at 300.441 s, after the final score sample."]
 
-Problem: Cavebots repeatedly samples visually ineffective actions before establishing gameplay
+Investigation steps:
 
-Root cause hypothesis: Investigate from cited evidence.
+- Retrieve blarglike decisions.jsonl, inputs.jsonl, states.jsonl, model_requests.jsonl, model_responses.jsonl, macros.jsonl, and trace.jsonl around 20–45 s, 218–245 s, and 299–300.5 s.
+- Correlate request 5225d910ae8443c5b0514de1ffa40d12 and observation 20261201_1331_r01_blarglike:1158 through its response, proposal, decision, input/execution, and lifecycle events; inspect screenshots 001108 and adjacent observations.
 
-Implementation: Use game instructions and visual affordances to prioritize likely start/attack controls, then treat repeated no-change feedback as evidence to abandon an action family. Preserve the later successful behavior for comparison.
 
-Files: 
+Classification: `further_investigation`; priority: `high`.
+Evidence: ["Evaluator-only samples show score 0 from 0.002 s through 299.740 s; they are not agent-visible.", "The initial screenshot explicitly says “press space to start,” says score is time spent on the line, and explains arrow-key movement plus green-line, blue-square, and orange-square effects.", "The supplied opening inputs use set_keys with ArrowRight+ArrowUp, then combinations including opposing ArrowDown+ArrowUp. Their nearby effects are assessed stagnant. This suggests the agent may not have started the game or may be issuing contradictory controls, but the bounded evidence does not link the full-game state or score transitions to those actions.", "The trace summary says 29 model calls and 1,227 effective actions, with no execution errors; activity alone does not show that gameplay started or that controls were effective."]
 
-Tests: []
+Investigation steps:
 
-Experiment: Compare against the compatible previous benchmark.
+- Retrieve off_line decisions.jsonl, inputs.jsonl, states.jsonl, model_requests.jsonl, model_responses.jsonl, macros.jsonl, and trace.jsonl for the first 30 s and representative later intervals.
+- Follow each startup observation/request/response/proposal into dispatched key events and subsequent screenshots; check for Space and inspect whether the avatar reaches the green line.
 
-Acceptance: []
 
-Codex instruction: Inspect ; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
+Classification: `further_investigation`; priority: `medium`.
+Evidence: ["Evaluator-only samples rise to 189 at 195.849 s; at 220.377 s the evaluator reports battle_id=2 and current score 11 while best remains 196. At 299.785 s current score is 90. These evaluator readings are not agent-visible.", "The bounded opening trace links observation 0 to a mouse_move at (800,675), assessed stagnant; observation 1 to ArrowDown+ArrowLeft, also assessed stagnant. Later supplied decision evidence includes ArrowLeft+ArrowRight, another contradictory pair, and a learned action-effect table with several low-effect candidates.", "F7-02 reports 14 missed decision boundaries, including a startup event missing five ticks and repeated one-tick gaps. The supplied trace excerpt attributes the count to capture scheduling in gca/gga_benchmark.py:926; measured jitter is small, so missed boundaries appear associated with capture/loop timing rather than excessive reported scheduling jitter.", "Request 313e0984dda24e89b5d338b6cb7d8584 was created at 39.933 s from observation 191, but its response/proposal/execution chain is not in the focused event window."]
 
-Evidence: ["Episode 20261201_1331_r01_cavebots, controller hybrid-cpu-explorer-async-vlm-v3: at 1.31s, decision event 402eb658b54e4eb2aa0c85c71552b4bb selects mouse_move to (800,675); screenshot observation_000000.png is referenced by observation event f41324d270c54efeb42e690494c60a41. The assessment reports zero visual change.", "Adjacent decisions at 1.46s, 1.66s, 1.87s and 2.10s try ArrowDown+ArrowLeft, ArrowLeft+ArrowUp, r, and ArrowDown. The first four actions have stagnant effects in the bounded package; recovery_count rises to 3. The r press completes, but no visible change is recorded.", "The evaluator first reports an active battle score of 18 at 24.778s (event 32353bc1ca63452983a8c97a9e7bc4b8); later scores rise to 196 by 195.849s. This establishes eventual progress, but the early action sequence itself is not evidenced as useful.", "Cavebots normalized score is 0.3267, up 0.1100 from the duration-compatible 300-second V7.1 reference. That improvement coexists with the initial ineffective-action interval."]
+Investigation steps:
 
-## IMP-AAA4ED2768 — Cavebots score resets after a high-scoring battle, with only partial recovery
+- Retrieve cavebots trace.jsonl windows around 1.31–1.7 s, 19.7–20.1 s, 38.4–40.2 s, 195–221 s, and 276–300.4 s, plus matching screenshots and decision/input/request/response/proposal artifacts.
+- Follow request 313e0984dda24e89b5d338b6cb7d8584 through completion/parsing, proposal lifecycle, decision use, input execution, and resulting observations.
+- Correlate battle transition events around 195.849–220.377 s with nearby screenshots and actions; do not feed evaluator readings back into the agent-side causal explanation.
 
-Priority: review · Confidence: 0.95 · Effort: medium
 
-Problem: Cavebots score resets after a high-scoring battle, with only partial recovery
+Classification: `further_investigation`; priority: `investigate`.
+Evidence: ["Evaluator-only samples reach best 860 by 145.801 s; current score later reads zero at 170.147, 194.552, and 267.735 s, while later samples show nonzero current score. These readings are not agent-visible.", "The supplied opening effect record ties observation 0 to click_hold at (800,850), followed by observation 1 with ArrowRight and a stagnant visual assessment. The provided evidence does not include the intervening screenshots or later action/request chains around score transitions.", "There are 24 model calls and 606 effective actions with zero execution errors/timeouts. A final request is cancelled by episode lifecycle, which is consistent with episode shutdown and does not itself establish a gameplay defect."]
 
-Root cause hypothesis: Investigate from cited evidence.
+Investigation steps:
 
-Implementation: Detect battle transitions and score resets explicitly, preserve the prior battle's successful policy, and evaluate whether the restart/recovery sequence is intentional and score maximizing.
+- Retrieve asteroid_capitalist states.jsonl, decisions.jsonl, inputs.jsonl, model_requests.jsonl, model_responses.jsonl, macros.jsonl, and screenshots around 42–50 s, 127–171 s, 213–220 s, and 256–270 s.
+- Correlate observations, requests, responses, proposals, input executions, and lifecycle events around evaluator score samples; inspect screenshots before and after each apparent reset.
 
-Files: 
 
-Tests: []
+Classification: `further_investigation`; priority: `low`.
+Evidence: ["The supplied source excerpts identify recorded revision ada35286e6e4e5ccd00baf7e05a1cce1486700ad but mark source_tree_dirty=true and historical_patch_available=false.", "The excerpt at gca/gga_benchmark.py:926 shows capture occurs before the next decision boundary and logs missed ticks; it supports the recorded code path, but cannot prove the dirty working-tree version matched the excerpt at run time."]
 
-Experiment: Compare against the compatible previous benchmark.
+Investigation steps:
 
-Acceptance: []
+- Recover the exact run environment archive, dirty diff, or source snapshot if one exists; compare it with the recorded revision before assigning implementation-level causes.
 
-Codex instruction: Inspect ; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
 
-Evidence: ["In the cavebots evaluator trace, battle 1 progresses from score 18 at 24.778s to 189 at 195.849s; best reaches 196. Event f26b95aee35d436c9645b2f447c6dc77 records the 189 reading.", "At 220.377s, evaluator event 3756f82cebd547cdbf8bde882f5c1f82 reports battle_id 2 and current score 11 while best remains 196. Scores later rise to 35 at 244.78s and 59 at 269.175s, with no further new best in the provided events.", "The episode ends at raw score 196 and normalized score 0.3267. The score reset and battle ID change are confirmed; whether the transition was a death, defeat, or deliberate restart is not established by these evaluator readings alone.", "After 276.6s, input event 6e7e8a0424894855a7146aa0b1be53df records a keyup for e, and action event bcd30c39130d4b5f894196b1cd1bcce2 records completion of press_key e. The bounded evidence does not establish that this action caused recovery."]
+Classification: `gameplay_weakness_requires_investigation`; priority: `high`.
+Evidence: ["Evaluator-only benchmark result in 20261201_1331/results.json", "Trace and screenshot references under episodes/*blarglike*"]
 
-## IMP-14A00B30F7 — Benchmark aggregate improves against the compatible V7.1 run, driven by cavebots and asteroid_capitalist
+Investigation steps:
 
-Priority: review · Confidence: 0.99 · Effort: medium
+- Inspect early, middle and final evaluator score samples.
+- Compare successful and unsuccessful action intervals and screenshots.
+- Check whether the game was started, controls were effective and score transitions were observed.
 
-Problem: Benchmark aggregate improves against the compatible V7.1 run, driven by cavebots and asteroid_capitalist
 
-Root cause hypothesis: Investigate from cited evidence.
+Classification: `gameplay_weakness_requires_investigation`; priority: `high`.
+Evidence: ["Evaluator-only benchmark result in 20261201_1331/results.json", "Trace and screenshot references under episodes/*off_line*"]
 
-Implementation: Retain the Cavebots and Asteroid Capitalist changes as candidates for follow-up, then repeat the fixed benchmark to test whether the gains persist while addressing the zero-score games.
+Investigation steps:
 
-Files: 
-
-Tests: []
-
-Experiment: Compare against the compatible previous benchmark.
-
-Acceptance: []
-
-Codex instruction: Inspect ; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
-
-Evidence: ["Current aggregate score is 0.118993 versus 0.078750 for the duration-compatible V7.1 300-second reference, a reported gain of 0.040243.", "Asteroid Capitalist rises from normalized 0.09722 to 0.14931 (+0.05208); Cavebots rises from 0.21667 to 0.32667 (+0.11000).", "Blarglike falls from 0.00111 to 0, and off_line remains 0. The overall improvement therefore does not indicate gains across all games.", "The V3 comparison is marked duration-incompatible and has large per-game differences; it should not be treated as a controlled version comparison."]
-
-## IMP-9F9892054D — Blarglike receives nearly five actions per second but scores zero
-
-Priority: review · Confidence: 0.88 · Effort: medium
-
-Problem: Blarglike receives nearly five actions per second but scores zero
-
-Root cause hypothesis: Investigate from cited evidence.
-
-Implementation: Review the game instructions and visual state transitions, then test a small set of distinct key/action hypotheses and stop repeating actions that produce no measurable progress.
-
-Files: 
-
-Tests: []
-
-Experiment: Compare against the compatible previous benchmark.
-
-Acceptance: []
-
-Codex instruction: Inspect ; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
-
-Evidence: ["The current Blarglike episode has raw score 1 and normalized score 0, with 1,498 effective actions (4.993/s), all press_key, and mean action duration 0.05s.", "Compared with the compatible V7.1 reference, the tiny positive normalized score 0.00111 falls to zero despite essentially the same repeated press_key pattern. The separate V3 comparison is duration-incompatible.", "No per-action decisions, screenshots, score progression, or game-specific request/response evidence for Blarglike are present in the supplied focused packages; the cause of the score is therefore unconfirmed."]
-
-## IMP-F8A75DBC56 — Off_line remains at zero despite a large increase in input activity
-
-Priority: review · Confidence: 0.83 · Effort: medium
-
-Problem: Off_line remains at zero despite a large increase in input activity
-
-Root cause hypothesis: Investigate from cited evidence.
-
-Implementation: Check whether the set_keys sequence changes game state and whether the evaluator captures the intended objective. Use observed board changes to select and retain actions that advance it.
-
-Files: 
-
-Tests: []
-
-Experiment: Compare against the compatible previous benchmark.
-
-Acceptance: []
-
-Codex instruction: Inspect ; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
-
-Evidence: ["The current off_line episode scores 0 and issues 1,228 set_keys actions (4.09/s); the compatible V7.1 reference also scores 0 but records 1,227 actions.", "The duration-incompatible V3 comparison reports a positive reference score of 0.07426 and only 254 set_keys actions, so it is not direct evidence of a regression under matched conditions.", "The supplied evidence contains no off_line event-level screenshots, key values, decisions, or score progression, so the effective strategy and reason for the zero score cannot be determined."]
-
-## IMP-5F7D23AA0A — Strategic guidance and action-effect feedback do not demonstrably align with reward
-
-Priority: review · Confidence: 0.94 · Effort: medium
-
-Problem: Strategic guidance and action-effect feedback do not demonstrably align with reward
-
-Root cause hypothesis: Investigate from cited evidence.
-
-Implementation: Record accepted and rejected guidance with request/response and proposal correlations, the selected versus counterfactual action, subsequent visual/evaluator effects, and reward attribution. Keep score and reward definitions distinct.
-
-Files: 
-
-Tests: []
-
-Experiment: Compare against the compatible previous benchmark.
-
-Acceptance: []
-
-Codex instruction: Inspect ; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
-
-Evidence: ["For all four current games, the summary reports zero reward samples and null reward mean; current strategy_events are empty.", "In the cavebots decisions included here, guidance_valid is false, guidance is null, guidance_influenced_cpu is false, and learned_penalty_effect.selection_changed is false. These events show no guidance influence in the inspected decisions.", "The run summary reports 98 model calls and 6,370,268 total tokens, while the hybrid configuration and strategy assessments are absent or empty. This does not prove guidance failed elsewhere, but the supplied telemetry cannot connect model advice, action effects, or reward to score changes."]
-
-## IMP-85584AE70C — Score progression and strategy lifecycle coverage are incomplete in the benchmark summary
-
-Priority: review · Confidence: 0.99 · Effort: medium
-
-Problem: Score progression and strategy lifecycle coverage are incomplete in the benchmark summary
-
-Root cause hypothesis: Investigate from cited evidence.
-
-Implementation: Populate score progression from evaluator events and preserve correlation IDs through request, response, proposal, selection, input execution, state change and score updates. Report missing artifacts explicitly.
-
-Files: 
-
-Tests: []
-
-Experiment: Compare against the compatible previous benchmark.
-
-Acceptance: []
-
-Codex instruction: Inspect ; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
-
-Evidence: ["The summary's score_progression arrays are empty for every game, although the cavebots focused package contains a sequence of evaluator scores and the asteroid focused package contains multiple score readings.", "Current strategy_events are empty for all games, and the available focused events provide no complete response text, screenshot sequence, or full lifecycle for proposals/macros/controllers.", "The evidence package supports a confirmed cavebots best score of 196 and an asteroid best score of 860, but does not supply enough event-level material to audit all score-stagnant intervals or repeated strategies in the other episodes."]
-
-## IMP-B94D494FBA — Cavebots startup capture delay and scheduling gaps reduce early control opportunities
-
-Priority: review · Confidence: 0.98 · Effort: medium
-
-Problem: Cavebots startup capture delay and scheduling gaps reduce early control opportunities
-
-Root cause hypothesis: Investigate from cited evidence.
-
-Implementation: Investigate the first capture delay separately from steady-state capture and determine why boundaries are skipped. Preserve missed-boundary counts and capture timing in per-episode reports.
-
-Files: 
-
-Tests: []
-
-Experiment: Compare against the compatible previous benchmark.
-
-Acceptance: []
-
-Codex instruction: Inspect ; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
-
-Evidence: ["At 1.31s in Cavebots, observation event f41324d270c54efeb42e690494c60a41 records screenshot_capture_latency_s of 1.109256s, above the supplied 0.500s warning threshold. The correlated decision event 402eb658b54e4eb2aa0c85c71552b4bb sees that observation and returns in 0.032078s.", "At 1.4004s, event 3defabd1357d4bbdb0da9fe73d8c5fc5 records five missed decision boundaries between ticks 1 and 7. The remaining supplied cavebots boundary events record further misses at 20.0004, 38.6007, 62.6006, 65.6011, 80.6006, 87.8190, 95.2006, 109.6030 and 276.8004s.", "Aggregate observation-to-action mean is 0.20091s (p95 0.20461s); the first screenshot capture is a clear outlier, while the provided benchmark summary reports zero execution errors and zero decision timeouts."]
-
-## IMP-B001D7EFCD — Cavebots action completion can extend past the nominal 0.2-second trial horizon
-
-Priority: review · Confidence: 0.9 · Effort: medium
-
-Problem: Cavebots action completion can extend past the nominal 0.2-second trial horizon
-
-Root cause hypothesis: Investigate from cited evidence.
-
-Implementation: Compare action completion time with observation cadence and determine whether in-flight actions delay or overlap subsequent decisions. Record completion-latency distributions by action type.
-
-Files: 
-
-Tests: []
-
-Experiment: Compare against the compatible previous benchmark.
-
-Acceptance: []
-
-Codex instruction: Inspect ; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
-
-Evidence: ["At 38.4529–38.7583s, execution fd7e8ac6d185415281910863da04af71:b0bf5b8e completes a right-button click_hold at (800,450) in 0.2340s, exceeding the 0.2s trial horizon recorded in the decision payload.", "At 276.6016–276.9070s, execution 8d74decfc6a14a15a854d1b7d9fceb35:2fc01f93 completes press_key e in 0.1905s. These are examples, not proof that all actions are late.", "Aggregate action dispatch latency is low (mean 0.00610s, p95 0.01886s); the measured concern is action completion/trial duration, not dispatch overhead."]
-
-## IMP-C768E7962A — End-of-episode inference cancellations are not enough to establish lost gameplay work
-
-Priority: review · Confidence: 0.86 · Effort: medium
-
-Problem: End-of-episode inference cancellations are not enough to establish lost gameplay work
-
-Root cause hypothesis: Investigate from cited evidence.
-
-Implementation: Log cancellation reason, request age, deadline remaining, response state and whether cancellation was episode cleanup or interrupted decision work.
-
-Files: 
-
-Tests: []
-
-Experiment: Compare against the compatible previous benchmark.
-
-Acceptance: []
-
-Codex instruction: Inspect ; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
-
-Evidence: ["M-04 flags two cancellation events per game near the episode boundary: at 283.0836 and 300.5493s for Asteroid Capitalist; 290.6833 and 300.4409s for Blarglike; 293.5377 and 300.3167s for Cavebots; and 298.6375 and 300.3328s for off_line.", "Each game records one cancelled inference in its lifecycle totals. The supplied adjacent lifecycle evidence does not include request IDs, cancellation reasons, response artifacts, or whether a useful response was discarded.", "Cancellation near an episode deadline may be expected cleanup; classify as an observability concern rather than a confirmed correctness defect."]
-
-## IMP-7243B00FDC — Current macro and generated-controller telemetry does not demonstrate a usable controller path
-
-Priority: review · Confidence: 0.91 · Effort: medium
-
-Problem: Current macro and generated-controller telemetry does not demonstrate a usable controller path
-
-Root cause hypothesis: Investigate from cited evidence.
-
-Implementation: Report macro generation, compilation, acceptance, start, completion and rejection reasons with IDs. Separate a controller capability being enabled from evidence that it actually ran.
-
-Files: 
-
-Tests: []
-
-Experiment: Compare against the compatible previous benchmark.
-
-Acceptance: []
-
-Codex instruction: Inspect ; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.
-
-Evidence: ["The benchmark configuration has macro_execution enabled but controller_generation false.", "For current episodes, lifecycle totals show no macro lifecycle events; the supplied cavebots decisions have action_program, proposal_id, macro_id and generated_controller_id all null, with macro_runtime inactive.", "The compatible V7.1 comparison records macro lifecycle activity for Blarglike (17 generated, 15 compilation failures, 2 compiled and accepted) and off_line (28 generated, all 28 compilation failures). The current run has fewer model calls and no reported macro attempts, but no matched event-level evidence establishes why or whether this was beneficial."]
+- Inspect early, middle and final evaluator score samples.
+- Compare successful and unsuccessful action intervals and screenshots.
+- Check whether the game was started, controls were effective and score transitions were observed.
 

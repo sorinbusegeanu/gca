@@ -38,7 +38,7 @@ from harnesses.base import (
 from harnesses.actions import validate_competition_actions
 from harnesses.vlm import VLMConfig, VLMHarness
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
-from harnesses.hybrid import HybridHarness
+from harnesses.hybrid import HybridHarness, V71_RESPONSE_SCHEMA_VERSION
 from harnesses.macros import (COORDINATE_REGION_MAX_DISTANCE,
                               CompiledActionProgram, MacroExecutor)
 from harnesses.runtime import GameplayController
@@ -62,6 +62,52 @@ from .gga import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
+
+_VERSION_EXECUTION_PROFILES = {
+    "V7.1": {"hybrid_config": "V7.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "response_mode": "v7.1-coaching",
+        "duration_s_per_game": 300.0, "agent": "hybrid"},
+}
+
+
+def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
+                                       duration_s: float, run_count: int,
+                                       base_seed: int) -> str | None:
+    """Resolve and validate version-labelled execution settings before gameplay."""
+    version = getattr(args, "benchmark_version", None)
+    profile = _VERSION_EXECUTION_PROFILES.get(str(version))
+    if profile is None:
+        return getattr(args, "hybrid_config", None)
+    if getattr(args, "agent", "vlm") != profile["agent"]:
+        raise SystemExit(f"{version} requires agent={profile['agent']}; got {getattr(args, 'agent', None)!r}")
+    configured = getattr(args, "hybrid_config", None)
+    if configured not in (None, profile["hybrid_config"]):
+        raise SystemExit(f"{version} requires hybrid_config={profile['hybrid_config']}; got {configured!r}")
+    args.hybrid_config = profile["hybrid_config"]
+    for field, expected in (("model", profile["model"]),
+                            ("reasoning_effort", profile["reasoning_effort"])):
+        actual = getattr(args, field, None)
+        if actual != expected:
+            raise SystemExit(f"{version} requires {field}={expected}; got {actual!r}")
+    thinking = getattr(args, "model_thinking", None)
+    if thinking not in (None, "medium"):
+        raise SystemExit(f"{version} requires model_thinking=medium; got {thinking!r}")
+    args.model_thinking = "medium"
+    mode = getattr(args, "hybrid_response_mode", None)
+    if mode not in (None, "strategic", profile["response_mode"]):
+        raise SystemExit(f"{version} requires response_mode={profile['response_mode']}; got {mode!r}")
+    args.hybrid_response_mode = profile["response_mode"]
+    if (duration_s != profile["duration_s_per_game"] or selected_ids != OFFICIAL_GAME_ORDER
+            or run_count != 1 or base_seed != 67 or getattr(args, "headless", True) is not True):
+        raise SystemExit(f"{version} requires four official games, 300 seconds per game, one run, seed 67, headless")
+    features = _v51_features(args)
+    missing = [name for name in ("temporal_memory", "strategic_context",
+        "action_effect_adaptation", "strategic_guidance", "macro_execution") if not features[name]]
+    if missing:
+        raise SystemExit(f"{version} requires enabled capabilities: {', '.join(missing)}")
+    if getattr(args, "v6_controller_generation_probe", False):
+        raise SystemExit(f"{version} requires controller generation disabled")
+    return profile["hybrid_config"]
 
 
 def _v51_features(args) -> dict[str, bool]:
@@ -580,6 +626,9 @@ async def _execute_program(
                       "controller_id": controller_id, "candidate_id": candidate_id,
                       "source_observation_id": source_observation_id,
                       "action": action, "scheduled_at_monotonic_s": action_started_at,
+                      "observation_to_action_latency_s": (
+                          max(0.0, action_started_at - observation_capture_started_at)
+                          if record_observation_to_action else None),
                       "state": "scheduled"}
         if execution_events is not None:
             execution_events.append(dict(event_base))
@@ -1344,6 +1393,7 @@ async def _run_game(
                 "explorer": (
                     {"action_effectiveness": {f"{context}:{action}": values
                                               for (context, action), values in harness.stats.items()},
+                     "internal_reward_updates": list(harness.last_reward_updates),
                      "recovery_count": harness.recovery_count,
                      "objectives": list(harness.objective_categories),
                      "trial_horizon_s": harness.last_trial_horizon_s,
@@ -1877,7 +1927,8 @@ async def run_gga_benchmark(args) -> int:
     base_seed = int(args.seed)
     benchmark_version = getattr(args, "benchmark_version", None)
     agent_kind = getattr(args, "agent", "vlm")
-    hybrid_config = getattr(args, "hybrid_config", None)
+    hybrid_config = _resolve_version_execution_profile(args, selected_ids=selected_ids,
+        duration_s=duration_s, run_count=run_count, base_seed=base_seed)
     if agent_kind == "hybrid" and hybrid_config:
         preset = {
             "V3-A": ("gpt-6-luna", "medium"),
@@ -1978,8 +2029,12 @@ async def run_gga_benchmark(args) -> int:
             "strategic_periodic_s": getattr(args, "strategic_periodic_s", 60.0),
             "strategic_context_token_budget": getattr(args, "strategic_context_token_budget", 32768),
             "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+            "response_contract_version": (V71_RESPONSE_SCHEMA_VERSION
+                if getattr(args, "hybrid_response_mode", None) == "v7.1-coaching" else None),
             "resolved_inference_configuration": {
                 "response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+                "response_contract_version": (V71_RESPONSE_SCHEMA_VERSION
+                    if getattr(args, "hybrid_response_mode", None) == "v7.1-coaching" else None),
                 "thinking": (getattr(args, "model_thinking", None) or
                              ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
                               else load_model(args.model).resolve_thinking(None)
@@ -2039,8 +2094,12 @@ async def run_gga_benchmark(args) -> int:
         "strategic_periodic_s": getattr(args, "strategic_periodic_s", 60.0),
         "strategic_context_token_budget": getattr(args, "strategic_context_token_budget", 32768),
         "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+        "response_contract_version": (V71_RESPONSE_SCHEMA_VERSION
+            if getattr(args, "hybrid_response_mode", None) == "v7.1-coaching" else None),
         "resolved_inference_configuration": {
             "response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+            "response_contract_version": (V71_RESPONSE_SCHEMA_VERSION
+                if getattr(args, "hybrid_response_mode", None) == "v7.1-coaching" else None),
                         "thinking": selected_thinking,
             "max_output_tokens": resolved_profile.max_tokens if resolved_profile else None,
             "model": args.model if agent_kind == "hybrid" else None,

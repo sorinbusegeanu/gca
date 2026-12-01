@@ -199,6 +199,7 @@ def test_cpu_reward_requires_verified_matching_execution_and_proposal_has_id(tmp
                     "controller_id": explorer.controller_id, "state": "completed"},)))
         await explorer.decide(wrong)
         assert not explorer.stats
+        assert explorer.last_reward_updates == []
         proposal2 = await explorer.decide(HarnessObservation(2, .4, screenshot_path=first_path,
             episode_id="ep", observation_id="ep:2", captured_at_monotonic_s=time.monotonic(),
             remaining_s=9.6, action_outcome=ActionOutcome()))
@@ -210,6 +211,9 @@ def test_cpu_reward_requires_verified_matching_execution_and_proposal_has_id(tmp
                     "controller_id": explorer.controller_id, "state": "completed"},)))
         await explorer.decide(matched)
         assert sum(value[1] for value in explorer.stats.values()) == 1
+        assert len(explorer.last_reward_updates) == 1
+        assert explorer.last_reward_updates[0]["execution_verified"] is True
+        assert 0.0 <= explorer.last_reward_updates[0]["reward"] <= 1.0
         await explorer.close()
 
     asyncio.run(run())

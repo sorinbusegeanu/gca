@@ -2,7 +2,8 @@ import json
 from datetime import datetime, timezone
 import pytest
 
-from tools.abti.analysis import analyse_artifacts, regenerate_reports, _validate_investigation
+from tools.abti.analysis import (analyse_artifacts, regenerate_reports, _validate_investigation,
+                                 _behaviour_summary, _compare, _configuration_mismatches)
 from tools.abti.checks import CHECKS, run_checks
 from gca.benchmark_results import append_gga_result_row
 from tools.trace.dashboard import create_app
@@ -33,7 +34,7 @@ def test_every_registered_check_returns_a_defined_status():
     rows = run_checks([])
     assert len(rows) == 100
     assert {row.check_id for row in rows} == {check.check_id for check in CHECKS}
-    assert {row.status for row in rows} == {"NOT_APPLICABLE"}
+    assert {row.status for row in rows} == {"INSUFFICIENT_EVIDENCE"}
 
 
 def test_integrity_check_detects_duplicate_event_id():
@@ -48,7 +49,9 @@ def test_integrity_check_detects_duplicate_event_id():
 
 def test_latency_threshold_is_configurable_and_protocol_check_validates_config():
     events = [{"schema_version": 1, "sequence": 1, "event_id": "obs", "event_type": "observation.available",
-        "elapsed_gameplay_s": 1.0, "payload": {"screenshot_capture_latency_s": 0.8}}]
+        "elapsed_gameplay_s": 1.0, "payload": {"screenshot_capture_latency_s": 0.2}},
+        {"schema_version": 1, "sequence": 2, "event_id": "obs2", "event_type": "observation.available",
+        "elapsed_gameplay_s": 2.0, "payload": {"screenshot_capture_latency_s": 0.8}}]
     warning = next(row for row in run_checks(events, selected={"F7-03"}) if row.check_id == "F7-03")
     assert warning.status == "WARNING"
     passed = next(row for row in run_checks([], selected={"B-01"}, config={
@@ -60,11 +63,78 @@ def test_latency_threshold_is_configurable_and_protocol_check_validates_config()
 def test_model_failure_check_ignores_unrelated_cancelled_lifecycle():
     events = [
         {"event_id": "proposal", "event_type": "proposal.lifecycle", "payload": {"state": "cancelled"}},
-        {"event_id": "model", "event_type": "model.inference_lifecycle", "payload": {"state": "cancelled"}},
+        {"event_id": "model", "event_type": "model.inference_lifecycle", "payload": {
+            "request_id": "request-1", "state": "cancelled", "reason": "user requested cancellation"}},
     ]
     row = next(row for row in run_checks(events, selected={"M-04"}) if row.check_id == "M-04")
     assert row.status == "WARNING"
     assert row.occurrence_count == 1
+
+
+def test_episode_end_inference_cancellation_is_expected_and_deduplicated():
+    events = [
+        {"event_type": "model.inference_lifecycle", "event_id": "schedule", "payload": {
+            "request_id": "r1", "state": "submitted"}},
+        {"event_type": "model.response", "event_id": "response", "payload": {
+            "request_id": "r1", "state": "cancelled"}},
+        {"event_type": "model.inference_lifecycle", "event_id": "cancel", "payload": {
+            "request_id": "r1", "state": "cancelled", "reason": "request cancelled by episode lifecycle"}},
+    ]
+    row = next(row for row in run_checks(events, selected={"M-04"}) if row.check_id == "M-04")
+    assert row.status == "PASS"
+    assert row.observed_value["unique_requests"] == 1
+
+
+def test_v71_configuration_profile_detects_recorded_strategic_run():
+    config = json.loads((
+        __import__("pathlib").Path("data/experiments/V7.1/20261201_1331/config.json")
+    ).read_text())
+    mismatches = _configuration_mismatches(config)
+    assert {item["field"] for item in mismatches} >= {
+        "hybrid_config", "hybrid_response_mode", "response_contract_version"}
+    events = [{"schema_version": 1, "event_id": "config", "event_type": "episode.started",
+        "sequence": 1, "payload": {}}]
+    row = next(row for row in run_checks(events, selected={"B-01"}, config=config)
+               if row.check_id == "B-01")
+    assert row.status == "FAIL"
+
+
+def test_score_progression_uses_evaluator_current_and_best_values(tmp_path):
+    root = tmp_path / "run"
+    root.mkdir()
+    summary = _behaviour_summary({root: [
+        {"event_id": "score1", "event_type": "evaluator.score", "elapsed_gameplay_s": 1,
+         "payload": {"reading": {"value": 3}, "best": 3}},
+        {"event_id": "score2", "event_type": "evaluator.score", "elapsed_gameplay_s": 2,
+         "payload": {"reading": {"value": 2}, "best": 3}},
+    ]}, root)
+    assert summary["run"]["score_progression"] == [
+        {"elapsed_s": 1, "current_score": 3, "best_score": 3,
+         "source": "evaluator_only", "event_id": "score1"},
+        {"elapsed_s": 2, "current_score": 2, "best_score": 3,
+         "source": "evaluator_only", "event_id": "score2"},
+    ]
+
+
+def test_reference_comparison_preserves_exact_labels_and_flags_invalid_version(tmp_path):
+    current = {"config": {"benchmark_version": "V7.1", "duration_s_per_game": 300,
+        "games": ["asteroid_capitalist", "blarglike", "cavebots", "off_line"],
+        "runs": 1, "seed": 67, "agent": "hybrid", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "hybrid_config": None,
+        "hybrid_response_mode": "strategic", "headless": True,
+        "enabled_capabilities": {}}, "benchmark": {"aggregate_score": 0.1},
+        "behaviour_by_game": {}}
+    reference = tmp_path / "V7" / "ref"
+    reference.mkdir(parents=True)
+    (reference / "results.json").write_text(json.dumps({"aggregate_score": 0.2,
+        "config": {"benchmark_version": "V7", "duration_s_per_game": 300,
+            "games": current["config"]["games"], "runs": 1, "seed": 67,
+            "agent": "hybrid", "model": "game2player-4b", "reasoning_effort": "medium",
+            "hybrid_config": "V7", "hybrid_response_mode": "v7-coaching"}, "runs": []}))
+    comparison = _compare(current, [reference])[0]
+    assert comparison["reference_label"] == "V7"
+    assert comparison["classification"] == "invalid_current_configuration"
+    assert comparison["compatible"] is False
 
 
 def test_missing_trace_produces_explicit_evidence_gap(tmp_path):
@@ -141,8 +211,12 @@ def test_300_second_results_are_appended_in_separate_section(tmp_path):
 
 def test_investigation_response_validation_rejects_malformed_findings():
     with pytest.raises(ValueError, match="confidence"):
-        _validate_investigation({"findings": [{"classification": "defect", "title": "x",
-            "recommendation": "fix", "evidence": [], "reproduction": [], "confidence": 3}]})
+        _validate_investigation({"findings": [{"classification": "confirmed_defect", "title": "x",
+            "recommendation": "fix", "root_cause_assessment": "root cause", "minimal_correction": "change it",
+            "priority": "high", "files": ["tools/abti/checks.py"], "functions": ["run_checks"],
+            "related_checks": ["M-04"],
+            "tests": ["tests/test_abti.py"], "acceptance_criteria": ["passes"],
+            "evidence": ["trace.jsonl"], "reproduction": ["run the analyser"], "confidence": 3}]})
 
 
 def test_issue_recurrence_keeps_stable_id_and_updates_versions(tmp_path, monkeypatch):
