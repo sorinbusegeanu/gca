@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 import pytest
 
 from tools.abti.analysis import analyse_artifacts, _validate_investigation
@@ -7,6 +8,12 @@ from gca.benchmark_results import append_gga_result_row
 from tools.trace.dashboard import create_app
 from fastapi.testclient import TestClient
 import tools.abti.analysis as abti_analysis
+from tools.abti.cli import _default_run_id
+
+
+def test_default_run_id_uses_utc_year_month_day_hour_minute():
+    now = datetime(2026, 12, 1, 14, 30, 59, tzinfo=timezone.utc)
+    assert _default_run_id(now) == "20261201_1430"
 
 
 def test_registry_has_one_hundred_stable_checks():

@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,11 @@ from .analysis import analyse_artifacts, regenerate_reports
 from .checks import CHECKS
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _default_run_id(now: datetime | None = None) -> str:
+    """Return a compact UTC run ID, e.g. 20261201_1430."""
+    return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y%m%d_%H%M")
 
 
 def _find_references(version: str | None) -> list[Path]:
@@ -108,17 +114,16 @@ def _selection(raw: str | None) -> set[str] | None:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "benchmark":
-        output = args.output or ROOT / "data" / "experiments" / args.version / (args.run_id or "abti-300s")
+        run_id = args.run_id or _default_run_id()
+        output = args.output or ROOT / "data" / "experiments" / args.version / run_id
         command = [sys.executable, "-m", "gca.benchmark", "--suite", "gga-practice", "--agent", args.agent,
             "--model", args.model, "--reasoning-effort", args.reasoning_effort, "--seed", str(args.seed),
             "--runs", "1", "--duration-s", str(args.duration_s), "--benchmark-version", args.version,
-            "--output", str(output)]
+            "--output", str(output), "--run-id", run_id]
         if args.agent == "hybrid" and args.hybrid_config:
             command.extend(["--hybrid-config", args.hybrid_config])
         if args.response_mode:
             command.extend(["--hybrid-response-mode", args.response_mode])
-        if args.run_id:
-            command.extend(["--run-id", args.run_id])
         run = subprocess.run(command, cwd=ROOT, check=False)
         if run.returncode:
             return run.returncode

@@ -24,6 +24,9 @@ as `F1`; use repeated `--reference` arguments to choose comparison runs. Analysi
 artifacts are saved under the run's `abti/` directory, so failed model investigation
 does not remove gameplay or deterministic results. Re-run `analyse` to resume with the
 same artifacts. The `reports` command regenerates the reports from saved run data.
+When `--run-id` is omitted, `benchmark` uses the current UTC time formatted as
+`YYYYMMDD_HHMM` for both the artifact directory and recorded run ID. Supply `--run-id`
+to choose a stable custom name; `--output` still overrides the artifact directory.
 
 ## Trace and check registry
 
