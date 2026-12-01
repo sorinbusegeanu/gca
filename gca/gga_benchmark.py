@@ -367,6 +367,17 @@ def _macro_scene_transitioned(source_scene_id: str | None,
     return source_scene_id is not None and current_scene_id is not None and source_scene_id != current_scene_id
 
 
+def _record_macro_input_dispatch(harness: HybridHarness, proposal: Any,
+                                 macro_id: str, context: dict[str, Any]) -> None:
+    if proposal is None or context.get("parent_execution_id") != macro_id:
+        return
+    event = next((item for item in reversed(harness.metrics["response_mode_events"])
+                  if item.get("proposal_id") == proposal.proposal_id), None)
+    if event is not None and event.get("executed_mode") is None:
+        harness._record_macro_selection(proposal, mode="macro",
+            execution_owner=f"macro:{macro_id}", executed=True)
+
+
 def _macro_completion_status(*, errors: bool, horizon_reached: bool,
                              completed_actions: int, total_actions: int,
                              interrupted: bool = False) -> str:
@@ -807,6 +818,7 @@ async def _run_game(
     actual_inputs_since_observation: list[dict[str, Any]] = []
     execution_events_since_observation: list[dict[str, Any]] = []
     execution_context: dict[str, Any] = {}
+    response_dispatches: dict[str, tuple[str, str, str]] = {}
     generated_input_time = GeneratedInputTimeTracker()
     held_execution: dict[str, Any] = {}
     frames: deque[tuple[float, Path]] = deque(maxlen=8)
@@ -855,6 +867,15 @@ async def _run_game(
             await harness.reset(context, preserve_history=game_index > 0)
         def record_input(event: dict[str, Any]) -> None:
             nonlocal action_reply_at, pointer
+            parent_id = execution_context.get("parent_execution_id")
+            attribution = response_dispatches.pop(parent_id, None)
+            if attribution is not None and isinstance(harness, HybridHarness):
+                proposal_id, mode, owner = attribution
+                harness._record_macro_selection(SimpleNamespace(proposal_id=proposal_id),
+                    mode=mode, execution_owner=owner, executed=True)
+            if isinstance(harness, HybridHarness) and active_macro_proposal is not None:
+                _record_macro_input_dispatch(harness, active_macro_proposal,
+                                             active_macro_id, execution_context)
             dispatched = {"event_id": uuid.uuid4().hex,
                           **(execution_context if execution_context else {}), **dict(event),
                           "input_dispatch_monotonic_s": time.monotonic()}
@@ -1106,14 +1127,6 @@ async def _run_game(
                 first_action = False
                 if errors:
                     raise RuntimeError(str(errors[0].get("reason", "macro action failed")))
-                if first_action and isinstance(harness, HybridHarness) and active_macro_proposal is not None:
-                    harness._record_macro_selection(active_macro_proposal, mode="macro",
-                        execution_owner=f"macro:{execution_id}", executed=True)
-                    harness.metrics["macro_events"].append({
-                        "macro_id": active_macro_proposal.macro_id,
-                        "proposal_id": active_macro_proposal.proposal_id,
-                        "state": "input_dispatched", "input_count": 1,
-                    })
                 last_macro_action_completed_at = time.monotonic()
 
             await macro_executor.run(compiled, execute_one)
@@ -1489,7 +1502,6 @@ async def _run_game(
                         "elapsed_s": round(time.monotonic() - started, 4),
                         "source": macro_proposal.action_program.source,
                     })
-                    harness.discard_pending_outcome()
                     macro_proposal = None
                     macro = None
                     macro_rejected = True
@@ -1510,8 +1522,6 @@ async def _run_game(
                         harness._record_rejection(reason)
                         harness._record_macro_terminal(
                             macro_proposal, state=terminal_state, reason=reason)
-                        harness._record_macro_selection(macro_proposal, mode="cpu",
-                            execution_owner=harness.controller_id)
                         _write_jsonl(macro_events_path, {
                             "status": "rejected", "reason": reason,
                             "elapsed_s": round(time.monotonic() - started, 4),
@@ -1579,12 +1589,20 @@ async def _run_game(
                         })
                 if macro_rejected:
                     original_macro = getattr(proposal, "macro_proposal", None)
+                    active_runtime = harness._active_generated_runtime
+                    retained_owner = (getattr(active_runtime, "controller_id", None)
+                                      if active_runtime is not None and
+                                      not getattr(active_runtime, "_closed", True) else None)
                     if original_macro is not None:
-                        harness._record_macro_selection(original_macro, mode="cpu",
-                            execution_owner=harness.controller_id)
+                        harness._set_macro_effective_mode(original_macro,
+                            mode="controller" if retained_owner else "cpu",
+                            reason="runtime_macro_rejected", execution_owner=retained_owner or harness.controller_id)
+                        harness._record_macro_selection(original_macro,
+                            mode="controller" if retained_owner else "cpu",
+                            execution_owner=retained_owner or harness.controller_id)
                     try:
-                        executed_actions = _validated_cpu_macro_fallback(
-                            harness, game.game_id, validate_actions)
+                        executed_actions = ([] if retained_owner else _validated_cpu_macro_fallback(
+                            harness, game.game_id, validate_actions))
                     except (TypeError, ValueError) as exc:
                         executed_actions = []
                         action_failures += 1
@@ -1606,14 +1624,24 @@ async def _run_game(
                 }
                 continue
             if executed_actions:
-                selected_controller_id = (proposal.controller_id if proposal is not None
+                selected_controller_id = (harness.controller_id if isinstance(harness, HybridHarness)
+                                          and harness.last_trace.get("macro_fallback_selected") else
+                                          proposal.controller_id if proposal is not None
                                           else getattr(harness, "controller_id", "vlm"))
+                if (isinstance(harness, HybridHarness) and selected_controller_id == harness.controller_id
+                        and macro_proposal is None and not harness.last_trace.get("immediate_proposal_used")):
+                    harness.metrics["cpu_fallback_decisions"] += 1
                 repeated_held_keys = (cpu_controller and len(executed_actions) == 1 and
                     same_owned_held_action(executed_actions[0], executor, held_execution,
                                            selected_controller_id))
                 if not repeated_held_keys:
                     action_reply_at = time.monotonic()
                     execution_id = uuid.uuid4().hex
+                    if isinstance(harness, HybridHarness):
+                        response_id = harness.last_trace.get("proposal_id")
+                        if response_id:
+                            mode = ("cpu" if selected_controller_id == harness.controller_id else "controller")
+                            response_dispatches[execution_id] = (response_id, mode, selected_controller_id)
                     if (isinstance(harness, HybridHarness) and
                             harness.last_trace.get("guidance_influenced_cpu") and
                             not harness.last_trace.get("immediate_proposal_used") and
@@ -1656,11 +1684,6 @@ async def _run_game(
                         for action in executed_actions
                         if isinstance(action, dict)
                     )
-                    if (isinstance(harness, HybridHarness)
-                            and selected_controller_id == harness.controller_id
-                            and macro_proposal is None
-                            and not harness.last_trace.get("immediate_proposal_used")):
-                        harness.metrics["cpu_fallback_decisions"] += 1
                 previous_result = {"actions": executed_actions, "errors": []}
             elif not executed_actions:
                 # Empty response corresponds to the official `skip` action: leave the

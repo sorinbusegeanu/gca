@@ -1665,12 +1665,6 @@ class HybridHarness:
                 self._record_rejection("macro_execution_disabled")
             macro_proposal = None
 
-        if completed is not None and completed.response_mode == "cpu":
-            self.metrics["cpu_fallback_decisions"] += 1
-        elif (completed is not None and completed.response_mode == "macro" and
-              macro_proposal is None):
-            self.metrics["cpu_fallback_decisions"] += 1
-
         if macro_proposal is not None and immediate_used:
             # An action program is the response's executable intent; do not count or
             # emit the same response's one-step action as if it also took effect.
@@ -1958,10 +1952,9 @@ class HybridHarness:
         event["effective_reason"] = reason
         event["arbitration_outcome"] = reason
         if reason == "suppressed_by_active_controller":
-            event["selected_mode"] = "controller"
-            event["executed_mode"] = "controller"
             execution_owner = execution_owner or (
                 getattr(self._active_generated_runtime, "controller_id", None) or "controller")
+            self._record_macro_selection(proposal, mode="controller", execution_owner=execution_owner)
         elif event.get("executed_mode") is None:
             previous_selected = event.get("selected_mode")
             counts = self.metrics.setdefault("response_selected_modes", {})

@@ -521,7 +521,8 @@ def test_bug19_suppressed_macro_records_active_controller_as_owner():
         reason="suppressed_by_active_controller")
     event = harness.metrics["response_mode_events"][-1]
     assert event["requested_mode"] == "macro"
-    assert event["effective_mode"] == event["selected_mode"] == event["executed_mode"] == "controller"
+    assert event["effective_mode"] == event["selected_mode"] == "controller"
+    assert event.get("executed_mode") is None
     assert event["execution_owner"] == "generated:owner"
     assert harness.metrics["response_modes"]["controller"] == 1
     assert harness.metrics["response_modes"]["macro"] == 0
@@ -572,6 +573,27 @@ def test_bug25_macro_is_not_executed_until_first_input_dispatch():
     assert harness.metrics["response_executed_modes"]["macro"] == 1
     harness._record_macro_terminal(proposal, state="interrupted", reason="later_interrupt")
     assert event["executed_mode"] == "macro"  # terminal outcome does not rewrite history
+
+
+def test_bug28_actual_program_dispatch_is_recorded_before_interruption():
+    from gca.gga_benchmark import _execute_program, _record_macro_input_dispatch
+
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+        proposal = SimpleNamespace(proposal_id="p")
+        harness.metrics["response_mode_events"].append({"proposal_id": "p",
+            "selected_mode": "macro", "executed_mode": None})
+        context = {}
+        class Executor:
+            async def execute(self, action):
+                _record_macro_input_dispatch(harness, proposal, "m", context)
+                raise asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await _execute_program(Executor(), [{"action": "press_key", "key": "a"}],
+                {}, time.monotonic(), execution_id="m", execution_context=context)
+        assert harness.metrics["response_mode_events"][-1]["executed_mode"] == "macro"
+        assert harness.metrics["response_executed_modes"]["macro"] == 1
+    asyncio.run(run())
 
 
 def test_bug26_final_controller_failure_arbitration_selects_cpu():
