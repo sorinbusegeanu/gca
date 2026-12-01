@@ -171,7 +171,183 @@ def _deterministic_report(checks: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _investigate(data: dict[str, Any], model: str, reasoning: str, timeout_s: int) -> dict[str, Any]:
+def _path_readable(path: Path) -> bool:
+    try:
+        with path.open("rb") as stream:
+            stream.read(1)
+        return True
+    except OSError:
+        return False
+
+
+def _investigation_access(root: Path, references: list[Path], games: list[str]) -> dict[str, Any]:
+    """Check all evidence classes before Codex starts; paths are absolute in reports."""
+    root = root.expanduser().resolve()
+    source_paths = [
+        ROOT / "AGENTS.md", ROOT / "docs/design/GCA-reference-design-v0.2.md",
+        ROOT / "docs/design/functional-mapping.md", ROOT / "tools/abti/analysis.py",
+        ROOT / "gca/gga_benchmark.py", ROOT / "harnesses/hybrid.py",
+    ]
+    source_missing = [str(path.resolve()) for path in source_paths
+                      if not path.is_file() or not _path_readable(path)]
+    missing: list[str] = []
+    current_missing: list[str] = []
+
+    def require(path: Path, *, current: bool) -> bool:
+        resolved = path.resolve()
+        if resolved.is_file() and _path_readable(resolved):
+            return True
+        missing.append(str(resolved))
+        if current:
+            current_missing.append(str(resolved))
+        return False
+
+    for name in ("config.json", "results.json"):
+        require(root / name, current=True)
+    episode_dirs = [path.resolve() for path in (root / "episodes").iterdir()
+                    if path.is_dir()] if (root / "episodes").is_dir() else []
+    episode_inventory: dict[str, dict[str, Any]] = {}
+    for game in games:
+        episode = next((path for path in episode_dirs if path.name.endswith(f"_{game}")), None)
+        if episode is None:
+            current_missing.append(f"{root}/episodes/*_{game}")
+            continue
+        required = ("trace.jsonl", "observations.jsonl", "inputs.jsonl",
+                    "model_requests.jsonl", "model_responses.jsonl", "video.webm")
+        available = {name: require(episode / name, current=True) for name in required}
+        screenshots = sorted((episode / "screenshots").glob("*.png")) if (episode / "screenshots").is_dir() else []
+        screenshot_ok = bool(screenshots) and _path_readable(screenshots[0])
+        if not screenshot_ok:
+            missing.append(str((episode / "screenshots").resolve()))
+            current_missing.append(str((episode / "screenshots").resolve()))
+        episode_inventory[game] = {
+            "directory": str(episode), "files": available,
+            "screenshots": len(screenshots), "screenshot_readable": screenshot_ok,
+        }
+
+    reference_inventory = []
+    for reference in references:
+        reference = reference.expanduser().resolve()
+        ref_missing = [str((reference / name).resolve()) for name in ("config.json", "results.json")
+                       if not (reference / name).is_file() or not _path_readable(reference / name)]
+        traces = list((reference / "episodes").glob("*/trace.jsonl")) if (reference / "episodes").is_dir() else []
+        if not traces:
+            ref_missing.append(str((reference / "episodes").resolve()))
+        reference_inventory.append({"directory": str(reference),
+                                    "status": "available" if not ref_missing else "partial",
+                                    "trace_files": len(traces), "missing": ref_missing})
+        missing.extend(ref_missing)
+
+    if source_missing:
+        current_missing.extend(source_missing)
+        missing.extend(source_missing)
+    status = "blocked" if current_missing else "partial" if missing else "available"
+    return {
+        "status": status, "artifact_directory": str(root),
+        "source_root": str(ROOT.resolve()), "source_files": [str(p.resolve()) for p in source_paths],
+        "source_missing": source_missing, "games": episode_inventory,
+        "references": reference_inventory, "missing": missing,
+    }
+
+
+def _verified_evidence_references(
+    references: Any, *, artifact_root: Path, reference_roots: list[Path], games: list[str]
+) -> list[dict[str, Any]]:
+    if not isinstance(references, list):
+        return []
+    allowed_roots = [artifact_root.resolve(), ROOT.resolve(), *(p.resolve() for p in reference_roots)]
+    verified = []
+    for item in references:
+        if not isinstance(item, dict):
+            continue
+        raw_path = item.get("artifact_path")
+        game = item.get("game_id")
+        evidence = item.get("evidence")
+        if not isinstance(raw_path, str) or not raw_path.strip() or not isinstance(evidence, str) or not evidence.strip():
+            continue
+        path = Path(raw_path).expanduser()
+        if not path.is_absolute():
+            path = artifact_root / path
+        path = path.resolve()
+        if not path.is_file() or not _path_readable(path):
+            continue
+        if not any(path.is_relative_to(base) for base in allowed_roots):
+            continue
+        if game not in games and game != "source":
+            continue
+        event_id = item.get("event_id")
+        if event_id is not None:
+            if not isinstance(event_id, str) or not event_id:
+                continue
+            if path.suffix == ".jsonl":
+                found = False
+                try:
+                    with path.open(encoding="utf-8", errors="replace") as stream:
+                        for line in stream:
+                            try:
+                                if json.loads(line).get("event_id") == event_id:
+                                    found = True
+                                    break
+                            except (json.JSONDecodeError, AttributeError):
+                                continue
+                except OSError:
+                    continue
+                if not found:
+                    continue
+        verified.append({**item, "artifact_path": str(path)})
+    return verified
+
+
+def _investigation_result(
+    response: dict[str, Any], *, access: dict[str, Any], duration_s: float,
+    token_usage: dict[str, int] | None, artifact_root: Path, reference_roots: list[Path],
+    games: list[str],
+) -> dict[str, Any]:
+    claimed_games = response.get("inspected_games")
+    inspected = list(dict.fromkeys(g for g in claimed_games if g in games)) if isinstance(claimed_games, list) else []
+    evidence = _verified_evidence_references(
+        response.get("evidence_references"), artifact_root=artifact_root,
+        reference_roots=reference_roots, games=games)
+    limitations = [str(item) for item in response.get("evidence_limitations", [])
+                   if isinstance(item, str) and item.strip()] if isinstance(response.get("evidence_limitations"), list) else []
+    missing_game_evidence = [game for game in games if not any(item.get("game_id") == game for item in evidence)]
+    claimed_status = response.get("status")
+    if access.get("status") == "blocked":
+        status = "failed"
+    elif claimed_status == "failed" or not evidence:
+        status = "failed"
+    elif (claimed_status == "complete" and access.get("status") == "available"
+          and set(inspected) == set(games) and not missing_game_evidence and not limitations):
+        status = "complete"
+    else:
+        status = "limited"
+        if missing_game_evidence:
+            limitations.append("No verified artifact reference was returned for: " + ", ".join(missing_game_evidence))
+        if set(inspected) != set(games):
+            limitations.append("Codex did not report inspecting all required games.")
+        if access.get("status") != "available":
+            limitations.extend(access.get("missing", []))
+    failure_reason = response.get("failure_reason")
+    if status == "failed" and not failure_reason:
+        failure_reason = "Codex did not produce verifiable artifact-backed findings."
+    return {
+        "status": status, "artifact_access": access, "inspected_games": inspected,
+        "evidence_references": evidence, "evidence_limitations": list(dict.fromkeys(limitations)),
+        "failure_reason": failure_reason if status == "failed" else None,
+        "duration_s": round(duration_s, 3), "token_usage": token_usage,
+        "trace_analysis": response.get("trace_analysis", ""),
+        "improvements": response.get("improvements", ""),
+        "quality_notes": response.get("quality_notes", ""),
+    }
+
+
+def _investigate(data: dict[str, Any], model: str, reasoning: str, timeout_s: int,
+                 *, artifact_root: Path, references: list[Path]) -> dict[str, Any]:
+    games = list(data["benchmark"]["config"].get("games") or OFFICIAL_GAME_ORDER)
+    artifact_root = artifact_root.expanduser().resolve()
+    references = [path.expanduser().resolve() for path in references]
+    access = _investigation_access(artifact_root, references, games)
+    compact_games = {}
     compact_games = {}
     for game, row in data.get("per_game", {}).items():
         scores = row.get("score_progression", [])
@@ -186,39 +362,69 @@ def _investigate(data: dict[str, Any], model: str, reasoning: str, timeout_s: in
         "metrics": {k: benchmark.get("metrics", {}).get(k) for k in ("latency_s", "effective_actions", "effective_actions_per_s", "model_calls", "tokens", "execution_errors", "decision_timeouts", "episodes", "duration_s")},
         "games": {game: {k: row.get(k) for k in ("game_id", "status", "raw_score", "normalized_score", "duration_s", "seed", "model_calls", "effective_actions", "effective_actions_per_s", "execution_errors", "decision_timeouts", "latency_s")}
             for game, row in benchmark.get("games", {}).items()}}
-    investigation_context = {"artifact_directory": data["artifact_directory"], "configuration_validity": data["configuration_validity"],
+    investigation_context = {"artifact_directory": str(artifact_root),
+        "repository_root": str(ROOT.resolve()), "historical_reference_directories": [str(p) for p in references],
+        "artifact_access": access, "configuration_validity": data["configuration_validity"],
         "benchmark": compact_benchmark, "checks": [{k: row.get(k) for k in ("check_id","status","severity","description","expected","observed","explanation","evidence")}
             for row in data["checks"]], "references": data["references"], "trace_summary": data["trace_summary"], "per_game": compact_games}
-    prompt = f"""Read-only investigation of a completed GCA benchmark. Do not modify source or artifacts, and do not run gameplay.
-Benchmark configuration, deterministic checks, compact per-game score/action/inference summaries and references: {json.dumps(investigation_context,ensure_ascii=False)}
-Reference design: docs/design/GCA-reference-design-v0.2.md
-F1-F9 capability map: docs/design/functional-mapping.md
-
-Inspect the full artifact directory directly: all four game traces, screenshots, recordings, model prompts/responses, actual actions/inputs, evaluator-side score progression, and relevant source code. Use direct bounded shell/image reads against the original artifacts; there is no prepared evidence package. Investigate all four games. Treat evaluator values as diagnostic-only and never as agent observations. Honor configuration validity: preserve scores as recorded but do not call an invalid run a controlled comparison. Use F1-F9 to organize coverage and prioritize observed implementation defects, regressions, ineffective strategies, and high-value opportunities. Clearly separate confirmed findings from hypotheses. For each recommendation provide supporting artifact/event/time, source file/function if established, root cause or uncertainty, concrete code change, regression test, and measurable acceptance criteria. Be concise and specific.
-
-Return markdown strings for: trace_analysis (confirmed facts and hypotheses in distinct sections), improvements (priority-ordered implementation recommendations with files/functions/tests/acceptance criteria), and quality_notes (brief report quality and remaining evidence limits)."""
-    schema={"type":"object","properties":{"trace_analysis":{"type":"string"},"improvements":{"type":"string"},"quality_notes":{"type":"string"}},"required":["trace_analysis","improvements","quality_notes"],"additionalProperties":False}
+    start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="abti-codex-") as temp:
         log=Path(temp)/"codex.jsonl"
-        session=CodexSession(root=ROOT,run_dir=Path(temp),model=model,reasoning_effort=reasoning,
+        session=CodexSession(root=ROOT.resolve(),run_dir=Path(temp).resolve(),model=model,reasoning_effort=reasoning,
             turn_timeout_s=timeout_s,record_events=True,wait_for_usage_limit=False)
-        start=time.monotonic()
+        sandbox_access = session.readonly_sandbox_preflight()
+        access["sandbox"] = sandbox_access
+        if access["status"] == "blocked" or sandbox_access.get("status") != "available":
+            access["status"] = "blocked"
+            reason = sandbox_access.get("error") or "Required source or benchmark evidence is not readable."
+            return _investigation_result(
+                {"status": "failed", "failure_reason": reason,
+                 "evidence_limitations": [reason],
+                 "trace_analysis": "Codex investigation was not started because the read-only artifact access preflight failed.",
+                 "improvements": "# Improvements\n\nNo Codex recommendations were generated because artifact access was unavailable.\n",
+                 "quality_notes": reason},
+                access=access, duration_s=time.monotonic()-start, token_usage=None,
+                artifact_root=artifact_root, reference_roots=references, games=games)
+        schema={
+            "type":"object", "properties":{
+                "status":{"type":"string","enum":["complete","limited","failed"]},
+                "inspected_games":{"type":"array","items":{"type":"string","enum":games}},
+                "evidence_limitations":{"type":"array","items":{"type":"string"}},
+                "failure_reason":{"type":["string","null"]},
+                "evidence_references":{"type":"array","items":{"type":"object","properties":{
+                    "game_id":{"type":"string","enum":[*games,"source"]},
+                    "artifact_path":{"type":"string"}, "event_id":{"type":["string","null"]},
+                    "evidence":{"type":"string"}},"required":["game_id","artifact_path","event_id","evidence"],
+                    "additionalProperties":False}},
+                "trace_analysis":{"type":"string"}, "improvements":{"type":"string"},
+                "quality_notes":{"type":"string"}},
+            "required":["status","inspected_games","evidence_limitations","failure_reason",
+                "evidence_references","trace_analysis","improvements","quality_notes"],
+            "additionalProperties":False}
+        prompt = f"""Read-only investigation of a completed GCA benchmark. Do not modify source/artifacts and do not run gameplay.
+Absolute paths and preflight: {json.dumps(investigation_context,ensure_ascii=False)}
+Use the repository root as the working directory. Read the artifact directory and every listed historical reference directly using absolute paths. For each game, inspect bounded trace windows, screenshots/recordings, model requests/responses, actual inputs and evaluator-side score progression. Inspect the relevant source functions. Evaluator-side scores are diagnostic only and were not visible to the gameplay agent.
+
+Status rules: `complete` only when all listed games and required evidence classes were inspected and you can cite existing artifact files/events for findings; `limited` when some direct inspection occurred but evidence coverage is incomplete; `failed` when you cannot meaningfully inspect the source/artifacts. List exactly which games you inspected and the evidence limitations. Return an evidence_references entry for each game, using an absolute artifact_path, an actual event_id when citing a JSONL event, and a brief evidence description. Do not claim a file/event was inspected unless you read it.
+
+Interpret benchmark validity and references consistently: trust `configuration_validity` and each deterministic reference `compatible` field. A valid configuration compared with a compatible reference is a controlled comparison; an incompatible reference is contextual only. Preserve scores as recorded. F1-F9 guide investigation, but prioritize observed defects and gameplay impact. Separate confirmed findings from hypotheses. For each recommendation include supporting artifact/event/time, source file/function when established, a concrete code change, regression test, and measurable acceptance criteria. Return structured status, inspected_games, evidence_limitations, failure_reason, evidence_references, trace_analysis, improvements and quality_notes."""
         try:
             response=session.turn(prompt,schema,sandbox="read-only")
-            blocked = _investigation_was_limited(response.get("quality_notes", ""))
-            return {"status":"limited" if blocked else "complete","duration_s":round(time.monotonic()-start,3),"token_usage":logged_usage(log),**response}
+            return _investigation_result(
+                response, access=access, duration_s=time.monotonic()-start,
+                token_usage=logged_usage(log), artifact_root=artifact_root,
+                reference_roots=references, games=games)
         except Exception as exc:
-            return {"status":"failed","duration_s":round(time.monotonic()-start,3),"token_usage":logged_usage(log),
-                "error":f"{type(exc).__name__}: {exc}","quality_notes":"Codex failed; deterministic results remain available."}
-
-
-def _investigation_was_limited(quality_notes: str) -> bool:
-    notes = quality_notes.lower()
-    return any(marker in notes for marker in (
-        "shell reads failed", "not readable", "could not be performed", "couldn't inspect",
-        "could not inspect", "could not directly inspect", "failed before any file access",
-        "does not satisfy the requested direct artifact", "does not satisfy the requested direct inspection",
-    ))
+            reason = f"{type(exc).__name__}: {exc}"
+            access["investigation_error"] = reason
+            return _investigation_result(
+                {"status": "failed", "failure_reason": reason,
+                 "evidence_limitations": ["Codex session did not return a valid investigation."],
+                 "trace_analysis": "Codex investigation failed; deterministic checks remain available.",
+                 "improvements": "# Improvements\n\nNo Codex recommendations were generated; see deterministic findings in `trace-analysis.md`.\n",
+                 "quality_notes": reason},
+                access=access, duration_s=time.monotonic()-start, token_usage=logged_usage(log),
+                artifact_root=artifact_root, reference_roots=references, games=games)
 
 
 def _archive_prior_reports(directory: Path) -> None:
@@ -240,19 +446,26 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     if investigation.get("status") in {"complete", "limited"}:
         trace += "\n## Codex Investigation\n\n"+investigation["trace_analysis"].rstrip()+"\n"
         if investigation.get("status") == "limited":
-            trace += "\n## Investigation status: Limited\n\nCodex could not directly inspect some original artifacts or source files in this environment; treat its game-specific leads and root-cause statements as unverified.\n"
+            trace += "\n## Investigation status: Limited\n\n" + "\n".join(
+                f"- {item}" for item in investigation.get("evidence_limitations", [])) + "\n"
         if investigation.get("quality_notes"): trace += "\n## Analysis quality and limits\n\n"+investigation["quality_notes"].strip()+"\n"
         improvements=investigation["improvements"].rstrip()+"\n"
     else:
-        trace += "\nCodex investigation failed: "+str(investigation.get("error","not run"))+"\n"
-        improvements="# Improvements\n\nCodex investigation did not produce recommendations; review deterministic findings in `trace-analysis.md`.\n"
+        trace += "\n## Codex Investigation: Failed\n\n" + str(
+            investigation.get("failure_reason") or "Investigation could not proceed.") + "\n"
+        improvements=investigation.get("improvements") or (
+            "# Improvements\n\nCodex investigation did not produce recommendations; "
+            "review deterministic findings in `trace-analysis.md`.\n")
     for directory in mirrors:
         directory.mkdir(parents=True,exist_ok=True)
         (directory/"benchmark-report.md").write_text(benchmark,encoding="utf-8")
         (directory/"trace-analysis.md").write_text(trace,encoding="utf-8")
         (directory/"improvements.md").write_text(improvements,encoding="utf-8")
         (directory/"abti-summary.md").unlink(missing_ok=True)
-    data["investigation"]={key:investigation.get(key) for key in ("status","duration_s","token_usage","error","quality_notes") if key in investigation}
+    data["investigation"]={key:investigation.get(key) for key in (
+        "status", "artifact_access", "inspected_games", "evidence_references",
+        "evidence_limitations", "failure_reason", "duration_s", "token_usage",
+        "quality_notes") if key in investigation}
     (out/"analysis.json").write_text(json.dumps(data,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     # Retire only superseded ABTI analysis products for this reanalysed run.
     for name in ("evidence-index.json","evidence-packages.json","investigation-queue.json","improvements.json","investigation.json"):
@@ -262,7 +475,8 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
 
 def analyse_artifacts(root: Path, *, references: list[Path] | None=None, model: str="gpt-6-luna",
                       reasoning: str="medium", timeout_s: int=720, thresholds: dict[str,float] | None=None) -> dict[str,Any]:
-    root=root.resolve()
+    root=root.expanduser().resolve()
+    references=[path.expanduser().resolve() for path in (references or [])]
     results=_read_results(root)
     config=results.get("config") or _read_json(root/"config.json")
     events_by_episode: dict[str,list[dict[str,Any]]]={}
@@ -300,6 +514,7 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None, model: 
     data={"schema_version":2,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"artifact_directory":str(root),
         "source_revision":config.get("source_revision"),"benchmark":benchmark,"configuration_validity":"invalid" if checks[0]["status"]=="FAIL" else "valid",
         "checks":checks,"references":refs,"trace_summary":{"episodes":len(events_by_episode),"events":event_count,"malformed_lines":malformed},"per_game":per_game}
-    investigation=_investigate(data,model,reasoning,timeout_s)
+    investigation=_investigate(data,model,reasoning,timeout_s,
+                                artifact_root=root,references=references)
     _write_reports(root,data,investigation)
     return data

@@ -17,6 +17,21 @@ from tests.test_v7_strategy import _response
 from tests.test_generated_controller import _context
 
 
+def test_v80_profile_resolves_and_rejects_mismatched_model():
+    from gca.benchmark import parser
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_benchmark import _resolve_version_execution_profile
+    args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+        "--benchmark-version", "V8.0", "--model", "gpt-6-luna", "--reasoning-effort", "medium"])
+    assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=1, base_seed=67) == "V8.0"
+    assert args.hybrid_response_mode == "v8.0-coaching"
+    args.model = "game2player-4b"
+    with pytest.raises(SystemExit, match="model=gpt-6-luna"):
+        _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+            duration_s=300, run_count=1, base_seed=67)
+
+
 def claim(text="reach exit", source="documented", evidence="public rules", confidence=0.8):
     return {"text": text, "source": source, "evidence": evidence, "confidence": confidence}
 

@@ -7,6 +7,7 @@ import os
 import re
 import selectors
 import signal
+import shutil
 import subprocess
 import sys
 import time
@@ -26,6 +27,7 @@ HARD_TURN_LIMIT_S = 4 * 60 * 60
 USAGE_LIMIT_MARGIN_S = 60
 USAGE_LIMIT_FALLBACK_S = 15 * 60
 USAGE_CHECK_TIMEOUT_S = 180
+SANDBOX_PROBE_TIMEOUT_S = 5
 _sleep = time.sleep  # how a session waits out a limit; tests replace it
 _USAGE_LIMIT = re.compile(r"hit your usage limit|usage_limit_exceeded", re.I)
 # "try again at 2:26 AM" for the short window, "try again at Oct 13th, 2026 2:14 AM"
@@ -33,6 +35,31 @@ _USAGE_LIMIT = re.compile(r"hit your usage limit|usage_limit_exceeded", re.I)
 _RESET_AT = re.compile(
     r"try again at\s+(?:(?P<date>[A-Z][a-z]+\.?\s+\d{1,2})(?:st|nd|rd|th)?,?\s+(?P<year>\d{4})\s+)?"
     r"(?P<time>\d{1,2}:\d{2}\s*[AP]M)", re.I)
+
+
+def readonly_sandbox_preflight(root: Path, *, bwrap: str | None = None) -> dict[str, Any]:
+    """Check the Linux read-only/network-isolated sandbox without calling a model."""
+    resolved_root = root.expanduser().resolve()
+    executable = bwrap or shutil.which("bwrap")
+    if not executable:
+        return {"status": "unavailable", "root": str(resolved_root),
+                "error": "bubblewrap executable was not found"}
+    command = [str(executable), "--unshare-net", "--ro-bind", "/", "/",
+               "--proc", "/proc", "--dev", "/dev", "--chdir", str(resolved_root),
+               "--", "/bin/true"]
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=SANDBOX_PROBE_TIMEOUT_S, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"status": "unavailable", "root": str(resolved_root),
+                "executable": str(executable), "error": f"{type(exc).__name__}: {exc}"}
+    if result.returncode:
+        error = result.stderr.decode("utf-8", errors="replace").strip()
+        return {"status": "unavailable", "root": str(resolved_root),
+                "executable": str(executable), "returncode": result.returncode,
+                "error": error or f"bubblewrap exited {result.returncode}"}
+    return {"status": "available", "root": str(resolved_root),
+            "executable": str(executable), "read_only": True, "network_isolated": True}
 
 
 def _workspace_environment(root: Path, environment: Mapping[str, str] | None) -> dict[str, str]:
@@ -165,6 +192,10 @@ class CodexSession:
             wait_for_usage_limit = os.environ.get("GAMEENV_CODEX_WAIT_FOR_LIMIT") != "0"
         self.wait_for_usage_limit = wait_for_usage_limit
         self.last_output = ""
+
+    def readonly_sandbox_preflight(self) -> dict[str, Any]:
+        """Probe the same local read-only sandbox needed by ``turn(..., sandbox=...)``."""
+        return readonly_sandbox_preflight(self.root)
 
     def turn(
         self,
@@ -475,5 +506,6 @@ __all__ = [
     "CodexSessionError",
     "AgentUsageLimitError",
     "logged_usage",
+    "readonly_sandbox_preflight",
     "usage_limit_reset",
 ]
