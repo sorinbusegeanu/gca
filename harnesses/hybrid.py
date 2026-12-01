@@ -710,8 +710,9 @@ def reconcile_lifecycle_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
         if event.get("state") in proposal_terminal_states and event.get("proposal_id")
     }
 
-    macro_terminal_states = {"completed", "interrupted", "execution_failed", "rejected",
-                             "expired", "compilation_failed"}
+    macro_terminal_states = {"completed", "horizon_exhausted", "interrupted",
+                             "execution_failed", "rejected", "expired",
+                             "validation_failed", "compilation_failed"}
     macro_events = metrics.get("macro_events", [])
     macro_ids = {event.get("macro_id") for event in macro_events
                  if event.get("state") == "generated" and event.get("macro_id")}
@@ -739,7 +740,9 @@ def reconcile_lifecycle_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
         "macro_terminal_event_counts": macro_terminal_counts,
         "macro_terminals_match_counters": (
             len(macro_terminal) == int(metrics.get("macros_completed", 0)) +
-            int(metrics.get("macros_interrupted", 0)) + int(metrics.get("macros_rejected", 0))
+            int(metrics.get("macros_interrupted", 0)) + int(metrics.get("macros_rejected", 0)) +
+            int(metrics.get("macros_expired", 0))
+            + int(metrics.get("macro_horizon_completions", 0))
         ),
     }
 
@@ -2865,6 +2868,7 @@ class HybridHarness:
                         max_observation_age_s=(effective_program_age_s
                             if self.response_mode == "v5.1-structured" else
                             max_program_age_s if self.response_mode == "v6-structured" else
+                            effective_program_age_s if self.response_mode == "v7.1-coaching" else
                             min(action_program.max_observation_age_s, max_program_age_s)))
                     if (self.response_mode in {"v5.1-structured", "v6-structured", *V7_RESPONSE_MODES} and
                             action_program.coordinate_sensitive and
@@ -2887,6 +2891,9 @@ class HybridHarness:
                     self.metrics["macro_recent_failures"].append(macro_compile_error)
                     del self.metrics["macro_recent_failures"][:-32]
                 self._record_rejection(f"macro_parse_error:{exc}")
+                if response_mode == "macro":
+                    response_mode = "cpu"
+                    response_reason = "macro rejected; CPU coaching fallback"
         generated_runtime = None
         if generated_controller is not None:
             validation_started = time.monotonic()
@@ -3238,8 +3245,9 @@ class HybridHarness:
         await self._stop_generated_controller("episode_end")
         await self._drain_runtime_cleanup()
 
-        macro_terminal = {"completed", "interrupted", "execution_failed", "rejected",
-                          "expired", "compilation_failed"}
+        macro_terminal = {"completed", "horizon_exhausted", "interrupted",
+                          "execution_failed", "rejected", "expired",
+                          "validation_failed", "compilation_failed"}
         macro_ids = {event.get("macro_id") for event in self.metrics["macro_events"]
                      if event.get("state") == "generated" and event.get("macro_id")}
         terminal_macro_ids = {event.get("macro_id") for event in self.metrics["macro_events"]

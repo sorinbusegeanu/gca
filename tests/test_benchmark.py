@@ -12,6 +12,7 @@ from catalog.tasks import load_task
 from gca.benchmark import (
     _inference_mode_for_suite, build_results, parser, read_decision_metrics, select_cases,
 )
+from gca.gga_benchmark import _macro_completion_status
 from harnesses.actions import ActionContract
 from harnesses.base import Decision, PublicTaskInstructions
 from tools.session_runner.automated import AutomatedTrajectoryRecorder
@@ -21,6 +22,19 @@ from tools.trajectory_recorder.video_timing import _encoder_attempts
 
 
 GAMES = ("105_memory-match", "107_simon-sequence")
+
+
+def test_macro_completion_status_counts_only_full_success_as_completed():
+    assert _macro_completion_status(errors=False, horizon_reached=False,
+                                    completed_actions=3, total_actions=3) == "completed"
+    assert _macro_completion_status(errors=False, horizon_reached=True,
+                                    completed_actions=1, total_actions=3) == "horizon_exhausted"
+    assert _macro_completion_status(errors=False, horizon_reached=True,
+                                    completed_actions=3, total_actions=3) == "completed"
+    assert _macro_completion_status(errors=False, horizon_reached=False,
+                                    completed_actions=1, total_actions=3) == "horizon_exhausted"
+    assert _macro_completion_status(errors=True, horizon_reached=False,
+                                    completed_actions=1, total_actions=3) == "execution_failed"
 
 
 def test_catalog_contains_all_bundled_tasks() -> None:

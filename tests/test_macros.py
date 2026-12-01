@@ -8,7 +8,7 @@ from harnesses.actions import ActionPlan
 from harnesses.base import Decision, HarnessContext, HarnessObservation
 from harnesses.macros import (ActionProgramError, MacroExecutor, MacroRuntimeConstraints,
                               compile_action_program, compile_typed_macro,
-                              validate_typed_macro)
+                              macro_command_schema, validate_typed_macro)
 from harnesses.runtime import StrategicGuidance, StrategicProposal, StrategicRequest
 
 
@@ -99,6 +99,7 @@ def test_macro_executor_sequences_actions_and_releases_inputs() -> None:
         runner = MacroExecutor(authority)
         await runner.run(program)
         assert len(authority.executed) == 3
+        assert runner.completed_action_count == len(program.actions)
         assert authority.released == 1
         assert not runner.active
 
@@ -148,6 +149,7 @@ def test_macro_executor_enforces_wall_clock_horizon_and_releases_inputs() -> Non
         runner = MacroExecutor(authority, max_horizon_s=0.01)
         await runner.run(compile_action_program("wait 5000"))
         assert runner.horizon_reached
+        assert runner.completed_action_count == 0
         assert not runner.active
         assert authority.released == 1
 
@@ -259,6 +261,50 @@ def test_typed_macro_bounds_expanded_action_count() -> None:
         compile_typed_macro([{
             "command": "tap", "key": "a", "count": 6, "interval_ms": 200,
         }], constraints)
+
+
+def test_typed_macro_schema_and_validator_reject_duplicate_and_malformed_keys() -> None:
+    constraints = MacroRuntimeConstraints(allowed_keys=frozenset({"a", "A"}))
+    hold_schema = next(item for item in macro_command_schema(constraints)["anyOf"]
+                       if item["properties"]["command"]["enum"] == ["hold"])
+    assert hold_schema["properties"]["keys"]["uniqueItems"] is True
+    assert hold_schema["properties"]["keys"]["items"]["enum"] == ["a"]
+    with pytest.raises(ActionProgramError, match="duplicate key"):
+        validate_typed_macro([{"command": "hold", "keys": ["a", "a"],
+                               "duration_ms": 100}], constraints)
+    with pytest.raises(ActionProgramError, match="canonical key spelling"):
+        validate_typed_macro([{"command": "hold", "keys": ["a", "A"],
+                               "duration_ms": 100}], constraints)
+    malformed = [
+        ({"command": "tap", "key": 1, "count": 1, "interval_ms": 50}, "key must be a string"),
+        ({"command": "hold", "keys": ["a", 2], "duration_ms": 100}, "each key must be a string"),
+        ({"command": "click", "x": 1, "y": 1, "button": []}, "button must be a string"),
+        ({"command": "wait", "duration_ms": 100, 2: "bad"}, "field names must be strings"),
+    ]
+    for command, reason in malformed:
+        with pytest.raises(ActionProgramError, match=reason):
+            validate_typed_macro([command], constraints)
+
+
+def test_macro_executor_reports_only_successfully_returned_actions() -> None:
+    class Authority:
+        def __init__(self):
+            self.calls = 0
+        async def execute_actions(self, _actions):
+            self.calls += 1
+            if self.calls == 2:
+                raise RuntimeError("action failed")
+        async def release_all_inputs(self):
+            pass
+
+    async def run():
+        authority = Authority()
+        runner = MacroExecutor(authority)
+        with pytest.raises(RuntimeError, match="action failed"):
+            await runner.run(compile_action_program("wait 10; wait 10; wait 10"))
+        assert runner.completed_action_count == 1
+
+    asyncio.run(run())
 
 
 def test_typed_macro_executor_releases_inputs_after_interruption() -> None:

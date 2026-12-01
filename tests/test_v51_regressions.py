@@ -306,6 +306,37 @@ def test_lifecycle_counter_reconciliation_uses_unique_terminal_events():
     assert result["macro_terminals_match_counters"]
 
 
+def test_validation_failed_macro_is_terminal_and_episode_finish_does_not_duplicate():
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+        harness.metrics["macro_events"].extend([
+            {"macro_id": "m-validation", "state": "generated"},
+            {"macro_id": "m-validation", "state": "validation_failed",
+             "reason": "bad command"},
+            {"macro_id": "m-expired", "state": "generated"},
+            {"macro_id": "m-expired", "state": "expired",
+             "reason": "stale source observation"},
+        ])
+        harness.metrics["macros_rejected"] = 1
+        harness.metrics["macros_expired"] = 1
+        await harness.finish_episode()
+        terminal_states = {"completed", "horizon_exhausted", "interrupted", "execution_failed",
+                           "rejected", "expired", "validation_failed", "compilation_failed"}
+        terminals = [event for event in harness.metrics["macro_events"]
+                     if event.get("macro_id") == "m-validation" and
+                     event.get("state") in terminal_states]
+        assert len(terminals) == 1
+        assert terminals[0]["state"] == "validation_failed"
+        expired = [event for event in harness.metrics["macro_events"]
+                   if event.get("macro_id") == "m-expired" and
+                   event.get("state") in terminal_states]
+        assert len(expired) == 1 and expired[0]["state"] == "expired"
+        assert harness.metrics["telemetry_reconciliation"]["macros"]["reconciled"]
+        assert harness.metrics["telemetry_reconciliation"]["macro_terminals_match_counters"]
+
+    asyncio.run(run())
+
+
 def test_cancelled_inference_gets_one_terminal_event():
     async def run():
         harness = HybridHarness(model_id="codex-player", response_mode="v5.1-structured")

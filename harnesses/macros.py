@@ -159,12 +159,20 @@ MACRO_COMMAND_SPECS: tuple[_MacroCommandSpec, ...] = (
 )
 
 
+def _canonical_allowed_keys(constraints: MacroRuntimeConstraints) -> list[str]:
+    return sorted({key for raw in constraints.allowed_keys
+                   if (key := normalize_key(raw)) in constraints.allowed_keys
+                   and key in SCHEMA_SAFE_PLAYWRIGHT_KEYS})
+
+
 def _field_schema(field: _MacroField, constraints: MacroRuntimeConstraints) -> dict[str, Any]:
+    allowed = _canonical_allowed_keys(constraints)
     if field.kind == "key":
-        return {"type": "string", "enum": sorted(constraints.allowed_keys & SCHEMA_SAFE_PLAYWRIGHT_KEYS)}
+        return {"type": "string", "enum": allowed}
     if field.kind == "keys":
-        return {"type": "array", "items": {"type": "string", "enum": sorted(constraints.allowed_keys & SCHEMA_SAFE_PLAYWRIGHT_KEYS)},
-                "minItems": 1, "maxItems": constraints.max_simultaneous_keys}
+        return {"type": "array", "items": {"type": "string", "enum": allowed},
+                "minItems": 1, "maxItems": constraints.max_simultaneous_keys,
+                "uniqueItems": True}
     if field.kind == "button":
         return {"type": "string", "enum": ["left", "middle", "right"]}
     if field.kind == "coordinate":
@@ -209,7 +217,7 @@ def macro_command_reference(constraints: MacroRuntimeConstraints, *,
             for field in spec.fields)
         lines.append(f"- {spec.name}({fields}): {spec.semantics}")
     if include_allowed_keys:
-        lines.append(f"Allowed keys: {', '.join(sorted(constraints.allowed_keys)) or '(none)' }.")
+        lines.append(f"Allowed keys: {', '.join(_canonical_allowed_keys(constraints)) or '(none)' }.")
     lines.extend((
         f"Viewport: {constraints.viewport[0]}x{constraints.viewport[1]} pixels; coordinates are zero-based and must be inside it.",
         f"Tap interval_ms is the time from one key-down event to the next and must be at least {constraints.tap_min_interval_ms}.",
@@ -243,6 +251,8 @@ def _validate_macro_command(command: Any, constraints: MacroRuntimeConstraints,
     """Return a canonical typed command, occupied time, expanded count and mouse use."""
     if not isinstance(command, dict) or not isinstance(command.get("command"), str):
         raise ActionProgramError(f"macro command {index} must be an object with a command discriminator")
+    if any(not isinstance(key, str) for key in command):
+        raise ActionProgramError(f"macro command {index} field names must be strings")
     spec = next((item for item in MACRO_COMMAND_SPECS if item.name == command["command"]), None)
     if spec is None:
         raise ActionProgramError(f"macro command {index} has unsupported command: {command['command']}")
@@ -262,7 +272,11 @@ def _validate_macro_command(command: Any, constraints: MacroRuntimeConstraints,
     for field in spec.fields:
         value = command[field.name]
         if field.kind == "key":
+            if not isinstance(value, str):
+                raise ActionProgramError(f"macro {spec.name} command {index}: {field.name} must be a string")
             key = normalize_key(value)
+            if value != key:
+                raise ActionProgramError(f"macro {spec.name} command {index}: {field.name} must use canonical key spelling")
             if key not in PLAYWRIGHT_KEYS:
                 raise ActionProgramError(f"macro tap command {index}: unsupported keyboard key: {value}")
             if key not in constraints.allowed_keys:
@@ -273,7 +287,11 @@ def _validate_macro_command(command: Any, constraints: MacroRuntimeConstraints,
                 raise ActionProgramError(f"macro hold command {index}: keys must contain 1..{constraints.max_simultaneous_keys} keys")
             keys = []
             for raw_key in value:
+                if not isinstance(raw_key, str):
+                    raise ActionProgramError(f"macro hold command {index}: each key must be a string")
                 key = normalize_key(raw_key)
+                if raw_key != key:
+                    raise ActionProgramError(f"macro hold command {index}: keys must use canonical key spelling")
                 if key not in PLAYWRIGHT_KEYS:
                     raise ActionProgramError(f"macro hold command {index}: unsupported keyboard key: {raw_key}")
                 if key not in constraints.allowed_keys:
@@ -283,6 +301,8 @@ def _validate_macro_command(command: Any, constraints: MacroRuntimeConstraints,
                 keys.append(key)
             normalized[field.name] = keys
         elif field.kind == "button":
+            if not isinstance(value, str):
+                raise ActionProgramError(f"macro {spec.name} command {index}: button must be a string")
             if value not in {"left", "middle", "right"}:
                 raise ActionProgramError(f"macro {spec.name} command {index}: unsupported mouse button: {value}")
             normalized[field.name] = value
@@ -418,6 +438,7 @@ class MacroExecutor:
         self.started_at_monotonic_s: float | None = None
         self.terminated_at_monotonic_s: float | None = None
         self.termination_reason: str | None = None
+        self.completed_action_count = 0
 
     async def run(
         self,
@@ -431,6 +452,7 @@ class MacroExecutor:
         self.started_at_monotonic_s = asyncio.get_running_loop().time()
         self.terminated_at_monotonic_s = None
         self.termination_reason = None
+        self.completed_action_count = 0
         self._task = asyncio.current_task()
         try:
             budget = asyncio.timeout(self.max_horizon_s)
@@ -441,6 +463,7 @@ class MacroExecutor:
                             await self.authority.execute_actions([action])
                         else:
                             await execute_step(action)
+                        self.completed_action_count += 1
             except TimeoutError:
                 if not budget.expired():
                     raise

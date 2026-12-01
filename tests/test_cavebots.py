@@ -5,6 +5,7 @@ import hashlib
 from io import BytesIO
 
 from PIL import Image
+import pytest
 
 from catalog.games._base import RoleControls
 from env.action_executor import ActionExecutor
@@ -14,9 +15,11 @@ from gca.gga import load_practice_games, normalize_gga_score
 from gca.gga_benchmark import (
     SCORE_READ_SCRIPT,
     _adapt_gga_actions,
+    _adapt_compiled_macro,
     _prepare_game_directory,
     _score_improves,
 )
+from harnesses.macros import MacroRuntimeConstraints, compile_typed_macro
 
 
 def test_cavebots_headless_render_score_clock_and_restart() -> None:
@@ -105,6 +108,22 @@ def test_cavebots_headless_render_score_clock_and_restart() -> None:
             launcher.stop()
 
     asyncio.run(run())
+
+
+def test_cavebots_macro_adaptation_uses_click_hold_duration_and_adapted_horizon() -> None:
+    click = compile_typed_macro([{"command": "click", "x": 10, "y": 20,
+                                 "button": "left"}], MacroRuntimeConstraints())
+    adapted = _adapt_compiled_macro("cavebots", click)
+    assert adapted.actions[0]["action"] == "click_hold"
+    assert adapted.actions[0]["duration"] == 0.2
+    assert adapted.duration_s == 0.2
+
+    many_clicks = compile_typed_macro(
+        [{"command": "click", "x": 10, "y": 20, "button": "left"} for _ in range(26)],
+        MacroRuntimeConstraints(max_commands=30),
+    )
+    with pytest.raises(ValueError, match="adapted macro duration"):
+        _adapt_compiled_macro("cavebots", many_clicks)
 
 
 def test_best_score_does_not_drop_on_new_battle_clock() -> None:

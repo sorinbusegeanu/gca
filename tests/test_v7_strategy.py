@@ -331,6 +331,9 @@ def test_v71_invalid_macro_keeps_guidance_and_records_validation_fallback(tmp_pa
         proposal = await harness.propose(request, observation)
         assert proposal.guidance.immediate_objective == "reach the exit"
         assert proposal.action_program is None
+        assert proposal.response_mode == "cpu"
+        assert "fallback" in proposal.response_reason
+        assert proposal.controller_decision == "continue"
         assert harness.metrics["macro_validation_attempts"] == 1
         assert harness.metrics["macro_validation_successes"] == 0
         assert harness.metrics["macro_compilation_attempts"] == 0
@@ -339,5 +342,49 @@ def test_v71_invalid_macro_keeps_guidance_and_records_validation_fallback(tmp_pa
         assert harness.metrics["macro_failure_reasons"] == {
             "tap interval must be in 50..5000 ms": 1}
         await harness.close()
+    asyncio.run(run())
+
+
+def test_v71_coordinate_macro_survives_one_second_when_latest_target_is_unchanged(tmp_path):
+    async def run():
+        game = SimpleNamespace(game_rules="Click the target.", width=48, height=32,
+            player=SimpleNamespace(controls=SimpleNamespace(allowed_keys={"a"},
+                lifecycle_keys=set(), allow_clicks=True),
+                context=SimpleNamespace(control_notes="Click targets.", role_description="Player")))
+        harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+        await harness.activate(HarnessContext("ep", game, None, ActionContract(), seed=67))
+        candidate_ids = tuple(item["id"] for item in harness.explorer.action_candidates())
+        response = _response(execution_mode="macro", macro=[{
+            "command": "click", "x": 20, "y": 16, "button": "left",
+        }], preferred_actions=[candidate_ids[0]], ineffective_actions=[], action_combinations=[])
+
+        class Backend:
+            action_contract = harness.vlm.action_contract
+            _client = None
+            async def reset(self, _context): pass
+            async def step(self, _observation): return Decision(structured_response=response)
+            async def close(self): pass
+
+        harness.vlm = Backend()
+        harness.scene_id = "ep:0"
+        harness.explorer.assessor.last_features = SimpleNamespace(perceptual_hash="same-frame")
+        harness.temporal_memory.hash_distance = lambda _old, _new: 0.0
+        source = tmp_path / "source.png"
+        Image.new("RGB", (48, 32), "black").save(source)
+        now = time.monotonic()
+        observation = HarnessObservation(0, 0, screenshot_path=source, episode_id="ep",
+            observation_id="ep:0", captured_at_monotonic_s=now, remaining_s=20,
+            public_info={"width": 48, "height": 32})
+        request = StrategicRequest("req-coordinate", "ep", "ep:0", now, now + 90,
+            "click the target", source_scene_hash="same-frame", source_scene_id="ep:0",
+            candidate_ids=candidate_ids,
+            source_screenshot_path=str(source))
+        proposal = await harness.propose(request, observation)
+        assert proposal.action_program is not None
+        assert proposal.action_program.max_observation_age_s == 30.0
+        assert proposal.is_action_program_valid_for(observation, now + 1.5, scene_id="ep:0")
+        assert harness._applicability_failures(proposal, observation) == []
+        await harness.close()
+
     asyncio.run(run())
 
