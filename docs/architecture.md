@@ -449,9 +449,9 @@ The hybrid harness validates strategic guidance independently from the macro. An
 invalid macro retains applicable guidance, emits validation or compilation telemetry,
 and leaves execution with the existing CPU/controller arbitration. The next request
 includes a bounded list of recent macro failures. `ActionExecutor` remains the single
-browser-input authority and retains cleanup on completion and interruption. Strict
-Codex structured output cannot encode browser key enum values containing quotes,
-backslashes or control characters, so these values are excluded from the V7.1 typed
-contract; they remain valid only through pre-existing non-typed paths. See
+browser-input authority and retains cleanup on completion and interruption. Codex
+strict output rejected a literal quote as a keyboard enum value; the shared schema
+conservatively excludes quote, backslash and control-character key strings. These
+remain valid only through pre-existing non-typed paths. See
 [`docs/experiments/V7.1.md`](experiments/V7.1.md) for backend validation, historical
-failure replay and standard benchmark results.
+failure replay and standard benchmark status.

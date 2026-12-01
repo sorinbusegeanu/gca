@@ -365,11 +365,13 @@ def _update_issue_registry(report_dir: Path, findings: list[dict[str, Any]], imp
             for line_index, line in enumerate(lines):
                 if line.startswith(f"| {ident} |"):
                     cells = [cell.strip() for cell in line.strip("|").split("|")]
-                    cells[2] = f"{cells[2].split('/')[0].strip()} / {version}"
+                    previous_first_last = cells[2]
+                    previous_first = previous_first_last.split("/")[0].strip()
+                    previous_last = previous_first_last.split("/")[-1].strip()
+                    cells[2] = f"{previous_first} / {version}"
                     games = {value.strip() for value in cells[3].split(",") if value.strip()} | set(finding.get("affected_games", []))
                     cells[3] = ", ".join(sorted(games))
-                    first_last = line.split("|", 4)[3].strip()
-                    if first_last.split("/")[-1].strip() != version:
+                    if previous_last != version:
                         cells[4] = str(int(cells[4]) + int(finding.get("occurrence_count", 0) or 0))
                     else:
                         # Reanalysis of one version is idempotent and can correct a

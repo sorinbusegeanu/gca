@@ -36,7 +36,7 @@ measured results from the previous baseline.
 | V6.3 | Local Game2Player-4B compatibility | Native Qwen adapter and local benchmark work documented in [`docs/experiments/V6.3.md`](docs/experiments/V6.3.md); standard run requires a clean rerun after prompt-context corrections. |
 | V6.4 | Local response protocols and controller arbitration | Native and compact structured smokes validated; all unit/regression tests pass. Compact macro generation remains unreliable and no standard benchmark was run. See [`docs/experiments/V6.4.md`](docs/experiments/V6.4.md). |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Implemented and measured; Game2Player-4B 0.089392, GPT-6-Luna medium 0.113557; both below prior GPT baselines; see `docs/experiments/V7.md` |
-| V7.1 | Typed macro contract and deterministic compilation (F6, F7) | In progress; schema-constrained commands, compiler, fallback telemetry and backend validation are documented in [`docs/experiments/V7.1.md`](docs/experiments/V7.1.md) |
+| V7.1 | Typed macro contract and deterministic compilation (F6, F7) | Implemented and regression validated; GPT macro smoke passed 2/2; local 4B did not propose a macro; standard benchmark was stopped at owner request. See [`docs/experiments/V7.1.md`](docs/experiments/V7.1.md) |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
 | V10 | Objective-aligned reward extraction (F8) | Planned |

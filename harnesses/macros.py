@@ -23,9 +23,8 @@ MAX_EXPANDED_ACTIONS = 256
 MAX_SIMULTANEOUS_KEYS = 8
 MIN_TAP_INTERVAL_MS = round(TAP_DURATION_S * 1000)
 _DURATION = re.compile(r"^[0-9]+$")
-# Codex strict structured output rejects quote, backslash and control characters
-# inside enum literals. Those valid browser keys cannot be represented by the
-# shared Codex/SGLang typed contract.
+# Codex strict structured output rejected a literal quote enum value. Conservatively
+# omit quote, backslash and control characters from the shared schema's key vocabulary.
 SCHEMA_SAFE_PLAYWRIGHT_KEYS = frozenset(
     key for key in PLAYWRIGHT_KEYS if not any(char in key for char in '\\"\n\r\t')
 )
