@@ -52,11 +52,17 @@ The same official score normalization and metric definitions apply. The first ba
 is the current V7 configuration, labelled `V7-300s`; it does not replace V7's
 historical 600-second record.
 
+The first `V7.1` row below is configuration-invalid for V7.1 comparisons: run
+`20261201_1331` used the strategic response mode without the V7.1 profile. The
+completed V7.1 reference used for V8.0 is run `20261201_1610`, aggregate 0.128870;
+its per-game results are recorded in `docs/experiments/V8.0.md`.
+
 | Version | Agent / model configuration | Asteroid Capitalist (raw / norm) | Blarglike (raw / norm) | Cavebots (raw / norm) | Off Line (raw / norm) | Official aggregate normalized | Comparable aggregate (scored games) | Scoring coverage | Screenshot latency mean/p95 (ms) | Decision latency mean/p95 (s) | Observation-to-action mean/p95 (s) | Actions/s | Model calls | Total tokens | Errors/timeouts |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | V7-300s | hybrid CPU explorer + gpt-6-luna / medium | 560.000 / 0.097222 | 2.000 / 0.001110 | 130.000 / 0.216667 | 0.000 / 0.000000 | 0.078750 | 0.078750 | 4/4 | 73.651 / 140.683 | 0.031 / 0.046 | 0.206 / 0.216 | 3.6350 | 110 | 3419444 | 0 errors / 0 timeouts |
 | V7.1 | hybrid CPU explorer + gpt-6-luna / medium | 860.000 / 0.149306 | 1.000 / 0.000000 | 196.000 / 0.326667 | 0.000 / 0.000000 | 0.118993 | 0.118993 | 4/4 | 75.247 / 126.619 | 0.031 / 0.043 | 0.201 / 0.205 | 3.1633 | 98 | 6370268 | 0 errors / 0 timeouts |
 | V7.1 (run 20261201_1632) | hybrid CPU explorer + gpt-6-luna / medium | 210.000 / 0.036458 | 2.000 / 0.001110 | 122.000 / 0.203333 | 11.000 / 0.014085 | 0.063747 | 0.063747 | 4/4 | 65.573 / 116.590 | 0.030 / 0.043 | 0.201 / 0.207 | 2.7283 | 109 | 3702050 | 0 errors / 0 timeouts |
+| V8.0 | hybrid CPU explorer + gpt-6-luna / medium | 320.000 / 0.055556 | 3.000 / 0.002220 | 154.000 / 0.256667 | 7.000 / 0.008963 | 0.080851 | 0.080851 | 4/4 | 68.108 / 119.503 | 0.031 / 0.043 | 0.201 / 0.211 | 3.7525 | 63 | 2104687 | 0 errors / 0 timeouts |
 
 ## Metric definitions and historical availability
 

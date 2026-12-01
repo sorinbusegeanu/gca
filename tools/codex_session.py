@@ -55,6 +55,20 @@ def readonly_sandbox_preflight(root: Path, *, bwrap: str | None = None) -> dict[
                 "executable": str(executable), "error": f"{type(exc).__name__}: {exc}"}
     if result.returncode:
         error = result.stderr.decode("utf-8", errors="replace").strip()
+        if "Failed RTM_NEWADDR" in error:
+            try:
+                restrict_userns = Path(
+                    "/proc/sys/kernel/apparmor_restrict_unprivileged_userns").read_text().strip()
+            except OSError:
+                restrict_userns = None
+            if restrict_userns == "1":
+                error += (
+                    " Root cause: Ubuntu AppArmor restricts unprivileged user namespaces, "
+                    "and the bwrap-userns-restrict profile is not loaded. Keep the global "
+                    "restriction enabled; install apparmor-profiles and apparmor-utils, "
+                    "then load /usr/share/apparmor/extra-profiles/bwrap-userns-restrict "
+                    "with apparmor_parser -r."
+                )
         return {"status": "unavailable", "root": str(resolved_root),
                 "executable": str(executable), "returncode": result.returncode,
                 "error": error or f"bubblewrap exited {result.returncode}"}

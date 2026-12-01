@@ -20,7 +20,7 @@ Value: `{"aggregate": 0.06374651290558743, "errors": [], "expected_aggregate": 0
 ### B-04 — Reference benchmark compatibility: PASS
 Expected: Comparisons identify protocol-compatible references.
 Observed: Selected references are correctly marked compatible or contextual.
-Value: `[{"classification": "controlled_comparison", "compatible": true, "reference": "V7-300s"}]`
+Value: `[{"classification": "controlled_comparison", "compatible": true, "reference": "V8.0"}, {"classification": "controlled_comparison", "compatible": true, "reference": "V7.1"}]`
 
 ### T-01 — Trace schema integrity: PASS
 Expected: Trace events are valid JSON objects with required fields.
@@ -99,27 +99,14 @@ Value: `{"held_at_end": {}, "owner_conflicts": 0}`
 
 ## Codex Investigation
 
+The supplied configuration_validity is valid, and both references’ deterministic compatible fields are true, so both are controlled comparisons. The run completed four 300-second episodes with 4/4 scoring coverage; recorded unweighted aggregate is 0.063747. Relative to compatible V8.0 (0.080851), this run is lower by 0.017104; relative to compatible V7.1 (0.128870), it is lower by 0.065123. Scores are preserved as recorded: current normalized scores are asteroid_capitalist 0.03646, blarglike 0.00111, cavebots 0.20333, off_line 0.01408. The per-game losses versus V8.0 occur in asteroid_capitalist (210 vs 320 raw), blarglike (2 vs 3), and cavebots (122 configured result; trace best 121 vs 154); off_line improves (11 vs 7). Versus V7.1, asteroid_capitalist and off_line fall sharply, cavebots is lower, and blarglike is unchanged. The cavebots configured raw score 122 differs from the sampled trace best of 121; this investigation preserves both records and cannot resolve that discrepancy from the bounded inspection. Confirmed gameplay defects: CaveBots spends at least the sampled early window on its Credits screen after actions aimed at the previous PLAY location; Off Line remains on its title screen at sampled observation 51 despite the visible Space start instruction and early arrow-key inputs. For asteroid_capitalist, the viewed sample shows the player far from a large enemy cluster and no score; this is an observation, not proof of a persistent strategic defect. Blarglike’s viewed sample shows battery 9/50 and only one point by the sampled moment, while the final recorded best is 2. Runtime is otherwise stable by the supplied report: zero execution errors and decision timeouts, but warnings remain for one invalid/over-threshold screenshot sample, six missed decision boundaries, 24 failed model requests, five unmatched lifecycle records, and insufficient explicit input ownership/cleanup evidence. The 24 failed requests appear at episode termination in the provided examples, so their gameplay impact is unestablished. The early CaveBots capture delay is a concrete outlier candidate; other impact from missed boundaries and failed requests is not established by the samples.
+
 ## Investigation status: Limited
 
-Codex could not directly inspect the original benchmark artifacts or source files because its read-only shell failed before file access. The investigation is therefore a partial assessment; game-specific leads and root-cause statements are unverified.
-
-## Confirmed facts from the supplied summary
-
-- The run is marked `configuration_validity: valid`, completed all four 300-second episodes, and scored all four games. Per instruction, retain the scores, but do not describe this run as a controlled comparison. The supplied compatibility check labels V7-300s compatible; that does not override the instruction about run validity.
-- Recorded normalized scores: asteroid_capitalist 0.03646 (210), blarglike 0.00111 (2), cavebots 0.20333 (122 reported; trace summary best 121), off_line 0.01408 (11). Aggregate: 0.063747. The supplied V7-300s aggregate is 0.07875, a reported difference of -0.015003; treat it as contextual only.
-- All four games have zero reported action execution errors and decision timeouts. The summary reports 109 model calls and 3,702,050 total tokens. Blarglike recorded 1,498 effective actions, while cavebots recorded 460; these counts alone do not establish action quality.
-- Supplied checks flag one screenshot latency sample above 0.5 s, six missed decision boundaries, 24 inference failures, and five unmatched lifecycle items. Input ownership/cleanup has insufficient evidence. Trace schema, identity, sequence, and writer checks pass with 36,071 events and no reported drops.
-- Scores are evaluator-only diagnostics. The supplied score progression says asteroid_capitalist rose to 210, cavebots reached a trace best of 121, and off_line had a last score of 1 while its best was 11. These are not agent-visible observations.
-
-## Hypotheses requiring direct artifact inspection
-
-- Blarglike’s low score despite its high action rate may indicate an ineffective or repetitive control pattern; the summary shows only `press_key`, but does not establish which keys, outcomes, or whether repetition was harmful.
-- The lower aggregate than the supplied reference appears driven chiefly by asteroid_capitalist’s reported normalized-score gap; cavebots also trails slightly, blarglike matches, and off_line is above the reference’s zero. Causes cannot be inferred without prompts, responses, observations, and action timelines.
-- The 24 inference failures and five lifecycle mismatches cluster near episode-end timestamps in the supplied evidence. They may reflect expected episode expiry/cancellation rather than gameplay-time failures; event ordering and terminal states must be checked in the traces.
-- The cavebots screenshot-latency warning and missed boundaries include early episode times in the supplied samples. Whether these correspond to actual control interruptions or isolated instrumentation delays requires the associated trace and screenshot review.
-
-I could not inspect the artifact directory, source files, images, recordings, prompts, or full traces in this environment. The read-only shell failed before any file access (`bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`), so there are no independently confirmed event-level or source-level findings.
+- Inspected bounded samples from each game’s traces, observations, inputs, model requests and responses, plus evaluator score progression; did not inspect every event or every screenshot.
+- Viewed a representative screenshot for each game. The saved WebM recordings were not reviewed.
+- Evaluator-only scores are diagnostic evidence and were not available to the gameplay agent.
 
 ## Analysis quality and limits
 
-This is a partial assessment based only on the user-provided benchmark summary. It preserves the recorded scores and validity designation and separates supported observations from hypotheses. It does not satisfy the requested direct artifact/source inspection, per-game trace analysis, image/recording review, or source-grounded recommendations because shell access failed before any artifact could be read. No files or artifacts were modified, and no gameplay was run.
+Read-only inspection used the repository root and absolute artifact/reference paths; no gameplay was run and no source or artifact was modified. The score comparisons use the supplied validity and compatibility determinations. I reviewed representative screenshots and bounded JSONL samples for every game, plus reference result/config files and per-game final score samples. The saved videos were not watched and the traces were not exhaustively audited, so findings are limited to the cited evidence.

@@ -45,17 +45,119 @@ def test_registry_contains_only_fifteen_stable_checks():
         "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08"]
 
 
-@pytest.mark.parametrize("notes", [
-    "The read-only shell failed before any file access.",
-    "I could not inspect the artifact directory or source files.",
-    "This does not satisfy the requested direct artifact inspection.",
-])
-def test_codex_investigation_access_failures_are_marked_limited(notes):
-    assert analysis._investigation_was_limited(notes)
+def _investigation_fixture(tmp_path, monkeypatch):
+    monkeypatch.setattr(analysis, "ROOT", tmp_path.resolve())
+    for relative in ("AGENTS.md", "docs/design/GCA-reference-design-v0.2.md",
+                     "docs/design/functional-mapping.md", "tools/abti/analysis.py",
+                     "gca/gga_benchmark.py", "harnesses/hybrid.py"):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("source", encoding="utf-8")
+    root = tmp_path / "data/experiments/V8/sample-run"
+    root.mkdir(parents=True)
+    (root / "config.json").write_text("{}", encoding="utf-8")
+    (root / "results.json").write_text("{}", encoding="utf-8")
+    traces = {}
+    for game in OFFICIAL_GAME_ORDER:
+        episode = root / "episodes" / f"sample_r01_{game}"
+        (episode / "screenshots").mkdir(parents=True)
+        (episode / "screenshots/observation.png").write_bytes(b"png")
+        event_id = f"event-{game}"
+        (episode / "trace.jsonl").write_text(json.dumps({"event_id": event_id})+"\n", encoding="utf-8")
+        for name in ("observations.jsonl", "inputs.jsonl", "model_requests.jsonl",
+                     "model_responses.jsonl", "video.webm"):
+            (episode / name).write_bytes(b"evidence")
+        traces[game] = episode / "trace.jsonl"
+    data = {
+        "artifact_directory": str(root), "configuration_validity": "valid",
+        "benchmark": {"config": standard_config(), "status": "complete", "aggregate_score": 0.1,
+            "scoring_coverage": {"scored": 4, "total": 4}, "metrics": {}, "games": {}},
+        "checks": [], "references": [], "trace_summary": {"episodes": 4, "events": 4},
+        "per_game": {game: {"episode_id": f"sample_r01_{game}", "score_progression": [],
+            "action_distribution": {}, "benchmark_metrics": {}} for game in OFFICIAL_GAME_ORDER},
+    }
+    response = {"status": "complete", "inspected_games": list(OFFICIAL_GAME_ORDER),
+        "evidence_limitations": [], "failure_reason": None,
+        "evidence_references": [{"game_id": game, "artifact_path": str(path),
+            "event_id": f"event-{game}", "evidence": "trace event inspected"}
+            for game, path in traces.items()],
+        "trace_analysis": "confirmed event-linked findings", "improvements": "testable fixes",
+        "quality_notes": "All games inspected with event references."}
+    return root, data, response
 
 
-def test_codex_investigation_with_source_review_is_not_limited():
-    assert not analysis._investigation_was_limited("Reviewed the traces and source functions.")
+def test_codex_investigation_complete_requires_verified_artifacts(tmp_path, monkeypatch):
+    root, data, response = _investigation_fixture(tmp_path, monkeypatch)
+    assert analysis._investigation_access(root, [], list(OFFICIAL_GAME_ORDER))["status"] == "available"
+    result = analysis._investigation_result(response,
+        access={"status": "available", "sandbox": {"status": "available"}},
+        duration_s=2.0, token_usage={"input_tokens": 10}, artifact_root=root,
+        reference_roots=[], games=list(OFFICIAL_GAME_ORDER))
+    assert result["status"] == "complete"
+    assert result["inspected_games"] == list(OFFICIAL_GAME_ORDER)
+    assert len(result["evidence_references"]) == 4
+
+
+def test_codex_investigate_runs_readonly_with_absolute_context_and_structured_result(tmp_path, monkeypatch):
+    root, data, response = _investigation_fixture(tmp_path, monkeypatch)
+    data["references"] = [{"compatible": True, "classification": "controlled_comparison"}]
+    calls = []
+
+    class SuccessfulSession:
+        def __init__(self, **kwargs):
+            calls.append(("init", kwargs))
+        def readonly_sandbox_preflight(self):
+            return {"status": "available", "read_only": True, "network_isolated": True}
+        def turn(self, prompt, schema, *, sandbox):
+            calls.append(("turn", prompt, schema, sandbox))
+            return response
+
+    monkeypatch.setattr(analysis, "CodexSession", SuccessfulSession)
+    monkeypatch.setattr(analysis, "logged_usage", lambda _: {"input_tokens": 12, "output_tokens": 8})
+    result = analysis._investigate(data, "gpt-6-luna", "medium", 30,
+                                   artifact_root=root, references=[])
+    turn = next(item for item in calls if item[0] == "turn")
+    assert result["status"] == "complete"
+    assert result["artifact_access"]["sandbox"]["read_only"] is True
+    assert result["duration_s"] >= 0
+    assert result["token_usage"]["input_tokens"] == 12
+    assert str(root.resolve()) in turn[1]
+    assert "compatible reference is a controlled comparison" in turn[1]
+    assert turn[3] == "read-only"
+
+
+def test_codex_investigation_sandbox_failure_is_explicit_and_skips_model(tmp_path, monkeypatch):
+    root, data, _ = _investigation_fixture(tmp_path, monkeypatch)
+    class BlockedSession:
+        def __init__(self, **kwargs): pass
+        def readonly_sandbox_preflight(self):
+            return {"status": "unavailable", "error": "bwrap: loopback: Failed RTM_NEWADDR"}
+        def turn(self, *args, **kwargs):
+            raise AssertionError("Codex must not start after a failed access probe")
+    monkeypatch.setattr(analysis, "CodexSession", BlockedSession)
+    result = analysis._investigate(data, "gpt-6-luna", "medium", 10,
+                                   artifact_root=root, references=[])
+    assert result["status"] == "failed"
+    assert result["artifact_access"]["status"] == "blocked"
+    assert "RTM_NEWADDR" in result["failure_reason"]
+    assert result["inspected_games"] == []
+    assert result["token_usage"] is None
+
+
+def test_codex_investigation_partial_status_records_coverage_and_limits(tmp_path, monkeypatch):
+    root, _, response = _investigation_fixture(tmp_path, monkeypatch)
+    response["status"] = "limited"
+    response["inspected_games"] = [OFFICIAL_GAME_ORDER[0]]
+    response["evidence_references"] = response["evidence_references"][:1]
+    response["evidence_limitations"] = ["Only one game trace was inspected."]
+    result = analysis._investigation_result(response,
+        access={"status": "available", "sandbox": {"status": "available"}},
+        duration_s=3.0, token_usage={"output_tokens": 5}, artifact_root=root,
+        reference_roots=[], games=list(OFFICIAL_GAME_ORDER))
+    assert result["status"] == "limited"
+    assert result["inspected_games"] == [OFFICIAL_GAME_ORDER[0]]
+    assert result["evidence_limitations"]
+    assert len(result["evidence_references"]) == 1
 
 
 def test_standard_configuration_and_scores_pass():

@@ -38,4 +38,5 @@ Official aggregate: **0.063747**; scoring coverage `{'scored': 4, 'total': 4}`.
 
 | Reference | Classification | Compatible | Aggregate | Delta |
 |---|---|---:|---:|---:|
-| V7-300s | controlled_comparison | True | 0.07875 | -0.015003000000000002 |
+| V8.0 | controlled_comparison | True | 0.080851 | -0.017104000000000008 |
+| V7.1 | controlled_comparison | True | 0.12887 | -0.06512300000000001 |
