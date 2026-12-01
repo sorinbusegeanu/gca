@@ -72,9 +72,10 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     expected: dict[str, Any] = {"games": list(OFFICIAL_GAMES), "duration_s_per_game": 300,
         "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna"}
     version = str(config.get("benchmark_version") or "")
-    if version == "V7.1":
-        expected.update({"agent": "hybrid", "hybrid_config": "V7.1",
-            "hybrid_response_mode": "v7.1-coaching", "response_contract_version": "gca-v7.1-coaching-v1",
+    if version in {"V7.1", "V8.0"}:
+        expected.update({"agent": "hybrid", "hybrid_config": version,
+            "hybrid_response_mode": "v8.0-coaching" if version == "V8.0" else "v7.1-coaching",
+            "response_contract_version": "gca-v8.0-objectives-v1" if version == "V8.0" else "gca-v7.1-coaching-v1",
             "backend": "codex_cli", "reasoning_effort": "medium", "model_thinking": "medium"})
     mismatches = []
     for key, value in expected.items():

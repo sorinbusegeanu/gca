@@ -38,6 +38,7 @@ from harnesses.vlm.temporal_memory import TemporalVisualMemory
 from harnesses.generated_controller import (DECISION_BUDGET_S, GeneratedControllerSpec,
     IsolatedControllerRuntime, validate_controller_source)
 from harnesses.strategy import StrategicEventDetector, StrategyTrial, assess_trial_outcome
+from harnesses.objectives import OBJECTIVE_SCHEMA, validate_objective_model, merge_objectives
 
 
 GUIDANCE_MAX_AGE_S = 30.0
@@ -182,7 +183,8 @@ for _field in ("mechanics", "expected_progress", "termination_conditions", "hand
 COMPACT_RESPONSE_SCHEMA_VERSION = "gca-compact-v1"
 V7_RESPONSE_SCHEMA_VERSION = "gca-v7-coaching-v1"
 V71_RESPONSE_SCHEMA_VERSION = "gca-v7.1-coaching-v1"
-V7_RESPONSE_MODES = frozenset({"v7-coaching", "v7.1-coaching"})
+V80_RESPONSE_SCHEMA_VERSION = "gca-v8.0-objectives-v1"
+V7_RESPONSE_MODES = frozenset({"v7-coaching", "v7.1-coaching", "v8.0-coaching"})
 
 
 def _final_execution_mode(*, macro_selected: bool, generated_controller: bool,
@@ -437,12 +439,16 @@ def _cached_structured_schema(
             schema["properties"][name]["items"]["enum"] = candidates
         schema["properties"]["action_combinations"]["items"]["items"]["enum"] = candidates
         return schema
-    if contract_version == V71_RESPONSE_SCHEMA_VERSION:
+    if contract_version in {V71_RESPONSE_SCHEMA_VERSION, V80_RESPONSE_SCHEMA_VERSION}:
         schema = copy.deepcopy(V71_RESPONSE_SCHEMA)
         candidates = list(candidate_ids) or [""]
         for name in ("preferred_actions", "ineffective_actions"):
             schema["properties"][name]["items"]["enum"] = candidates
         schema["properties"]["action_combinations"]["items"]["items"]["enum"] = candidates
+        if contract_version == V80_RESPONSE_SCHEMA_VERSION:
+            schema["properties"]["objective_model"] = copy.deepcopy(OBJECTIVE_SCHEMA)
+            schema["properties"]["addressed_objective_id"] = {"type": "string", "maxLength": 40}
+            schema["required"] += ["objective_model", "addressed_objective_id"]
         constraints = macro_constraints or MacroRuntimeConstraints()
         schema["properties"]["macro"]["items"] = macro_command_schema(constraints)
         schema["properties"]["macro"]["maxItems"] = constraints.max_commands
@@ -959,7 +965,7 @@ class HybridHarness:
         self.guidance_max_age_s = guidance_max_age_s
         self.immediate_max_age_s = immediate_max_age_s
         self.macro_horizon_s = macro_horizon_s
-        if response_mode not in {"strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching", "v7.1-coaching", "native-qwen"}:
+        if response_mode not in {"strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching", "v7.1-coaching", "v8.0-coaching", "native-qwen"}:
             raise ValueError("unknown hybrid response mode")
         if controller_generation_probe and response_mode != "v6-structured":
             raise ValueError("controller-generation probe requires the V6 structured response mode")
@@ -1003,6 +1009,7 @@ class HybridHarness:
             if response_mode == "v6-structured" and self.controller_generation_probe else
             V51_INSTRUCTIONS if response_mode == "v5.1-structured" else
             V6_INSTRUCTIONS if response_mode == "v6-structured" else
+            (V71_COACHING_INSTRUCTIONS + "\nDerive objective_model from public instructions, controls, screenshots and prior knowledge. Use documented, visual, or hypothesis sources and evidence for each claim. Keep the primary objective stable unless new evidence and refinement_reason justify a change. List prioritized intermediate objectives (1 is highest), select current_id, and set addressed_objective_id to the relevant objective. Use empty text or arrays for unknown information. Progress indicators are observable evidence, not evaluator scores.") if response_mode == "v8.0-coaching" else
             V71_COACHING_INSTRUCTIONS if response_mode == "v7.1-coaching" else
             V7_COACHING_INSTRUCTIONS if response_mode == "v7-coaching" else
             COMPACT_RESPONSE_INSTRUCTIONS if response_mode == "compact-structured" else
@@ -1017,11 +1024,13 @@ class HybridHarness:
             self.vlm.action_contract = replace(
                 self.vlm.action_contract, structured_schema=(
                     V6_RESPONSE_SCHEMA if response_mode == "v6-structured" else
+                    structured_response_schema(V80_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "v8.0-coaching" else
                     structured_response_schema(V71_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "v7.1-coaching" else
                     structured_response_schema(V7_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "v7-coaching" else
                     structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "compact-structured" else
                     V51_RESPONSE_SCHEMA if response_mode == "v5.1-structured" else V5_RESPONSE_SCHEMA),
-                structured_name=("v7_1_strategic_coaching" if response_mode == "v7.1-coaching" else
+                structured_name=("v8_0_objective_coaching" if response_mode == "v8.0-coaching" else
+                                 "v7_1_strategic_coaching" if response_mode == "v7.1-coaching" else
                                  "v7_strategic_coaching" if response_mode == "v7-coaching" else
                                  "compact_gameplay_response" if response_mode == "compact-structured"
                                  else "gameplay_response"), note=False,
@@ -1391,7 +1400,7 @@ class HybridHarness:
 
         macro_proposal = None
         if completed is not None and completed.action_program is not None:
-            if self.response_mode == "v7.1-coaching":
+            if self.response_mode in {"v7.1-coaching", "v8.0-coaching"}:
                 self.metrics["macro_acceptance_attempts"] += 1
             validity_now = time.monotonic()
             provenance_valid = completed.is_action_program_valid_for(
@@ -1560,7 +1569,7 @@ class HybridHarness:
                         self.metrics["macro_events"].append({"macro_id": macro_id,
                             "proposal_id": getattr(self._active_generated_proposal, "proposal_id", None),
                             "controller_id": active_runtime.controller_id, "state": "generated"})
-                        if self.response_mode == "v7.1-coaching":
+                        if self.response_mode in {"v7.1-coaching", "v8.0-coaching"}:
                             self._register_macro_compilation_attempt(macro_id,
                                 getattr(self._active_generated_proposal, "proposal_id", None),
                                 controller_id=active_runtime.controller_id)
@@ -1617,7 +1626,7 @@ class HybridHarness:
                 except (TimeoutError, asyncio.TimeoutError, Exception) as exc:
                     controller_id = active_runtime.controller_id
                     message = str(exc)
-                    if (self.response_mode == "v7.1-coaching" and
+                    if (self.response_mode in {"v7.1-coaching", "v8.0-coaching"} and
                             message.startswith("invalid controller macro:")):
                         source_proposal = self._active_generated_proposal
                         macro_id = uuid.uuid4().hex
@@ -2008,7 +2017,7 @@ class HybridHarness:
     def _record_runtime_macro_compilation(self, proposal: StrategicProposal, *,
                                           success: bool, reason: str | None = None) -> None:
         """Finish V7.1 compilation accounting after GGA runtime adaptation and validation."""
-        if self.response_mode != "v7.1-coaching":
+        if self.response_mode not in {"v7.1-coaching", "v8.0-coaching"}:
             return
         if success:
             if any(event.get("macro_id") == proposal.macro_id and event.get("state") == "compiled"
@@ -2231,8 +2240,23 @@ class HybridHarness:
             self.metrics["strategic_objective_updates"] += 1
             if previous_objective == scene_state.get("objective"):
                 self.metrics["same_objective_continuations"] += 1
+        prior_model = self.strategic_state.get("objective_model")
+        next_model = prior_model
+        if update.get("objective_model") is not None:
+            next_model = merge_objectives(prior_model, update["objective_model"])
+            if next_model != prior_model:
+                change = {"proposal_id": proposal.proposal_id, "observation_id": source_observation,
+                          "previous": prior_model, "current": next_model,
+                          "reason": next_model["refinement_reason"]}
+                self.metrics.setdefault("objective_changes", []).append(change)
+                writer = getattr(self, "trace_writer", None)
+                if writer is not None:
+                    writer.emit("strategy.objectives", change, correlations={"proposal_id": proposal.proposal_id,
+                        "observation_id": source_observation}, critical=True)
         self.strategic_state = {"persistent_knowledge": persistent,
                                 "scene_state": scene_state}
+        if next_model is not None:
+            self.strategic_state["objective_model"] = next_model
         self._strategic_state_owner_proposal_id = proposal.proposal_id
         self.metrics["strategic_updates_accepted"] += 1
         self._committed_update_ids.add(proposal.proposal_id)
@@ -2329,7 +2353,7 @@ class HybridHarness:
             failures.append("scene_id")
         expected_distance = conditions.get("screenshot_similarity_max_distance")
         if (expected_distance is not None and not during_execution and phase != "ongoing" and
-                not (self.response_mode == "v7.1-coaching" and coordinate_program)):
+                not (self.response_mode in {"v7.1-coaching", "v8.0-coaching"} and coordinate_program)):
             current = self.explorer.assessor.last_features
             if current is None or not proposal.context_fingerprint:
                 failures.append("screenshot_similarity_unavailable")
@@ -2344,7 +2368,7 @@ class HybridHarness:
                 (self.response_mode == "v6-structured" or expected_distance is not None)):
             region_distance = self._coordinate_region_distance(proposal, observation, actions=actions)
             threshold = (COORDINATE_REGION_MAX_DISTANCE
-                         if self.response_mode == "v7.1-coaching" else expected_distance)
+                         if self.response_mode in {"v7.1-coaching", "v8.0-coaching"} else expected_distance)
             if threshold is None or region_distance is None:
                 failures.append("coordinate_region_evidence_unavailable")
             elif region_distance > threshold:
@@ -2441,9 +2465,9 @@ class HybridHarness:
                                 "gca-v6")
             cache_before = _cached_structured_schema.cache_info()
             macro_constraints = (self._macro_runtime_constraints()
-                                 if self.response_mode == "v7.1-coaching" else None)
-            if self.response_mode == "v7.1-coaching":
-                contract_version = V71_RESPONSE_SCHEMA_VERSION
+                                 if self.response_mode in {"v7.1-coaching", "v8.0-coaching"} else None)
+            if self.response_mode in {"v7.1-coaching", "v8.0-coaching"}:
+                contract_version = (V80_RESPONSE_SCHEMA_VERSION if self.response_mode == "v8.0-coaching" else V71_RESPONSE_SCHEMA_VERSION)
             schema = structured_response_schema(contract_version, candidate_ids,
                                                 macro_constraints=macro_constraints)
             cache_after = _cached_structured_schema.cache_info()
@@ -2487,7 +2511,7 @@ class HybridHarness:
                                        observation.observation_id))
         public_controls = getattr(getattr(self._game, "player", None), "controls", None)
         macro_constraints = (self._macro_runtime_constraints()
-                             if self.response_mode == "v7.1-coaching" else None)
+                             if self.response_mode in {"v7.1-coaching", "v8.0-coaching"} else None)
         if macro_constraints is not None:
             facts.append(KnowledgeFact("macro_command_contract",
                 macro_command_reference(macro_constraints), 1.0, observation.observation_id))
@@ -2815,9 +2839,23 @@ class HybridHarness:
             if structured_mode:
                 v7_coaching = None
                 if self.response_mode in V7_RESPONSE_MODES:
-                    if self.response_mode == "v7.1-coaching":
+                    if self.response_mode in {"v7.1-coaching", "v8.0-coaching"}:
+                        raw_v7 = decision.structured_response
+                        objective_model = None
+                        addressed_objective_id = ""
+                        if self.response_mode == "v8.0-coaching":
+                            if not isinstance(raw_v7, dict):
+                                raise ValueError("V8 response must be an object")
+                            raw_v7 = dict(raw_v7)
+                            objective_model = validate_objective_model(raw_v7.pop("objective_model", None))
+                            addressed_objective_id = raw_v7.pop("addressed_objective_id", None)
+                            valid_objectives = {item["id"] for item in objective_model["intermediate"]}
+                            if not isinstance(addressed_objective_id, str) or (addressed_objective_id and addressed_objective_id not in valid_objectives):
+                                raise ValueError("addressed_objective_id must reference an intermediate objective")
+                            if objective_model["current_id"] and addressed_objective_id != objective_model["current_id"]:
+                                raise ValueError("addressed_objective_id must match the current objective")
                         v7_coaching = validate_v71_response(
-                            decision.structured_response,
+                            raw_v7,
                             candidate_ids=set(request.candidate_ids),
                             macro_constraints=self._macro_runtime_constraints())
                         macro_contract_error = v7_coaching.get("_macro_validation_error")
@@ -2843,13 +2881,13 @@ class HybridHarness:
                             "request_id": request.request_id, "normalization": normalization})
                     exec_mode = v7_coaching["execution_mode"]
                     has_coordinate_macro = (
-                        self.response_mode == "v7.1-coaching" and exec_mode == "macro" and
+                        self.response_mode in {"v7.1-coaching", "v8.0-coaching"} and exec_mode == "macro" and
                         any(isinstance(item, dict) and item.get("command") in {"click", "move", "drag"}
                             for item in typed_macro_commands or ()))
                     macro_similarity_limit = (COORDINATE_REGION_MAX_DISTANCE
                                               if has_coordinate_macro else 0.8)
                     source = (json.dumps(v7_coaching["macro"], separators=(",", ":"))
-                              if self.response_mode == "v7.1-coaching" and exec_mode == "macro"
+                              if self.response_mode in {"v7.1-coaching", "v8.0-coaching"} and exec_mode == "macro"
                               else v7_coaching["macro"] if exec_mode == "macro" else "")
                     claims = [item["claim"] for item in v7_coaching["mechanics"]]
                     response = {
@@ -2860,7 +2898,7 @@ class HybridHarness:
                         "progress_evidence": "", "mechanics": claims, "landmarks": [],
                         "action_assessment": v7_coaching["decision"],
                         "confidence": v7_coaching["confidence"],
-                        "provenance": "V7.1 coaching response" if self.response_mode == "v7.1-coaching" else "V7 coaching response",
+                        "provenance": "V7.1 coaching response" if self.response_mode in {"v7.1-coaching", "v8.0-coaching"} else "V7 coaching response",
                         "reason": v7_coaching["decision"],
                         "program": {"source": source, "scene_dependent": True,
                             "applicability": "strategy remains applicable while scene is stable",
@@ -2875,6 +2913,10 @@ class HybridHarness:
                         "controller": v7_coaching["controller"],
                         "controller_decision": v7_coaching["controller_decision"],
                     }
+                    if self.response_mode == "v8.0-coaching" and objective_model["current_id"]:
+                        current = next(item for item in objective_model["intermediate"]
+                                       if item["id"] == objective_model["current_id"])
+                        response["sub_objective"] = current["claim"]["text"]
                 else:
                     response = None
                 response = response or (validate_compact_response(
@@ -2937,6 +2979,9 @@ class HybridHarness:
                         "confidence": v7_coaching["confidence"]} if v7_coaching else None),
                     },
                 }
+                if self.response_mode == "v8.0-coaching" and objective_model is not None:
+                    staged_update["objective_model"] = objective_model
+                    staged_update["scene_state"]["addressed_objective_id"] = addressed_objective_id
                 if self.response_mode == "v5-structured":
                     # Preserve the historical V5 configuration exactly; V5.1 stages
                     # this update until proposal arbitration accepts it.
@@ -3046,7 +3091,7 @@ class HybridHarness:
                 if re.search(r"\bany\s+key\b", public_controls, re.IGNORECASE):
                     allowed_keys.update(PLAYWRIGHT_KEYS)
             try:
-                if self.response_mode == "v7.1-coaching":
+                if self.response_mode in {"v7.1-coaching", "v8.0-coaching"}:
                     if macro_contract_error:
                         raise ActionProgramError(macro_contract_error)
                     self._register_macro_compilation_attempt(macro_id, None)
@@ -3089,7 +3134,7 @@ class HybridHarness:
                         max_observation_age_s=(effective_program_age_s
                             if self.response_mode == "v5.1-structured" else
                             max_program_age_s if self.response_mode == "v6-structured" else
-                            effective_program_age_s if self.response_mode == "v7.1-coaching" else
+                            effective_program_age_s if self.response_mode in {"v7.1-coaching", "v8.0-coaching"} else
                             min(action_program.max_observation_age_s, max_program_age_s)))
                     if (self.response_mode in {"v5.1-structured", "v6-structured", *V7_RESPONSE_MODES} and
                             action_program.coordinate_sensitive and
@@ -3102,7 +3147,7 @@ class HybridHarness:
             except (ActionProgramError, TypeError, ValueError) as exc:
                 self.metrics["macro_parse_failures"] += 1
                 macro_compile_error = str(exc)[:300]
-                if self.response_mode == "v7.1-coaching" and not macro_contract_error:
+                if self.response_mode in {"v7.1-coaching", "v8.0-coaching"} and not macro_contract_error:
                     failures = self.metrics["macro_failure_reasons"]
                     failures[macro_compile_error] = int(failures.get(macro_compile_error, 0)) + 1
                     stage_failures = self.metrics["macro_compilation_failure_reasons"]
@@ -3227,7 +3272,7 @@ class HybridHarness:
         })
         if macro_id:
             if action_program is not None:
-                if self.response_mode != "v7.1-coaching":
+                if self.response_mode not in {"v7.1-coaching", "v8.0-coaching"}:
                     self.metrics["macro_events"].append({"macro_id": macro_id,
                         "proposal_id": proposal_id, "state": "compiled",
                         "reason": macro_compile_error})
