@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 import asyncio
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from PIL import Image
@@ -448,6 +449,12 @@ def test_v71_coordinate_macro_survives_one_second_when_latest_target_is_unchange
         assert proposal.applicability_conditions["screenshot_similarity_max_distance"] == COORDINATE_REGION_MAX_DISTANCE
         assert proposal.is_action_program_valid_for(observation, now + 1.5, scene_id="ep:0")
         assert harness._applicability_failures(proposal, observation) == []
+        proposal = replace(proposal, staged_strategic_update={
+            "persistent_knowledge": {"confidence": 0.7},
+            "scene_state": {"objective": "reach the exit",
+                "strategy": {"execution_mode": "macro", "controller_requested": False}},
+        })
+        harness._episode_id = "ep"
         harness._commit_strategic_update(proposal)
         scene_state_before_rejection = harness.strategic_state["scene_state"].copy()
         assert scene_state_before_rejection["strategy"]["execution_mode"] == "macro"

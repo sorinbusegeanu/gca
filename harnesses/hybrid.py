@@ -3072,10 +3072,13 @@ class HybridHarness:
             "effective_mode": response_mode, "reason": response_reason,
         })
         if macro_id:
-            if action_program is not None and self.response_mode != "v7.1-coaching":
-                self.metrics["macro_events"].append({"macro_id": macro_id,
-                    "proposal_id": proposal_id, "state": "compiled",
-                    "reason": macro_compile_error})
+            if action_program is not None:
+                if self.response_mode != "v7.1-coaching":
+                    self.metrics["macro_events"].append({"macro_id": macro_id,
+                        "proposal_id": proposal_id, "state": "compiled",
+                        "reason": macro_compile_error})
+                # V7.1 compilation is not successful until runtime input adaptation
+                # and final duration validation complete in the benchmark runner.
             else:
                 self._record_macro_terminal(
                     proposal,

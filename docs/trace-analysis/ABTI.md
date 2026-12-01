@@ -23,7 +23,11 @@ repeating gameplay. Use `--checks F7,T-02` to select IDs or functional categorie
 as `F1`; use repeated `--reference` arguments to choose comparison runs. Analysis
 artifacts are saved under the run's `abti/` directory, so failed model investigation
 does not remove gameplay or deterministic results. Re-run `analyse` to resume with the
-same artifacts. The `reports` command regenerates the reports from saved run data.
+same artifacts. The four main Markdown reports (`abti-summary.md`,
+`benchmark-report.md`, `trace-analysis.md`, and `improvements.md`) are also mirrored to
+`abti/<run-id>/` at the repository root for Git tracking. Both copies are refreshed
+together whenever reports are generated or regenerated. The `reports` command regenerates
+the reports from saved run data.
 When `--run-id` is omitted, `benchmark` uses the current UTC time formatted as
 `YYYYMMDD_HHMM` for both the artifact directory and recorded run ID. Supply `--run-id`
 to choose a stable custom name; `--output` still overrides the artifact directory.

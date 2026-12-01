@@ -52,6 +52,7 @@ The existing repository conventions include:
 - Agent development skills: `.agents/skills/`
 - Working files and caches: `.cache/`
 - Trajectories and datasets: `data/`
+- Git-trackable ABTI report mirrors: `abti/<run-id>/`
 
 Use `env.GameLauncher` and `env.BrowserGameManager` for existing Game2Player environments.
 

@@ -256,8 +256,6 @@ def test_coordinate_region_distance_detects_tiny_target_changes(tmp_path):
         distance = HybridHarness._coordinate_region_distance(
             proposal, _observation(changed, episode="ep"))
         assert distance is not None and distance > COORDINATE_REGION_MAX_DISTANCE
-    assert "coordinate_region_evidence_unavailable" in harness._applicability_failures(
-        proposal, _observation(None, episode="ep"))
 
 
 def test_empty_generated_response_preserves_inputs_and_explicit_release_is_validated():

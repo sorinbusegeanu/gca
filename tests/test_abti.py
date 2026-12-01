@@ -2,13 +2,19 @@ import json
 from datetime import datetime, timezone
 import pytest
 
-from tools.abti.analysis import analyse_artifacts, _validate_investigation
+from tools.abti.analysis import analyse_artifacts, regenerate_reports, _validate_investigation
 from tools.abti.checks import CHECKS, run_checks
 from gca.benchmark_results import append_gga_result_row
 from tools.trace.dashboard import create_app
 from fastapi.testclient import TestClient
 import tools.abti.analysis as abti_analysis
 from tools.abti.cli import _default_run_id
+
+
+@pytest.fixture(autouse=True)
+def isolate_abti_repository_outputs(tmp_path, monkeypatch):
+    monkeypatch.setattr(abti_analysis, "ROOT", tmp_path / "repository")
+    monkeypatch.setattr(abti_analysis, "REGISTRY_DIR", tmp_path / "registry")
 
 
 def test_default_run_id_uses_utc_year_month_day_hour_minute():
@@ -78,6 +84,34 @@ def test_legacy_trace_reconstruction_and_report_generation(tmp_path):
     assert data["trace_summary"]["events"] == 1
     assert data["checks"][0]["status"] == "INSUFFICIENT_EVIDENCE"
     assert (tmp_path / "abti" / "benchmark-report.md").is_file()
+
+
+def test_markdown_reports_are_mirrored_and_regeneration_updates_both_copies(tmp_path, monkeypatch):
+    repository = tmp_path / "repo"
+    run = repository / "data" / "experiments" / "V8" / "run-123"
+    run.mkdir(parents=True)
+    registry = tmp_path / "registry"
+    monkeypatch.setattr(abti_analysis, "ROOT", repository)
+    monkeypatch.setattr(abti_analysis, "REGISTRY_DIR", registry)
+    (run / "results.json").write_text(json.dumps({
+        "aggregate_score": 0.25, "runs": []
+    }))
+
+    analyse_artifacts(run, selected={"F1-01"})
+    artifact_reports = run / "abti"
+    git_reports = repository / "abti" / "run-123"
+    names = ("abti-summary.md", "benchmark-report.md", "trace-analysis.md", "improvements.md")
+    assert git_reports.is_dir()
+    assert all((artifact_reports / name).read_bytes() == (git_reports / name).read_bytes()
+               for name in names)
+
+    saved_analysis = json.loads((artifact_reports / "analysis.json").read_text())
+    saved_analysis["benchmark"]["aggregate_score"] = 0.75
+    (artifact_reports / "analysis.json").write_text(json.dumps(saved_analysis))
+    regenerate_reports(run)
+    assert all((artifact_reports / name).read_bytes() == (git_reports / name).read_bytes()
+               for name in names)
+    assert "0.75" in (git_reports / "benchmark-report.md").read_text()
 
 
 def test_dashboard_serves_completed_abti_analysis(tmp_path):

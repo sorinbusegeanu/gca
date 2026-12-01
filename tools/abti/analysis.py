@@ -523,6 +523,16 @@ def _write_reports(root: Path, data: dict[str, Any], *, investigate: bool, model
         f"Codex instruction: Inspect {', '.join(i.get('relevant_files', []))}; reproduce the cited behavior, implement only the proposed correction, add the required regression tests, and report the measured acceptance criteria.\n\n"
         f"Evidence: {json.dumps(i.get('evidence', []), ensure_ascii=False)}\n" for i in imp) + "\n", encoding="utf-8")
     (out / "analysis.json").write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    _copy_git_trackable_reports(root, out)
+
+
+def _copy_git_trackable_reports(root: Path, report_dir: Path) -> Path:
+    """Mirror the four Markdown reports at the repository-level run location."""
+    destination = ROOT / "abti" / root.name
+    destination.mkdir(parents=True, exist_ok=True)
+    for name in ("abti-summary.md", "benchmark-report.md", "trace-analysis.md", "improvements.md"):
+        (destination / name).write_bytes((report_dir / name).read_bytes())
+    return destination
 
 
 def analyse_artifacts(root: Path, *, selected: set[str] | None = None, investigate: bool = False,
