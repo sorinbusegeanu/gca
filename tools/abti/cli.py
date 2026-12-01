@@ -7,7 +7,6 @@ import json
 import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -81,10 +80,22 @@ def main(argv: list[str] | None = None) -> int:
             "--run-id", run_id]
         if args.hybrid_config:
             command.extend(["--hybrid-config", args.hybrid_config])
-        with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as process_log:
-            done = subprocess.run(command, cwd=ROOT, check=False, stdout=process_log, stderr=subprocess.STDOUT)
-            process_log.seek(0)
-            benchmark_output = process_log.read()
+        progress_lines: list[str] = []
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with (output.parent / f"{output.name}.benchmark.log").open("w", encoding="utf-8") as process_log:
+            process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                bufsize=1)
+            assert process.stdout is not None
+            for line in process.stdout:
+                process_log.write(line)
+                process_log.flush()
+                if line.startswith("[") and "] " in line and ":" in line:
+                    progress_lines.append(line)
+                    print(line, end="", flush=True)
+            returncode = process.wait()
+        done = subprocess.CompletedProcess(command, returncode)
+        benchmark_output = (output.parent / f"{output.name}.benchmark.log").read_text(encoding="utf-8")
         if done.returncode:
             failure_log = output.parent / f"{output.name}.benchmark.log"
             failure_log.parent.mkdir(parents=True, exist_ok=True)

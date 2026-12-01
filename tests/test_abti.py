@@ -293,32 +293,41 @@ def test_old_reports_are_archived_before_replacement(tmp_path, monkeypatch):
     assert (out/"abti-summary.md").is_file()
 
 
-def test_benchmark_cli_captures_verbose_subprocess_and_analysis_output(tmp_path, monkeypatch, capsys):
+def test_benchmark_cli_streams_game_progress_and_captures_logs(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(abti_cli,"ROOT",tmp_path)
-    def fake_run(command,**kwargs):
-        kwargs["stdout"].write("benchmark progress line\n"*5)
-        return SimpleNamespace(returncode=0)
+    class FakeProcess:
+        def __init__(self, command, **kwargs):
+            self.stdout = iter(("[1/4] asteroid: completed score=0.1\n",
+                                "benchmark diagnostic line\n",
+                                "[2/4] blarg: completed score=0.2\n"))
+        def wait(self):
+            return 0
     def fake_analyse(*args,**kwargs):
         print("Codex progress line\n"*5)
         return {"artifact_directory":str(tmp_path/"data/experiments/V8/smoke"),"configuration_validity":"valid",
             "checks":[{} for _ in range(15)],"investigation":{"status":"complete"}}
-    monkeypatch.setattr(abti_cli.subprocess,"run",fake_run)
+    monkeypatch.setattr(abti_cli.subprocess,"Popen",FakeProcess)
     monkeypatch.setattr(abti_cli,"analyse_artifacts",fake_analyse)
     assert abti_cli.main(["benchmark","--version","V8","--run-id","smoke"])==0
     output=capsys.readouterr()
-    assert "benchmark progress line" not in output.out and "Codex progress line" not in output.out
+    assert "[1/4] asteroid: completed score=0.1" in output.out
+    assert "[2/4] blarg: completed score=0.2" in output.out
+    assert "benchmark diagnostic line" not in output.out and "Codex progress line" not in output.out
     assert output.out.count("ABTI complete") == 1
     run=tmp_path/"data/experiments/V8/smoke"
-    assert (run/"abti/benchmark.log").read_text().count("benchmark progress line")==5
+    assert (run/"abti/benchmark.log").read_text().count("[1/4]")==1
+    assert "benchmark diagnostic line" in (run/"abti/benchmark.log").read_text()
     assert (run/"abti/investigation.log").read_text().count("Codex progress line")==5
 
 
 def test_failed_benchmark_cli_reports_log_location_without_dumping_output(tmp_path,monkeypatch,capsys):
     monkeypatch.setattr(abti_cli,"ROOT",tmp_path)
-    def fake_run(command,**kwargs):
-        kwargs["stdout"].write("verbose failure details\n")
-        return SimpleNamespace(returncode=3)
-    monkeypatch.setattr(abti_cli.subprocess,"run",fake_run)
+    class FailedProcess:
+        def __init__(self, command, **kwargs):
+            self.stdout = iter(("verbose failure details\n",))
+        def wait(self):
+            return 3
+    monkeypatch.setattr(abti_cli.subprocess,"Popen",FailedProcess)
     assert abti_cli.main(["benchmark","--version","V8","--run-id","failed"])==3
     output=capsys.readouterr()
     assert "verbose failure details" not in output.out+output.err
