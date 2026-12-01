@@ -400,6 +400,9 @@ def test_v71_compilation_failure_updates_staged_mode_and_preserves_controller_de
         assert harness.metrics["response_mode_events"][-1]["effective_mode"] == "cpu"
         assert proposal.staged_strategic_update["scene_state"]["strategy"]["execution_mode"] == "cpu"
         assert proposal.staged_strategic_update["scene_state"]["strategy"]["controller_requested"] is False
+        assert harness.metrics["macro_compilation_attempts"] == 1
+        assert len([event for event in harness.metrics["macro_events"]
+                    if event.get("state") == "compilation_attempted"]) == 1
         await harness.close()
 
     asyncio.run(run())
@@ -443,6 +446,9 @@ def test_v71_coordinate_macro_survives_one_second_when_latest_target_is_unchange
         assert proposal.action_program is not None
         assert proposal.action_program.max_observation_age_s == 30.0
         assert harness.metrics["macro_compilation_attempts"] == 1
+        compile_attempts = [event for event in harness.metrics["macro_events"]
+                            if event.get("state") == "compilation_attempted"]
+        assert len(compile_attempts) == 1
         assert harness.metrics["macro_compilation_successes"] == 0
         assert harness.metrics["response_modes"]["macro"] == 1
         from harnesses.macros import COORDINATE_REGION_MAX_DISTANCE
@@ -468,4 +474,110 @@ def test_v71_coordinate_macro_survives_one_second_when_latest_target_is_unchange
         await harness.close()
 
     asyncio.run(run())
+
+
+def test_bug18_older_macro_terminal_cannot_overwrite_newer_strategic_owner():
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    harness._episode_id = "ep"
+    old = StrategicProposal(StrategicRequest("r-old", "ep", "ep:0", 1, 10, "old"),
+        ActionContract().normalize([]), 1, proposal_id="proposal-old", macro_id="macro-old",
+        staged_strategic_update={"scene_state": {"objective": "old",
+            "strategy": {"execution_mode": "macro", "controller_requested": False}}})
+    harness._committed_update_ids.update({"proposal-old", "proposal-new"})
+    harness._strategic_state_owner_proposal_id = "proposal-new"
+    harness.strategic_state = {"persistent_knowledge": {}, "scene_state": {"objective": "new",
+            "strategy": {"execution_mode": "controller", "controller_requested": True}}}
+    harness.metrics["response_modes"].update({"macro": 1, "cpu": 0, "controller": 1})
+    harness.metrics["response_mode_events"].append({"proposal_id": "proposal-old",
+        "requested_mode": "macro", "selected_mode": "macro", "effective_mode": "macro"})
+    harness.metrics["macro_events"].append({"macro_id": "macro-old", "state": "generated"})
+
+    assert harness._record_macro_terminal(old, state="rejected", reason="stale_macro_rejected")
+    assert harness._strategic_state_owner_proposal_id == "proposal-new"
+    assert harness.strategic_state["scene_state"]["objective"] == "new"
+    assert harness.strategic_state["scene_state"]["strategy"]["execution_mode"] == "controller"
+
+
+def test_bug19_suppressed_macro_records_active_controller_as_owner():
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    harness._active_generated_runtime = SimpleNamespace(controller_id="generated:owner", _closed=False)
+    proposal = StrategicProposal(StrategicRequest("r", "ep", "ep:0", 1, 10, "objective"),
+        ActionContract().normalize([]), 1, proposal_id="p", macro_id="m")
+    harness.metrics["response_modes"].update({"macro": 1, "controller": 0})
+    harness.metrics["response_mode_events"].append({"proposal_id": "p", "requested_mode": "macro",
+        "selected_mode": "macro", "effective_mode": "macro"})
+    harness.metrics["macro_events"].append({"macro_id": "m", "state": "generated"})
+
+    assert harness._record_macro_terminal(proposal, state="rejected",
+        reason="suppressed_by_active_controller")
+    event = harness.metrics["response_mode_events"][-1]
+    assert event["requested_mode"] == "macro"
+    assert event["effective_mode"] == event["selected_mode"] == event["executed_mode"] == "controller"
+    assert event["execution_owner"] == "generated:owner"
+    assert harness.metrics["response_modes"]["controller"] == 1
+    assert harness.metrics["response_modes"]["macro"] == 0
+
+
+def test_bug20_interruption_preserves_macro_execution_history():
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    proposal = StrategicProposal(StrategicRequest("r", "ep", "ep:0", 1, 10, "objective"),
+        ActionContract().normalize([]), 1, proposal_id="p", macro_id="m")
+    harness.metrics["response_modes"].update({"macro": 1, "cpu": 0})
+    harness.metrics["response_mode_events"].append({"proposal_id": "p", "requested_mode": "macro",
+        "selected_mode": "macro", "effective_mode": "macro", "executed_mode": None})
+    harness.metrics["macro_events"].append({"macro_id": "m", "state": "generated"})
+    harness._record_macro_selection(proposal, mode="macro", execution_owner="macro:m", executed=True)
+    harness.metrics["macro_compilation_successes"] = 1
+    harness.metrics["macro_execution_attempts"] = 1
+
+    assert harness._record_macro_terminal(proposal, state="interrupted", reason="controller_handoff")
+    event = harness.metrics["response_mode_events"][-1]
+    assert event["requested_mode"] == event["selected_mode"] == event["executed_mode"] == "macro"
+    assert event["effective_mode"] == "cpu"
+    assert event["execution_owner"] == "macro:m"
+    assert event["macro_terminal_state"] == "interrupted"
+    assert harness.metrics["macro_compilation_successes"] == 1
+    assert harness.metrics["macro_execution_attempts"] == 1
+    assert harness.metrics["macros_interrupted"] == 1
+
+
+def test_bug22_generated_controller_compile_attempts_are_registered_once():
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    assert harness._register_macro_compilation_attempt("generated-macro", "controller-proposal",
+        controller_id="generated:1")
+    assert not harness._register_macro_compilation_attempt("generated-macro", "controller-proposal",
+        controller_id="generated:1")
+    proposal = SimpleNamespace(macro_id="generated-macro", proposal_id="controller-proposal")
+    harness._record_runtime_macro_compilation(proposal, success=True)
+    attempts = [event for event in harness.metrics["macro_events"]
+                if event.get("macro_id") == "generated-macro" and
+                event.get("state") == "compilation_attempted"]
+    assert len(attempts) == 1
+    assert harness.metrics["macro_compilation_attempts"] == 1
+    assert harness.metrics["macro_compilation_successes"] == 1
+
+
+def test_bug22_generated_controller_compile_failure_has_one_attempt_and_terminal_state():
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    harness._register_macro_compilation_attempt("generated-failure", "controller-proposal",
+        controller_id="generated:1")
+    proposal = SimpleNamespace(macro_id="generated-failure", proposal_id="controller-proposal",
+                               staged_strategic_update=None)
+    harness._record_runtime_macro_compilation(proposal, success=False,
+        reason="invalid controller macro: bad command")
+    attempts = [event for event in harness.metrics["macro_events"]
+                if event.get("macro_id") == "generated-failure" and
+                event.get("state") == "compilation_attempted"]
+    terminal = [event for event in harness.metrics["macro_events"]
+                if event.get("macro_id") == "generated-failure" and
+                event.get("state") == "compilation_failed"]
+    assert len(attempts) == len(terminal) == 1
+    assert harness.metrics["macro_compilation_attempts"] == 1
+    assert harness.metrics["macro_compilation_successes"] == 0
 

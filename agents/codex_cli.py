@@ -182,6 +182,10 @@ def strict_schema(schema: Any) -> Any:
     if not isinstance(schema, dict):
         return schema
     out = dict(schema)
+    # Codex structured outputs reject JSON Schema's uniqueItems keyword. Macro
+    # inputs are still checked for duplicate keys by validate_typed_macro after
+    # decoding, so omit this provider-unsupported constraint from the wire schema.
+    out.pop("uniqueItems", None)
     if isinstance(out.get("properties"), dict):
         required = set(out.get("required") or [])
         properties = {}

@@ -258,6 +258,41 @@ def test_coordinate_region_distance_detects_tiny_target_changes(tmp_path):
         assert distance is not None and distance > COORDINATE_REGION_MAX_DISTANCE
 
 
+def test_bug21_ongoing_coordinate_check_only_revalidates_pending_target(tmp_path):
+    from harnesses.hybrid import HybridHarness
+    from harnesses.macros import COORDINATE_REGION_MAX_DISTANCE, compile_action_program
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    source = tmp_path / "pending-source.png"
+    current_path = tmp_path / "pending-current.png"
+    baseline = Image.new("RGB", (100, 100), "black")
+    baseline.paste("white", (20, 20, 40, 40))
+    baseline.paste("white", (70, 70, 90, 90))
+    baseline.save(source)
+    after_first_command = baseline.copy()
+    after_first_command.paste("black", (20, 20, 40, 40))
+    after_first_command.save(current_path)
+    program = compile_action_program("click 30 30; click 80 80", width=100, height=100)
+    proposal = StrategicProposal(
+        StrategicRequest("ongoing", "ep", "ep:0", 1, 10, "two targets",
+            source_scene_id="old-scene", source_screenshot_path=str(source)),
+        ActionContract().normalize([]), 1, action_program=program,
+        applicability_conditions={"scene_id": "old-scene",
+            "screenshot_similarity_max_distance": COORDINATE_REGION_MAX_DISTANCE})
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    harness.scene_id = "scene-after-first-click"
+    observation = _observation(current_path, episode="ep")
+
+    # Broad monitoring ignores prior-target changes/scene motion; the next target
+    # remains actionable, while its own immediate pre-dispatch check is required.
+    assert harness._applicability_failures(proposal, observation,
+        during_execution=True) == []
+    assert harness._applicability_failures(proposal, observation, during_execution=True,
+        actions=[program.actions[1]]) == []
+    assert "coordinate_region_changed" in harness._applicability_failures(
+        proposal, observation, during_execution=True, actions=[program.actions[0]])
+
+
 def test_empty_generated_response_preserves_inputs_and_explicit_release_is_validated():
     runtime = IsolatedControllerRuntime(SOURCE)
     empty = runtime._validate_output({}, _observation(Path("missing.png")))

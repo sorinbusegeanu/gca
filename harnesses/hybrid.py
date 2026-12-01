@@ -1033,6 +1033,7 @@ class HybridHarness:
         self.rejection_reasons: dict[str, int] = {}
         self.temporal_memory = TemporalVisualMemory()
         self.strategic_state: dict[str, Any] = {}
+        self._strategic_state_owner_proposal_id: str | None = None
         self.strategic_event_detector = StrategicEventDetector(
             cooldown_s=strategic_event_cooldown_s, periodic_s=strategic_periodic_s)
         self.strategic_context_token_budget = max(1024, int(strategic_context_token_budget))
@@ -1041,6 +1042,7 @@ class HybridHarness:
         self._strategy_last_outcome = "inconclusive"
         self._v7_trigger_events: tuple[dict[str, Any], ...] = ()
         self._committed_update_ids: set[str] = set()
+        self._macro_compilation_attempt_ids: set[str] = set()
         self._harness_context: HarnessContext | None = None
         self._active_generated_runtime: IsolatedControllerRuntime | None = None
         self._active_generated_spec: GeneratedControllerSpec | None = None
@@ -1168,12 +1170,14 @@ class HybridHarness:
         self.temporal_memory.clear()
         self._stagnation_by_action: dict[str, int] = {}
         self.strategic_state = {}
+        self._strategic_state_owner_proposal_id = None
         self.strategic_event_detector.reset()
         self._active_strategy_trial = None
         self._strategy_version = 0
         self._strategy_last_outcome = "inconclusive"
         self._v7_trigger_events = ()
         self._committed_update_ids.clear()
+        self._macro_compilation_attempt_ids.clear()
         self._active_generated_runtime = None
         self._active_generated_spec = None
         self._active_generated_started_s = None
@@ -1529,6 +1533,15 @@ class HybridHarness:
                         selected_plan = ActionPlan.empty()
                         now = time.monotonic()
                         macro_id = uuid.uuid4().hex
+                        self.metrics["macros_generated"] += 1
+                        self.metrics["macro_ids"].append(macro_id)
+                        self.metrics["macro_events"].append({"macro_id": macro_id,
+                            "proposal_id": getattr(self._active_generated_proposal, "proposal_id", None),
+                            "controller_id": active_runtime.controller_id, "state": "generated"})
+                        if self.response_mode == "v7.1-coaching":
+                            self._register_macro_compilation_attempt(macro_id,
+                                getattr(self._active_generated_proposal, "proposal_id", None),
+                                controller_id=active_runtime.controller_id)
                         program = replace(generated.macro_program,
                             max_observation_age_s=0.8)
                         request = StrategicRequest(
@@ -1560,12 +1573,7 @@ class HybridHarness:
                             }, context_fingerprint=request.source_scene_hash,
                             controller_id=active_runtime.controller_id,
                         )
-                        self.metrics["macros_generated"] += 1
-                        self.metrics["macro_ids"].append(macro_id)
-                        self.metrics["macro_events"].append({
-                            "macro_id": macro_id, "proposal_id": macro_proposal.proposal_id,
-                            "state": "generated", "controller_id": active_runtime.controller_id,
-                        })
+                        self.metrics["macro_events"][-1]["proposal_id"] = macro_proposal.proposal_id
                     elif generated.actions:
                         selected_plan = ActionPlan(list(generated.actions))
                         self.last_trace["generated_controller_action"] = generated.actions[0]
@@ -1586,6 +1594,23 @@ class HybridHarness:
                         })
                 except (TimeoutError, asyncio.TimeoutError, Exception) as exc:
                     controller_id = active_runtime.controller_id
+                    message = str(exc)
+                    if (self.response_mode == "v7.1-coaching" and
+                            message.startswith("invalid controller macro:")):
+                        source_proposal = self._active_generated_proposal
+                        macro_id = uuid.uuid4().hex
+                        self.metrics["macros_generated"] += 1
+                        self.metrics["macro_ids"].append(macro_id)
+                        self.metrics["macro_events"].append({"macro_id": macro_id,
+                            "proposal_id": getattr(source_proposal, "proposal_id", None),
+                            "controller_id": controller_id, "state": "generated"})
+                        self._register_macro_compilation_attempt(macro_id,
+                            getattr(source_proposal, "proposal_id", None),
+                            controller_id=controller_id)
+                        if source_proposal is not None:
+                            self._record_runtime_macro_compilation(
+                                replace(source_proposal, macro_id=macro_id),
+                                success=False, reason=message)
                     self.metrics["controller_events"].append({
                         "controller_id": controller_id, "state": "failed",
                         "reason": f"{type(exc).__name__}: {exc}"[:400],
@@ -1666,6 +1691,21 @@ class HybridHarness:
             note=(f"hybrid immediate override; {immediate.rationale or ''}" if immediate_used
                   else cpu.decision.note),
         )
+        if macro_proposal is not None:
+            self._record_macro_selection(macro_proposal, mode="macro",
+                execution_owner=f"macro:{macro_proposal.macro_id or 'runtime'}")
+        elif generated_controller_id is not None and completed is not None:
+            if completed.response_mode != "macro":
+                self._record_macro_selection(completed, mode="controller",
+                    execution_owner=generated_controller_id)
+        elif completed is not None and completed.response_mode in {"macro", "cpu", "controller"}:
+            selected_mode = ("controller" if preserve_active_controller else
+                             "cpu" if completed.response_mode == "macro" else completed.response_mode)
+            owner = (getattr(active_before_arbitration, "controller_id", None)
+                     if preserve_active_controller else
+                     self.controller_id if selected_mode == "cpu" else selected_mode)
+            self._record_macro_selection(completed, mode=selected_mode,
+                execution_owner=str(owner or selected_mode))
         result = replace(cpu, controller_id=(generated_controller_id or self.controller_id),
                          candidate_id=(None if (generated_controller_id or immediate_used or macro_proposal)
                                        else cpu.candidate_id),
@@ -1857,16 +1897,20 @@ class HybridHarness:
         reasons[reason] = int(reasons.get(reason, 0)) + 1
 
     def _set_macro_effective_mode(self, proposal: StrategicProposal, *,
-                                  mode: str, reason: str) -> None:
+                                  mode: str, reason: str,
+                                  execution_owner: str | None = None) -> None:
         update = proposal.staged_strategic_update
         if update:
             strategy = update.get("scene_state", {}).get("strategy")
             if isinstance(strategy, dict):
                 strategy["execution_mode"] = mode
-        if proposal.proposal_id in self._committed_update_ids:
+                strategy["controller_requested"] = mode == "controller"
+        if (proposal.proposal_id in self._committed_update_ids and
+                self._strategic_state_owner_proposal_id == proposal.proposal_id):
             strategy = self.strategic_state.get("scene_state", {}).get("strategy")
             if isinstance(strategy, dict):
                 strategy["execution_mode"] = mode
+                strategy["controller_requested"] = mode == "controller"
         event = next((item for item in reversed(self.metrics["response_mode_events"])
                       if item.get("proposal_id") == proposal.proposal_id), None)
         if event is None:
@@ -1879,6 +1923,41 @@ class HybridHarness:
             modes[mode] = int(modes.get(mode, 0)) + 1
             event["effective_mode"] = mode
         event["effective_reason"] = reason
+        event["arbitration_outcome"] = reason
+        if reason == "suppressed_by_active_controller":
+            event["selected_mode"] = "controller"
+            event["executed_mode"] = "controller"
+            execution_owner = execution_owner or (
+                getattr(self._active_generated_runtime, "controller_id", None) or "controller")
+        elif event.get("executed_mode") is None:
+            event["selected_mode"] = mode
+        if execution_owner is not None and (
+                event.get("executed_mode") is None or reason == "suppressed_by_active_controller"):
+            event["execution_owner"] = execution_owner
+
+    def _record_macro_selection(self, proposal: StrategicProposal, *, mode: str,
+                                execution_owner: str, executed: bool = False) -> None:
+        event = next((item for item in reversed(self.metrics["response_mode_events"])
+                      if item.get("proposal_id") == proposal.proposal_id), None)
+        if event is None:
+            return
+        event["selected_mode"] = mode
+        event["execution_owner"] = execution_owner
+        if executed:
+            event["executed_mode"] = mode
+
+    def _register_macro_compilation_attempt(self, macro_id: str | None,
+                                            proposal_id: str | None, *,
+                                            controller_id: str | None = None) -> bool:
+        """Count each macro compiler invocation once, regardless of its source."""
+        if not macro_id or macro_id in self._macro_compilation_attempt_ids:
+            return False
+        self._macro_compilation_attempt_ids.add(macro_id)
+        self.metrics["macro_compilation_attempts"] += 1
+        self.metrics["macro_events"].append({"macro_id": macro_id,
+            "proposal_id": proposal_id, "controller_id": controller_id,
+            "state": "compilation_attempted"})
+        return True
 
     def _record_runtime_macro_compilation(self, proposal: StrategicProposal, *,
                                           success: bool, reason: str | None = None) -> None:
@@ -1928,7 +2007,15 @@ class HybridHarness:
         if proposal is not None and state in {
                 "interrupted", "execution_failed", "rejected", "expired",
                 "validation_failed", "compilation_failed"}:
-            self._set_macro_effective_mode(proposal, mode="cpu", reason=reason)
+            controller_owned = reason == "suppressed_by_active_controller"
+            self._set_macro_effective_mode(proposal,
+                mode="controller" if controller_owned else "cpu", reason=reason,
+                execution_owner=(getattr(self._active_generated_runtime, "controller_id", None)
+                    if controller_owned else "cpu"))
+        response_event = next((item for item in reversed(self.metrics["response_mode_events"])
+                               if item.get("proposal_id") == proposal_id), None)
+        if response_event is not None:
+            response_event["macro_terminal_state"] = state
         return True
 
     def _termination_directive_rejection(
@@ -2098,6 +2185,7 @@ class HybridHarness:
                 self.metrics["same_objective_continuations"] += 1
         self.strategic_state = {"persistent_knowledge": persistent,
                                 "scene_state": scene_state}
+        self._strategic_state_owner_proposal_id = proposal.proposal_id
         self.metrics["strategic_updates_accepted"] += 1
         self._committed_update_ids.add(proposal.proposal_id)
         for item in incoming.get("mechanic_updates", ()):
@@ -2186,11 +2274,12 @@ class HybridHarness:
             if not conditions:
                 return []
         failures: list[str] = []
-        if conditions.get("scene_id") and conditions["scene_id"] != self.scene_id:
-            failures.append("scene_id")
-        expected_distance = conditions.get("screenshot_similarity_max_distance")
         program = getattr(proposal, "action_program", None)
         coordinate_program = bool(program is not None and program.coordinate_sensitive)
+        if (conditions.get("scene_id") and conditions["scene_id"] != self.scene_id and
+                not (during_execution and coordinate_program)):
+            failures.append("scene_id")
+        expected_distance = conditions.get("screenshot_similarity_max_distance")
         if (expected_distance is not None and not during_execution and phase != "ongoing" and
                 not (self.response_mode == "v7.1-coaching" and coordinate_program)):
             current = self.explorer.assessor.last_features
@@ -2199,7 +2288,11 @@ class HybridHarness:
             elif self.temporal_memory.hash_distance(
                     proposal.context_fingerprint, current.perceptual_hash) > expected_distance:
                 failures.append("screenshot_similarity")
-        if (coordinate_program and
+        # During a running V7.1 macro, this broad liveness check must not
+        # compare every future target against pixels changed by prior commands.
+        # The executor supplies the single pending coordinate command at the
+        # immediate pre-dispatch validation point.
+        if (coordinate_program and not (during_execution and actions is None) and
                 (self.response_mode == "v6-structured" or expected_distance is not None)):
             region_distance = self._coordinate_region_distance(proposal, observation, actions=actions)
             threshold = (COORDINATE_REGION_MAX_DISTANCE
@@ -2908,7 +3001,7 @@ class HybridHarness:
                 if self.response_mode == "v7.1-coaching":
                     if macro_contract_error:
                         raise ActionProgramError(macro_contract_error)
-                    self.metrics["macro_compilation_attempts"] += 1
+                    self._register_macro_compilation_attempt(macro_id, None)
                     action_program = compile_typed_macro(
                         typed_macro_commands, self._macro_runtime_constraints(),
                         scene_dependent=scene_dependent)
@@ -3066,12 +3159,18 @@ class HybridHarness:
             controller_decision=response.get("controller_decision", "continue")
                 if structured_mode and self.response_mode in {"v6-structured", *V7_RESPONSE_MODES} else "continue",
         )
+        if macro_id:
+            for event in self.metrics["macro_events"]:
+                if event.get("macro_id") == macro_id and event.get("state") == "compilation_attempted":
+                    event["proposal_id"] = proposal_id
         self.metrics["response_modes"][response_mode] = int(
             self.metrics["response_modes"].get(response_mode, 0)) + 1
         self.metrics["response_mode_events"].append({
             "request_id": request.request_id, "proposal_id": proposal_id,
             "requested_mode": requested_response_mode,
             "effective_mode": response_mode, "reason": response_reason,
+            "selected_mode": response_mode, "executed_mode": None,
+            "execution_owner": None,
         })
         if macro_id:
             if action_program is not None:

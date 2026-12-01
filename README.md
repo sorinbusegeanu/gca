@@ -7,8 +7,9 @@ for 300 seconds per game, seed 67, once per game, headless. Run gameplay and ABT
 analysis together with `.venv/bin/python -m tools.abti.cli benchmark --version Vx.y`.
 Analyse an existing run without repeating gameplay with
 `.venv/bin/python -m tools.abti.cli analyse data/experiments/Vx.y/<run-id>`. ABTI
-reports deterministic trace checks, benchmark comparisons, optional GPT-6-Luna
-investigation, and prioritized improvements under the run's `abti/` directory. See
+reports 15 deterministic checks, then runs one read-only GPT-6-Luna investigation and
+writes benchmark, trace-analysis and improvement reports beside the run and under
+`abti/<run-id>/`. See
 [`docs/trace-analysis/ABTI.md`](docs/trace-analysis/ABTI.md).
 
 GCA is an independent project using the Game2Player VLM Player, Codex CLI backend,

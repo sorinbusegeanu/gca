@@ -11,6 +11,7 @@ import os
 import shutil
 import csv
 import hashlib
+import sys
 import time
 import uuid
 from collections import deque
@@ -1308,7 +1309,8 @@ async def _run_game(
                 else None
             )
             if (isinstance(harness, HybridHarness) and active_macro is not None and
-                    harness.last_trace.get("scene_changed")):
+                    harness.last_trace.get("scene_changed") and
+                    not active_macro.coordinate_sensitive):
                 await interrupt_active_macro("scene_change")
             if (isinstance(harness, HybridHarness) and active_macro is not None and
                     active_macro_proposal is not None and
@@ -1518,6 +1520,8 @@ async def _run_game(
                         ))
                         held_buttons.clear()
                         harness.metrics["macros_accepted"] += 1
+                        harness._record_macro_selection(macro_proposal, mode="macro",
+                            execution_owner=f"macro:{active_macro_id}", executed=True)
                         if getattr(harness, "response_mode", None) == "v7.1-coaching":
                             harness.metrics["macro_acceptance_successes"] += 1
                             harness.metrics["macro_execution_attempts"] += 1

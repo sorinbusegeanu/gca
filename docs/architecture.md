@@ -422,18 +422,16 @@ and known event-signal limitations.
 
 ## ABTI post-benchmark analysis
 
-`tools.abti` runs after benchmark completion and reads the saved run configuration,
-native trace, historical JSONL compatibility artifacts, evaluator score samples and
-recordings. It emits a stable 100-check registry, per-check evidence status, compact
-event/correlation index, compatible score comparisons, issue and improvement registries,
-and four Markdown reports. Deterministic checks run without inference; optional
-CodexSession investigation runs read-only against a bounded evidence index and linked
-artifacts. Failures in analysis preserve the benchmark and support analysis-only
-reruns. The current registry has deterministic implementations for trace integrity,
-model truncation/failure, selected execution latency, strategy churn, assessment
-coverage and protocol validation; unsupported semantic checks report insufficient
-evidence until their telemetry predicates are implemented. See
-[`docs/trace-analysis/ABTI.md`](trace-analysis/ABTI.md).
+`tools.abti` retains the standard four-game GGA benchmark runner and reads its
+configuration, score results, native traces and historical JSONL artifacts. A compact
+15-check deterministic pass validates benchmark configuration/coverage/scoring,
+trace integrity/persistence, latency, missed boundaries, execution/inference failures,
+lifecycle reconciliation and input ownership. One read-only Codex investigation then
+inspects the original traces, screenshots, recordings, prompts/responses, references,
+source code and F1–F9 reference design. ABTI writes the benchmark, trace-analysis and
+improvement reports beside the run artifacts and to `abti/<run-id>/`. It preserves the
+historical benchmark data and does not expose evaluator values to the gameplay agent.
+See [`docs/trace-analysis/ABTI.md`](trace-analysis/ABTI.md).
 
 ## V7.1 typed macro contract
 
