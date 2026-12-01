@@ -11,6 +11,8 @@ latency cells are `mean / p95`. Actions/s counts successfully completed high-lev
 action commands per episode second. Errors/timeouts counts execution errors and
 90-second decision deadline expirations; duration-budget completion is expected.
 
+## Historical 600-second results
+
 | Version | Agent / model configuration | Asteroid Capitalist (raw / norm) | Blarglike (raw / norm) | Cavebots (raw / norm) | Off Line (raw / norm) | Official aggregate normalized | Comparable aggregate (scored games) | Scoring coverage | Screenshot latency mean/p95 (ms) | Decision latency mean/p95 (s) | Observation-to-action mean/p95 (s) | Actions/s | Model calls | Total tokens | Errors/timeouts |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | V1 | GPT-6-Luna / medium (Cavebots scoring backfill) | 300 / 0.052083 | 5 / 0.004440 | 132 / 0.220000 | 46 / 0.058899 | 0.083855 | 0.083855 | 4/4 | 64.639 / N/A | 9.339 / 14.489 | N/A / N/A | N/A | 305 | 15555280 | 0 errors / 0 timeouts; Cavebots from supplemental 600 s rerun |
@@ -42,6 +44,17 @@ its historical latency summary was not recomputed with the supplemental samples.
 An earlier V1.1 attempt was stopped during Blarglike at the user's request. The later
 completed V1.1 run is the comparison row above; both runs' artifacts and chronology are
 documented in `docs/experiments/V1.1.md`.
+
+## 300-second results
+
+ABTI protocol: four official games, 300 seconds per game, seed 67, one run, headless.
+The same official score normalization and metric definitions apply. The first baseline
+is the current V7 configuration, labelled `V7-300s`; it does not replace V7's
+historical 600-second record.
+
+| Version | Agent / model configuration | Asteroid Capitalist (raw / norm) | Blarglike (raw / norm) | Cavebots (raw / norm) | Off Line (raw / norm) | Official aggregate normalized | Comparable aggregate (scored games) | Scoring coverage | Screenshot latency mean/p95 (ms) | Decision latency mean/p95 (s) | Observation-to-action mean/p95 (s) | Actions/s | Model calls | Total tokens | Errors/timeouts |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| V7-300s | hybrid CPU explorer + gpt-6-luna / medium | 560.000 / 0.097222 | 2.000 / 0.001110 | 130.000 / 0.216667 | 0.000 / 0.000000 | 0.078750 | 0.078750 | 4/4 | 73.651 / 140.683 | 0.031 / 0.046 | 0.206 / 0.216 | 3.6350 | 110 | 3419444 | 0 errors / 0 timeouts |
 
 ## Metric definitions and historical availability
 

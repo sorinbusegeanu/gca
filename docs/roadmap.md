@@ -24,6 +24,8 @@ from completed or experimentally validated capabilities.
 | V6.5 | Benchmark observability and trace analysis | Implemented across GGA and automated V0 sessions; 205 tests pass; CPU smoke reports 6.91 ms writer overhead in 10 s; legacy V6.4 artifacts render through marked reconstruction; `docs/experiments/V6.5.md` |
 | V6.6 | Live benchmark observability dashboard | Implemented as a separate read-only FastAPI/SSE process with historical replay; V7 remains next gameplay milestone; validation and overhead in `docs/experiments/V6.6.md` |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Implemented and measured; standard 4×600 s aggregates: Game2Player-4B 0.089392, GPT-6-Luna medium 0.113557; below prior GPT baselines; see `docs/experiments/V7.md` |
+| V7.1 | Typed macro response contract and deterministic compilation (F6, F7) | Implemented; GPT smoke generated, compiled and completed typed macros; local 4B schema responses parsed, but no macro completed in smoke; standard 4×600 s GPT run and full post-change validation pending |
+| ABTI (post-V7.1 workflow) | Automated benchmark, trace analysis and improvement recommendations | Initial 300-second V7 reference and historical trace analysis; mandatory evaluation path for subsequent functional development |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Knowledge types established; algorithms/model planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
 | V10 | Objective-aligned reward extraction (F8) | Planned |

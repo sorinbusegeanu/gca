@@ -160,10 +160,12 @@ Record at minimum:
 
 ### Standard GGA version benchmark
 
-Every GCA version must run the four official practice games once for 600 seconds
-each, seed 67, headless. V1.1 uses GPT-6-Luna with medium reasoning; later versions
-record the actual agent/model configuration used and explain any deviation. Keep the
-game set, duration, seed, run count and scoring protocol fixed for version comparisons.
+Preserve the historical 600-second results. Starting after V7.1, the standard
+development benchmark is four official practice games once for 300 seconds each,
+seed 67, headless. GPT-6-Luna with medium reasoning is the reference development
+model; later versions record the actual agent/model configuration and explain any
+deviation. Keep game set, duration, seed, run count and scoring protocol fixed for
+version comparisons. Use ABTI after each standard benchmark.
 
 The mandatory per-version record is `docs/benchmark-results.md`. Add one cumulative
 row after each standard run with per-game raw/normalized score, official unweighted
@@ -186,10 +188,14 @@ scores / attempted game episodes. Missing game scores contribute zero to the off
 unweighted aggregate, and must remain explicitly uncovered. Episode-duration expiry
 is expected; report decision deadline timeouts and execution errors separately.
 
-Run the standard GGA suite with `--benchmark-version Vx.y` to append the generated
-row to the cumulative table. The writer rejects duplicate version labels so prior
-results cannot be silently replaced. Document configuration changes, scoring limits
-and comparison with the previous version in the corresponding experiment record.
+Run the standard GGA suite with `--benchmark-version Vx.y --duration-s 300` to append
+the generated row to the 300-second section. A 600-second duration remains supported
+for historical protocol runs and writes to the original section. The writer rejects
+duplicate labels within a section. Run `python -m tools.abti.cli benchmark --version
+Vx.y` for gameplay plus complete ABTI analysis, or `python -m tools.abti.cli analyse
+<artifact-directory>` to analyse saved gameplay without rerunning it. Document
+configuration changes, scoring limits and comparison with the previous version in
+the corresponding experiment record.
 
 Evaluate generalist capabilities using the same agent execution path across games.
 
@@ -222,6 +228,7 @@ Implement the project incrementally:
 | V5 | Temporal visual memory and action-effect history (F3, F4, F8) |
 | V6 | Runtime-generated closed-loop controllers (F6, F7) |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) |
+| V7.1 | Typed macro response contract and deterministic compilation (F6, F7) |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) |
 | V10 | Objective-aligned reward extraction (F8) |

@@ -135,7 +135,7 @@ def format_gga_result_row(version: str, results: dict[str, Any]) -> str:
 
 
 def append_gga_result_row(
-    results: dict[str, Any], version: str, path: Path = RESULTS_TABLE
+    results: dict[str, Any], version: str, path: Path = RESULTS_TABLE, *, protocol: str = "600s"
 ) -> None:
     """Append one version row, refusing duplicates so history is never overwritten."""
     if not version.strip():
@@ -143,7 +143,17 @@ def append_gga_result_row(
     if not path.is_file():
         raise FileNotFoundError(f"benchmark results table is missing: {path}")
     lines = path.read_text(encoding="utf-8").splitlines()
-    header = next((i for i, line in enumerate(lines) if line.startswith("| Version |")), None)
+    if protocol not in {"600s", "300s"}:
+        raise ValueError(f"unsupported benchmark results protocol: {protocol}")
+    if protocol == "300s":
+        marker = "## 300-second results"
+        if marker not in lines:
+            lines.extend(["", marker, "", "This section records the ABTI development protocol: four official games, 300 seconds each, seed 67, one run, headless. Historical 600-second results above are retained unchanged.", ""])
+            lines.extend(lines[next(i for i, line in enumerate(lines) if line.startswith("| Version |")):][:2])
+        section = lines.index(marker)
+        header = next((i for i in range(section + 1, len(lines)) if lines[i].startswith("| Version |")), None)
+    else:
+        header = next((i for i, line in enumerate(lines) if line.startswith("| Version |")), None)
     if header is None or header + 1 >= len(lines) or not lines[header + 1].startswith("|---"):
         raise ValueError("benchmark results table has no recognized header")
     end = header + 2

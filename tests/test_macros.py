@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import pytest
 
 from harnesses.actions import ActionPlan
 from harnesses.base import Decision, HarnessContext, HarnessObservation
-from harnesses.macros import ActionProgramError, MacroExecutor, compile_action_program
+from harnesses.macros import (ActionProgramError, MacroExecutor, MacroRuntimeConstraints,
+                              compile_action_program, compile_typed_macro,
+                              validate_typed_macro)
 from harnesses.runtime import StrategicGuidance, StrategicProposal, StrategicRequest
 
 
@@ -182,3 +185,106 @@ def test_macro_proposal_checks_scene_and_execution_time_freshness() -> None:
     assert proposal.is_action_program_valid_for(observation, 10.9, scene_id="episode:2")
     assert not proposal.is_action_program_valid_for(observation, 11.1, scene_id="episode:2")
     assert not proposal.is_action_program_valid_for(observation, 10.9, scene_id="episode:3")
+
+
+def test_typed_macro_compiles_every_command_to_canonical_actions() -> None:
+    constraints = MacroRuntimeConstraints(
+        allowed_keys=frozenset({"a", "Space"}), viewport=(100, 80))
+    macro = compile_typed_macro([
+        {"command": "tap", "key": "a", "count": 3, "interval_ms": 200},
+        {"command": "hold", "keys": ["a", "Space"], "duration_ms": 300},
+        {"command": "click", "x": 10, "y": 20, "button": "right"},
+        {"command": "move", "x": 30.5, "y": 40},
+        {"command": "drag", "x1": 30, "y1": 40, "x2": 50, "y2": 60,
+         "duration_ms": 200, "button": "left"},
+        {"command": "wait", "duration_ms": 100},
+    ], constraints)
+    assert [action["action"] for action in macro.actions] == [
+        "press_key", "wait", "press_key", "wait", "press_key", "key_chunk",
+        "click", "mouse_move", "drag", "wait",
+    ]
+    assert macro.actions[1]["duration"] == pytest.approx(0.15)
+    assert macro.actions[5] == {
+        "action": "key_chunk", "steps": [{"keys": ["a", "Space"], "duration": 0.3}],
+        "release_after": True,
+    }
+    assert macro.actions[6]["button"] == "right"
+    assert macro.actions[7]["duration"] == 0.0
+    assert macro.coordinate_sensitive and macro.scene_dependent
+    assert macro.duration_s == pytest.approx(1.1)
+
+
+def test_typed_tap_interval_is_keydown_to_keydown_and_minimum_is_keydown_duration() -> None:
+    constraints = MacroRuntimeConstraints(allowed_keys=frozenset({"Space"}))
+    macro = compile_typed_macro([{
+        "command": "tap", "key": "Space", "count": 3, "interval_ms": 50,
+    }], constraints)
+    assert [action["action"] for action in macro.actions] == ["press_key"] * 3
+    assert all(action["duration"] == pytest.approx(0.05) for action in macro.actions)
+    assert macro.duration_s == pytest.approx(0.15)
+    with pytest.raises(ActionProgramError, match="tap interval"):
+        compile_typed_macro([{
+            "command": "tap", "key": "Space", "count": 2, "interval_ms": 49,
+        }], constraints)
+
+
+@pytest.mark.parametrize("commands, constraints, reason", [
+    ([{"command": "tap", "key": "x", "count": 1, "interval_ms": 50}],
+     MacroRuntimeConstraints(allowed_keys=frozenset({"a"})), "not listed"),
+    ([{"command": "hold", "keys": ["a"], "duration_ms": 0}],
+     MacroRuntimeConstraints(allowed_keys=frozenset({"a"})), "duration"),
+    ([{"command": "click", "x": 100, "y": 0, "button": "left"}],
+     MacroRuntimeConstraints(viewport=(100, 80)), "outside viewport"),
+    ([{"command": "move", "x": 1, "y": 1}],
+     MacroRuntimeConstraints(allow_mouse=False), "not permitted"),
+    ([{"command": "click", "x": 1, "y": 1, "button": "back"}],
+     MacroRuntimeConstraints(), "unsupported mouse button"),
+    ([{"command": "wait", "duration_ms": True}],
+     MacroRuntimeConstraints(), "integer"),
+    ([{"command": "wait", "duration_ms": 3000},
+      {"command": "wait", "duration_ms": 2001}],
+     MacroRuntimeConstraints(), "horizon"),
+    ([{"command": "wait", "duration_ms": 1, "seconds": 1}],
+     MacroRuntimeConstraints(), "unsupported fields"),
+])
+def test_typed_macro_rejects_invalid_runtime_constraints(commands, constraints, reason) -> None:
+    with pytest.raises(ActionProgramError, match=reason):
+        compile_typed_macro(commands, constraints)
+
+
+def test_typed_macro_bounds_expanded_action_count() -> None:
+    constraints = MacroRuntimeConstraints(
+        allowed_keys=frozenset({"a"}), max_expanded_actions=10)
+    with pytest.raises(ActionProgramError, match="expands"):
+        compile_typed_macro([{
+            "command": "tap", "key": "a", "count": 6, "interval_ms": 200,
+        }], constraints)
+
+
+def test_typed_macro_executor_releases_inputs_after_interruption() -> None:
+    class Authority:
+        def __init__(self):
+            self.entered = asyncio.Event()
+            self.released = 0
+
+        async def execute_actions(self, _actions):
+            self.entered.set()
+            await asyncio.Event().wait()
+
+        async def release_all_inputs(self):
+            self.released += 1
+
+    async def run():
+        authority = Authority()
+        program = compile_typed_macro([{
+            "command": "hold", "keys": ["ArrowLeft"], "duration_ms": 5000,
+        }], MacroRuntimeConstraints(allowed_keys=frozenset({"ArrowLeft"})))
+        runner = MacroExecutor(authority)
+        task = asyncio.create_task(runner.run(program))
+        await authority.entered.wait()
+        await runner.interrupt()
+        assert task.cancelled()
+        assert authority.released >= 1
+        assert not runner.active
+
+    asyncio.run(run())

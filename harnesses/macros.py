@@ -4,23 +4,400 @@ from __future__ import annotations
 
 import asyncio
 import ast
+import json
 import math
 import re
 import shlex
-from typing import Any, Awaitable, Callable, Protocol
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Literal, Protocol, TypeAlias, TypedDict
 
-from .actions import CompiledActionProgram, PLAYWRIGHT_KEYS, TAP_DURATION_S, normalize_key
+from .actions import (CompiledActionProgram, PLAYWRIGHT_KEYS, TAP_DURATION_S,
+                      normalize_key, validate_competition_actions)
 
 
 MAX_MACRO_HORIZON_S = 5.0
 MAX_PROGRAM_CHARS = 4096
 MAX_PROGRAM_COMMANDS = 64
 MAX_TAP_COUNT = 100
+MAX_EXPANDED_ACTIONS = 256
+MAX_SIMULTANEOUS_KEYS = 8
+MIN_TAP_INTERVAL_MS = round(TAP_DURATION_S * 1000)
 _DURATION = re.compile(r"^[0-9]+$")
+# Codex strict structured output rejects quote, backslash and control characters
+# inside enum literals. Those valid browser keys cannot be represented by the
+# shared Codex/SGLang typed contract.
+SCHEMA_SAFE_PLAYWRIGHT_KEYS = frozenset(
+    key for key in PLAYWRIGHT_KEYS if not any(char in key for char in '\\"\n\r\t')
+)
 
 
 class ActionProgramError(ValueError):
     """Raised for malformed, incompatible, or over-budget action programs."""
+
+
+class TapCommand(TypedDict):
+    command: Literal["tap"]
+    key: str
+    count: int
+    interval_ms: int
+
+
+class HoldCommand(TypedDict):
+    command: Literal["hold"]
+    keys: list[str]
+    duration_ms: int
+
+
+class ClickCommand(TypedDict):
+    command: Literal["click"]
+    x: float
+    y: float
+    button: Literal["left", "middle", "right"]
+
+
+class MoveCommand(TypedDict):
+    command: Literal["move"]
+    x: float
+    y: float
+
+
+class DragCommand(TypedDict):
+    command: Literal["drag"]
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    duration_ms: int
+    button: Literal["left", "middle", "right"]
+
+
+class WaitCommand(TypedDict):
+    command: Literal["wait"]
+    duration_ms: int
+
+
+MacroCommand: TypeAlias = (TapCommand | HoldCommand | ClickCommand | MoveCommand |
+                           DragCommand | WaitCommand)
+
+
+@dataclass(frozen=True, slots=True)
+class MacroRuntimeConstraints:
+    """Public runtime limits used by the V7.1 schema, validator, and compiler."""
+
+    allowed_keys: frozenset[str] = SCHEMA_SAFE_PLAYWRIGHT_KEYS
+    allow_mouse: bool = True
+    viewport: tuple[int, int] = (1280, 720)
+    max_horizon_ms: int = round(MAX_MACRO_HORIZON_S * 1000)
+    max_commands: int = MAX_PROGRAM_COMMANDS
+    max_expanded_actions: int = MAX_EXPANDED_ACTIONS
+    max_simultaneous_keys: int = MAX_SIMULTANEOUS_KEYS
+    tap_min_interval_ms: int = MIN_TAP_INTERVAL_MS
+    max_tap_count: int = MAX_TAP_COUNT
+
+    def __post_init__(self) -> None:
+        if self.max_horizon_ms <= 0 or self.max_horizon_ms > 5000:
+            raise ValueError("macro horizon must be in 1..5000 ms")
+        if self.max_commands <= 0 or self.max_expanded_actions <= 0:
+            raise ValueError("macro command and expanded action limits must be positive")
+        if self.tap_min_interval_ms < MIN_TAP_INTERVAL_MS:
+            raise ValueError("tap interval cannot be shorter than the key-down duration")
+        if self.max_tap_count <= 0 or self.max_simultaneous_keys <= 0:
+            raise ValueError("macro keyboard limits must be positive")
+        if self.allowed_keys - SCHEMA_SAFE_PLAYWRIGHT_KEYS:
+            raise ValueError("runtime macro keys cannot be represented by the shared structured schema")
+        width, height = self.viewport
+        if width <= 0 or height <= 0:
+            raise ValueError("macro viewport must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class _MacroField:
+    name: str
+    kind: Literal["key", "keys", "button", "coordinate", "integer"]
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class _MacroCommandSpec:
+    name: str
+    fields: tuple[_MacroField, ...]
+    semantics: str
+
+
+# This table is the authoritative field, bound, and explanatory-text definition.
+# The typed union above gives static callers a discriminated command type; schema,
+# validation, and prompt references are generated from these specs.
+MACRO_COMMAND_SPECS: tuple[_MacroCommandSpec, ...] = (
+    _MacroCommandSpec("tap", (
+        _MacroField("key", "key", "one documented key"),
+        _MacroField("count", "integer", "number of discrete presses"),
+        _MacroField("interval_ms", "integer", "time between consecutive key-down events"),
+    ), "Each press lasts the runtime key-down duration, then releases before the next press."),
+    _MacroCommandSpec("hold", (
+        _MacroField("keys", "keys", "simultaneous documented keys"),
+        _MacroField("duration_ms", "integer", "hold duration"),
+    ), "Keys are held together and released when this command finishes."),
+    _MacroCommandSpec("click", (
+        _MacroField("x", "coordinate", "viewport x coordinate"),
+        _MacroField("y", "coordinate", "viewport y coordinate"),
+        _MacroField("button", "button", "mouse button"),
+    ), "Clicks once and releases the button."),
+    _MacroCommandSpec("move", (
+        _MacroField("x", "coordinate", "viewport x coordinate"),
+        _MacroField("y", "coordinate", "viewport y coordinate"),
+    ), "Moves the pointer without pressing a button."),
+    _MacroCommandSpec("drag", (
+        _MacroField("x1", "coordinate", "viewport start x coordinate"),
+        _MacroField("y1", "coordinate", "viewport start y coordinate"),
+        _MacroField("x2", "coordinate", "viewport end x coordinate"),
+        _MacroField("y2", "coordinate", "viewport end y coordinate"),
+        _MacroField("duration_ms", "integer", "drag duration"),
+        _MacroField("button", "button", "mouse button"),
+    ), "Releases the mouse button when the drag finishes."),
+    _MacroCommandSpec("wait", (
+        _MacroField("duration_ms", "integer", "wait duration"),
+    ), "Waits without changing inputs."),
+)
+
+
+def _field_schema(field: _MacroField, constraints: MacroRuntimeConstraints) -> dict[str, Any]:
+    if field.kind == "key":
+        return {"type": "string", "enum": sorted(constraints.allowed_keys & SCHEMA_SAFE_PLAYWRIGHT_KEYS)}
+    if field.kind == "keys":
+        return {"type": "array", "items": {"type": "string", "enum": sorted(constraints.allowed_keys & SCHEMA_SAFE_PLAYWRIGHT_KEYS)},
+                "minItems": 1, "maxItems": constraints.max_simultaneous_keys}
+    if field.kind == "button":
+        return {"type": "string", "enum": ["left", "middle", "right"]}
+    if field.kind == "coordinate":
+        width, height = constraints.viewport
+        maximum = width if field.name.startswith("x") else height
+        return {"type": "number", "minimum": 0, "exclusiveMaximum": maximum}
+    if field.name == "count":
+        return {"type": "integer", "minimum": 1, "maximum": constraints.max_tap_count}
+    if field.name == "interval_ms":
+        return {"type": "integer", "minimum": constraints.tap_min_interval_ms,
+                "maximum": constraints.max_horizon_ms}
+    return {"type": "integer", "minimum": 1, "maximum": constraints.max_horizon_ms}
+
+
+def macro_command_schema(constraints: MacroRuntimeConstraints) -> dict[str, Any]:
+    """Build an OpenAI/SGLang-compatible discriminated JSON Schema for commands."""
+    variants = []
+    for spec in MACRO_COMMAND_SPECS:
+        if spec.name in {"tap", "hold"} and not constraints.allowed_keys:
+            continue
+        if spec.name in {"click", "move", "drag"} and not constraints.allow_mouse:
+            continue
+        properties = {"command": {"type": "string", "enum": [spec.name]}}
+        properties.update({field.name: _field_schema(field, constraints) for field in spec.fields})
+        variants.append({"type": "object", "properties": properties,
+                         "required": ["command", *(field.name for field in spec.fields)],
+                         "additionalProperties": False})
+    return {"anyOf": variants}
+
+
+def macro_command_reference(constraints: MacroRuntimeConstraints, *,
+                            include_allowed_keys: bool = True) -> str:
+    """Render command syntax and bounds from the same source as schema generation."""
+    lines = ["Macro commands are JSON objects with a command discriminator. Durations are integer milliseconds."]
+    for spec in MACRO_COMMAND_SPECS:
+        if spec.name in {"tap", "hold"} and not constraints.allowed_keys:
+            continue
+        if spec.name in {"click", "move", "drag"} and not constraints.allow_mouse:
+            continue
+        fields = ", ".join(
+            f"{field.name} {_field_reference(field, constraints, include_allowed_keys)}"
+            for field in spec.fields)
+        lines.append(f"- {spec.name}({fields}): {spec.semantics}")
+    if include_allowed_keys:
+        lines.append(f"Allowed keys: {', '.join(sorted(constraints.allowed_keys)) or '(none)' }.")
+    lines.extend((
+        f"Viewport: {constraints.viewport[0]}x{constraints.viewport[1]} pixels; coordinates are zero-based and must be inside it.",
+        f"Tap interval_ms is the time from one key-down event to the next and must be at least {constraints.tap_min_interval_ms}.",
+        f"Durations are 1..{constraints.max_horizon_ms} ms; the combined execution horizon is at most {constraints.max_horizon_ms} ms.",
+        f"Use at most {constraints.max_commands} commands and {constraints.max_expanded_actions} expanded actions.",
+    ))
+    return "\n".join(lines)
+
+
+def _field_reference(field: _MacroField, constraints: MacroRuntimeConstraints,
+                     include_allowed_keys: bool) -> str:
+    if field.kind == "key":
+        return (f"one of [{', '.join(sorted(constraints.allowed_keys))}]"
+                if include_allowed_keys else "one documented key from runtime limits")
+    if field.kind == "keys":
+        return f"array of 1..{constraints.max_simultaneous_keys} documented keys"
+    if field.kind == "button":
+        return "left, middle, or right"
+    if field.kind == "coordinate":
+        maximum = constraints.viewport[0] if field.name.startswith("x") else constraints.viewport[1]
+        return f"number in [0, {maximum})"
+    if field.name == "count":
+        return f"integer in 1..{constraints.max_tap_count}"
+    if field.name == "interval_ms":
+        return f"integer in {constraints.tap_min_interval_ms}..{constraints.max_horizon_ms} ms"
+    return f"integer in 1..{constraints.max_horizon_ms} ms"
+
+
+def _validate_macro_command(command: Any, constraints: MacroRuntimeConstraints,
+                            index: int) -> tuple[MacroCommand, int, int, bool]:
+    """Return a canonical typed command, occupied time, expanded count and mouse use."""
+    if not isinstance(command, dict) or not isinstance(command.get("command"), str):
+        raise ActionProgramError(f"macro command {index} must be an object with a command discriminator")
+    spec = next((item for item in MACRO_COMMAND_SPECS if item.name == command["command"]), None)
+    if spec is None:
+        raise ActionProgramError(f"macro command {index} has unsupported command: {command['command']}")
+    required = {"command", *(field.name for field in spec.fields)}
+    if set(command) != required:
+        missing = sorted(required - set(command))
+        extra = sorted(set(command) - required)
+        detail = f"missing {', '.join(missing)}" if missing else f"unsupported fields {', '.join(extra)}"
+        raise ActionProgramError(f"macro {spec.name} command {index}: {detail}")
+    normalized: dict[str, Any] = {"command": spec.name}
+    width, height = constraints.viewport
+    duration_ms = 0
+    expanded = 1
+    uses_mouse = spec.name in {"click", "move", "drag"}
+    if uses_mouse and not constraints.allow_mouse:
+        raise ActionProgramError(f"macro {spec.name} command {index}: mouse actions are not permitted")
+    for field in spec.fields:
+        value = command[field.name]
+        if field.kind == "key":
+            key = normalize_key(value)
+            if key not in PLAYWRIGHT_KEYS:
+                raise ActionProgramError(f"macro tap command {index}: unsupported keyboard key: {value}")
+            if key not in constraints.allowed_keys:
+                raise ActionProgramError(f"macro tap command {index}: key is not listed in the game's controls: {value}")
+            normalized[field.name] = key
+        elif field.kind == "keys":
+            if not isinstance(value, list) or not 1 <= len(value) <= constraints.max_simultaneous_keys:
+                raise ActionProgramError(f"macro hold command {index}: keys must contain 1..{constraints.max_simultaneous_keys} keys")
+            keys = []
+            for raw_key in value:
+                key = normalize_key(raw_key)
+                if key not in PLAYWRIGHT_KEYS:
+                    raise ActionProgramError(f"macro hold command {index}: unsupported keyboard key: {raw_key}")
+                if key not in constraints.allowed_keys:
+                    raise ActionProgramError(f"macro hold command {index}: key is not listed in the game's controls: {raw_key}")
+                if key in keys:
+                    raise ActionProgramError(f"macro hold command {index}: duplicate key: {key}")
+                keys.append(key)
+            normalized[field.name] = keys
+        elif field.kind == "button":
+            if value not in {"left", "middle", "right"}:
+                raise ActionProgramError(f"macro {spec.name} command {index}: unsupported mouse button: {value}")
+            normalized[field.name] = value
+        elif field.kind == "coordinate":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise ActionProgramError(f"macro {spec.name} command {index}: {field.name} must be finite numeric")
+            limit = width if field.name.startswith("x") else height
+            if not 0 <= float(value) < limit:
+                raise ActionProgramError(f"macro {spec.name} command {index}: {field.name} outside viewport")
+            normalized[field.name] = float(value)
+        elif field.kind == "integer":
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ActionProgramError(f"macro {spec.name} command {index}: {field.name} must be an integer")
+            if field.name == "count":
+                if not 1 <= value <= constraints.max_tap_count:
+                    raise ActionProgramError(f"macro tap count must be in 1..{constraints.max_tap_count}")
+                normalized[field.name] = value
+            elif field.name == "interval_ms":
+                if not constraints.tap_min_interval_ms <= value <= constraints.max_horizon_ms:
+                    raise ActionProgramError(
+                        f"tap interval must be in {constraints.tap_min_interval_ms}..{constraints.max_horizon_ms} ms")
+                normalized[field.name] = value
+            else:
+                if not 1 <= value <= constraints.max_horizon_ms:
+                    raise ActionProgramError(f"macro duration must be in 1..{constraints.max_horizon_ms} ms")
+                duration_ms = value
+                normalized[field.name] = value
+    if spec.name == "tap":
+        duration_ms = MIN_TAP_INTERVAL_MS + (normalized["count"] - 1) * normalized["interval_ms"]
+        expanded = normalized["count"] + (normalized["count"] - 1 if normalized["interval_ms"] > MIN_TAP_INTERVAL_MS else 0)
+    elif spec.name == "click":
+        duration_ms = MIN_TAP_INTERVAL_MS
+    return normalized, duration_ms, expanded, uses_mouse
+
+
+def validate_typed_macro(commands: Any, constraints: MacroRuntimeConstraints) -> tuple[MacroCommand, ...]:
+    """Validate a typed macro independently so invalid actions do not discard coaching."""
+    if not isinstance(commands, list) or not 1 <= len(commands) <= constraints.max_commands:
+        raise ActionProgramError(f"macro must contain 1..{constraints.max_commands} command objects")
+    total_ms = 0
+    expanded_actions = 0
+    validated: list[MacroCommand] = []
+    for index, command in enumerate(commands):
+        normalized, duration_ms, expanded, _ = _validate_macro_command(command, constraints, index)
+        total_ms += duration_ms
+        expanded_actions += expanded
+        if total_ms > constraints.max_horizon_ms:
+            raise ActionProgramError(f"macro duration exceeds configured {constraints.max_horizon_ms} ms horizon")
+        if expanded_actions > constraints.max_expanded_actions:
+            raise ActionProgramError(f"macro expands to more than {constraints.max_expanded_actions} actions")
+        validated.append(normalized)  # type: ignore[arg-type]
+    return tuple(validated)
+
+
+def compile_typed_macro(
+    commands: Any,
+    constraints: MacroRuntimeConstraints,
+    *,
+    scene_dependent: bool = True,
+    strategic_max_age_s: float = 30.0,
+    coordinate_max_age_s: float = 1.0,
+) -> CompiledActionProgram:
+    """Compile V7.1 typed commands into canonical actions for ActionExecutor."""
+    validated = validate_typed_macro(commands, constraints)
+    actions: list[dict[str, Any]] = []
+    duration_ms = 0
+    coordinate_sensitive = False
+    for command in validated:
+        kind = command["command"]
+        if kind == "tap":
+            for index in range(command["count"]):
+                actions.append({"action": "press_key", "key": command["key"],
+                                "duration": TAP_DURATION_S})
+                duration_ms += MIN_TAP_INTERVAL_MS
+                if index + 1 < command["count"]:
+                    gap_ms = command["interval_ms"] - MIN_TAP_INTERVAL_MS
+                    if gap_ms > 0:
+                        actions.append({"action": "wait", "duration": gap_ms / 1000.0})
+                        duration_ms += gap_ms
+        elif kind == "hold":
+            actions.append({"action": "key_chunk", "steps": [{
+                "keys": list(command["keys"]), "duration": command["duration_ms"] / 1000.0,
+            }], "release_after": True})
+            duration_ms += command["duration_ms"]
+        elif kind == "click":
+            actions.append({"action": "click", "x": command["x"], "y": command["y"],
+                            "button": command["button"], "duration": TAP_DURATION_S})
+            duration_ms += MIN_TAP_INTERVAL_MS
+            coordinate_sensitive = True
+        elif kind == "move":
+            actions.append({"action": "mouse_move", "x": command["x"], "y": command["y"],
+                            "duration": 0.0})
+            coordinate_sensitive = True
+        elif kind == "drag":
+            actions.append({"action": "drag", "x1": command["x1"], "y1": command["y1"],
+                            "x2": command["x2"], "y2": command["y2"],
+                            "duration": command["duration_ms"] / 1000.0,
+                            "button": command["button"]})
+            duration_ms += command["duration_ms"]
+            coordinate_sensitive = True
+        elif kind == "wait":
+            actions.append({"action": "wait", "duration": command["duration_ms"] / 1000.0})
+            duration_ms += command["duration_ms"]
+    # The shared canonical validator is the final gate before the single input authority.
+    canonical = validate_competition_actions(
+        actions, allowed_keys=constraints.allowed_keys, allow_clicks=constraints.allow_mouse,
+        viewport=constraints.viewport, max_actions=constraints.max_expanded_actions,
+        max_simultaneous_keys=constraints.max_simultaneous_keys,
+    )
+    dependent = bool(scene_dependent or coordinate_sensitive)
+    source = json.dumps(list(validated), separators=(",", ":"), ensure_ascii=False)
+    return CompiledActionProgram(source, tuple(canonical.actions), round(duration_ms / 1000.0, 6),
+                                 coordinate_sensitive, dependent,
+                                 coordinate_max_age_s if coordinate_sensitive else strategic_max_age_s)
 
 
 class _ActionAuthority(Protocol):
@@ -404,6 +781,9 @@ def compile_action_program(
 
 
 __all__ = [
-    "ActionProgramError", "CompiledActionProgram", "MAX_MACRO_HORIZON_S",
-    "MacroExecutor", "compile_action_program",
+    "ActionProgramError", "CompiledActionProgram", "MAX_EXPANDED_ACTIONS",
+    "MAX_MACRO_HORIZON_S", "MACRO_COMMAND_SPECS", "MacroCommand",
+    "MacroExecutor", "MacroRuntimeConstraints", "compile_action_program",
+    "compile_typed_macro", "macro_command_reference", "macro_command_schema",
+    "validate_typed_macro",
 ]

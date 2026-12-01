@@ -9,12 +9,19 @@ from PIL import Image
 
 from harnesses.hybrid import (
     HybridHarness, V7_COACHING_INSTRUCTIONS, V7_RESPONSE_SCHEMA_VERSION,
-    structured_response_schema, validate_v7_response,
+    V71_COACHING_INSTRUCTIONS,
+    V71_RESPONSE_SCHEMA_VERSION, structured_response_schema,
+    validate_v7_response, validate_v71_response,
 )
 from harnesses.actions import ActionContract
+from harnesses.macros import MacroRuntimeConstraints, MACRO_COMMAND_SPECS
+from harnesses.macros import ActionProgramError, compile_action_program, normalize_provider_program
+import json
+from collections import Counter
 from harnesses.base import Decision, HarnessContext, HarnessObservation
 from harnesses.runtime import StrategicRequest
 from harnesses.strategy import StrategicEventDetector, StrategyTrial, assess_trial_outcome
+from gca.benchmark import parser
 
 
 def _response(**overrides):
@@ -84,6 +91,60 @@ def test_v7_dynamic_schema_uses_exact_candidate_vocabulary_and_cache():
     assert schema["properties"]["execution_mode"]["enum"] == ["cpu", "macro", "controller"]
 
 
+def test_v71_command_schema_matches_authoritative_specs_and_runtime_bounds():
+    constraints = MacroRuntimeConstraints(
+        allowed_keys=frozenset({"Space", "ArrowRight"}), allow_mouse=True,
+        viewport=(640, 480))
+    schema = structured_response_schema(
+        V71_RESPONSE_SCHEMA_VERSION, {"left", "jump"}, constraints)
+    macro = schema["properties"]["macro"]
+    variants = macro["items"]["anyOf"]
+    assert macro["maxItems"] == constraints.max_commands
+    assert [variant["properties"]["command"]["enum"][0] for variant in variants] == [
+        spec.name for spec in MACRO_COMMAND_SPECS]
+    for variant, spec in zip(variants, MACRO_COMMAND_SPECS, strict=True):
+        assert set(variant["properties"]) == {"command", *(field.name for field in spec.fields)}
+        assert set(variant["required"]) == set(variant["properties"])
+        assert variant["additionalProperties"] is False
+    tap = variants[0]["properties"]
+    assert tap["key"]["enum"] == ["ArrowRight", "Space"]
+    assert tap["count"]["maximum"] == constraints.max_tap_count
+    assert tap["interval_ms"]["minimum"] == constraints.tap_min_interval_ms
+    assert tap["interval_ms"]["maximum"] == constraints.max_horizon_ms
+    assert variants[2]["properties"]["x"]["exclusiveMaximum"] == 640
+    assert variants[2]["properties"]["y"]["exclusiveMaximum"] == 480
+    assert "macro" in schema["required"]
+
+    keyboard_only = MacroRuntimeConstraints(
+        allowed_keys=frozenset({"Space"}), allow_mouse=False, viewport=(10, 10))
+    limited = structured_response_schema(V71_RESPONSE_SCHEMA_VERSION, {"left"}, keyboard_only)
+    assert [variant["properties"]["command"]["enum"][0]
+            for variant in limited["properties"]["macro"]["items"]["anyOf"]] == [
+                "tap", "hold", "wait"]
+    assert limited != schema
+
+
+def test_v71_invalid_macro_keeps_valid_strategic_guidance():
+    constraints = MacroRuntimeConstraints(allowed_keys=frozenset({"Space"}))
+    invalid = _response(execution_mode="macro", macro=[{
+        "command": "tap", "key": "Space", "count": 2, "interval_ms": 1,
+    }])
+    parsed = validate_v71_response(
+        invalid, candidate_ids={"right", "jump", "idle"}, macro_constraints=constraints)
+    assert parsed["execution_mode"] == "macro"
+    assert parsed["objective"] == "reach the exit"
+    assert parsed["preferred_actions"] == ["right"]
+    assert parsed["macro"] == []
+    assert "tap interval" in parsed["_macro_validation_error"]
+
+    cpu_with_unrequested_macro = validate_v71_response(
+        _response(macro=[{"command": "wait", "duration_ms": 10}]),
+        candidate_ids={"right", "jump", "idle"}, macro_constraints=constraints)
+    assert cpu_with_unrequested_macro["execution_mode"] == "cpu"
+    assert cpu_with_unrequested_macro["objective"] == "reach the exit"
+    assert cpu_with_unrequested_macro["_macro_validation_error"]
+
+
 def test_v7_controller_mode_reuses_validated_v6_controller_contract():
     condition = {"scene_id": None, "screenshot_similarity_max_distance": 0.8,
         "visual_state": "any", "held_keys": None,
@@ -119,6 +180,47 @@ def test_v7_mode_selects_versioned_coaching_prompt_and_contract():
         "continue", "adjust", "replace", "explore"]
     assert "strategic coach" in harness.vlm.config.prompt_suffix
     assert V7_COACHING_INSTRUCTIONS in harness.vlm.config.prompt_suffix
+
+
+def test_v71_mode_uses_a_separate_typed_macro_contract():
+    v7 = HybridHarness(model_id="codex-player", response_mode="v7-coaching")
+    v71 = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    assert v7.vlm.action_contract.structured_name == "v7_strategic_coaching"
+    assert v7.vlm.action_contract.structured_schema["properties"]["macro"]["type"] == ["string", "null"]
+    assert v71.vlm.action_contract.structured_name == "v7_1_strategic_coaching"
+    assert v71.vlm.action_contract.structured_schema["properties"]["macro"]["type"] == "array"
+    assert "typed command" in v71.vlm.config.prompt_suffix
+    assert "DSL strings" in V71_COACHING_INSTRUCTIONS
+    assert "select macro mode and return one tap command" in V71_COACHING_INSTRUCTIONS
+    assert "V7.1" in parser()._option_string_actions["--hybrid-config"].choices
+
+
+def test_v7_historical_macro_attempts_reproduce_compilation_outcomes():
+    fixture = Path(__file__).parent / "fixtures" / "v7_macro_attempts.jsonl"
+    rows = [json.loads(line) for line in fixture.read_text().splitlines() if line]
+    assert len(rows) == 104
+    outcomes = Counter(row["reason"] for row in rows if row["outcome"] == "compilation_failed")
+    assert outcomes == Counter({
+        "tap interval must be a positive integer in milliseconds": 56,
+        "unsupported action program command: press_key": 31,
+        "unsupported action program command: release_key": 12,
+        "unsupported action program command: release": 3,
+    })
+    compiled = failed = 0
+    for row in rows:
+        try:
+            compile_action_program(normalize_provider_program(row["macro"], max_horizon_s=5.0),
+                                  max_horizon_s=5.0)
+        except (ActionProgramError, TypeError, ValueError):
+            failed += 1
+        else:
+            compiled += 1
+    assert (failed, compiled) == (102, 2)
+
+    orphan_file = fixture.parent / "v7_macro_orphan_responses.json"
+    orphan = json.loads(orphan_file.read_text())
+    assert len(orphan) == 1
+    assert orphan[0]["status"] == "macro mode response without generated lifecycle"
 
 
 def test_event_detector_prioritizes_deduplicates_and_coalesces_during_inference():
@@ -192,6 +294,50 @@ def test_v7_proposal_is_staged_then_accepted_as_persistent_coaching(tmp_path):
         assert harness._active_strategy_trial.expected_outcomes
         assert harness.metrics["strategic_updates_accepted"] == 1
         assert harness.metrics["strategic_event_to_intervention_s"]
+        await harness.close()
+    asyncio.run(run())
+
+
+def test_v71_invalid_macro_keeps_guidance_and_records_validation_fallback(tmp_path):
+    async def run():
+        game = SimpleNamespace(game_rules="Press a to move.", width=48, height=32,
+            player=SimpleNamespace(controls=SimpleNamespace(allowed_keys={"a"},
+                lifecycle_keys=set(), allow_clicks=False),
+                context=SimpleNamespace(control_notes="Press a.", role_description="Player")))
+        harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+        await harness.activate(HarnessContext("ep", game, None, ActionContract(), seed=67))
+        candidate_ids = tuple(item["id"] for item in harness.explorer.action_candidates())
+        response = _response(execution_mode="macro", macro=[{
+            "command": "tap", "key": "a", "count": 2, "interval_ms": 1,
+        }], preferred_actions=[candidate_ids[0]], ineffective_actions=[],
+            action_combinations=[])
+
+        class Backend:
+            action_contract = harness.vlm.action_contract
+            _client = None
+            async def reset(self, _context): pass
+            async def step(self, _observation): return Decision(structured_response=response)
+            async def close(self): pass
+
+        harness.vlm = Backend()
+        path = tmp_path / "screen.png"
+        Image.new("RGB", (48, 32), "black").save(path)
+        now = time.monotonic()
+        observation = HarnessObservation(0, 0, screenshot_path=path, episode_id="ep",
+            observation_id="ep:0", captured_at_monotonic_s=now, remaining_s=20,
+            public_info={"width": 48, "height": 32})
+        request = StrategicRequest("req-v71", "ep", "ep:0", now, now + 90,
+            "reach the exit", source_scene_id="ep:0", candidate_ids=candidate_ids)
+        proposal = await harness.propose(request, observation)
+        assert proposal.guidance.immediate_objective == "reach the exit"
+        assert proposal.action_program is None
+        assert harness.metrics["macro_validation_attempts"] == 1
+        assert harness.metrics["macro_validation_successes"] == 0
+        assert harness.metrics["macro_compilation_attempts"] == 0
+        assert harness.metrics["macro_validation_failure_reasons"] == {
+            "tap interval must be in 50..5000 ms": 1}
+        assert harness.metrics["macro_failure_reasons"] == {
+            "tap interval must be in 50..5000 ms": 1}
         await harness.close()
     asyncio.run(run())
 

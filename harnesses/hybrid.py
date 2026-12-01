@@ -21,14 +21,18 @@ from pathlib import Path
 from typing import Any
 
 from harnesses.actions import (ActionContract, ActionPlan, PLAYWRIGHT_KEYS,
-                               validate_competition_actions)
+                               normalize_key, validate_competition_actions)
 from harnesses.base import Decision, GameKnowledge, HarnessContext, HarnessObservation, KnowledgeFact
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.runtime import (ControllerProposal, StrategicGuidance,
                                StrategicProposal, StrategicRequest)
 from harnesses.vlm import VLMConfig, VLMHarness
 from harnesses.macros import (ActionProgramError, CompiledActionProgram,
-                              compile_action_program, normalize_provider_program)
+                              MacroRuntimeConstraints, compile_action_program,
+                              compile_typed_macro, macro_command_reference,
+                              SCHEMA_SAFE_PLAYWRIGHT_KEYS,
+                              macro_command_schema, normalize_provider_program,
+                              validate_typed_macro)
 from harnesses.vlm.temporal_memory import TemporalVisualMemory
 from harnesses.generated_controller import (DECISION_BUDGET_S, GeneratedControllerSpec,
     IsolatedControllerRuntime, validate_controller_source)
@@ -176,6 +180,8 @@ for _field in ("mechanics", "expected_progress", "termination_conditions", "hand
 
 COMPACT_RESPONSE_SCHEMA_VERSION = "gca-compact-v1"
 V7_RESPONSE_SCHEMA_VERSION = "gca-v7-coaching-v1"
+V71_RESPONSE_SCHEMA_VERSION = "gca-v7.1-coaching-v1"
+V7_RESPONSE_MODES = frozenset({"v7-coaching", "v7.1-coaching"})
 V7_COACHING_INSTRUCTIONS = """You are the strategic coach for a continuously running CPU game agent. React to triggering events and compare the previous strategy's expected outcomes with actual inputs and visual effects. Keep the objective persistent when supported; choose continue, adjust, replace, or explore. Required fields: situation, objective, decision, preferred_actions, ineffective_actions, action_combinations, trial_duration_s, expected_outcomes, reassessment_conditions, mechanics, confidence, execution_mode. Candidate arrays must use exact IDs from the supplied list. Trial duration is 0.2, 0.4, 0.8, or null. Describe expected visible outcomes and reassessment conditions. Mechanics updates need confidence and provenance. Choose execution_mode=cpu, macro, or controller. For CPU, macro may be null or omitted. For macro, provide a short DSL program. For controller, provide a complete V6-compatible controller object and controller_decision=replace; set macro=null. Other modes may omit controller fields, or set controller=null and controller_decision=continue. Terminate only the exact active controller identified in runtime_constraints. Controller source is validated and isolated before activation. No evaluator state. Return JSON only."""
 
 V7_RESPONSE_SCHEMA: dict[str, Any] = {
@@ -209,6 +215,44 @@ V7_RESPONSE_SCHEMA: dict[str, Any] = {
         "action_combinations", "trial_duration_s", "expected_outcomes", "reassessment_conditions",
         "mechanics", "confidence", "execution_mode"],
 }
+
+V71_RESPONSE_SCHEMA: dict[str, Any] = copy.deepcopy(V7_RESPONSE_SCHEMA)
+V71_RESPONSE_SCHEMA["properties"]["macro"] = {
+    "type": "array", "maxItems": 64,
+    "items": macro_command_schema(MacroRuntimeConstraints()),
+}
+V71_RESPONSE_SCHEMA["required"].append("macro")
+
+V71_COACHING_INSTRUCTIONS = V7_COACHING_INSTRUCTIONS.replace(
+    "For CPU, macro may be null or omitted. For macro, provide a short DSL program.",
+    "Macro is always an array: provide at least one typed command for macro mode and an empty array for cpu or controller mode.",
+).replace(
+    "set macro=null.", "set macro=[].",
+)
+V71_COACHING_INSTRUCTIONS += """
+
+Macro commands are structured JSON objects, never DSL strings or function calls.
+The authoritative command fields, units, semantics and bounds follow. Use only the
+commands permitted by the runtime schema and documented game controls.
+""" + macro_command_reference(
+    MacroRuntimeConstraints(), include_allowed_keys=False)
+V71_COACHING_INSTRUCTIONS += """
+
+Example macro value: [{"command":"hold","keys":["ArrowRight"],"duration_ms":800},
+{"command":"tap","key":"Space","count":3,"interval_ms":200}]. The tap interval
+is measured between successive key-down events. The executor releases each tap before
+the next; each hold releases its keys at command completion. Coordinate commands must
+be valid for the current screenshot and remain applicable when execution begins. Use
+mouse commands only when enabled: [{"command":"click","x":320,"y":240,"button":"left"},
+{"command":"drag","x1":320,"y1":240,"x2":400,"y2":240,"duration_ms":300,
+"button":"left"}]. Keep every coordinate inside the runtime viewport. Use
+CPU coaching for preferences among autonomous candidates, a macro for a short coherent
+open-loop sequence, and a generated controller when actions need repeated visual
+feedback. When the visible screen explicitly instructs a single start or restart
+keypress, select macro mode and return one tap command for that key, with count 1 and
+the minimum valid interval. Never use CPU mode for that single instructed keypress.
+Use CPU coaching for ongoing exploration. Never use evaluator-only state.
+"""
 
 
 def validate_v7_response(value: Any, *, candidate_ids: set[str]) -> dict[str, Any]:
@@ -330,18 +374,62 @@ def validate_v7_response(value: Any, *, candidate_ids: set[str]) -> dict[str, An
     result["ineffective_actions"] = list(dict.fromkeys(value["ineffective_actions"]))
     result["_normalizations"] = normalizations
     return result
+
+
+def validate_v71_response(value: Any, *, candidate_ids: set[str],
+                          macro_constraints: MacroRuntimeConstraints) -> dict[str, Any]:
+    """Validate strategic fields while keeping typed macro failures independent."""
+    if not isinstance(value, dict):
+        raise ValueError("V7.1 response must be an object")
+    raw = dict(value)
+    mode = raw.get("execution_mode")
+    macro = raw.get("macro")
+    macro_error: str | None = None
+    checked_macro: list[dict[str, Any]] = []
+    if mode == "macro":
+        try:
+            checked_macro = list(validate_typed_macro(macro, macro_constraints))
+        except (ActionProgramError, TypeError, ValueError) as exc:
+            macro_error = str(exc)[:300]
+        # V7 owns all shared strategy and controller checks. A placeholder here
+        # ensures a bad macro cannot cause otherwise-valid guidance to be discarded.
+        raw["macro"] = ("v7.1-typed-macro" if macro_error is None
+                        else "v7.1-invalid-macro")
+    else:
+        if macro != []:
+            macro_error = "macro must be an empty array outside macro execution mode"
+        raw["macro"] = None
+    response = validate_v7_response(raw, candidate_ids=candidate_ids)
+    response["macro"] = checked_macro if mode == "macro" and macro_error is None else []
+    response["_macro_validation_error"] = macro_error
+    return response
+
+
 COMPACT_RESPONSE_INSTRUCTIONS = """Return only the compact JSON response required by the schema. `objective` is the immediate gameplay objective supported by the current screenshot and public game brief. `preferred_actions` and `ineffective_actions` must copy exact candidate IDs from the supplied list; use empty arrays when uncertain. `macro` is either null or a short action DSL program (maximum five seconds) using only listed controls. The complete DSL is: `tap KEY [COUNT [INTERVAL_MS]]`; `hold KEYS DURATION_MS`; `click X Y [BUTTON]`; `move X Y`; `drag X1 Y1 X2 Y2 DURATION_MS [BUTTON]`; `wait DURATION_MS`. Separate commands with semicolons. Valid examples: `tap Space`; `hold ArrowRight 800; tap Space`; `click 320 240`. Do not use CPU candidate action names such as `set_keys` in the macro. Prefer null when autonomous CPU exploration is more appropriate. Coordinate values use pixels from the current screenshot. No extra fields and no prose outside JSON."""
 
 
 @lru_cache(maxsize=128)
-def _cached_structured_schema(contract_version: str, candidate_ids: tuple[str, ...]) -> dict[str, Any]:
-    """Cache dynamic response schemas by contract revision and candidate vocabulary."""
+def _cached_structured_schema(
+    contract_version: str, candidate_ids: tuple[str, ...],
+    macro_constraints: MacroRuntimeConstraints | None = None,
+) -> dict[str, Any]:
+    """Cache schemas by contract, candidate IDs, and all runtime macro limits."""
     if contract_version == V7_RESPONSE_SCHEMA_VERSION:
         schema = copy.deepcopy(V7_RESPONSE_SCHEMA)
         candidates = list(candidate_ids) or [""]
         for name in ("preferred_actions", "ineffective_actions"):
             schema["properties"][name]["items"]["enum"] = candidates
         schema["properties"]["action_combinations"]["items"]["items"]["enum"] = candidates
+        return schema
+    if contract_version == V71_RESPONSE_SCHEMA_VERSION:
+        schema = copy.deepcopy(V71_RESPONSE_SCHEMA)
+        candidates = list(candidate_ids) or [""]
+        for name in ("preferred_actions", "ineffective_actions"):
+            schema["properties"][name]["items"]["enum"] = candidates
+        schema["properties"]["action_combinations"]["items"]["items"]["enum"] = candidates
+        constraints = macro_constraints or MacroRuntimeConstraints()
+        schema["properties"]["macro"]["items"] = macro_command_schema(constraints)
+        schema["properties"]["macro"]["maxItems"] = constraints.max_commands
         return schema
     if contract_version == COMPACT_RESPONSE_SCHEMA_VERSION:
         candidate_enum = list(candidate_ids) or [""]
@@ -366,9 +454,13 @@ def _cached_structured_schema(contract_version: str, candidate_ids: tuple[str, .
     return schema
 
 
-def structured_response_schema(contract_version: str, candidate_ids: set[str] | tuple[str, ...]) -> dict[str, Any]:
+def structured_response_schema(
+    contract_version: str, candidate_ids: set[str] | tuple[str, ...],
+    macro_constraints: MacroRuntimeConstraints | None = None,
+) -> dict[str, Any]:
     """Return an isolated schema copy; callers cannot mutate the bounded cache."""
-    return copy.deepcopy(_cached_structured_schema(contract_version, tuple(sorted(candidate_ids))))
+    return copy.deepcopy(_cached_structured_schema(
+        contract_version, tuple(sorted(candidate_ids)), macro_constraints))
 
 
 def validate_compact_response(value: Any, *, candidate_ids: set[str]) -> dict[str, Any]:
@@ -850,7 +942,7 @@ class HybridHarness:
         self.guidance_max_age_s = guidance_max_age_s
         self.immediate_max_age_s = immediate_max_age_s
         self.macro_horizon_s = macro_horizon_s
-        if response_mode not in {"strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching", "native-qwen"}:
+        if response_mode not in {"strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching", "v7.1-coaching", "native-qwen"}:
             raise ValueError("unknown hybrid response mode")
         if controller_generation_probe and response_mode != "v6-structured":
             raise ValueError("controller-generation probe requires the V6 structured response mode")
@@ -875,7 +967,7 @@ class HybridHarness:
         self.controller_memory_limit_mb = controller_memory_limit_mb
         self.controller_generation_probe = bool(controller_generation_probe)
         vlm_config = config or VLMConfig()
-        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"}:
+        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES}:
             # V5's selector owns the image budget; avoid double-sending overlapping
             # VLMHistory screenshots and retain a compact textual interaction tail.
             vlm_config = replace(vlm_config, images_max=0,
@@ -894,6 +986,7 @@ class HybridHarness:
             if response_mode == "v6-structured" and self.controller_generation_probe else
             V51_INSTRUCTIONS if response_mode == "v5.1-structured" else
             V6_INSTRUCTIONS if response_mode == "v6-structured" else
+            V71_COACHING_INSTRUCTIONS if response_mode == "v7.1-coaching" else
             V7_COACHING_INSTRUCTIONS if response_mode == "v7-coaching" else
             COMPACT_RESPONSE_INSTRUCTIONS if response_mode == "compact-structured" else
             V5_INSTRUCTIONS if response_mode == "v5-structured" else
@@ -903,18 +996,20 @@ class HybridHarness:
             model_id=model_id,
             config=replace(vlm_config, prompt_suffix=response_instructions),
         )
-        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"}:
+        if response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES}:
             self.vlm.action_contract = replace(
                 self.vlm.action_contract, structured_schema=(
                     V6_RESPONSE_SCHEMA if response_mode == "v6-structured" else
+                    structured_response_schema(V71_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "v7.1-coaching" else
                     structured_response_schema(V7_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "v7-coaching" else
                     structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "compact-structured" else
                     V51_RESPONSE_SCHEMA if response_mode == "v5.1-structured" else V5_RESPONSE_SCHEMA),
-                structured_name=("v7_strategic_coaching" if response_mode == "v7-coaching" else
+                structured_name=("v7_1_strategic_coaching" if response_mode == "v7.1-coaching" else
+                                 "v7_strategic_coaching" if response_mode == "v7-coaching" else
                                  "compact_gameplay_response" if response_mode == "compact-structured"
                                  else "gameplay_response"), note=False,
             )
-        if response_mode in {"v5.1-structured", "v6-structured", "v7-coaching"}:
+        if response_mode in {"v5.1-structured", "v6-structured", *V7_RESPONSE_MODES}:
             explorer_config = replace(explorer_config or ExplorerConfig(),
                                       require_verified_execution=True)
         self.explorer = AdaptiveExplorer(explorer_config)
@@ -970,6 +1065,14 @@ class HybridHarness:
             "macro_horizon_completions": 0,
             "macro_scene_invalidations": 0,
             "macro_parse_failures": 0, "macro_execution_failures": 0,
+            "macro_validation_attempts": 0, "macro_validation_successes": 0,
+            "macro_compilation_attempts": 0, "macro_compilation_successes": 0,
+            "macro_acceptance_attempts": 0, "macro_acceptance_successes": 0,
+            "macro_execution_attempts": 0, "macro_execution_successes": 0,
+            "macro_failure_reasons": {},
+            "macro_validation_failure_reasons": {},
+            "macro_compilation_failure_reasons": {},
+            "macro_recent_failures": [],
             "macro_seconds": 0.0, "macro_duration_samples_s": [],
             "cpu_fallback_decisions": 0, "model_responses_received": 0,
             "schema_preparation_s": [], "schema_cache_hits": 0, "schema_cache_misses": 0,
@@ -1008,6 +1111,24 @@ class HybridHarness:
             "context_budget_chars": [], "coaching_influence_decisions": 0,
             "coaching_response_normalizations": [],
         }
+
+    def _macro_runtime_constraints(self) -> MacroRuntimeConstraints:
+        controls = getattr(getattr(self._game, "player", None), "controls", None)
+        allowed = set(getattr(controls, "allowed_keys", ()) or ())
+        allowed.update(getattr(controls, "lifecycle_keys", ()) or ())
+        public_brief = str(getattr(self.explorer, "public_brief", ""))
+        if re.search(r"\bany\s+key\b", public_brief, re.IGNORECASE):
+            allowed.update(PLAYWRIGHT_KEYS)
+        canonical_keys = frozenset(key for raw_key in allowed
+                                   if (key := normalize_key(raw_key)) in SCHEMA_SAFE_PLAYWRIGHT_KEYS)
+        width = int(getattr(self._game, "width", 1280))
+        height = int(getattr(self._game, "height", 720))
+        return MacroRuntimeConstraints(
+            allowed_keys=canonical_keys,
+            allow_mouse=bool(getattr(controls, "allow_clicks", True)),
+            viewport=(width, height),
+            max_horizon_ms=round(self.macro_horizon_s * 1000),
+        )
 
     async def activate(self, context: HarnessContext) -> None:
         if self._task is not None:
@@ -1057,7 +1178,7 @@ class HybridHarness:
 
     async def prepare_runtime(self) -> bool:
         """Verify/build the isolated worker image once before launching a game."""
-        if self.response_mode not in {"v6-structured", "v7-coaching"}:
+        if self.response_mode not in {"v6-structured", *V7_RESPONSE_MODES}:
             return False
         if not IsolatedControllerRuntime.docker_available():
             self.metrics["controller_runtime_unavailable"] = "docker executable unavailable"
@@ -1136,7 +1257,7 @@ class HybridHarness:
                     if (candidate.staged_strategic_update and
                             candidate.proposal_id not in self._committed_update_ids):
                         self._commit_strategic_update(candidate)
-                    if self.response_mode == "v7-coaching" and first_acceptance:
+                    if self.response_mode in V7_RESPONSE_MODES and first_acceptance:
                         for event in candidate.request.triggering_events:
                             self.metrics["strategic_event_to_intervention_s"].append(
                                 max(0.0, now - float(event.get("monotonic_s", now))))
@@ -1189,7 +1310,7 @@ class HybridHarness:
         action_effect = self.temporal_memory.observe(
             replace(observation, scene_id=current_scene_id),
             visual_features=self.explorer.assessor.last_features,
-            require_dispatched_input=self.response_mode in {"v5.1-structured", "v6-structured", "v7-coaching"})
+            require_dispatched_input=self.response_mode in {"v5.1-structured", "v6-structured", *V7_RESPONSE_MODES})
         new_effects = list(self.temporal_memory.last_batch_effects)
         for effect in new_effects:
             if not effect.actual_input or not effect.candidate_id:
@@ -1238,6 +1359,8 @@ class HybridHarness:
 
         macro_proposal = None
         if completed is not None and completed.action_program is not None:
+            if self.response_mode == "v7.1-coaching":
+                self.metrics["macro_acceptance_attempts"] += 1
             validity_now = time.monotonic()
             provenance_valid = completed.is_action_program_valid_for(
                 observation, validity_now, scene_id=current_scene_id,
@@ -1272,7 +1395,7 @@ class HybridHarness:
         controller_terminated_this_decision = False
         active_before_arbitration = self._active_generated_runtime
         preserve_active_controller = False
-        if completed is not None and self.response_mode in {"v6-structured", "v7-coaching"}:
+        if completed is not None and self.response_mode in {"v6-structured", *V7_RESPONSE_MODES}:
             controller_decision = completed.controller_decision
             if controller_decision == "continue" and active_before_arbitration is not None:
                 preserve_active_controller = True
@@ -1534,7 +1657,7 @@ class HybridHarness:
         if influenced:
             self.metrics["guidance_influence_proposals"] = int(
                 self.metrics.get("guidance_influence_proposals", 0)) + 1
-            if self.response_mode == "v7-coaching":
+            if self.response_mode in V7_RESPONSE_MODES:
                 self.metrics["coaching_influence_decisions"] += 1
         decision = replace(
             cpu.decision, plan=selected_plan,
@@ -1585,11 +1708,11 @@ class HybridHarness:
             } if generated_result else None),
             "learned_penalty_effect": penalty_effect,
         }
-        if self.response_mode == "v7-coaching":
+        if self.response_mode in V7_RESPONSE_MODES:
             self._observe_strategic_events(observation, current_scene_id, new_effects)
-        if self._task is None and (self.response_mode != "v7-coaching" or
+        if self._task is None and (self.response_mode not in V7_RESPONSE_MODES or
                                    self.strategic_event_detector.can_request()):
-            if self.response_mode == "v7-coaching":
+            if self.response_mode in V7_RESPONSE_MODES:
                 queued = self.strategic_event_detector.take_for_request()
                 self._v7_trigger_events = tuple({
                     "event_id": event.event_id, "kind": event.kind,
@@ -1630,7 +1753,7 @@ class HybridHarness:
             self.metrics["inference_requests_completed"] += 1
             self.metrics["inference_events"].append({"request_id": request_id,
                 "state": "parsing_failed", "reason": str(exc)[:300]})
-            if self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"}:
+            if self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES}:
                 self.metrics["structured_response_invalid"] += 1
             return None
         except Exception as exc:
@@ -1735,7 +1858,7 @@ class HybridHarness:
         if not macro_id:
             return False
         terminal_states = {"completed", "interrupted", "execution_failed", "rejected",
-                           "expired", "compilation_failed"}
+                           "expired", "validation_failed", "compilation_failed"}
         if any(event.get("macro_id") == macro_id and event.get("state") in terminal_states
                for event in self.metrics["macro_events"]):
             return False
@@ -1743,7 +1866,7 @@ class HybridHarness:
             "macro_id": macro_id, "proposal_id": proposal.proposal_id,
             "state": state, "reason": reason,
         })
-        if state in {"rejected", "expired", "compilation_failed"}:
+        if state in {"rejected", "expired", "validation_failed", "compilation_failed"}:
             self.metrics["macros_rejected"] += 1
         return True
 
@@ -1922,7 +2045,7 @@ class HybridHarness:
                 scene_id=proposal.request.source_scene_id or self.scene_id,
                 evidence=(str(item.get("claim", "mechanic update")),))
         strategy = scene_state.get("strategy")
-        if self.response_mode == "v7-coaching" and isinstance(strategy, dict):
+        if self.response_mode in V7_RESPONSE_MODES and isinstance(strategy, dict):
             lifecycle_start = len(self.metrics["strategy_lifecycles"])
             old = self._active_strategy_trial
             decision = str(strategy.get("decision", "continue"))
@@ -2089,7 +2212,7 @@ class HybridHarness:
             observation.observation_id or f"step:{observation.step_index}"
             )
         candidates = self.explorer.action_candidates()
-        if self.response_mode in {"v6-structured", "compact-structured", "v7-coaching"}:
+        if self.response_mode in {"v6-structured", "compact-structured", *V7_RESPONSE_MODES}:
             # Constrain local SGLang JSON-schema decoding to the actual candidate
             # vocabulary for this game and observation.
             schema_started = time.monotonic()
@@ -2098,7 +2221,12 @@ class HybridHarness:
                                 COMPACT_RESPONSE_SCHEMA_VERSION if self.response_mode == "compact-structured" else
                                 "gca-v6")
             cache_before = _cached_structured_schema.cache_info()
-            schema = structured_response_schema(contract_version, candidate_ids)
+            macro_constraints = (self._macro_runtime_constraints()
+                                 if self.response_mode == "v7.1-coaching" else None)
+            if self.response_mode == "v7.1-coaching":
+                contract_version = V71_RESPONSE_SCHEMA_VERSION
+            schema = structured_response_schema(contract_version, candidate_ids,
+                                                macro_constraints=macro_constraints)
             cache_after = _cached_structured_schema.cache_info()
             self.metrics["schema_preparation_s"].append(time.monotonic() - schema_started)
             self.metrics["schema_cache_hits"] += cache_after.hits - cache_before.hits
@@ -2139,9 +2267,23 @@ class HybridHarness:
                                        json.dumps(known_latency), 1.0,
                                        observation.observation_id))
         public_controls = getattr(getattr(self._game, "player", None), "controls", None)
+        macro_constraints = (self._macro_runtime_constraints()
+                             if self.response_mode == "v7.1-coaching" else None)
+        if macro_constraints is not None:
+            facts.append(KnowledgeFact("macro_command_contract",
+                macro_command_reference(macro_constraints), 1.0, observation.observation_id))
+            recent_macro_failures = self.metrics.get("macro_recent_failures", [])[-4:]
+            if recent_macro_failures:
+                facts.append(KnowledgeFact("previous_macro_failures",
+                    json.dumps(recent_macro_failures, ensure_ascii=False), 1.0,
+                    observation.observation_id))
         facts.append(KnowledgeFact("macro_runtime_limits",
-            json.dumps({"horizon_s": self.macro_horizon_s,
-                        "allowed_keys": sorted(getattr(public_controls, "allowed_keys", ()) or ()),
+            json.dumps({"horizon_ms": round(self.macro_horizon_s * 1000),
+                        "allowed_keys": sorted(macro_constraints.allowed_keys)
+                            if macro_constraints is not None else sorted(getattr(public_controls, "allowed_keys", ()) or ()),
+                        "allow_mouse": macro_constraints.allow_mouse if macro_constraints else
+                            bool(getattr(public_controls, "allow_clicks", True)),
+                        "viewport": macro_constraints.viewport if macro_constraints else None,
                         "remaining_s": observation.remaining_s}),
             1.0, observation.observation_id))
         if self._proposal and self._proposal.guidance:
@@ -2154,14 +2296,14 @@ class HybridHarness:
                                        json.dumps(self.strategic_state, ensure_ascii=False),
                                        float(self.strategic_state.get("confidence", 0.5)),
                                        observation.observation_id))
-        history_image_limit = 1 if self.response_mode == "native-qwen" else (4 if self.response_mode == "v7-coaching" else 6)
-        history_effect_limit = 4 if self.response_mode == "native-qwen" else (8 if self.response_mode == "v7-coaching" else 12)
+        history_image_limit = 1 if self.response_mode == "native-qwen" else (4 if self.response_mode in V7_RESPONSE_MODES else 6)
+        history_effect_limit = 4 if self.response_mode == "native-qwen" else (8 if self.response_mode in V7_RESPONSE_MODES else 12)
         memory_context = tuple(self.temporal_memory.historical_context(
             Path(observation.screenshot_path),
             current_archive_path=observation.screenshot_archive_path,
             max_images=history_image_limit, max_effects=history_effect_limit
         )) if self.temporal_memory_enabled and observation.screenshot_path else ()
-        if self.response_mode == "v7-coaching":
+        if self.response_mode in V7_RESPONSE_MODES:
             remaining_text = self.strategic_context_token_budget
             bounded: list[Any] = []
             for entry in reversed(memory_context):
@@ -2177,7 +2319,7 @@ class HybridHarness:
                 remaining_text -= len(text)
             memory_context = tuple(reversed(bounded))
         all_context = tuple(memory_context)
-        if self.response_mode == "v7-coaching":
+        if self.response_mode in V7_RESPONSE_MODES:
             facts.append(KnowledgeFact("strategic_events", json.dumps(self._v7_trigger_events,
                 ensure_ascii=False), 1.0, observation.observation_id))
             trial = self._active_strategy_trial
@@ -2224,6 +2366,17 @@ class HybridHarness:
         public_info["runtime_constraints"] = {
             "scene_id": self.scene_id,
             "macro_horizon_s": self.macro_horizon_s,
+            "macro_runtime_limits": ({
+                "allowed_keys": sorted(macro_constraints.allowed_keys),
+                "allow_mouse": macro_constraints.allow_mouse,
+                "viewport": macro_constraints.viewport,
+                "max_horizon_ms": macro_constraints.max_horizon_ms,
+                "max_commands": macro_constraints.max_commands,
+                "max_expanded_actions": macro_constraints.max_expanded_actions,
+                "max_simultaneous_keys": macro_constraints.max_simultaneous_keys,
+                "tap_min_interval_ms": macro_constraints.tap_min_interval_ms,
+                "max_tap_count": macro_constraints.max_tap_count,
+            } if macro_constraints else None),
             "measured_inference_latency_s": known_latency,
             "active_controller": ({
                 "controller_id": self._active_generated_runtime.controller_id,
@@ -2260,7 +2413,7 @@ class HybridHarness:
                                        if self._active_generated_spec else None),
             triggering_events=tuple(self._v7_trigger_events),
         )
-        if self.response_mode == "v7-coaching":
+        if self.response_mode in V7_RESPONSE_MODES:
             for event in self._v7_trigger_events:
                 self.metrics["strategic_event_to_request_s"].append(
                     max(0.0, time.monotonic() - float(event.get("monotonic_s", source_time))))
@@ -2296,7 +2449,7 @@ class HybridHarness:
             }, elapsed_s=observation.t,
                 correlations={"request_id": request.request_id,
                               "observation_id": request.observation_id}, critical=True)
-        structured_mode = self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"}
+        structured_mode = self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES}
         if structured_mode:
             self.metrics["structured_response_attempts"] += 1
         timeout_s = max(0.001, request.deadline_monotonic_s - time.monotonic())
@@ -2426,9 +2579,11 @@ class HybridHarness:
         for key, value in (decision.usage or {}).items():
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 self.metrics["tokens"][key] = self.metrics["tokens"].get(key, 0) + int(value)
+        typed_macro_commands: Any = None
+        macro_contract_error: str | None = None
         try:
             response_mode, response_reason = "strategic", None
-            self.metrics["macro_generation_attempts"] += int(self.response_mode in {"macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"})
+            self.metrics["macro_generation_attempts"] += int(self.response_mode in {"macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES})
             self.metrics["raw_model_outputs"].append(
                 decision.structured_response if structured_mode else decision.model_output or decision.note)
             applicability = ""
@@ -2439,14 +2594,37 @@ class HybridHarness:
             generated_controller: GeneratedControllerSpec | None = None
             if structured_mode:
                 v7_coaching = None
-                if self.response_mode == "v7-coaching":
-                    v7_coaching = validate_v7_response(
-                        decision.structured_response, candidate_ids=set(request.candidate_ids))
+                if self.response_mode in V7_RESPONSE_MODES:
+                    if self.response_mode == "v7.1-coaching":
+                        v7_coaching = validate_v71_response(
+                            decision.structured_response,
+                            candidate_ids=set(request.candidate_ids),
+                            macro_constraints=self._macro_runtime_constraints())
+                        macro_contract_error = v7_coaching.get("_macro_validation_error")
+                        if (v7_coaching["execution_mode"] == "macro" or
+                                macro_contract_error is not None):
+                            typed_macro_commands = v7_coaching["macro"]
+                            self.metrics["macro_validation_attempts"] += 1
+                            if macro_contract_error is None:
+                                self.metrics["macro_validation_successes"] += 1
+                            else:
+                                failures = self.metrics["macro_failure_reasons"]
+                                failures[macro_contract_error] = int(failures.get(macro_contract_error, 0)) + 1
+                                stage_failures = self.metrics["macro_validation_failure_reasons"]
+                                stage_failures[macro_contract_error] = int(
+                                    stage_failures.get(macro_contract_error, 0)) + 1
+                                self.metrics["macro_recent_failures"].append(macro_contract_error)
+                                del self.metrics["macro_recent_failures"][:-32]
+                    else:
+                        v7_coaching = validate_v7_response(
+                            decision.structured_response, candidate_ids=set(request.candidate_ids))
                     for normalization in v7_coaching.get("_normalizations", ()):
                         self.metrics["coaching_response_normalizations"].append({
                             "request_id": request.request_id, "normalization": normalization})
                     exec_mode = v7_coaching["execution_mode"]
-                    source = v7_coaching["macro"] if exec_mode == "macro" else ""
+                    source = (json.dumps(v7_coaching["macro"], separators=(",", ":"))
+                              if self.response_mode == "v7.1-coaching" and exec_mode == "macro"
+                              else v7_coaching["macro"] if exec_mode == "macro" else "")
                     claims = [item["claim"] for item in v7_coaching["mechanics"]]
                     response = {
                         "action": "wait", "mode": exec_mode,
@@ -2456,7 +2634,7 @@ class HybridHarness:
                         "progress_evidence": "", "mechanics": claims, "landmarks": [],
                         "action_assessment": v7_coaching["decision"],
                         "confidence": v7_coaching["confidence"],
-                        "provenance": "V7 coaching response",
+                        "provenance": "V7.1 coaching response" if self.response_mode == "v7.1-coaching" else "V7 coaching response",
                         "reason": v7_coaching["decision"],
                         "program": {"source": source, "scene_dependent": True,
                             "applicability": "strategy remains applicable while scene is stable",
@@ -2485,7 +2663,7 @@ class HybridHarness:
                         v51=self.response_mode == "v5.1-structured"))
                 response_mode = response["mode"]
                 response_reason = response["reason"]
-                cpu_guidance = response.get("guidance", {}) if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"} else {}
+                cpu_guidance = response.get("guidance", {}) if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES} else {}
                 preferred = tuple(cpu_guidance.get("preferred_actions", ()))
                 if v7_coaching:
                     preferred = tuple(dict.fromkeys((*preferred, *(
@@ -2544,12 +2722,12 @@ class HybridHarness:
                 program_source = response["program"]["source"] or None
                 scene_dependent = response["program"]["scene_dependent"]
                 max_program_age_s = min(30.0, response["program"]["max_age_s"])
-                if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"}:
+                if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES}:
                     applicability_conditions = response["program"]["conditions"]
                     guidance_candidate_ids = tuple(dict.fromkeys((*preferred, *ineffective,
                         *(item for group in (v7_coaching or {}).get("action_combinations", ())
                           for item in group))))
-                if self.response_mode in {"v6-structured", "v7-coaching"}:
+                if self.response_mode in {"v6-structured", *V7_RESPONSE_MODES}:
                     controller = response["controller"]
                     if response_mode == "controller":
                         generated_controller = GeneratedControllerSpec(
@@ -2643,24 +2821,33 @@ class HybridHarness:
                 if re.search(r"\bany\s+key\b", public_controls, re.IGNORECASE):
                     allowed_keys.update(PLAYWRIGHT_KEYS)
             try:
-                compile_source = (normalize_provider_program(program_source,
-                    max_horizon_s=self.macro_horizon_s)
-                    if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"} else program_source)
-                if compile_source != program_source:
-                    self.metrics["macro_normalizations"].append({
-                        "macro_id": macro_id, "model_source": program_source,
-                        "compiled_source": compile_source,
-                    })
-                action_program = compile_action_program(
-                    compile_source,
-                    allowed_keys=allowed_keys or None,
-                    allow_mouse=bool(getattr(controls, "allow_clicks", True)),
-                    width=int(getattr(self._game, "width", 1280)),
-                    height=int(getattr(self._game, "height", 720)),
-                    max_horizon_s=self.macro_horizon_s,
-                    scene_dependent=scene_dependent,
-                    repeat_interval_ms=self.discrete_key_interval_ms,
-                )
+                if self.response_mode == "v7.1-coaching":
+                    if macro_contract_error:
+                        raise ActionProgramError(macro_contract_error)
+                    self.metrics["macro_compilation_attempts"] += 1
+                    action_program = compile_typed_macro(
+                        typed_macro_commands, self._macro_runtime_constraints(),
+                        scene_dependent=scene_dependent)
+                    self.metrics["macro_compilation_successes"] += 1
+                else:
+                    compile_source = (normalize_provider_program(program_source,
+                        max_horizon_s=self.macro_horizon_s)
+                        if self.response_mode in {"v5.1-structured", "v6-structured", "compact-structured", "v7-coaching"} else program_source)
+                    if compile_source != program_source:
+                        self.metrics["macro_normalizations"].append({
+                            "macro_id": macro_id, "model_source": program_source,
+                            "compiled_source": compile_source,
+                        })
+                    action_program = compile_action_program(
+                        compile_source,
+                        allowed_keys=allowed_keys or None,
+                        allow_mouse=bool(getattr(controls, "allow_clicks", True)),
+                        width=int(getattr(self._game, "width", 1280)),
+                        height=int(getattr(self._game, "height", 720)),
+                        max_horizon_s=self.macro_horizon_s,
+                        scene_dependent=scene_dependent,
+                        repeat_interval_ms=self.discrete_key_interval_ms,
+                    )
                 if structured_mode:
                     # A scene-checked strategic program cannot be arbitrated before
                     # its inference finishes. Give a positive model-supplied age a
@@ -2679,10 +2866,10 @@ class HybridHarness:
                             if self.response_mode == "v5.1-structured" else
                             max_program_age_s if self.response_mode == "v6-structured" else
                             min(action_program.max_observation_age_s, max_program_age_s)))
-                    if (self.response_mode in {"v5.1-structured", "v6-structured", "v7-coaching"} and
+                    if (self.response_mode in {"v5.1-structured", "v6-structured", *V7_RESPONSE_MODES} and
                             action_program.coordinate_sensitive and
                             (applicability_conditions.get("screenshot_similarity_max_distance") is None
-                             if self.response_mode in {"v6-structured", "v7-coaching"} else
+                             if self.response_mode in {"v6-structured", *V7_RESPONSE_MODES} else
                              not (applicability_conditions.get("scene_id") or
                                   applicability_conditions.get("screenshot_similarity_max_distance") is not None))):
                         raise ActionProgramError(
@@ -2691,6 +2878,14 @@ class HybridHarness:
                 self.metrics["macro_parse_failures"] += 1
                 self.metrics["macros_rejected"] += 1
                 macro_compile_error = str(exc)[:300]
+                if self.response_mode == "v7.1-coaching" and not macro_contract_error:
+                    failures = self.metrics["macro_failure_reasons"]
+                    failures[macro_compile_error] = int(failures.get(macro_compile_error, 0)) + 1
+                    stage_failures = self.metrics["macro_compilation_failure_reasons"]
+                    stage_failures[macro_compile_error] = int(
+                        stage_failures.get(macro_compile_error, 0)) + 1
+                    self.metrics["macro_recent_failures"].append(macro_compile_error)
+                    del self.metrics["macro_recent_failures"][:-32]
                 self._record_rejection(f"macro_parse_error:{exc}")
         generated_runtime = None
         if generated_controller is not None:
@@ -2758,7 +2953,8 @@ class HybridHarness:
         if macro_id:
             self.metrics["macro_events"].append({"macro_id": macro_id,
                 "proposal_id": proposal_id,
-                "state": "compiled" if action_program else "compilation_failed",
+                "state": ("compiled" if action_program else
+                          "validation_failed" if macro_contract_error else "compilation_failed"),
                 "reason": macro_compile_error})
         return StrategicProposal(
             request=request,
@@ -2781,7 +2977,7 @@ class HybridHarness:
             generated_controller=generated_controller,
             generated_runtime=generated_runtime,
             controller_decision=response.get("controller_decision", "continue")
-                if structured_mode and self.response_mode in {"v6-structured", "v7-coaching"} else "continue",
+                if structured_mode and self.response_mode in {"v6-structured", *V7_RESPONSE_MODES} else "continue",
         )
 
     async def cancel(self, request_id: str) -> None:

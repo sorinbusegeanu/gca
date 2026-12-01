@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import subprocess
 import math
 import os
 import shutil
 import csv
+import hashlib
 import time
 import uuid
 from collections import deque
@@ -778,6 +780,8 @@ async def _run_game(
                     macro_reason = "execution_failure"
                 else:
                     harness.metrics["macros_completed"] += 1
+                    if getattr(harness, "response_mode", None) == "v7.1-coaching":
+                        harness.metrics["macro_execution_successes"] += 1
                     if horizon_reached:
                         harness.metrics["macro_horizon_completions"] += 1
                     macro_status = "completed"
@@ -1329,6 +1333,9 @@ async def _run_game(
                     ))
                     held_buttons.clear()
                     harness.metrics["macros_accepted"] += 1
+                    if getattr(harness, "response_mode", None) == "v7.1-coaching":
+                        harness.metrics["macro_acceptance_successes"] += 1
+                        harness.metrics["macro_execution_attempts"] += 1
                     harness.discard_pending_outcome()
                     previous_result = {
                         "actions": [{"action": "macro_step", **action} for action in macro.actions],
@@ -1750,6 +1757,7 @@ async def run_gga_benchmark(args) -> int:
             "V6.4-4B-Native-64K": ("game2player-4b", "medium"),
             "V6.4-4B-Structured-64K": ("game2player-4b", "medium"),
             "V7": ("game2player-4b", "medium"),
+            "V7.1": ("gpt-6-luna", "medium"),
         }[hybrid_config]
         args.model, args.reasoning_effort = preset
         if hybrid_config == "V5.1" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
@@ -1781,6 +1789,8 @@ async def run_gga_benchmark(args) -> int:
                 args.model_thinking = "off"
             if getattr(args, "model_max_tokens", None) is None:
                 args.model_max_tokens = 1024
+        if hybrid_config == "V7.1" and getattr(args, "hybrid_response_mode", None) in {None, "strategic"}:
+            args.hybrid_response_mode = "v7.1-coaching"
     dry_endpoint = getattr(args, "model_endpoint", None) or os.environ.get(
         f"GCA_{args.model.upper().replace('-', '_')}_ENDPOINT"
     ) or os.environ.get("GCA_MODEL_ENDPOINT")
@@ -1795,14 +1805,15 @@ async def run_gga_benchmark(args) -> int:
                             ("http://127.0.0.1:30000/v1"
                              if dry_profile.serve and dry_profile.serve.engine == "sglang"
                              else None))
+    protocol = "300s" if duration_s == 300 else "600s" if duration_s == GGA_DEFAULT_DURATION_S else None
     if benchmark_version and (
         selected_ids != OFFICIAL_GAME_ORDER
-        or duration_s != GGA_DEFAULT_DURATION_S
+        or protocol is None
         or run_count != 1
         or base_seed != 67
     ):
         raise SystemExit(
-            "version-table runs require all four official games, 600 seconds per game, "
+            "version-table runs require all four official games, 300 or 600 seconds per game, "
             "one run, and seed 67"
         )
     run_id = _slug(args.run_id) if args.run_id else datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -1843,7 +1854,7 @@ async def run_gga_benchmark(args) -> int:
                 "model": args.model if agent_kind == "hybrid" else None,
                 "endpoint": dry_endpoint if agent_kind == "hybrid" else None,
                 "context_capacity": (65536 if hybrid_config in {
-                    "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7"} else
+                    "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7", "V7.1"} else
                     dry_profile.context_capacity if dry_profile else None),
             },
             "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
@@ -1862,6 +1873,10 @@ async def run_gga_benchmark(args) -> int:
                                getattr(args, "model_max_tokens", None))
                if agent_kind == "hybrid" else _model_profile(args.model, args.reasoning_effort))
     resolved_profile = load_model(str(profile)) if agent_kind == "hybrid" else None
+    git_status = subprocess.run(["git", "status", "--porcelain"], cwd=PROJECT_ROOT,
+        capture_output=True, text=True, check=False).stdout.splitlines()
+    git_diff = subprocess.run(["git", "diff", "--binary", "HEAD"], cwd=PROJECT_ROOT,
+        capture_output=True, check=False).stdout
     selected_thinking = (getattr(args, "model_thinking", None) or resolved_profile.resolve_thinking(None)
                          if resolved_profile else None)
     config = {
@@ -1898,7 +1913,7 @@ async def run_gga_benchmark(args) -> int:
                          if agent_kind == "hybrid" and resolved_profile else
                          dry_endpoint if agent_kind == "hybrid" else None),
             "context_capacity": (65536 if hybrid_config in {
-                "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7"} else
+                "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7", "V7.1"} else
                 resolved_profile.context_capacity if resolved_profile else None),
         },
         "v6_controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
@@ -1924,6 +1939,19 @@ async def run_gga_benchmark(args) -> int:
         "inference_mode": "realtime",
         "score_source": "local evaluator-only state readers; official game readers withheld",
         "benchmark_version": benchmark_version,
+        "source_revision": subprocess.run(["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT,
+            capture_output=True, text=True, check=False).stdout.strip() or None,
+        "source_tree_dirty": bool(git_status),
+        "source_tree_status": git_status,
+        "source_diff_sha256": hashlib.sha256(git_diff).hexdigest() if git_diff else None,
+        "model_profile_sha256": hashlib.sha256(profile.read_bytes()).hexdigest() if profile.is_file() else None,
+        "enabled_capabilities": {
+            "agent": agent_kind, "hybrid_config": hybrid_config,
+            "v51_features": _v51_features(args),
+            "controller_generation": bool(getattr(args, "v6_controller_generation_probe", False)),
+            "macro_execution": bool(getattr(args, "v51_macro_execution", True)),
+            "strategic_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+        },
         "headless": True,
         "controller_config": ({
             "seed": base_seed,
@@ -2067,6 +2095,18 @@ async def run_gga_benchmark(args) -> int:
                                       for row in hybrid_rows)
         controller_ownership = sum(float(row.get("controller_ownership_s", 0.0))
                                    for row in hybrid_rows)
+        macro_failure_reasons: dict[str, int] = {}
+        macro_validation_failure_reasons: dict[str, int] = {}
+        macro_compilation_failure_reasons: dict[str, int] = {}
+        for row in hybrid_rows:
+            for reason, count in row.get("macro_failure_reasons", {}).items():
+                macro_failure_reasons[reason] = macro_failure_reasons.get(reason, 0) + int(count)
+            for reason, count in row.get("macro_validation_failure_reasons", {}).items():
+                macro_validation_failure_reasons[reason] = (
+                    macro_validation_failure_reasons.get(reason, 0) + int(count))
+            for reason, count in row.get("macro_compilation_failure_reasons", {}).items():
+                macro_compilation_failure_reasons[reason] = (
+                    macro_compilation_failure_reasons.get(reason, 0) + int(count))
         results["hybrid_metrics"] = {
             "proposals_received": sum(int(row.get("proposals_received", 0)) for row in hybrid_rows),
             "proposals_accepted": sum(int(row.get("proposals_accepted", 0)) for row in hybrid_rows),
@@ -2103,6 +2143,17 @@ async def run_gga_benchmark(args) -> int:
                 float(value) for row in hybrid_rows
                 for value in row.get("macro_duration_samples_s", [])
             ]),
+            "macro_contract": {
+                metric: sum(int(row.get(metric, 0)) for row in hybrid_rows)
+                for metric in (
+                    "macro_validation_attempts", "macro_validation_successes",
+                    "macro_compilation_attempts", "macro_compilation_successes",
+                    "macro_acceptance_attempts", "macro_acceptance_successes",
+                    "macro_execution_attempts", "macro_execution_successes",
+                )
+            } | {"failure_reasons": macro_failure_reasons,
+                 "validation_failure_reasons": macro_validation_failure_reasons,
+                 "compilation_failure_reasons": macro_compilation_failure_reasons},
             "cpu_fallback_decisions": cpu_fallbacks,
             "cpu_fallback_frequency": cpu_fallback_frequency(cpu_fallbacks, episode_decisions),
             "generated_controllers": {
@@ -2278,7 +2329,7 @@ async def run_gga_benchmark(args) -> int:
                 f"{hybrid['action_effect_samples']} action-effect samples; "
                 f"unchanged effects: {hybrid['unchanged_action_effects']}",
             ])
-        if config.get("hybrid_config") == "V7":
+        if config.get("hybrid_config") in {"V7", "V7.1"}:
             request_dist = hybrid["strategic_event_to_request_s"]
             intervention_dist = hybrid["strategic_event_to_intervention_s"]
             lines.extend([
@@ -2294,6 +2345,16 @@ async def run_gga_benchmark(args) -> int:
                 f"`{hybrid['context_budget_chars']['mean']}` / `{hybrid['context_budget_chars']['p95']}`",
                 f"- Coaching response normalizations: `{json.dumps(hybrid['coaching_response_normalizations'], sort_keys=True)}`",
             ])
+        if config.get("hybrid_response_mode") == "v7.1-coaching":
+            contract = hybrid.get("macro_contract", {})
+            lines.append(
+                "- V7.1 macro contract validation / compilation / acceptance / execution: "
+                f"{contract.get('macro_validation_successes', 0)}/{contract.get('macro_validation_attempts', 0)} / "
+                f"{contract.get('macro_compilation_successes', 0)}/{contract.get('macro_compilation_attempts', 0)} / "
+                f"{contract.get('macro_acceptance_successes', 0)}/{contract.get('macro_acceptance_attempts', 0)} / "
+                f"{contract.get('macro_execution_successes', 0)}/{contract.get('macro_execution_attempts', 0)}; "
+                f"failure reasons `{json.dumps(contract.get('failure_reasons', {}), sort_keys=True)}`"
+            )
         if hybrid.get("model_response_events"):
             lines.append(
                 f"- Native model actions proposed / accepted / rejected: "
@@ -2341,7 +2402,7 @@ async def run_gga_benchmark(args) -> int:
                 file=sys.stderr,
             )
         else:
-            append_gga_result_row(results, benchmark_version)
+            append_gga_result_row(results, benchmark_version, protocol=protocol or "600s")
     print(json.dumps({"status": results["status"], "aggregate_score": results["aggregate_score"], "output": str(output)}, indent=2))
     return 0 if results["status"] == "complete" else 2
 

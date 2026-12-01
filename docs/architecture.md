@@ -419,3 +419,39 @@ output tokens, and the observed 65,536-token server capacity. Earlier response m
 remain selectable and retain their existing parsing/arbitration paths. See
 [`docs/experiments/V7.md`](experiments/V7.md) for live smoke evidence, benchmark results
 and known event-signal limitations.
+
+## ABTI post-benchmark analysis
+
+`tools.abti` runs after benchmark completion and reads the saved run configuration,
+native trace, historical JSONL compatibility artifacts, evaluator score samples and
+recordings. It emits a stable 100-check registry, per-check evidence status, compact
+event/correlation index, compatible score comparisons, issue and improvement registries,
+and four Markdown reports. Deterministic checks run without inference; optional
+CodexSession investigation runs read-only against a bounded evidence index and linked
+artifacts. Failures in analysis preserve the benchmark and support analysis-only
+reruns. The current registry has deterministic implementations for trace integrity,
+model truncation/failure, selected execution latency, strategy churn, assessment
+coverage and protocol validation; unsupported semantic checks report insufficient
+evidence until their telemetry predicates are implemented. See
+[`docs/trace-analysis/ABTI.md`](trace-analysis/ABTI.md).
+
+## V7.1 typed macro contract
+
+V7 remains on its historical free-text DSL response path. V7.1 introduces the separate
+`v7.1-coaching` response mode and `gca-v7.1-coaching-v1` schema. The shared command
+specification in `harnesses/macros.py` generates the runtime-bounded JSON schema,
+validation rules and coaching reference for `tap`, `hold`, `click`, `move`, `drag` and
+`wait`. `compile_typed_macro` lowers validated commands to the existing canonical
+`CompiledActionProgram`; millisecond inputs become seconds only at that boundary.
+The V7 DSL normalizer and generated-controller `macro_source` remain available.
+
+The hybrid harness validates strategic guidance independently from the macro. An
+invalid macro retains applicable guidance, emits validation or compilation telemetry,
+and leaves execution with the existing CPU/controller arbitration. The next request
+includes a bounded list of recent macro failures. `ActionExecutor` remains the single
+browser-input authority and retains cleanup on completion and interruption. Strict
+Codex structured output cannot encode browser key enum values containing quotes,
+backslashes or control characters, so these values are excluded from the V7.1 typed
+contract; they remain valid only through pre-existing non-typed paths. See
+[`docs/experiments/V7.1.md`](experiments/V7.1.md) for backend validation, historical
+failure replay and standard benchmark results.

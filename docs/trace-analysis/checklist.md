@@ -1,0 +1,102 @@
+# ABTI Checklist
+
+- `F1-01` — Objective understanding: Primary objective initialized
+- `F1-02` — Objective understanding: Objective updates preserve provenance
+- `F1-03` — Objective understanding: Objective consistency across strategy updates
+- `F1-04` — Objective understanding: Intermediate objectives have observable completion criteria
+- `F1-05` — Objective understanding: Objective changes have supporting evidence
+- `F1-06` — Objective understanding: Completed or obsolete objectives are retired appropriately
+- `F2-01` — Visual perception: Screenshot availability and integrity
+- `F2-02` — Visual perception: Screenshot freshness at decision time
+- `F2-03` — Visual perception: Repeated or frozen screenshots
+- `F2-04` — Visual perception: Black, blank or loading-screen persistence
+- `F2-05` — Visual perception: Visual feature validity and numerical bounds
+- `F2-06` — Visual perception: Scene-change detection consistency
+- `F2-07` — Visual perception: Visual detection confidence and coverage
+- `F2-08` — Visual perception: Visual processing latency and missed observations
+- `F3-01` — World modelling: Episode and scene isolation of world state
+- `F3-02` — World modelling: Observation provenance of stored facts
+- `F3-03` — World modelling: Stale world-state information
+- `F3-04` — World modelling: Contradictory structured knowledge
+- `F3-05` — World modelling: Confidence updates and supporting evidence
+- `F3-06` — World modelling: Temporal consistency of tracked entities and state
+- `F3-07` — World modelling: Relevant memory retrieval and context duplication
+- `F4-01` — Mechanics discovery: Action-effect attribution to actual executed inputs
+- `F4-02` — Mechanics discovery: Input-to-effect temporal consistency
+- `F4-03` — Mechanics discovery: Repeated mechanics experiments without new evidence
+- `F4-04` — Mechanics discovery: Mechanics claims with supporting observations
+- `F4-05` — Mechanics discovery: Contradictory mechanics hypotheses
+- `F4-06` — Mechanics discovery: Predicted versus observed action effects
+- `F4-07` — Mechanics discovery: Utilization of previously confirmed mechanics
+- `F5-01` — Strategic planning: Strategic request trigger validity
+- `F5-02` — Strategic planning: Event deduplication and cooldown effectiveness
+- `F5-03` — Strategic planning: Strategic proposal freshness
+- `F5-04` — Strategic planning: Strategic proposal applicability
+- `F5-05` — Strategic planning: Strategy lifetime and premature replacement
+- `F5-06` — Strategic planning: Objective and strategy churn
+- `F5-07` — Strategic planning: Guidance references valid action candidates
+- `F5-08` — Strategic planning: Expected outcomes are subsequently assessed
+- `F5-09` — Strategic planning: Actual influence of strategic guidance
+- `F5-10` — Strategic planning: Strategy continuation, replacement and recovery effectiveness
+- `F6-01` — Controller development: Macro response contract validity
+- `F6-02` — Controller development: Macro compilation correctness
+- `F6-03` — Controller development: Macro timing and execution horizon
+- `F6-04` — Controller development: Macro activation and rejection reasons
+- `F6-05` — Controller development: Macro completion and interruption consistency
+- `F6-06` — Controller development: Generated-controller source validation
+- `F6-07` — Controller development: Generated-controller activation and initialization
+- `F6-08` — Controller development: Controller action validity and applicability
+- `F6-09` — Controller development: Controller failure, termination and fallback
+- `F6-10` — Controller development: Actual controller utilization and gameplay contribution
+- `F7-01` — Real-time execution: Decision cadence against the 200 ms target
+- `F7-02` — Real-time execution: Missed decision boundaries and scheduling gaps
+- `F7-03` — Real-time execution: Screenshot capture latency
+- `F7-04` — Real-time execution: Decision computation latency
+- `F7-05` — Real-time execution: Observation-to-action latency
+- `F7-06` — Real-time execution: Exclusive execution ownership
+- `F7-07` — Real-time execution: Intended versus dispatched input consistency
+- `F7-08` — Real-time execution: Execution completion and cancellation
+- `F7-09` — Real-time execution: Key and mouse release correctness
+- `F7-10` — Real-time execution: Action duration and repeat timing
+- `F7-11` — Real-time execution: Fallback execution after failures
+- `F7-12` — Real-time execution: Episode termination and runtime resource cleanup
+- `F8-01` — Performance assessment: Assessment availability and coverage
+- `F8-02` — Performance assessment: Reward validity and numerical bounds
+- `F8-03` — Performance assessment: Reward attribution to executed actions
+- `F8-04` — Performance assessment: Reward correlation with evaluator-side progress
+- `F8-05` — Performance assessment: Positive rewards during objective regression
+- `F8-06` — Performance assessment: Negative rewards during objective improvement
+- `F8-07` — Performance assessment: Potentially false stagnation assessments
+- `F8-08` — Performance assessment: Strategy success and failure evidence
+- `F8-09` — Performance assessment: Assessment horizon adequacy
+- `F8-10` — Performance assessment: Consistency between expected and observed outcomes
+- `F9-01` — Learning and adaptation: Learning updates supported by actual execution
+- `F9-02` — Learning and adaptation: Repeated ineffective actions
+- `F9-03` — Learning and adaptation: Repeated unsuccessful strategies
+- `F9-04` — Learning and adaptation: Penalty applicability and contextual consistency
+- `F9-05` — Learning and adaptation: Penalty effectiveness against objective progress
+- `F9-06` — Learning and adaptation: Exploration and exploitation balance
+- `F9-07` — Learning and adaptation: Utilization of successful actions and strategies
+- `F9-08` — Learning and adaptation: Behavioural improvement over the episode
+- `M-01` — Model integration: Model request and response completeness
+- `M-02` — Model integration: Response contract and schema validity
+- `M-03` — Model integration: Output truncation
+- `M-04` — Model integration: Inference failures, retries and cancellations
+- `M-05` — Model integration: Inference latency and latency outliers
+- `M-06` — Model integration: Context budget utilization
+- `M-07` — Model integration: Redundant prompts, screenshots and history
+- `M-08` — Model integration: Useful proposal generation relative to inference workload
+- `T-01` — Trace integrity: Trace schema and required fields
+- `T-02` — Trace integrity: Event ID uniqueness
+- `T-03` — Trace integrity: Event sequence integrity
+- `T-04` — Trace integrity: Timestamp consistency
+- `T-05` — Trace integrity: Correlation ID and reference integrity
+- `T-06` — Trace integrity: Request, proposal and execution lifecycle reconciliation
+- `T-07` — Trace integrity: Trace drops, persistence errors and completeness
+- `T-08` — Trace integrity: Consistency between traces and reported aggregate metrics
+- `B-01` — Benchmark correctness: Benchmark configuration matches declared protocol
+- `B-02` — Benchmark correctness: Game and episode coverage
+- `B-03` — Benchmark correctness: Gameplay duration and seed correctness
+- `B-04` — Benchmark correctness: Score validity and normalization
+- `B-05` — Benchmark correctness: Aggregate score and metric calculation
+- `B-06` — Benchmark correctness: Historical comparison compatibility

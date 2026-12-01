@@ -1,5 +1,16 @@
 # GCA — Generalist Gaming Agent
 
+## ABTI evaluation workflow
+
+After V7.1, standard development evaluation uses the official four-game GGA suite
+for 300 seconds per game, seed 67, once per game, headless. Run gameplay and ABTI
+analysis together with `.venv/bin/python -m tools.abti.cli benchmark --version Vx.y`.
+Analyse an existing run without repeating gameplay with
+`.venv/bin/python -m tools.abti.cli analyse data/experiments/Vx.y/<run-id>`. ABTI
+reports deterministic trace checks, benchmark comparisons, optional GPT-6-Luna
+investigation, and prioritized improvements under the run's `abti/` directory. See
+[`docs/trace-analysis/ABTI.md`](docs/trace-analysis/ABTI.md).
+
 GCA is an independent project using the Game2Player VLM Player, Codex CLI backend,
 browser runtime, and evaluator as its V0 baseline. V0 benchmarks Memory Match and Simon
 Sequence; V1 adds the four public GGA practice games.
@@ -25,6 +36,7 @@ measured results from the previous baseline.
 | V6.3 | Local Game2Player-4B compatibility | Native Qwen adapter and local benchmark work documented in [`docs/experiments/V6.3.md`](docs/experiments/V6.3.md); standard run requires a clean rerun after prompt-context corrections. |
 | V6.4 | Local response protocols and controller arbitration | Native and compact structured smokes validated; all unit/regression tests pass. Compact macro generation remains unreliable and no standard benchmark was run. See [`docs/experiments/V6.4.md`](docs/experiments/V6.4.md). |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Implemented and measured; Game2Player-4B 0.089392, GPT-6-Luna medium 0.113557; both below prior GPT baselines; see `docs/experiments/V7.md` |
+| V7.1 | Typed macro contract and deterministic compilation (F6, F7) | In progress; schema-constrained commands, compiler, fallback telemetry and backend validation are documented in [`docs/experiments/V7.1.md`](docs/experiments/V7.1.md) |
 | V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
 | V10 | Objective-aligned reward extraction (F8) | Planned |
