@@ -167,4 +167,35 @@ def append_gga_result_row(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-__all__ = ["RESULTS_TABLE", "aggregate_gga_metrics", "append_gga_result_row", "format_gga_result_row", "metric_summary"]
+def append_gga_run_result_row(
+    results: dict[str, Any], version: str, path: Path = RESULTS_TABLE, *, protocol: str = "600s"
+) -> str:
+    """Append a benchmark run without replacing an existing version row.
+
+    The first run uses the version as its label. Later runs get a run-ID suffix,
+    preserving both records while keeping the version-level duplicate guard intact.
+    """
+    try:
+        append_gga_result_row(results, version, path, protocol=protocol)
+        return version
+    except ValueError as exc:
+        if "already exists" not in str(exc):
+            raise
+    config = results.get("config") or {}
+    run_id = config.get("run_id")
+    if not run_id:
+        run_id = next((run.get("run_id") for run in results.get("runs", [])
+                       if isinstance(run, dict) and run.get("run_id")), None)
+    if not run_id:
+        raise ValueError("a run ID is required to append a repeated benchmark version")
+    run_label = f"{version} (run {run_id})"
+    try:
+        append_gga_result_row(results, run_label, path, protocol=protocol)
+    except ValueError as exc:
+        if "already exists" not in str(exc):
+            raise
+    return run_label
+
+
+__all__ = ["RESULTS_TABLE", "aggregate_gga_metrics", "append_gga_result_row",
+           "append_gga_run_result_row", "format_gga_result_row", "metric_summary"]

@@ -192,9 +192,9 @@ def _final_execution_mode(*, macro_selected: bool, generated_controller: bool,
         return "macro"
     if generated_controller or controller_preserved:
         return "controller"
-    if controller_terminated or (requested_mode == "macro" and not immediate_used):
-        return "cpu"
-    return requested_mode or "cpu"
+    if immediate_used:
+        return "immediate"
+    return "cpu"
 V7_COACHING_INSTRUCTIONS = """You are the strategic coach for a continuously running CPU game agent. React to triggering events and compare the previous strategy's expected outcomes with actual inputs and visual effects. Keep the objective persistent when supported; choose continue, adjust, replace, or explore. Required fields: situation, objective, decision, preferred_actions, ineffective_actions, action_combinations, trial_duration_s, expected_outcomes, reassessment_conditions, mechanics, confidence, execution_mode. Candidate arrays must use exact IDs from the supplied list. Trial duration is 0.2, 0.4, 0.8, or null. Describe expected visible outcomes and reassessment conditions. Mechanics updates need confidence and provenance. Choose execution_mode=cpu, macro, or controller. For CPU, macro may be null or omitted. For macro, provide a short DSL program. For controller, provide a complete V6-compatible controller object and controller_decision=replace; set macro=null. Other modes may omit controller fields, or set controller=null and controller_decision=continue. Terminate only the exact active controller identified in runtime_constraints. Controller source is validated and isolated before activation. No evaluator state. Return JSON only."""
 
 V7_RESPONSE_SCHEMA: dict[str, Any] = {
@@ -1707,7 +1707,9 @@ class HybridHarness:
             note=(f"hybrid immediate override; {immediate.rationale or ''}" if immediate_used
                   else cpu.decision.note),
         )
-        if macro_proposal is not None:
+        if immediate_used and completed is not None:
+            self._record_macro_selection(completed, mode="immediate", execution_owner="model")
+        elif macro_proposal is not None:
             self._record_macro_selection(macro_proposal, mode="macro",
                 execution_owner=f"macro:{macro_proposal.macro_id or 'runtime'}")
         elif generated_controller_id is not None and completed is not None:

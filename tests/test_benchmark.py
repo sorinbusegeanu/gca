@@ -14,10 +14,47 @@ from catalog.tasks import load_task
 from gca.benchmark import (
     _inference_mode_for_suite, build_results, parser, read_decision_metrics, select_cases,
 )
-from gca.gga_benchmark import (_latest_observation, _macro_completion_status,
+from gca.gga_benchmark import (_latest_observation, _macro_completion_status, _observation_events,
+                               _execute_program, _release_inputs,
                                _wait_for_post_action_observation)
 from harnesses.actions import ActionContract
-from harnesses.base import Decision, HarnessObservation, PublicTaskInstructions
+from harnesses.base import Decision, HarnessObservation, ObservationFrame, PublicTaskInstructions
+
+
+def test_observation_events_defer_input_during_capture_and_consume_once():
+    inputs = [{"execution_id": "a", "input_dispatch_monotonic_s": 10.1}]
+    executions = [{"execution_id": "a", "state": "running", "started_at_monotonic_s": 9.9}]
+    assert _observation_events(inputs, executions, 10.0) == ((), [])
+    observed_inputs, observed_executions = _observation_events(inputs, executions, 10.2)
+    assert len(observed_inputs) == len(observed_executions) == 1
+    assert _observation_events(inputs, executions, 10.3) == ((), [])
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
+def test_execution_context_cleared_and_release_owned(outcome):
+    async def run():
+        context = {}
+        released = []
+        class Executor:
+            async def execute(self, action):
+                assert context["controller_id"] == "cpu"
+                if outcome == "failure":
+                    raise ValueError("failure")
+                if outcome == "cancel":
+                    raise asyncio.CancelledError()
+            async def release_all_inputs(self):
+                released.append(dict(context))
+        executor = Executor()
+        if outcome == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await _execute_program(executor, [{}], {}, 0, controller_id="cpu", execution_context=context)
+        else:
+            await _execute_program(executor, [{}], {}, 0, controller_id="cpu", execution_context=context)
+        assert context == {}
+        await _release_inputs(executor, context=context, owner={"controller_id": "cpu", "execution_id": "old"})
+        assert released == [{"controller_id": "cpu", "execution_id": "old", "state": "releasing"}]
+        assert context == {}
+    asyncio.run(run())
 from tools.session_runner.automated import AutomatedTrajectoryRecorder
 from tools.session_runner import runner as session_runner_module
 from tools.session_runner.runner import SessionConfig, SessionRunner
@@ -50,10 +87,13 @@ def test_coordinate_macro_revalidation_selects_newest_available_frame(tmp_path):
     new.touch()
     observation = HarnessObservation(0, 1.0, screenshot_path=old,
                                      screenshot_archive_path=old)
-    current = _latest_observation(observation, deque([(1.1, new)]))
+    current = _latest_observation(observation, deque([ObservationFrame(1.1, new,
+        captured_at_monotonic_s=11.0, capture_completed_monotonic_s=11.2)]))
     assert current is not None
     assert current.screenshot_path == new
     assert current.screenshot_archive_path == new
+    assert current.captured_at_monotonic_s == 11.0
+    assert current.capture_completed_monotonic_s == 11.2
 
 
 def test_coordinate_macro_waits_for_observation_after_previous_action(tmp_path):

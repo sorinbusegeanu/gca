@@ -48,7 +48,7 @@ from tools.trace.render import render_episode, render_tree
 from tools.trace.writer import redact_multimodal_request
 
 from .benchmark import _model_profile, _slug
-from .benchmark_results import aggregate_gga_metrics, append_gga_result_row
+from .benchmark_results import aggregate_gga_metrics, append_gga_run_result_row
 from .gga import (
     GGA_DECISION_INTERVAL_S,
     GGA_DECISION_LIMIT_S,
@@ -367,6 +367,43 @@ def _macro_scene_transitioned(source_scene_id: str | None,
     return source_scene_id is not None and current_scene_id is not None and source_scene_id != current_scene_id
 
 
+def _observation_events(inputs: list[dict[str, Any]], executions: list[dict[str, Any]],
+                        capture_start: float, *,
+                        running_context: dict[str, dict[str, Any]] | None = None
+                        ) -> tuple[tuple[dict[str, Any], ...], list[dict[str, Any]]]:
+    """Consume only input and execution evidence available before capture begins."""
+    ready_inputs = [event for event in inputs
+                    if event.get("input_dispatch_monotonic_s", float("inf")) < capture_start]
+    inputs[:] = [event for event in inputs if event not in ready_inputs]
+    input_ids = {event.get("execution_id") for event in ready_inputs}
+    if running_context is not None:
+        for event in executions:
+            if event.get("state") == "running" and event.get("execution_id"):
+                running_context[event["execution_id"]] = event
+    terminal_ids = {event.get("execution_id") for event in executions
+                    if event.get("state") in {"completed", "failed", "cancelled"} and
+                    event.get("completed_at_monotonic_s", float("inf")) < capture_start}
+    ready_executions = []
+    pending = []
+    for event in executions:
+        timestamp = event.get("completed_at_monotonic_s", event.get("started_at_monotonic_s",
+                    event.get("scheduled_at_monotonic_s", event.get("observed_at_monotonic_s", float("inf")))))
+        if timestamp < capture_start and (event.get("execution_id") in input_ids or
+                                           event.get("execution_id") in terminal_ids):
+            ready_executions.append(event)
+        else:
+            pending.append(event)
+    executions[:] = pending
+    if running_context is not None:
+        represented = {event.get("execution_id") for event in ready_executions}
+        for execution_id in input_ids - represented:
+            if execution_id in running_context:
+                ready_executions.append(running_context[execution_id])
+        for execution_id in terminal_ids:
+            running_context.pop(execution_id, None)
+    return tuple(ready_inputs), ready_executions
+
+
 def _record_macro_input_dispatch(harness: HybridHarness, proposal: Any,
                                  macro_id: str, context: dict[str, Any]) -> None:
     if proposal is None or context.get("parent_execution_id") != macro_id:
@@ -404,22 +441,20 @@ class _MacroTargetValidationError(RuntimeError):
 
 
 def _latest_observation(observation: HarnessObservation | None,
-                        frames: deque[tuple[float, Path]]) -> HarnessObservation | None:
+                        frames: deque[ObservationFrame]) -> HarnessObservation | None:
     if observation is None:
         return None
-    if frames and frames[-1][0] > observation.t:
-        frame_t, path = frames[-1]
-        captured_at = observation.captured_at_monotonic_s
-        if captured_at is not None:
-            captured_at += frame_t - observation.t
-        return replace(observation, t=frame_t, captured_at_monotonic_s=captured_at,
-                       screenshot_path=path, screenshot_archive_path=path)
+    if frames and frames[-1].t > observation.t:
+        frame = frames[-1]
+        return replace(observation, t=frame.t, captured_at_monotonic_s=frame.captured_at_monotonic_s,
+                       capture_completed_monotonic_s=frame.capture_completed_monotonic_s,
+                       screenshot_path=frame.screenshot_path, screenshot_archive_path=frame.screenshot_path)
     return observation
 
 
 async def _wait_for_post_action_observation(
     get_latest: Callable[[], HarnessObservation | None],
-    frames: deque[tuple[float, Path]],
+    frames: deque[ObservationFrame],
     updated: asyncio.Event,
     *, after_monotonic_s: float,
 ) -> HarnessObservation:
@@ -567,8 +602,9 @@ async def _sample_frames(
     started: float,
     output: Path,
     counter: list[int],
-    result: deque[tuple[float, Path]],
+    result: deque[ObservationFrame],
     stop: asyncio.Event,
+    updated: asyncio.Event | None = None,
 ) -> None:
     while not stop.is_set():
         # Preserve a compact frame strip across long model calls. At one frame per
@@ -582,11 +618,17 @@ async def _sample_frames(
         if stop.is_set() or manager.page is None:
             break
         try:
+            capture_started = time.monotonic()
             path = await manager.capture_screenshot(f"gga_frame_{counter[0]:08d}.png")
+            capture_completed = time.monotonic()
             target = output / "frames" / f"frame_{counter[0]:08d}.png"
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
-            result.append((time.monotonic() - started, target))
+            result.append(ObservationFrame(t=capture_started - started, screenshot_path=target,
+                captured_at_monotonic_s=capture_started,
+                capture_completed_monotonic_s=capture_completed))
+            if updated is not None:
+                updated.set()
             counter[0] += 1
         except Exception:
             # A missed history sample does not end gameplay; the next current image
@@ -636,8 +678,16 @@ async def _sample_scores(
             pass
 
 
-async def _release_inputs(executor: ActionExecutor) -> None:
-    await executor.release_all_inputs()
+async def _release_inputs(executor: ActionExecutor, *, context: dict[str, Any] | None = None,
+                          owner: dict[str, Any] | None = None) -> None:
+    if context is not None:
+        context.clear()
+        context.update({**(owner or {}), "state": "releasing"})
+    try:
+        await executor.release_all_inputs()
+    finally:
+        if context is not None:
+            context.clear()
 
 
 async def _execute_program(
@@ -707,6 +757,9 @@ async def _execute_program(
                                          "error": f"{type(exc).__name__}: {exc}",
                                          "completed_at_monotonic_s": completed_at})
             return [{"action": action, "reason": f"{type(exc).__name__}: {exc}"}]
+        finally:
+            if execution_context is not None and execution_context.get("execution_id") == action_execution_id:
+                execution_context.clear()
         completed_at = time.monotonic()
         execution_metrics.setdefault("action_completion_s", []).append(max(0.0, completed_at - action_started_at))
         if action_events_path is not None:
@@ -742,6 +795,7 @@ async def _replace_program(
     source_observation_id: str | None = None,
     execution_events: list[dict[str, Any]] | None = None,
     execution_context: dict[str, Any] | None = None,
+    release_owner: dict[str, Any] | None = None,
 ) -> asyncio.Task | None:
     if not actions:
         return running
@@ -749,7 +803,7 @@ async def _replace_program(
         running.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await running
-    await _release_inputs(executor)
+    await _release_inputs(executor, context=execution_context, owner=release_owner)
     return asyncio.create_task(_execute_program(
         executor, actions, execution_metrics, observation_capture_started_at,
         action_events_path, decision_index, execution_id=execution_id,
@@ -826,13 +880,15 @@ async def _run_game(
     previous_result: dict[str, Any] | None = None
     actual_inputs_since_observation: list[dict[str, Any]] = []
     execution_events_since_observation: list[dict[str, Any]] = []
+    running_execution_contexts: dict[str, dict[str, Any]] = {}
     execution_context: dict[str, Any] = {}
     response_dispatches: dict[str, tuple[str, str, str]] = {}
     generated_input_time = GeneratedInputTimeTracker()
     held_execution: dict[str, Any] = {}
-    frames: deque[tuple[float, Path]] = deque(maxlen=8)
+    frames: deque[ObservationFrame] = deque(maxlen=8)
     latest_observation: HarnessObservation | None = None
     latest_observation_updated = asyncio.Event()
+    capture_in_progress = False
     last_macro_action_completed_at: float | None = None
     frame_counter = [0]
     try:
@@ -876,6 +932,12 @@ async def _run_game(
             await harness.reset(context, preserve_history=game_index > 0)
         def record_input(event: dict[str, Any]) -> None:
             nonlocal action_reply_at, pointer
+            if capture_in_progress and cpu_controller:
+                explorer = harness.explorer if isinstance(harness, HybridHarness) else harness
+                execution_id = execution_context.get("execution_id")
+                candidate_id = execution_context.get("candidate_id")
+                if execution_id and candidate_id:
+                    explorer.defer_pending_outcome(execution_id, candidate_id)
             parent_id = execution_context.get("parent_execution_id")
             attribution = response_dispatches.pop(parent_id, None)
             if attribution is not None and isinstance(harness, HybridHarness):
@@ -924,9 +986,12 @@ async def _run_game(
                 viewport=(game.width, game.height), max_actions=1,
                 max_simultaneous_keys=int((getattr(harness, "public_info", {}) or {}).get("max_keys", 8)),
             ).actions
+        async def release_macro_inputs() -> None:
+            await _release_inputs(executor, context=execution_context, owner=held_execution)
+
         macro_executor = MacroExecutor(
-            executor, max_horizon_s=getattr(harness, "macro_horizon_s", 5.0)
-        )
+            SimpleNamespace(release_all_inputs=release_macro_inputs),
+            max_horizon_s=getattr(harness, "macro_horizon_s", 5.0))
         trace_path = episode_dir / "decisions.jsonl"
         observation_path = episode_dir / "observations.jsonl"
         action_events_path = episode_dir / "actions.jsonl"
@@ -997,6 +1062,7 @@ async def _run_game(
                               "cancelled" if completion_status == "interrupted" else macro_status),
                     "completion_status": macro_reason,
                     "duration_s": duration,
+                    "completed_at_monotonic_s": now,
                     "source_observation_id": (active_macro_proposal.request.observation_id
                                               if active_macro_proposal else None),
                 })
@@ -1068,6 +1134,7 @@ async def _run_game(
                                   or getattr(harness, "controller_id", "hybrid")),
                 "state": "cancelled", "completion_status": reason,
                 "duration_s": duration,
+                "completed_at_monotonic_s": now,
                 "source_observation_id": (active_macro_proposal.request.observation_id
                                           if active_macro_proposal else None),
             })
@@ -1146,6 +1213,11 @@ async def _run_game(
             collect_program_outcome()
             remaining = max(0.0, duration_s - (time.monotonic() - started))
             capture_start = time.monotonic()
+            capture_in_progress = True
+            captured_held_keys = sorted(executor._pressed_keys)
+            captured_held_execution = dict(held_execution)
+            captured_held_buttons = sorted(held_buttons)
+            captured_pointer = list(pointer) if pointer is not None else None
             tick = max(1, round((capture_start - started) / GGA_DECISION_INTERVAL_S))
             if previous_tick:
                 missed = max(0, tick - previous_tick - 1)
@@ -1163,6 +1235,7 @@ async def _run_game(
                 elapsed_s=capture_start - started,
                 correlations={"observation_id": f"{episode_id}:{observations}"})
             shot = await manager.capture_screenshot(f"gga_obs_{observations:06d}.png")
+            capture_completed = time.monotonic()
             saved_shot = episode_dir / "observations" / f"observation_{observations:06d}.png"
             saved_shot.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(shot, saved_shot)
@@ -1182,19 +1255,18 @@ async def _run_game(
             obs_t = time.monotonic() - started
             screenshot_latency = time.monotonic() - capture_start
             observation_latency.append(screenshot_latency)
-            current_input_events = tuple(actual_inputs_since_observation)
-            actual_inputs_since_observation.clear()
-            current_execution_events = list(execution_events_since_observation)
-            execution_events_since_observation.clear()
+            current_input_events, current_execution_events = _observation_events(
+                actual_inputs_since_observation, execution_events_since_observation, capture_start,
+                running_context=running_execution_contexts)
             interval_parent_ids = {item.get("parent_execution_id") for item in current_execution_events}
             interval_exec_ids = {item.get("execution_id") for item in current_execution_events}
-            if (executor._pressed_keys and held_execution and
-                    held_execution.get("execution_id") not in interval_parent_ids and
-                    held_execution.get("execution_id") not in interval_exec_ids):
+            if (captured_held_keys and captured_held_execution and
+                    captured_held_execution.get("execution_id") not in interval_parent_ids and
+                    captured_held_execution.get("execution_id") not in interval_exec_ids):
                 current_execution_events.append({
-                    **held_execution, "state": "running",
-                    "held_keys": sorted(executor._pressed_keys),
-                    "observed_at_monotonic_s": time.monotonic(),
+                    **captured_held_execution, "state": "running",
+                    "held_keys": captured_held_keys,
+                    "observed_at_monotonic_s": capture_start,
                 })
             observation_result = dict(previous_result or {})
             if current_input_events:
@@ -1210,12 +1282,12 @@ async def _run_game(
                 remaining_s=remaining,
                 episode_id=episode_id,
                 observation_id=f"{episode_id}:{observations}",
-                captured_at_monotonic_s=time.monotonic(),
+                captured_at_monotonic_s=capture_start,
+                capture_completed_monotonic_s=capture_completed,
                 action_outcome=ActionOutcome.from_result(observation_result),
-                frame_history=tuple((t, path) for t, path in frames if path != saved_shot),
+                frame_history=tuple((frame.t, frame.screenshot_path) for frame in frames if frame.screenshot_path != saved_shot),
                 recent_observations=tuple(
-                    ObservationFrame(t=frame_t, screenshot_path=path)
-                    for frame_t, path in frames if path != saved_shot
+                    frame for frame in frames if frame.screenshot_path != saved_shot
                 ),
                 public_info={
                     "fps": 20,
@@ -1229,9 +1301,9 @@ async def _run_game(
                         max(0.0, time.monotonic() - started)),
                 },
                 held_state={
-                    "keys": sorted(executor._pressed_keys),
-                    "buttons": sorted(held_buttons),
-                    "pointer": pointer,
+                    "keys": captured_held_keys,
+                    "buttons": captured_held_buttons,
+                    "pointer": captured_pointer,
                 },
                 program_left_s=(
                     max(0.0, program_duration_s - (time.monotonic() - program_started_at))
@@ -1252,13 +1324,14 @@ async def _run_game(
                 "history_frames": len(observation.frame_history),
                 "screenshot_capture_latency_s": round(screenshot_latency, 6),
                 "capture_started_monotonic_s": capture_start,
-                "capture_completed_monotonic_s": time.monotonic(),
+                "capture_completed_monotonic_s": capture_completed,
             })
 
             stop_sampling = asyncio.Event()
             sampler = asyncio.create_task(_sample_frames(
                 manager, started=started, output=episode_dir,
                 counter=frame_counter, result=frames, stop=stop_sampling,
+                updated=latest_observation_updated,
             ))
             call_started = time.monotonic()
             if isinstance(harness, VLMHarness):
@@ -1348,6 +1421,7 @@ async def _run_game(
                     "error": f"{type(exc).__name__}: {exc}", "decision_latency_s": failure_latency})
                 break
             finally:
+                capture_in_progress = False
                 stop_sampling.set()
                 await sampler
             macro_proposal = (
@@ -1467,8 +1541,8 @@ async def _run_game(
                         await program
                     program = None
                     collect_program_outcome()
+                await _release_inputs(executor, context=execution_context, owner=held_execution)
                 held_execution.clear()
-                await _release_inputs(executor)
             if decision.stop or decision.report or not proposal_valid:
                 # GGA episodes run for their fixed real-time budget. The V0
                 # reporting/stop affordance is not an episode-termination action
@@ -1545,7 +1619,7 @@ async def _run_game(
                             program.cancel()
                             with contextlib.suppress(asyncio.CancelledError, Exception):
                                 await program
-                        await _release_inputs(executor)
+                        await _release_inputs(executor, context=execution_context, owner=held_execution)
                         active_macro = macro
                         active_macro_proposal = macro_proposal
                         last_macro_action_completed_at = None
@@ -1644,12 +1718,14 @@ async def _run_game(
                     same_owned_held_action(executed_actions[0], executor, held_execution,
                                            selected_controller_id))
                 if not repeated_held_keys:
+                    release_owner = dict(held_execution)
                     action_reply_at = time.monotonic()
                     execution_id = uuid.uuid4().hex
                     if isinstance(harness, HybridHarness):
                         response_id = harness.last_trace.get("proposal_id")
                         if response_id:
-                            mode = ("cpu" if selected_controller_id == harness.controller_id else "controller")
+                            mode = ("immediate" if harness.last_trace.get("immediate_proposal_used") else
+                                    "cpu" if selected_controller_id == harness.controller_id else "controller")
                             response_dispatches[execution_id] = (response_id, mode, selected_controller_id)
                     if (isinstance(harness, HybridHarness) and
                             harness.last_trace.get("guidance_influenced_cpu") and
@@ -1685,6 +1761,7 @@ async def _run_game(
                         source_observation_id=observation.observation_id,
                         execution_events=execution_events_since_observation,
                         execution_context=execution_context,
+                        release_owner=release_owner,
                     )
                     held_buttons.clear()
                     program_started_at = time.monotonic()
@@ -1730,7 +1807,7 @@ async def _run_game(
                 program.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await program
-            await _release_inputs(executor)
+            await _release_inputs(executor, context=execution_context, owner=held_execution)
         generated_controller_input_s = generated_input_time.finish(time.monotonic())
         normalized = None if raw_best is None else normalize_gga_score(
             raw_best, game.reference, game.direction, game.floor
@@ -1910,7 +1987,7 @@ async def _run_game(
                 await program
         if executor is not None and manager is not None:
             with contextlib.suppress(Exception):
-                await _release_inputs(executor)
+                await _release_inputs(executor, context=execution_context, owner=held_execution)
         if manager is not None:
             try:
                 await manager.close()
@@ -2685,7 +2762,10 @@ async def run_gga_benchmark(args) -> int:
                 file=sys.stderr,
             )
         else:
-            append_gga_result_row(results, benchmark_version, protocol=protocol or "600s")
+            row_label = append_gga_run_result_row(
+                results, benchmark_version, protocol=protocol or "600s")
+            if row_label != benchmark_version:
+                print(f"Benchmark version already recorded; appended this run as {row_label!r}.")
     print(json.dumps({"status": results["status"], "aggregate_score": results["aggregate_score"], "output": str(output)}, indent=2))
     return 0 if results["status"] == "complete" else 2
 

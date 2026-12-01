@@ -137,6 +137,29 @@ def test_seeded_ucb_controller_is_reproducible_and_learns(tmp_path: Path) -> Non
     assert first == second
 
 
+def test_deferred_input_rewards_original_candidate_once_after_next_decision(tmp_path):
+    from harnesses.base import ActionOutcome
+    path = tmp_path / "screen.png"
+    _frame(path, 32)
+
+    async def run():
+        controller = AdaptiveExplorer(ExplorerConfig(require_verified_execution=True))
+        await controller.activate(_context())
+        first = await controller.decide(_observation(path, 0))
+        original = first.candidate_id
+        controller.defer_pending_outcome("old-execution", original)
+        await controller.decide(replace(_observation(path, 1), action_outcome=ActionOutcome()))
+        outcome = ActionOutcome(input_events=({"execution_id": "old-execution"},),
+            execution_events=({"execution_id": "old-execution", "candidate_id": original,
+                "controller_id": controller.controller_id, "state": "running"},))
+        await controller.decide(replace(_observation(path, 2), action_outcome=outcome))
+        assert [item["candidate_id"] for item in controller.last_reward_updates] == [original]
+        assert sum(values[1] for values in controller.stats.values()) == 1
+        await controller.decide(replace(_observation(path, 3), action_outcome=ActionOutcome()))
+        assert sum(values[1] for values in controller.stats.values()) == 1
+    asyncio.run(run())
+
+
 def test_mouse_action_coordinates_scale_to_game_viewport(tmp_path: Path) -> None:
     path = tmp_path / "screen.png"
     _frame(path, 20)

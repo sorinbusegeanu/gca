@@ -256,7 +256,7 @@ def test_strategy_assessment_requires_actual_execution_and_repeated_stagnation()
     assert assess_trial_outcome(trial, visual_change=0.0, stagnant=True,
                                 actual_input=True) == "ineffective"
     assert assess_trial_outcome(trial, visual_change=0.4, stagnant=False,
-                                actual_input=True, objective_progress=True) == "successful"
+                                actual_input=True, objective_progress=True) == "ineffective"
 
 
 def test_v7_proposal_is_staged_then_accepted_as_persistent_coaching(tmp_path):
@@ -647,6 +647,22 @@ def test_bug26_final_controller_failure_arbitration_selects_cpu():
     assert _final_execution_mode(macro_selected=False, generated_controller=False,
         controller_preserved=False, controller_terminated=True, immediate_used=False,
         requested_mode="controller") == "cpu"
+
+
+def test_immediate_model_action_has_its_own_execution_mode():
+    from harnesses.hybrid import _final_execution_mode
+    assert _final_execution_mode(macro_selected=False, generated_controller=False,
+        controller_preserved=False, controller_terminated=False, immediate_used=True,
+        requested_mode="native-qwen") == "immediate"
+
+
+def test_successful_strategy_trial_cannot_later_become_ineffective():
+    trial = StrategyTrial("s", 1, "goal", "continue", (), (), 0, "o")
+    assert assess_trial_outcome(trial, visual_change=0.1, stagnant=False,
+        actual_input=True, objective_progress=True) == "successful"
+    for _ in range(3):
+        assert assess_trial_outcome(trial, visual_change=0, stagnant=True,
+            actual_input=True) == "successful"
 
 
 def test_bug23_runtime_macro_rejection_can_reuse_valid_cpu_candidate():

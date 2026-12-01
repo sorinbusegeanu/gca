@@ -137,6 +137,8 @@ def assess_trial_outcome(trial: StrategyTrial, *, visual_change: float | None,
                          stagnant: bool | None, actual_input: bool,
                          objective_progress: bool = False) -> str:
     """Conservative assessment: activity alone cannot establish objective success."""
+    if trial.status != "active":
+        return trial.status
     if not actual_input:
         return "inconclusive"
     if objective_progress:

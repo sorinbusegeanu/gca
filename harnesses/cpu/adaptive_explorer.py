@@ -68,6 +68,7 @@ class AdaptiveExplorer:
         self.last_reward_updates: list[dict[str, Any]] = []
         self.duration_levels: dict[str, int] = {}
         self._pending: tuple[str, str, float] | None = None
+        self._deferred_pending: dict[str, tuple[str, str, float]] = {}
         self._last_observation: HarnessObservation | None = None
         self._last_features = None
         self._last_signal: AssessmentSignal | None = None
@@ -166,6 +167,7 @@ class AdaptiveExplorer:
         self.stats.clear()
         self.duration_levels.clear()
         self._pending = None
+        self._deferred_pending.clear()
         self._last_observation = None
         self._last_features = None
         self._last_signal = None
@@ -220,15 +222,20 @@ class AdaptiveExplorer:
             self._active_trial_action = None
             self._active_trial_remaining = 0
         has_outcome = observation.action_outcome is not None
-        if self._pending is not None and features is not None and (
+        pending_items = [(None, self._pending), *self._deferred_pending.items()]
+        for deferred_id, pending in pending_items:
+            if pending is None or features is None or not (
                 not self.config.require_verified_execution or has_outcome):
-            action_id, context_key, before = self._pending
+                continue
+            action_id, context_key, before = pending
             outcome = observation.action_outcome
             # A proposal is not evidence that the browser received input. Learn only
             # when an executor record for this exact candidate/controller confirms a
             # dispatched input in the interval (or a persistent held input).
             matching = [event for event in (outcome.execution_events if outcome else ())
                         if event.get("candidate_id") == action_id
+                        and (deferred_id is None or event.get("execution_id") == deferred_id)
+                        and (deferred_id is not None or event.get("execution_id") not in self._deferred_pending)
                         and event.get("controller_id") in {self.controller_id,
                             "hybrid-cpu-explorer-async-vlm-v3"}
                         and event.get("state") in {"running", "completed"}
@@ -256,6 +263,8 @@ class AdaptiveExplorer:
                     "reward_scope": "internal visual novelty and controllability; not evaluator score",
                 })
                 self._update_duration_level(action_id, reward, bool(signal.stagnated))
+                if deferred_id is not None:
+                    self._deferred_pending.pop(deferred_id, None)
         # Never carry an unverified reward forward to an unrelated subsequent action.
         if has_outcome or not self.config.require_verified_execution:
             self._pending = None
@@ -443,6 +452,12 @@ class AdaptiveExplorer:
     def action_candidates(self) -> tuple[dict[str, Any], ...]:
         return tuple({"id": self._action_id(index, action), "action": dict(action)}
                      for index, action in enumerate(self.candidates))
+
+    def defer_pending_outcome(self, execution_id: str, candidate_id: str) -> None:
+        """Retain a dispatched candidate whose effects postdate the captured frame."""
+        if self._pending is not None and self._pending[0] == candidate_id:
+            self._deferred_pending.setdefault(execution_id, self._pending)
+            self._pending = None
 
     def discard_pending_outcome(self) -> None:
         """Do not learn from the CPU proposal when arbitration executed another action."""

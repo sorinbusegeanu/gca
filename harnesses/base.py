@@ -23,6 +23,7 @@ class ObservationFrame:
     screenshot_path: Path
     captured_at_monotonic_s: float | None = None
     frame_number: int | None = None
+    capture_completed_monotonic_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +117,7 @@ class HarnessObservation:
     episode_id: str | None = None
     observation_id: str | None = None
     captured_at_monotonic_s: float | None = None
+    capture_completed_monotonic_s: float | None = None
     recent_observations: tuple[ObservationFrame, ...] = ()
     action_outcome: ActionOutcome | None = None
     game_knowledge: GameKnowledge | None = None

@@ -12,6 +12,7 @@ from gca.benchmark import parser
 from gca.benchmark_results import (
     aggregate_gga_metrics,
     append_gga_result_row,
+    append_gga_run_result_row,
     format_gga_result_row,
     metric_summary,
 )
@@ -383,3 +384,10 @@ def test_standard_results_table_appends_once_without_rewriting_history(tmp_path:
     with pytest.raises(ValueError, match="already exists"):
         append_gga_result_row(results, "V1.1", table)
     assert text.count("| V1 | historical") == 1
+
+    results["config"]["run_id"] = "run-abc"
+    label = append_gga_run_result_row(results, "V1.1", table)
+    updated = table.read_text(encoding="utf-8")
+    assert label == "V1.1 (run run-abc)"
+    assert updated.count("| V1.1 |") == 1
+    assert updated.count("| V1.1 (run run-abc) |") == 1
