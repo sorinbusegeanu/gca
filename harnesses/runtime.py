@@ -166,6 +166,7 @@ class StrategicGuidance:
     expected_outcomes: tuple[str, ...] = ()
     reassessment_conditions: tuple[str, ...] = ()
     confidence: float = 0.5
+    objective_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

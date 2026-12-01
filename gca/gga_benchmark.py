@@ -65,6 +65,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 _VERSION_EXECUTION_PROFILES = {
+    "V8.0-corrected": {"hybrid_config": "V8.0", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "response_mode": "v8.0-coaching",
+        "duration_s_per_game": 300.0, "agent": "hybrid"},
     "V8.0": {"hybrid_config": "V8.0", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.0-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},

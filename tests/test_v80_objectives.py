@@ -30,9 +30,19 @@ def test_v80_profile_resolves_and_rejects_mismatched_model():
     with pytest.raises(SystemExit, match="model=gpt-6-luna"):
         _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
             duration_s=300, run_count=1, base_seed=67)
+    corrected = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+        "--benchmark-version", "V8.0-corrected", "--model", "gpt-6-luna", "--reasoning-effort", "medium"])
+    assert _resolve_version_execution_profile(corrected, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=1, base_seed=67) == "V8.0"
+    assert corrected.hybrid_response_mode == "v8.0-coaching"
 
 
 def claim(text="reach exit", source="documented", evidence="public rules", confidence=0.8):
+    if isinstance(evidence, str):
+        kind = {"documented": "public_instruction", "visual": "screenshot",
+                "hypothesis": "prior_knowledge"}[source]
+        evidence = {"kind": kind, "reference": evidence,
+                    "observation_id": "ep:0" if kind in {"screenshot", "prior_knowledge"} else None}
     return {"text": text, "source": source, "evidence": evidence, "confidence": confidence}
 
 
@@ -64,11 +74,149 @@ def test_objective_validation_priorities_and_schema():
 
 def test_primary_persistence_and_evidence_based_refinement():
     old = validate_objective_model(model())
-    new = model(); new["primary"] = claim("survive", "visual", "visible goal", .9)
+    new = model(); new["primary"] = claim("survive", "documented", "updated public rules", .9)
     new["refinement_reason"] = ""
     assert merge_objectives(old, new)["primary"] == old["primary"]
     new["refinement_reason"] = "objective shown on screen"
     assert merge_objectives(old, new)["primary"]["text"] == "survive"
+
+
+def test_incomplete_update_preserves_established_objective_claims():
+    old = validate_objective_model(model())
+    update = model()
+    update["success_conditions"] = []
+    update["intermediate"] = []
+    update["current_id"] = ""
+    merged = merge_objectives(old, update)
+    assert merged["success_conditions"] == old["success_conditions"]
+    assert merged["intermediate"] == old["intermediate"]
+    assert merged["current_id"] == old["current_id"]
+
+
+def test_unsupported_high_confidence_replacement_cannot_degrade_evidence():
+    old = validate_objective_model(model())
+    update = model()
+    update["primary"] = claim("collect every coin", "hypothesis", "guess", .99)
+    update["refinement_reason"] = "new thought"
+    assert merge_objectives(old, update)["primary"] == old["primary"]
+
+
+def test_objective_validation_failure_does_not_discard_valid_coaching():
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.0-coaching")
+        harness._episode_id = "ep"
+        response = _response(execution_mode="macro",
+            macro=[{"command": "wait", "duration_ms": 100}],
+            objective_model=model(), addressed_objective_id="move")
+        response["objective_model"]["current_id"] = "not-present"
+        class Backend:
+            action_contract = harness.vlm.action_contract
+            _client = None
+            async def step(self, observation): return Decision(structured_response=response)
+            async def close(self): pass
+        harness.vlm = Backend()
+        path = Path("/tmp/gca-v80-invalid-objective.png")
+        Image.new("RGB", (48, 32)).save(path)
+        now = time.monotonic()
+        obs = HarnessObservation(0, 0, screenshot_path=path, episode_id="ep", observation_id="ep:0",
+            captured_at_monotonic_s=now, remaining_s=20, public_info={"width": 48, "height": 32})
+        req = StrategicRequest("r", "ep", "ep:0", now, now + 90, "objective", candidate_ids=("right", "idle", "jump"))
+        proposal = await harness.propose(req, obs)
+        assert proposal is not None and proposal.guidance.immediate_objective == "reach the exit"
+        assert proposal.action_program is not None
+        assert harness.metrics["objective_validation_errors"]
+        await harness.close()
+    asyncio.run(run())
+
+
+def test_objective_guidance_is_consistent_with_accepted_model():
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.0-coaching")
+        harness._episode_id = "ep"
+        now = time.monotonic()
+        req = StrategicRequest("r", "ep", "ep:0", now, now + 30, "goal")
+        update = {"objective_model": model(), "scene_state": {"objective": "collect unrelated items"}}
+        proposal = StrategicProposal(req, ActionContract().normalize([]), now,
+            staged_strategic_update=update)
+        harness._commit_strategic_update(proposal)
+        assert harness.strategic_state["scene_state"]["objective"] == "reach exit"
+        await harness.close()
+    asyncio.run(run())
+
+
+def test_persistent_resource_definition_is_separate_from_transient_scene_reading():
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.0-coaching")
+        harness._episode_id = "ep"
+        established = model()
+        established["resources"] = [{"id": "battery", "importance": "critical",
+            "claim": claim("battery powers movement", "documented", "rules#battery")}]
+        now = time.monotonic()
+        first = StrategicProposal(StrategicRequest("r1", "ep", "ep:0", now, now + 20, "goal"),
+            ActionContract().normalize([]), now, proposal_id="p1",
+            staged_strategic_update={"objective_model": established, "scene_state": {"resource_observations": {"battery": 5}}})
+        harness._commit_strategic_update(first)
+        incomplete = model(); incomplete["resources"] = []; incomplete["refinement_reason"] = ""
+        second = StrategicProposal(StrategicRequest("r2", "ep", "ep:1", now, now + 20, "goal"),
+            ActionContract().normalize([]), now, proposal_id="p2",
+            staged_strategic_update={"objective_model": incomplete,
+                "scene_state": {"resource_observations": {"battery": 2}}})
+        harness._commit_strategic_update(second)
+        assert harness.strategic_state["objective_model"]["resources"][0]["importance"] == "critical"
+        assert harness.strategic_state["scene_state"]["resource_observations"]["battery"] == 2
+        await harness.close()
+    asyncio.run(run())
+
+
+def test_resource_importance_and_structured_evidence_provenance_are_required():
+    value = model()
+    value["resources"] = [{"id": "battery", "importance": "critical",
+        "claim": claim("battery powers movement", "documented", "rules") }]
+    value["primary"]["evidence"] = {"kind": "public_instruction", "reference": "rules#objective", "observation_id": None}
+    parsed = validate_objective_model(value)
+    assert parsed["resources"][0]["importance"] == "critical"
+    assert parsed["primary"]["evidence"]["reference"] == "rules#objective"
+
+
+def test_paraphrasing_same_objective_identity_does_not_reset_cpu_trial():
+    from harnesses.runtime import StrategicGuidance
+    from harnesses.cpu.adaptive_explorer import AdaptiveExplorer
+    explorer = AdaptiveExplorer()
+    first = StrategicGuidance("scene", "move right", objective_id="move")
+    second = StrategicGuidance("scene", "head east", objective_id="move")
+    explorer.set_guidance(first)
+    explorer._active_trial_action = 3
+    explorer._active_trial_remaining = 2
+    explorer.set_guidance(second)
+    assert explorer._active_trial_action == 3
+    assert explorer._active_trial_remaining == 2
+
+
+def test_strategy_trial_restarts_only_when_stable_objective_id_changes():
+    async def run():
+        from harnesses.strategy import StrategyTrial
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.0-coaching")
+        harness._episode_id = "ep"
+        old = model()
+        harness.strategic_state = {"objective_model": old, "scene_state": {"objective": "reach exit"}}
+        harness._active_strategy_trial = StrategyTrial("old", 1, "move right", "continue",
+            (), (), time.monotonic(), "ep:0", objective_id="move")
+        update = model()
+        update["current_id"] = "start"
+        update["refinement_reason"] = "new intermediate has supporting public instruction"
+        now = time.monotonic()
+        req = StrategicRequest("r", "ep", "ep:1", now, now + 30, "goal")
+        staged = {"objective_model": update, "scene_state": {"objective": "paraphrased primary",
+            "sub_objective": "begin play", "addressed_objective_id": "start",
+            "strategy": {"decision": "continue", "expected_outcomes": [], "reassessment_conditions": []}}}
+        harness._commit_strategic_update(StrategicProposal(req, ActionContract().normalize([]), now,
+            proposal_id="new", staged_strategic_update=staged))
+        assert harness._active_strategy_trial.strategy_id != "old"
+        assert harness._active_strategy_trial.objective_id == "start"
+        assert any(item.get("reason") == "active objective changed"
+                   for item in harness.metrics["strategy_lifecycles"])
+        await harness.close()
+    asyncio.run(run())
 
 
 def test_objective_proposal_commit_and_episode_isolation(tmp_path: Path):

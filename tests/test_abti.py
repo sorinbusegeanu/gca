@@ -178,6 +178,15 @@ def test_v71_profile_mismatch_remains_configuration_invalid():
     assert any(m["field"]=="hybrid_response_mode" for m in row["observed"])
 
 
+def test_corrected_v80_alias_profile_is_valid():
+    config = standard_config() | {"benchmark_version": "V8.0-corrected",
+        "hybrid_config": "V8.0", "hybrid_response_mode": "v8.0-coaching",
+        "response_contract_version": "gca-v8.0-objectives-v2",
+        "model_thinking": "medium"}
+    checks = run_checks([], config=config, results=standard_results(config), references=[], malformed=[])
+    assert next(check for check in checks if check["check_id"] == "B-01")["status"] == "PASS"
+
+
 def test_coverage_and_normalization_mismatch_are_failures():
     result=standard_results()
     result["runs"][0]["games"][0]["normalized_score"]=0.8

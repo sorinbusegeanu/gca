@@ -433,7 +433,8 @@ class AdaptiveExplorer:
         """Apply fresh model guidance; reset an incompatible in-flight action trial."""
         signature = None if guidance is None else (
             tuple(guidance.preferred_actions), tuple(guidance.ineffective_actions),
-            guidance.recommended_trial_duration_s, guidance.immediate_objective,
+            guidance.recommended_trial_duration_s,
+            guidance.objective_id or guidance.immediate_objective,
         )
         if signature != self._guidance_signature:
             self._active_trial_action = None

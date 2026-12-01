@@ -183,7 +183,7 @@ for _field in ("mechanics", "expected_progress", "termination_conditions", "hand
 COMPACT_RESPONSE_SCHEMA_VERSION = "gca-compact-v1"
 V7_RESPONSE_SCHEMA_VERSION = "gca-v7-coaching-v1"
 V71_RESPONSE_SCHEMA_VERSION = "gca-v7.1-coaching-v1"
-V80_RESPONSE_SCHEMA_VERSION = "gca-v8.0-objectives-v1"
+V80_RESPONSE_SCHEMA_VERSION = "gca-v8.0-objectives-v2"
 V7_RESPONSE_MODES = frozenset({"v7-coaching", "v7.1-coaching", "v8.0-coaching"})
 
 
@@ -1009,7 +1009,7 @@ class HybridHarness:
             if response_mode == "v6-structured" and self.controller_generation_probe else
             V51_INSTRUCTIONS if response_mode == "v5.1-structured" else
             V6_INSTRUCTIONS if response_mode == "v6-structured" else
-            (V71_COACHING_INSTRUCTIONS + "\nDerive objective_model from public instructions, controls, screenshots and prior knowledge. Use documented, visual, or hypothesis sources and evidence for each claim. Keep the primary objective stable unless new evidence and refinement_reason justify a change. List prioritized intermediate objectives (1 is highest), select current_id, and set addressed_objective_id to the relevant objective. Use empty text or arrays for unknown information. Progress indicators are observable evidence, not evaluator scores.") if response_mode == "v8.0-coaching" else
+            (V71_COACHING_INSTRUCTIONS + "\nDerive objective_model from public instructions, controls, the current screenshot and established knowledge. Keep the primary objective identity stable; preserve established claims verbatim unless a supported refinement is justified. Keep the same IDs for intermediate objectives and resource definitions; IDs represent identity, not wording. Each claim requires verifiable evidence {kind, reference, observation_id}: cite public_instruction/control_definition with a source reference, or screenshot with the exact current observation ID. Do not replace documented evidence with weaker visual/hypothesis evidence; explain evidence-backed refinements. Omit unknown claims with empty text or arrays, and do not repeat current resource quantities as persistent resource definitions. Resource definitions require importance critical/high/medium/low; dynamic quantities belong in transient scene interpretation. List prioritized intermediate objectives (1 is highest), select current_id, and set addressed_objective_id to that exact objective. Make coaching objective, guidance, strategy, and expected outcomes serve the accepted primary objective and addressed intermediate objective. Progress indicators are observable evidence, never evaluator scores.") if response_mode == "v8.0-coaching" else
             V71_COACHING_INSTRUCTIONS if response_mode == "v7.1-coaching" else
             V7_COACHING_INSTRUCTIONS if response_mode == "v7-coaching" else
             COMPACT_RESPONSE_INSTRUCTIONS if response_mode == "compact-structured" else
@@ -1119,6 +1119,7 @@ class HybridHarness:
             "context_image_counts": [],
             "context_text_chars": [], "temporal_memory_bytes": [],
             "strategic_objective_updates": 0, "same_objective_continuations": 0,
+            "objective_validation_errors": [],
             "action_effect_samples": 0, "unchanged_action_effects": 0,
             "repeated_ineffective_action_effects": 0,
             "strategic_updates_accepted": 0, "strategic_updates_rejected": 0,
@@ -2253,6 +2254,13 @@ class HybridHarness:
                 if writer is not None:
                     writer.emit("strategy.objectives", change, correlations={"proposal_id": proposal.proposal_id,
                         "observation_id": source_observation}, critical=True)
+        if next_model is not None:
+            scene_state["objective"] = next_model["primary"]["text"]
+            selected = next((item for item in next_model["intermediate"]
+                             if item["id"] == next_model["current_id"]), None)
+            scene_state["sub_objective"] = (selected["claim"]["text"] if selected else
+                                             next_model["primary"]["text"])
+            scene_state["addressed_objective_id"] = next_model["current_id"] or "primary"
         self.strategic_state = {"persistent_knowledge": persistent,
                                 "scene_state": scene_state}
         if next_model is not None:
@@ -2270,53 +2278,39 @@ class HybridHarness:
             lifecycle_start = len(self.metrics["strategy_lifecycles"])
             old = self._active_strategy_trial
             decision = str(strategy.get("decision", "continue"))
-            if old is not None and decision in {"continue", "adjust"}:
-                if decision == "adjust":
-                    old.status = "superseded"
-                    self.metrics["strategy_lifecycles"].append({
-                        "strategy_id": old.strategy_id, "version": old.version,
-                        "status": "superseded", "reason": "adjusted by accepted coaching",
-                        "lifetime_s": max(0.0, time.monotonic() - old.started_at_monotonic_s)})
-                    self._strategy_version += 1
-                    self._active_strategy_trial = StrategyTrial(
-                        strategy_id=uuid.uuid4().hex, version=self._strategy_version,
-                        objective=str(scene_state.get("objective", old.objective)),
-                        decision=decision,
-                        expected_outcomes=tuple(strategy.get("expected_outcomes", ())),
-                        reassessment_conditions=tuple(strategy.get("reassessment_conditions", ())),
-                        started_at_monotonic_s=time.monotonic(),
-                        source_observation_id=proposal.request.observation_id)
-                    self.metrics["strategy_lifecycles"].append({
-                        "strategy_id": self._active_strategy_trial.strategy_id,
-                        "version": self._active_strategy_trial.version, "status": "active",
-                        "decision": decision, "objective": self._active_strategy_trial.objective,
-                        "source_observation_id": proposal.request.observation_id})
-                else:
-                    old.expected_outcomes = tuple(strategy.get("expected_outcomes", old.expected_outcomes))
-                    old.reassessment_conditions = tuple(strategy.get("reassessment_conditions", old.reassessment_conditions))
-                    self.metrics["strategy_lifecycles"].append({
-                        "strategy_id": old.strategy_id, "version": old.version,
-                        "status": "continued", "objective": old.objective,
-                        "source_observation_id": proposal.request.observation_id})
+            objective_id = scene_state.get("addressed_objective_id")
+            if old is not None and decision == "continue" and old.objective_id == objective_id:
+                old.objective = str(scene_state.get("sub_objective", old.objective))
+                old.expected_outcomes = tuple(strategy.get("expected_outcomes", old.expected_outcomes))
+                old.reassessment_conditions = tuple(strategy.get("reassessment_conditions", old.reassessment_conditions))
+                self.metrics["strategy_lifecycles"].append({
+                    "strategy_id": old.strategy_id, "version": old.version,
+                    "status": "continued", "objective": old.objective,
+                    "objective_id": objective_id,
+                    "source_observation_id": proposal.request.observation_id})
             else:
                 if old is not None:
                     old.status = "superseded"
                     self.metrics["strategy_lifecycles"].append({
                         "strategy_id": old.strategy_id, "version": old.version,
-                        "status": "superseded", "reason": decision,
+                        "status": "superseded",
+                        "reason": "active objective changed" if old.objective_id != objective_id else decision,
                         "lifetime_s": max(0.0, time.monotonic() - old.started_at_monotonic_s)})
                 self._strategy_version += 1
                 self._active_strategy_trial = StrategyTrial(
                     strategy_id=uuid.uuid4().hex, version=self._strategy_version,
-                    objective=str(scene_state.get("objective", "")), decision=decision,
+                    objective=str(scene_state.get("sub_objective", scene_state.get("objective", ""))),
+                    decision=decision,
                     expected_outcomes=tuple(strategy.get("expected_outcomes", ())),
                     reassessment_conditions=tuple(strategy.get("reassessment_conditions", ())),
                     started_at_monotonic_s=time.monotonic(),
-                    source_observation_id=proposal.request.observation_id)
+                    source_observation_id=proposal.request.observation_id,
+                    objective_id=objective_id)
                 self.metrics["strategy_lifecycles"].append({
                     "strategy_id": self._active_strategy_trial.strategy_id,
                     "version": self._active_strategy_trial.version, "status": "active",
                     "decision": decision, "objective": self._active_strategy_trial.objective,
+                    "objective_id": objective_id,
                     "source_observation_id": proposal.request.observation_id,
                     "expected_outcomes": list(self._active_strategy_trial.expected_outcomes)})
             writer = getattr(self, "trace_writer", None)
@@ -2825,6 +2819,8 @@ class HybridHarness:
         typed_macro_commands: Any = None
         macro_contract_error: str | None = None
         requested_response_mode: str | None = None
+        objective_model = None
+        addressed_objective_id = ""
         try:
             response_mode, response_reason = "strategic", None
             self.metrics["macro_generation_attempts"] += int(self.response_mode in {"macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES})
@@ -2843,17 +2839,29 @@ class HybridHarness:
                         raw_v7 = decision.structured_response
                         objective_model = None
                         addressed_objective_id = ""
+                        effective_objective_model = self.strategic_state.get("objective_model")
                         if self.response_mode == "v8.0-coaching":
-                            if not isinstance(raw_v7, dict):
-                                raise ValueError("V8 response must be an object")
-                            raw_v7 = dict(raw_v7)
-                            objective_model = validate_objective_model(raw_v7.pop("objective_model", None))
-                            addressed_objective_id = raw_v7.pop("addressed_objective_id", None)
-                            valid_objectives = {item["id"] for item in objective_model["intermediate"]}
-                            if not isinstance(addressed_objective_id, str) or (addressed_objective_id and addressed_objective_id not in valid_objectives):
-                                raise ValueError("addressed_objective_id must reference an intermediate objective")
-                            if objective_model["current_id"] and addressed_objective_id != objective_model["current_id"]:
-                                raise ValueError("addressed_objective_id must match the current objective")
+                            raw_v7 = dict(raw_v7) if isinstance(raw_v7, dict) else {}
+                            raw_objective = raw_v7.pop("objective_model", None)
+                            requested_objective_id = raw_v7.pop("addressed_objective_id", None)
+                            try:
+                                objective_model = validate_objective_model(
+                                    raw_objective, observation_ids={request.observation_id})
+                                valid_objectives = {item["id"] for item in objective_model["intermediate"]}
+                                if not isinstance(requested_objective_id, str) or (
+                                        requested_objective_id and requested_objective_id not in valid_objectives):
+                                    raise ValueError("addressed_objective_id must reference an intermediate objective")
+                                if objective_model["current_id"] and requested_objective_id != objective_model["current_id"]:
+                                    raise ValueError("addressed_objective_id must match the current objective")
+                                addressed_objective_id = requested_objective_id
+                                effective_objective_model = merge_objectives(effective_objective_model, objective_model)
+                            except (TypeError, ValueError) as exc:
+                                objective_model = None
+                                addressed_objective_id = ""
+                                self.metrics["objective_validation_errors"].append({
+                                    "request_id": request.request_id, "reason": str(exc)[:240]})
+                            if effective_objective_model and not addressed_objective_id:
+                                addressed_objective_id = (effective_objective_model.get("current_id") or "primary")
                         v7_coaching = validate_v71_response(
                             raw_v7,
                             candidate_ids=set(request.candidate_ids),
@@ -2893,7 +2901,9 @@ class HybridHarness:
                     response = {
                         "action": "wait", "mode": exec_mode,
                         "scene_interpretation": v7_coaching["situation"],
-                        "objective": v7_coaching["objective"],
+                        "objective": (effective_objective_model["primary"]["text"]
+                                      if self.response_mode == "v8.0-coaching" and effective_objective_model
+                                      else v7_coaching["objective"]),
                         "sub_objective": v7_coaching["objective"],
                         "progress_evidence": "", "mechanics": claims, "landmarks": [],
                         "action_assessment": v7_coaching["decision"],
@@ -2913,10 +2923,11 @@ class HybridHarness:
                         "controller": v7_coaching["controller"],
                         "controller_decision": v7_coaching["controller_decision"],
                     }
-                    if self.response_mode == "v8.0-coaching" and objective_model["current_id"]:
-                        current = next(item for item in objective_model["intermediate"]
-                                       if item["id"] == objective_model["current_id"])
-                        response["sub_objective"] = current["claim"]["text"]
+                    if self.response_mode == "v8.0-coaching" and effective_objective_model:
+                        current = next((item for item in effective_objective_model["intermediate"]
+                                        if item["id"] == effective_objective_model["current_id"]), None)
+                        response["sub_objective"] = (current["claim"]["text"] if current else
+                                                     effective_objective_model["primary"]["text"])
                 else:
                     response = None
                 response = response or (validate_compact_response(
@@ -2949,6 +2960,7 @@ class HybridHarness:
                     preferred_actions=preferred, ineffective_actions=ineffective,
                     recommended_trial_duration_s=trial_duration,
                     rationale=response["action_assessment"], scene_dependent=True,
+                    objective_id=(addressed_objective_id if self.response_mode == "v8.0-coaching" else None),
                     decision=(v7_coaching["decision"] if v7_coaching else "continue"),
                     expected_outcomes=tuple(v7_coaching["expected_outcomes"] if v7_coaching else ()),
                     reassessment_conditions=tuple(v7_coaching["reassessment_conditions"] if v7_coaching else ()),
@@ -2976,12 +2988,13 @@ class HybridHarness:
                         "action_combinations": v7_coaching["action_combinations"],
                         "execution_mode": v7_coaching["execution_mode"],
                         "controller_requested": v7_coaching["execution_mode"] == "controller",
+                        "addressed_objective_id": addressed_objective_id or None,
                         "confidence": v7_coaching["confidence"]} if v7_coaching else None),
                     },
                 }
                 if self.response_mode == "v8.0-coaching" and objective_model is not None:
                     staged_update["objective_model"] = objective_model
-                    staged_update["scene_state"]["addressed_objective_id"] = addressed_objective_id
+                    staged_update["scene_state"]["addressed_objective_id"] = addressed_objective_id or "primary"
                 if self.response_mode == "v5-structured":
                     # Preserve the historical V5 configuration exactly; V5.1 stages
                     # this update until proposal arbitration accepts it.

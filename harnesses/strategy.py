@@ -31,6 +31,7 @@ class StrategyTrial:
     source_observation_id: str
     status: str = "active"
     observations: list[dict[str, Any]] = field(default_factory=list)
+    objective_id: str | None = None
 
 
 class StrategicEventDetector:

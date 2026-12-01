@@ -1,8 +1,9 @@
-"""Evidence-based, game-independent objective interpretation for V8."""
+"""Evidence-aware, persistent game objective knowledge for V8."""
 from __future__ import annotations
 
 import copy
 import math
+import re
 from typing import Any
 
 
@@ -11,53 +12,103 @@ def _object(properties: dict[str, Any]) -> dict[str, Any]:
             "additionalProperties": False}
 
 
+EVIDENCE_SCHEMA = _object({
+    "kind": {"type": "string", "enum": ["public_instruction", "control_definition", "screenshot", "prior_knowledge"]},
+    "reference": {"type": "string", "maxLength": 160},
+    "observation_id": {"type": ["string", "null"], "maxLength": 80},
+})
 CLAIM_SCHEMA = _object({
     "text": {"type": "string", "maxLength": 200},
     "source": {"type": "string", "enum": ["documented", "visual", "hypothesis"]},
-    "evidence": {"type": "string", "maxLength": 240},
+    "evidence": copy.deepcopy(EVIDENCE_SCHEMA),
     "confidence": {"type": "number", "minimum": 0, "maximum": 1},
 })
 INTERMEDIATE_SCHEMA = _object({"id": {"type": "string", "maxLength": 40},
     "priority": {"type": "integer", "minimum": 1, "maximum": 10},
     "claim": copy.deepcopy(CLAIM_SCHEMA)})
+RESOURCE_SCHEMA = _object({"id": {"type": "string", "maxLength": 40},
+    "importance": {"type": "string", "enum": ["critical", "high", "medium", "low"]},
+    "claim": copy.deepcopy(CLAIM_SCHEMA)})
 OBJECTIVE_SCHEMA = _object({
     "primary": copy.deepcopy(CLAIM_SCHEMA),
     **{name: {"type": "array", "maxItems": 6, "items": copy.deepcopy(CLAIM_SCHEMA)}
-       for name in ("success_conditions", "failure_conditions", "resources", "constraints",
+       for name in ("success_conditions", "failure_conditions", "constraints",
                     "progress_indicators", "unknowns")},
+    "resources": {"type": "array", "maxItems": 6, "items": RESOURCE_SCHEMA},
     "intermediate": {"type": "array", "maxItems": 6, "items": INTERMEDIATE_SCHEMA},
     "current_id": {"type": "string", "maxLength": 40},
     "refinement_reason": {"type": "string", "maxLength": 240},
 })
 
+_SOURCE_RANK = {"hypothesis": 0, "visual": 1, "documented": 2}
 
-def validate_objective_model(value: Any) -> dict[str, Any]:
+
+def validate_objective_model(value: Any, *, observation_ids: set[str] | None = None) -> dict[str, Any]:
     def claim(item: Any, path: str) -> None:
         if not isinstance(item, dict) or set(item) != {"text", "source", "evidence", "confidence"}:
             raise ValueError(f"{path} must contain text, source, evidence and confidence")
         if not isinstance(item["text"], str) or len(item["text"]) > 200:
             raise ValueError(f"{path}.text must be a string of at most 200 characters")
-        if item["source"] not in ("documented", "visual", "hypothesis"):
+        if item["source"] not in _SOURCE_RANK:
             raise ValueError(f"{path}.source must be documented, visual or hypothesis")
-        if not isinstance(item["evidence"], str) or len(item["evidence"]) > 240:
-            raise ValueError(f"{path}.evidence must be a string of at most 240 characters")
-        if item["text"].strip() and not item["evidence"].strip():
+        evidence = item["evidence"]
+        if not isinstance(evidence, dict) or set(evidence) != {"kind", "reference", "observation_id"}:
+            raise ValueError(f"{path}.evidence must contain kind, reference and observation_id")
+        if evidence["kind"] not in {"public_instruction", "control_definition", "screenshot", "prior_knowledge"}:
+            raise ValueError(f"{path}.evidence.kind is invalid")
+        reference = evidence["reference"]
+        if not isinstance(reference, str) or len(reference) > 160:
+            raise ValueError(f"{path}.evidence.reference must be a string of at most 160 characters")
+        if item["text"].strip() and not reference.strip():
+            raise ValueError(f"{path}.evidence.reference must be nonempty for a nonempty claim")
+        observation_id = evidence["observation_id"]
+        if observation_id is not None and (not isinstance(observation_id, str) or not observation_id.strip() or len(observation_id) > 80):
+            raise ValueError(f"{path}.evidence.observation_id must be a nonempty string or null")
+        if evidence["kind"] == "screenshot":
+            if observation_id is None:
+                raise ValueError(f"{path}.evidence screenshot must identify its observation")
+            if observation_ids is not None and observation_id not in observation_ids:
+                raise ValueError(f"{path}.evidence references an unavailable observation")
+        elif evidence["kind"] in {"public_instruction", "control_definition"} and observation_id is not None:
+            raise ValueError(f"{path}.evidence public source must not include an observation_id")
+        if item["source"] == "documented" and evidence["kind"] not in {"public_instruction", "control_definition"}:
+            raise ValueError(f"{path} documented claim must cite a public instruction or control definition")
+        if item["source"] == "visual" and evidence["kind"] != "screenshot":
+            raise ValueError(f"{path} visual claim must cite a screenshot observation")
+        if item["source"] == "hypothesis" and evidence["kind"] not in {"screenshot", "prior_knowledge"}:
+            raise ValueError(f"{path} hypothesis must cite an observation or prior knowledge")
+        if item["text"].strip() and not reference.strip():
             raise ValueError(f"{path} requires evidence for a nonempty claim")
-        c = item["confidence"]
-        if isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or not 0 <= c <= 1:
+        confidence = item["confidence"]
+        if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not math.isfinite(confidence) or not 0 <= confidence <= 1:
             raise ValueError(f"{path}.confidence must be between 0 and 1")
+
     if not isinstance(value, dict) or set(value) != set(OBJECTIVE_SCHEMA["properties"]):
         raise ValueError("objective_model must contain exactly the required fields")
     claim(value["primary"], "primary")
-    for key in ("success_conditions", "failure_conditions", "resources", "constraints", "progress_indicators", "unknowns"):
+    for key in ("success_conditions", "failure_conditions", "constraints", "progress_indicators", "unknowns"):
         if not isinstance(value[key], list) or len(value[key]) > 6:
             raise ValueError(f"{key} must be an array of at most six claims")
         for item in value[key]:
             claim(item, key)
+    resources = value["resources"]
+    if not isinstance(resources, list) or len(resources) > 6:
+        raise ValueError("resources must be an array of at most six resource definitions")
+    resource_ids: set[str] = set()
+    for resource in resources:
+        if not isinstance(resource, dict) or set(resource) != {"id", "importance", "claim"}:
+            raise ValueError("resource requires id, importance and claim")
+        ident = resource["id"]
+        if not isinstance(ident, str) or not ident.strip() or len(ident) > 40 or ident in resource_ids:
+            raise ValueError("resource id must be unique and nonempty")
+        if resource["importance"] not in {"critical", "high", "medium", "low"}:
+            raise ValueError("resource importance must be critical, high, medium or low")
+        resource_ids.add(ident)
+        claim(resource["claim"], "resources.claim")
     intermediate = value["intermediate"]
     if not isinstance(intermediate, list) or len(intermediate) > 6:
         raise ValueError("intermediate must be an array of at most six objectives")
-    ids = set()
+    ids: set[str] = set()
     for item in intermediate:
         if not isinstance(item, dict) or set(item) != {"id", "priority", "claim"}:
             raise ValueError("intermediate objective requires id, priority and claim")
@@ -77,11 +128,80 @@ def validate_objective_model(value: Any) -> dict[str, Any]:
     return result
 
 
+def _text_key(text: str) -> str:
+    return re.sub(r"\s+", " ", text.strip().casefold())
+
+
+def _supported_replacement(old: dict[str, Any], new: dict[str, Any], reason: str) -> bool:
+    if not new.get("text", "").strip() or not reason.strip():
+        return False
+    old_rank, new_rank = _SOURCE_RANK[old["source"]], _SOURCE_RANK[new["source"]]
+    if new_rank < old_rank or new["confidence"] < old["confidence"]:
+        return False
+    if new_rank > old_rank:
+        return new["evidence"] != old["evidence"]
+    if new["text"] == old["text"] and new["evidence"] == old["evidence"]:
+        return new["confidence"] >= old["confidence"]
+    return new["confidence"] > old["confidence"] and new["evidence"] != old["evidence"]
+
+
+def _merge_claim_list(old: list[dict[str, Any]], new: list[dict[str, Any]], reason: str,
+                      *, limit: int = 6) -> list[dict[str, Any]]:
+    result = copy.deepcopy(old)
+    indexes = {_text_key(item["text"]): i for i, item in enumerate(result)}
+    for item in new:
+        if not item["text"].strip():
+            continue
+        key = _text_key(item["text"])
+        index = indexes.get(key)
+        if index is None:
+            if len(result) < limit:
+                indexes[key] = len(result)
+                result.append(copy.deepcopy(item))
+        elif _supported_replacement(result[index], item, reason):
+            result[index] = copy.deepcopy(item)
+    return result
+
+
 def merge_objectives(previous: dict[str, Any] | None, proposed: dict[str, Any]) -> dict[str, Any]:
     result = validate_objective_model(proposed)
-    if previous:
-        old, new = previous["primary"], result["primary"]
-        if old["text"] and (not new["text"] or (new["text"] != old["text"] and
-                (not result["refinement_reason"].strip() or new["confidence"] < old["confidence"]))):
-            result["primary"] = copy.deepcopy(old)
+    if not previous:
+        return result
+    old = validate_objective_model(previous)
+    reason = result["refinement_reason"]
+    if not _supported_replacement(old["primary"], result["primary"], reason):
+        result["primary"] = copy.deepcopy(old["primary"])
+    for key in ("success_conditions", "failure_conditions", "constraints", "progress_indicators", "unknowns"):
+        result[key] = _merge_claim_list(old[key], result[key], reason)
+    merged_resources = copy.deepcopy(old["resources"])
+    resource_indexes = {item["id"]: i for i, item in enumerate(merged_resources)}
+    for item in result["resources"]:
+        index = resource_indexes.get(item["id"])
+        if index is None:
+            if len(merged_resources) < 6:
+                resource_indexes[item["id"]] = len(merged_resources)
+                merged_resources.append(copy.deepcopy(item))
+        else:
+            prior = merged_resources[index]
+            if (_supported_replacement(prior["claim"], item["claim"], reason) and
+                    {"critical": 3, "high": 2, "medium": 1, "low": 0}[item["importance"]] >=
+                    {"critical": 3, "high": 2, "medium": 1, "low": 0}[prior["importance"]]):
+                merged_resources[index] = copy.deepcopy(item)
+    result["resources"] = merged_resources
+    old_intermediate = {item["id"]: item for item in old["intermediate"]}
+    merged_intermediate = copy.deepcopy(old["intermediate"])
+    indexes = {item["id"]: i for i, item in enumerate(merged_intermediate)}
+    for item in result["intermediate"]:
+        index = indexes.get(item["id"])
+        if index is None:
+            if len(merged_intermediate) < 6:
+                indexes[item["id"]] = len(merged_intermediate)
+                merged_intermediate.append(copy.deepcopy(item))
+        elif _supported_replacement(old_intermediate[item["id"]]["claim"], item["claim"], reason):
+            merged_intermediate[index] = copy.deepcopy(item)
+    result["intermediate"] = sorted(merged_intermediate, key=lambda item: (item["priority"], item["id"]))
+    proposed_current = result["current_id"]
+    if proposed_current not in indexes:
+        result["current_id"] = old["current_id"]
+    result["refinement_reason"] = reason or old["refinement_reason"]
     return result
