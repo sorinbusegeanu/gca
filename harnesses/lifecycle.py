@@ -11,7 +11,7 @@ import shutil
 import time
 import hashlib
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -121,6 +121,8 @@ class VisualKnowledgeMemory:
             if (prior.kind, prior.label, prior.region) == (signature.kind, signature.label, signature.region):
                 distance = sum(abs(a - b) for a, b in zip(prior.template_bytes, template)) / (255 * len(template))
                 if distance < 0.04:
+                    if prior.associated_action == signature.associated_action and prior.scene_id == scene_id:
+                        signature = replace(signature, signature_id=prior.signature_id)
                     self._items[index] = signature
                     return signature
         self._items.append(signature)
@@ -220,7 +222,8 @@ def _dispatch_events(observation) -> tuple[dict[str, Any], ...]:
 def _dispatch_matches(action: dict[str, Any], event: dict[str, Any]) -> bool:
     kind = str(action.get("action", ""))
     event_kind = str(event.get("event", "")).casefold()
-    tagged_kind = str(event.get("action", "")).casefold()
+    tagged = event.get("action", "")
+    tagged_kind = str(tagged.get("action", "") if isinstance(tagged, dict) else tagged).casefold()
     if kind in {"press_key", "press_keys", "set_keys"}:
         keys = action.get("keys", [action.get("key")])
         if isinstance(keys, str):
@@ -240,7 +243,8 @@ def causal_dispatched_actions(observation, *, viewport=(1280, 720)) -> list[dict
     groups: dict[tuple[Any, ...], dict[str, Any]] = {}
     for event in _dispatch_events(observation):
         event_kind = str(event.get("event", "")).casefold()
-        action_kind = str(event.get("action", "")).casefold()
+        tagged = event.get("action", "")
+        action_kind = str(tagged.get("action", "") if isinstance(tagged, dict) else tagged).casefold()
         if event_kind not in {"keydown", "key_down", "keyboarddown", "mousedown", "mouse_down",
                               "mousemove", "mouse_move"}:
             continue
@@ -258,6 +262,7 @@ def causal_dispatched_actions(observation, *, viewport=(1280, 720)) -> list[dict
         group = groups.setdefault(key, {"action": action_kind, "keys": [],
             "execution_id": event.get("parent_execution_id") or event.get("execution_id"),
             "candidate_id": event.get("candidate_id"), "dispatches": [],
+            "scene_id": event.get("source_scene_id"),
             "source_observation_id": event.get("source_observation_id")})
         if action_kind in {"press_key", "press_keys", "set_keys", "key_chunk"}:
             raw_key = normalize_key(str(event.get("key", "")))
@@ -268,7 +273,9 @@ def causal_dispatched_actions(observation, *, viewport=(1280, 720)) -> list[dict
             y = event.get("client_y", event.get("y"))
             if x is not None and y is not None:
                 group["x"], group["y"] = float(x), float(y)
-            group["button"] = event.get("button_name", event.get("button", "left"))
+            group["coordinate_space"] = event.get("coordinate_space", "pixels")
+            button = event.get("button_name", event.get("button", "left"))
+            group["button"] = {0: "left", 1: "middle", 2: "right"}.get(button, button)
         group["dispatches"].append(event)
         if action_kind in {"press_key", "press_keys", "set_keys", "key_chunk"} and group["keys"]:
             group["action"] = "press_key" if len(group["keys"]) == 1 else "press_keys"
@@ -283,19 +290,26 @@ def causal_dispatched_actions(observation, *, viewport=(1280, 720)) -> list[dict
 
 
 def select_causal_dispatch(actions: list[dict[str, Any]], *, captured_at_monotonic_s: float | None,
-                           max_age_s: float = 2.0) -> tuple[dict[str, Any] | None, float]:
-    if not actions:
+                           max_age_s: float = 2.0, scene_id: str | None = None,
+                           visual_rejection: dict[str, Any] | None = None,
+                           viewport=(1280, 720)) -> tuple[dict[str, Any] | None, float]:
+    if captured_at_monotonic_s is None:
         return None, 0.0
-    eligible = [item for item in actions if captured_at_monotonic_s is None or
-        0 <= captured_at_monotonic_s - item["dispatch_monotonic_s"] <= max_age_s]
+    eligible = [item for item in actions
+                if -1e-9 <= captured_at_monotonic_s - item["dispatch_monotonic_s"] <= max_age_s
+                and item.get("scene_id") in (None, scene_id)]
+    hint = (visual_rejection or {}).get("associated_action")
+    if hint:
+        identity, region = RejectionFeedback.action_identity(hint, viewport=viewport)
+        eligible = [item for item in eligible if item["identity"] == identity and
+                    (region in ("", "unknown") or item["target_region"] == region)]
     if not eligible:
         return None, 0.0
-    latest = eligible[-1]
-    near = [item for item in eligible if latest["dispatch_monotonic_s"] - item["dispatch_monotonic_s"] <= 0.025]
-    if len({item["identity"] + ":" + item["target_region"] for item in near}) > 1:
+    latest = max(eligible, key=lambda item: item["dispatch_monotonic_s"])
+    identities = {(item["identity"], item["target_region"]) for item in eligible}
+    if len(identities) > 1:
         return None, 0.0
-    certainty = 1.0 if len(near) == 1 else 0.85
-    return latest, certainty
+    return latest, 0.95 if len(eligible) == 1 else 0.8
 
 
 class VisualLifecycleManager:
@@ -319,11 +333,16 @@ class VisualLifecycleManager:
         self._text_source: _OcrResult | None = None
         self._initial_hash: str | None = None
         self._pending_action: dict[str, Any] | None = None
+        self._pending_owner = None
         self._pending_observation_id: str | None = None
         self._pending_since_t: float | None = None
         self._attempts = 0
+        self._failed_attempts = 0
+        self._last_dispatch_monotonic_s = None
+        self._last_failed_t = None
         self._awaiting_transition = False
         self._last_dispatch_t: float | None = None
+        self._strategic_alternatives = set()
         self._last_action: dict[str, Any] | None = None
         self._evidence_key: tuple[Any, ...] | None = None
         self._exhausted_cue_key: tuple[Any, ...] | None = None
@@ -350,12 +369,17 @@ class VisualLifecycleManager:
         self.state = "unknown"
         self._initial_hash = None
         self._pending_action = None
+        self._pending_owner = None
         self._pending_observation_id = None
         self._pending_since_t = None
         self._attempts = 0
+        self._failed_attempts = 0
+        self._last_dispatch_monotonic_s = None
+        self._last_failed_t = None
         self._awaiting_transition = False
         self._last_dispatch_t = None
         self._last_action = None
+        self._strategic_alternatives.clear()
         self._evidence_key = None
         self._exhausted_cue_key = None
         self._last_t = None
@@ -415,20 +439,45 @@ class VisualLifecycleManager:
         events = _dispatch_events(observation)
         matched = next((event for event in events
             if event.get("source_observation_id") == self._pending_observation_id and
-               _dispatch_matches(self._pending_action, event)), None)
+               (_dispatch_matches(self._pending_action, event) if self._pending_owner is None else
+                self._pending_owner in (event.get("controller_id"), event.get("parent_execution_id")) and
+                event.get("event") in {"keydown", "mousedown", "mousemove"})), None)
+        self._last_action = self._pending_action
         if matched is not None:
             self._attempts += 1
             self._awaiting_transition = True
             self._last_dispatch_t = float(observation.t)
-            self._last_action = self._pending_action
+            self._last_dispatch_monotonic_s = matched.get("input_dispatch_monotonic_s")
             self.metrics["confirmed_lifecycle_dispatches"] += 1
             self.metrics["start_attempts" if self.state == "title" else "restart_attempts"] += 1
         else:
             self.metrics["failed_lifecycle_dispatches"] += 1
+            self._failed_attempts += 1
+            self._last_failed_t = float(observation.t)
             self._awaiting_transition = False
             self._pending_since_t = None
         self._pending_action = None
+        self._pending_owner = None
         self._pending_observation_id = None
+
+    @property
+    def recovery_context_state(self):
+        return self._unresolved_state if self.state == "recovery_exhausted" else self.state
+
+    def accept_alternative(self, identity) -> bool:
+        if identity in self._strategic_alternatives:
+            return False
+        self._strategic_alternatives.add(identity)
+        self._attempts = self._failed_attempts = 0
+        self._awaiting_transition = False
+        self._last_failed_t = None
+        self._escalated_key = None
+        return True
+
+    def track_strategic_dispatch(self, observation, action, *, owner=None, source_id=None):
+        self._pending_action = action
+        self._pending_owner = owner
+        self._pending_observation_id = source_id or observation.observation_id
 
     @staticmethod
     def _typed_action(raw, region, *, controls, lifecycle, allow_mouse, viewport):
@@ -481,6 +530,10 @@ class VisualLifecycleManager:
             evidence.append(f"ocr:{text_state}:{self._text_source.observation_id if self._text_source else 'unknown'}")
         if visual:
             evidence.append(f"signature:{visual.get('signature_id')}:{visual.get('meaning')}")
+        if (state == "active" and self._last_dispatch_monotonic_s is not None and
+                observation.captured_at_monotonic_s is not None and
+                observation.captured_at_monotonic_s < self._last_dispatch_monotonic_s):
+            state = None
         if state is None and self.state == "active" and not self._awaiting_transition:
             state = "active"
             evidence.append("continuity from previously confirmed gameplay")
@@ -495,47 +548,19 @@ class VisualLifecycleManager:
             state = "uncertain"
             evidence.append("no positive gameplay or lifecycle evidence")
 
-        cue_key = (visual.get("signature_id") if visual else None, text_state,
+        cue_key = (visual.get("signature_id") if visual else None,
+                   repr(visual.get("associated_action")) if visual else None, text_state,
                    str(self._text).casefold()[:160] if text_state else None,
                    instructions.casefold()[:120], tuple(sorted(controls | lifecycle)))
-        if self._exhausted_cue_key is not None and cue_key == self._exhausted_cue_key:
-            state = "recovery_exhausted"
-        elif self._exhausted_cue_key is not None and cue_key != self._exhausted_cue_key:
+        if cue_key != self._evidence_key:
+            self._strategic_alternatives.clear()
+            self._attempts = self._failed_attempts = 0
+            self._last_failed_t = None
             self._exhausted_cue_key = None
-        if self._attempts >= self.MAX_ATTEMPTS and state != "active":
-            self._exhausted_cue_key = cue_key
-            state = "recovery_exhausted"
-
-        evidence_key = (state, visual.get("signature_id") if visual else None,
-                        text_state, str(self._text).casefold()[:160] if text_state else None)
-        if self._evidence_key is not None and evidence_key != self._evidence_key:
-            # A genuinely new visual/semantic cue allows reassessment. Pixel motion alone does not.
-            if state != self.state or (visual and visual.get("signature_id") != self._evidence_key[1]):
-                self._attempts = 0
-                self._awaiting_transition = False
-                self._last_dispatch_t = None
-                self._escalated_key = None
-        self._evidence_key = evidence_key
-        previous_state = self.state
-        transition = f"{previous_state}->{state}" if previous_state != state else None
-        if transition:
-            self.metrics["transitions"] += 1
-        if self._last_t is not None:
-            spent = max(0.0, float(observation.t) - self._last_t)
-            times = self.metrics["state_seconds"]
-            times[previous_state] = times.get(previous_state, 0.0) + spent
-        self._last_t = float(observation.t)
-
-        if state == "active" and (previous_state != "active" or self._awaiting_transition):
-            self.metrics["successful_transitions"] += int(previous_state != "active")
-            if self._last_dispatch_t is not None:
-                self.metrics["recovery_latency_s"].append(max(0.0, observation.t - self._last_dispatch_t))
-            self._attempts = 0
-            self._awaiting_transition = False
-            self._last_dispatch_t = None
             self._escalated_key = None
-        self.state = state
-        self.metrics["states"][state] = self.metrics["states"].get(state, 0) + 1
+        self._evidence_key = cue_key
+        if state == "recovery_exhausted":
+            state = self._unresolved_state
 
         # State-specific transition action, all routed through the public action validator.
         action = None
@@ -544,10 +569,10 @@ class VisualLifecycleManager:
         if state == "title":
             match = _PRESS_KEY.search(instructions)
             key = self._canonical(match.group(1)) if match else None
-            if key in controls | lifecycle:
-                raw = {"action": "press_key", "key": key, "duration": 0.05}
-            elif visual and visual.get("associated_action"):
+            if visual and visual.get("associated_action"):
                 raw = visual["associated_action"]
+            elif key in controls | lifecycle:
+                raw = {"action": "press_key", "key": key, "duration": 0.05}
             elif _CLICK_START.search(instructions) and allow_mouse and visual and visual.get("region"):
                 raw = {"action": "click"}
             else:
@@ -575,29 +600,53 @@ class VisualLifecycleManager:
         if raw is not None:
             action = self._typed_action(raw, region, controls=controls, lifecycle=lifecycle,
                                         allow_mouse=allow_mouse, viewport=viewport)
-        if action is not None and self._last_action is not None and action != self._last_action:
-            self._attempts = 0
-            self._awaiting_transition = False
-            self._last_dispatch_t = None
-            self._exhausted_cue_key = None
-
         if self._awaiting_transition and self._last_dispatch_t is not None:
             elapsed = float(observation.t) - self._last_dispatch_t
             if elapsed < self.TRANSITION_GRACE_S:
                 action = None
             else:
                 self._awaiting_transition = False
+        if state != "active" and not self._awaiting_transition and (
+                self._attempts >= self.MAX_ATTEMPTS or self._failed_attempts >= self.MAX_ATTEMPTS):
+            self._unresolved_state = state
+            state = "recovery_exhausted"
+        previous_state = self.state
+        transition = f"{previous_state}->{state}" if previous_state != state else None
+        if transition:
+            self.metrics["transitions"] += 1
+        if self._last_t is not None:
+            spent = max(0.0, float(observation.t) - self._last_t)
+            times = self.metrics["state_seconds"]
+            times[previous_state] = times.get(previous_state, 0.0) + spent
+        self._last_t = float(observation.t)
+
+        if state == "active" and (previous_state != "active" or self._awaiting_transition):
+            self.metrics["successful_transitions"] += int(previous_state != "active")
+            capture = observation.captured_at_monotonic_s
+            dispatch = self._last_dispatch_monotonic_s
+            if capture is not None and dispatch is not None and capture >= dispatch:
+                self.metrics["recovery_latency_s"].append(capture - dispatch)
+            self._last_dispatch_monotonic_s = None
+            self._failed_attempts = 0
+            self._last_failed_t = None
+            self._attempts = 0
+            self._awaiting_transition = False
+            self._last_dispatch_t = None
+            self._escalated_key = None
+        self.state = state
+        self.metrics["states"][state] = self.metrics["states"].get(state, 0) + 1
+
         if state == "recovery_exhausted":
             action = None
             recovery_failed = True
             actionable = False
-            evidence.append("confirmed lifecycle dispatch retry limit exhausted")
+            evidence.append("lifecycle retry limit exhausted")
             if self._escalated_key != self._evidence_key:
                 self.metrics["recovery_exhaustions"] += 1
                 self.metrics["recovery_failures"] += 1
                 self._escalated_key = self._evidence_key
         elif actionable and not self._awaiting_transition and action is not None:
-            last = self._last_dispatch_t
+            last = max((t for t in (self._last_dispatch_t, self._last_failed_t) if t is not None), default=None)
             if last is None or float(observation.t) - last >= self.RETRY_BACKOFF_S:
                 self._pending_action = action
                 self._pending_observation_id = getattr(observation, "observation_id", None)
@@ -627,9 +676,9 @@ class RejectionFeedback:
         self.events: deque[dict[str, Any]] = deque(maxlen=256)
 
     @staticmethod
-    def _coordinate(value: float, extent: float) -> float:
+    def _coordinate(value: float, extent: float, space: str) -> float:
         numeric = float(value)
-        return min(1.0, max(0.0, numeric if 0.0 <= numeric <= 1.0 else numeric / max(1.0, extent)))
+        return min(1.0, max(0.0, numeric if space == "normalized" else numeric / max(1.0, extent)))
 
     @classmethod
     def action_identity(cls, action: dict[str, Any], *, viewport=(1280, 720)) -> tuple[str, str]:
@@ -644,9 +693,10 @@ class RejectionFeedback:
             x = action.get("x", action.get("x1"))
             y = action.get("y", action.get("y1"))
             if x is None or y is None:
-                return f"spatial:{kind}", "unknown"
-            nx, ny = cls._coordinate(x, viewport[0]), cls._coordinate(y, viewport[1])
-            # 5% bins tolerate rounding and normalized/pixel provenance differences.
+                return f"spatial:{kind}:{action.get('button', 'left')}", "unknown"
+            space = action.get("coordinate_space", "pixels")
+            nx, ny = cls._coordinate(x, viewport[0], space), cls._coordinate(y, viewport[1], space)
+            # 2% bins tolerate rounding and normalized/pixel provenance differences.
             region = f"{round(nx * 50)}:{round(ny * 50)}"
             return f"spatial:{kind}:{action.get('button', 'left')}", region
         stable = {key: value for key, value in action.items()
@@ -686,7 +736,7 @@ class RejectionFeedback:
                 self._seen_attributions.discard(expired)
         identity, region = self.action_identity(action, viewport=viewport)
         key = (scene_id, identity, region)
-        count = self._counts.get(key, 0) + 1
+        count = (self._counts.get(key, 0) if now < self._expires.get(key, 0) else 0) + 1
         self._counts[key] = count
         self._expires[key] = now + self.suppression_s
         event = {"candidate_id": str(action.get("candidate_id", "")),

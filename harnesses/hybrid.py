@@ -1106,6 +1106,9 @@ class HybridHarness:
         self.rejection_feedback = RejectionFeedback(enabled=self.action_rejection_enabled)
         self.visual_knowledge = VisualKnowledgeMemory()
         self.learned_rejections: list[dict[str, Any]] = []
+        self._rejection_dispatch_history = []
+        self._ambiguous_rejections = []
+        self._lifecycle_macro_context = None
         self.discrete_key_interval_ms = discrete_key_interval_ms
         self.controller_decision_budget_s = controller_decision_budget_s
         self.controller_max_lifetime_s = controller_max_lifetime_s
@@ -1144,6 +1147,8 @@ class HybridHarness:
                 "lifecycle labels title/overlay/loading/active/failure/success/recovery/uncertain; explicit action rejection indicators; "
                 "or reusable mechanics cues. Each finding must give a normalized screenshot region [x,y,width,height], "
                 "a visible visual_anchor, semantic meaning, confidence 0..1, and an associated_action object or null. "
+                "Identify active gameplay from visible evidence. During lifecycle recovery propose a validated alternative action, macro or controller. "
+                "For rejection cues specify the causal associated_action only when supported by evidence. "
                 "Use canonical press_key/press_keys or click/click_hold/mouse_move actions only; mouse x/y are normalized "
                 "to the screenshot and grounded in the region. Use null or an empty array when uncertain; never infer evaluator state. "
                 "These findings are used to learn region templates, which the CPU will later match without model calls or OCR.")
@@ -1333,6 +1338,9 @@ class HybridHarness:
         self.rejection_feedback = RejectionFeedback(enabled=self.action_rejection_enabled)
         self.visual_knowledge.clear()
         self.learned_rejections = []
+        self._rejection_dispatch_history = []
+        self._ambiguous_rejections = []
+        self._lifecycle_macro_context = None
         self._proposal = None
         self._accepted_guidance_ids.clear()
         self._task = None
@@ -1519,18 +1527,30 @@ class HybridHarness:
             visual_matches=visual_matches,
             public_instructions=str(getattr(self.explorer, "public_brief", "")),
             allowed_keys=controls, lifecycle_keys=lifecycle_keys, allow_mouse=allow_mouse,
-            viewport=viewport, scene_id=current_scene_id,
-            positive_gameplay_evidence=bool((observation.public_info or {}).get("gameplay_active_confirmed")))
+            viewport=viewport, scene_id=current_scene_id)
         self.metrics["lifecycle"] = copy.deepcopy(self.lifecycle_manager.metrics)
         rejection_signature = next((item for item in visual_matches
                                     if item.get("kind") == "rejection"), None)
         cue_id, cue_onset = self.rejection_feedback.begin_frame(
             text=self.lifecycle_manager._text, visual_rejection=rejection_signature)
         input_actions = causal_dispatched_actions(observation, viewport=viewport)
+        capture = observation.captured_at_monotonic_s
+        if self.rejection_feedback.enabled and capture is not None:
+            for item in input_actions:
+                item["scene_id"] = item.get("scene_id") or previous_scene_id
+            self._rejection_dispatch_history = [
+                item for item in (*self._rejection_dispatch_history, *input_actions)
+                if item["dispatch_monotonic_s"] >= capture - 2.0
+            ][-64:]
         causal_action, attribution_confidence = select_causal_dispatch(
-            input_actions, captured_at_monotonic_s=observation.captured_at_monotonic_s)
-        if cue_id and cue_onset and (causal_action is None or attribution_confidence < 0.75):
+            self._rejection_dispatch_history, captured_at_monotonic_s=capture,
+            scene_id=current_scene_id, visual_rejection=rejection_signature, viewport=viewport)
+        if self.rejection_feedback.enabled and cue_id and cue_onset and causal_action is None:
             self.metrics["unattributed_rejection_cues"] += 1
+            self._ambiguous_rejections = [*self._ambiguous_rejections[-7:], {
+                "cue": cue_id, "observation_id": observation.observation_id,
+                "scene_id": current_scene_id, "candidate_executions": [
+                    item["execution_id"] for item in self._rejection_dispatch_history]}]
         if cue_id and cue_onset and causal_action is not None:
             action_record = dict(causal_action)
             rejection = self.rejection_feedback.observe(
@@ -1566,10 +1586,20 @@ class HybridHarness:
                         self.explorer._context_key(self.explorer.assessor.last_features))):
                     self.metrics["repeated_ineffective_action_effects"] += 1
 
+        lifecycle_context = (self.lifecycle_manager.recovery_context_state, current_scene_id,
+                             self.lifecycle_manager._evidence_key)
+
+        def recovery_applicable(proposal):
+            request = proposal.request
+            return (request.lifecycle_state, request.source_scene_id,
+                    request.lifecycle_evidence_key) == lifecycle_context
+
+        strategic_recovery = bool(lifecycle_decision.control_required and completed
+                                  and recovery_applicable(completed))
         immediate_used = False
         selected_plan = cpu.decision.plan
         immediate = completed
-        if completed is not None and completed.response_mode in {"macro", "cpu"}:
+        if completed is not None and completed.response_mode in {"macro", "cpu"} and not strategic_recovery:
             immediate = None
         if immediate is not None and immediate.immediate_action is not None:
             validity_now = time.monotonic()
@@ -1577,8 +1607,11 @@ class HybridHarness:
             native_failures = (
                 self._applicability_failures(immediate, observation)
                 if immediate_valid and immediate.response_mode == "native-qwen" else [])
-            if (immediate_valid and not native_failures and self._compatible(
-                    immediate.immediate_action, observation)):
+            grounded_recovery = strategic_recovery and any(
+                match.get("label") == "uncertain" and match.get("observation_id") == immediate.request.observation_id
+                and match.get("associated_action") for match in visual_matches)
+            if (immediate_valid and not native_failures and (grounded_recovery or self._compatible(
+                    immediate.immediate_action, observation))):
                 selected_plan = ActionPlan([immediate.immediate_action])
                 self.explorer.discard_pending_outcome()
                 immediate_used = True
@@ -1638,7 +1671,8 @@ class HybridHarness:
         controller_terminated_this_decision = False
         active_before_arbitration = self._active_generated_runtime
         preserve_active_controller = False
-        if completed is not None and self.response_mode in {"v6-structured", *V7_RESPONSE_MODES}:
+        if (completed is not None and self.response_mode in {"v6-structured", *V7_RESPONSE_MODES}
+                and (not lifecycle_decision.control_required or strategic_recovery)):
             controller_decision = completed.controller_decision
             if controller_decision == "continue" and active_before_arbitration is not None:
                 preserve_active_controller = True
@@ -1678,6 +1712,12 @@ class HybridHarness:
                     preserve_active_controller = active_before_arbitration is not None
                     if runtime is None:
                         self._record_rejection("generated_controller_activation_rejected")
+        pending_activation = self._pending_controller_activation
+        if pending_activation is not None and self.lifecycle_enabled:
+            pending_recovery = pending_activation[2].request.lifecycle_state not in (None, "active")
+            if (lifecycle_decision.control_required and not recovery_applicable(pending_activation[2])
+                    or not lifecycle_decision.control_required and pending_recovery):
+                await self._discard_pending_activation("lifecycle_context_changed")
         activated_now = await self._finish_pending_activation(observation, current_scene_id)
         controller_just_activated = False
         if activated_now:
@@ -1900,9 +1940,42 @@ class HybridHarness:
         elif not controller_terminated_this_decision and not immediate_used:
             selected_plan = cpu.decision.plan
 
-        lifecycle_override = lifecycle_decision.action is not None
         lifecycle_control = lifecycle_decision.control_required
-        if lifecycle_control:
+        recovery_controller = (self._active_generated_proposal is not None and
+            recovery_applicable(self._active_generated_proposal) and generated_controller_id is not None)
+        recovery_macro = strategic_recovery and macro_proposal is completed and completed is not None
+        recovery_immediate = strategic_recovery and immediate_used
+        if recovery_macro:
+            recovery_macro = self.lifecycle_manager.accept_alternative(
+                repr(macro_proposal.action_program.actions))
+        if recovery_immediate:
+            alternative = selected_plan.actions[0]
+            identity = RejectionFeedback.action_identity(alternative, viewport=viewport)
+            previous = RejectionFeedback.action_identity(
+                self.lifecycle_manager._last_action or {}, viewport=viewport)
+            recovery_immediate = identity != previous and self.lifecycle_manager.accept_alternative(identity)
+        if recovery_controller and controller_just_activated:
+            recovery_controller = self.lifecycle_manager.accept_alternative(
+                self._active_generated_spec.source)
+        continuing_macro = (lifecycle_control and lifecycle_context == self._lifecycle_macro_context
+                            and self.lifecycle_manager._awaiting_transition)
+        if lifecycle_control and (recovery_controller or recovery_macro or recovery_immediate):
+            self.explorer.discard_pending_outcome()
+            if recovery_macro:
+                self._lifecycle_macro_context = lifecycle_context
+                self.lifecycle_manager.track_strategic_dispatch(observation, {},
+                    owner=macro_proposal.macro_id, source_id=macro_proposal.request.observation_id)
+                controller_release_inputs = True
+            elif recovery_immediate:
+                self.lifecycle_manager.track_strategic_dispatch(observation, selected_plan.actions[0])
+                controller_release_inputs = True
+            elif selected_plan.actions:
+                self.lifecycle_manager.track_strategic_dispatch(observation, {}, owner=generated_controller_id)
+        elif lifecycle_control and continuing_macro:
+            self.explorer.discard_pending_outcome()
+            selected_plan = ActionPlan.empty()
+        elif lifecycle_control:
+            self._lifecycle_macro_context = None
             # Lifecycle recovery owns this action slot. Revoke other controller
             # ownership and ask the single runner executor to release held inputs.
             if macro_proposal is not None:
@@ -1919,6 +1992,17 @@ class HybridHarness:
             selected_plan = (ActionPlan([lifecycle_decision.action]) if lifecycle_decision.action
                              else ActionPlan.empty())
             controller_release_inputs = True
+
+        if not lifecycle_control and (self._lifecycle_macro_context is not None or (
+                self._active_generated_proposal is not None and
+                self._active_generated_proposal.request.lifecycle_state not in (None, "active"))):
+            self._lifecycle_macro_context = None
+            await self._stop_generated_controller("lifecycle_gameplay_confirmed")
+            generated_controller_id = None
+            macro_proposal = None
+            controller_release_inputs = True
+            cpu = self.explorer.select_from_assessment(observation)
+            selected_plan = cpu.decision.plan
 
         guidance = self._proposal.guidance if current_guidance_valid and self._proposal else None
         guidance_effect = dict(self.explorer.last_guidance_effect)
@@ -1988,7 +2072,7 @@ class HybridHarness:
                 controller_terminated=controller_terminated_this_decision,
                 immediate_used=immediate_used,
                 requested_mode=completed.response_mode if completed is not None else None),
-            "execution_lifecycle_owner": "lifecycle" if lifecycle_override else None,
+            "execution_lifecycle_owner": "lifecycle" if lifecycle_control else None,
             "guidance_influenced_cpu": influenced,
             "guidance_effect": dict(self.explorer.last_guidance_effect),
             "scene_changed": scene_changed,
@@ -2762,6 +2846,9 @@ class HybridHarness:
             facts.append(KnowledgeFact("confirmed_action_rejection_history",
                 json.dumps(self.learned_rejections[-8:], ensure_ascii=False), 1.0,
                 observation.observation_id))
+        if self._ambiguous_rejections:
+            facts.append(KnowledgeFact("unattributed_visual_rejections",
+                json.dumps(self._ambiguous_rejections), 0.5, observation.observation_id))
         lifecycle_state = self.lifecycle_manager.state
         if self.lifecycle_enabled:
             facts.append(KnowledgeFact("visual_lifecycle_state", json.dumps({
@@ -2946,6 +3033,8 @@ class HybridHarness:
             target_controller_version=(self._active_generated_spec.version
                                        if self._active_generated_spec else None),
             triggering_events=tuple(self._v7_trigger_events),
+            lifecycle_state=self.lifecycle_manager.recovery_context_state if self.lifecycle_enabled else None,
+            lifecycle_evidence_key=self.lifecycle_manager._evidence_key if self.lifecycle_enabled else None,
         )
         if self.response_mode in V7_RESPONSE_MODES:
             for event in self._v7_trigger_events:
@@ -3380,7 +3469,16 @@ class HybridHarness:
             self.metrics["proposal_parsing_failures"] += 1
             raise
         immediate = None
-        if decision.plan.actions:
+        if request.lifecycle_state not in (None, "active") and self.response_mode == "v8.1-coaching":
+            for finding in visual_findings:
+                if finding["kind"] == "lifecycle" and finding["label"] == "uncertain" and finding["confidence"] >= .8:
+                    immediate = self.lifecycle_manager._typed_action(finding["associated_action"],
+                        finding["region"], controls=allowed_visual_keys, lifecycle=set(),
+                        allow_mouse=bool(getattr(public_controls, "allow_clicks", True)),
+                        viewport=(self._game.width, self._game.height))
+                    if immediate:
+                        break
+        if immediate is None and decision.plan.actions:
             normalized = self._contract.normalize(decision.plan.actions)
             if normalized.actions and normalized.actions[0].get("action") != "wait":
                 immediate = normalized.actions[0]

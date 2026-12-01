@@ -151,13 +151,13 @@ class AdaptiveExplorer:
                            for a, b in itertools.islice(itertools.combinations(holdable, 2), combo_budget))
         if mouse_enabled:
             mouse_points = ((0.5, 0.5), (0.5, 0.375), (0.5, 0.625), (0.5, 0.7), (0.5, 0.85))
-            actions.extend({"action": "click", "x": x, "y": y, "button": "left"}
+            actions.extend({"action": "click", "x": x, "y": y, "coordinate_space": "normalized", "button": "left"}
                            for x, y in mouse_points)
-            actions.extend({"action": "click_hold", "x": x, "y": y, "button": "left", "duration": 0.2}
+            actions.extend({"action": "click_hold", "x": x, "y": y, "coordinate_space": "normalized", "button": "left", "duration": 0.2}
                            for x, y in mouse_points)
             if wants_right_click:
-                actions.append({"action": "click", "x": 0.5, "y": 0.5, "button": "right"})
-            actions.extend({"action": "mouse_move", "x": x, "y": y}
+                actions.append({"action": "click", "x": 0.5, "y": 0.5, "coordinate_space": "normalized", "button": "right"})
+            actions.extend({"action": "mouse_move", "x": x, "y": y, "coordinate_space": "normalized"}
                            for x, y in ((0.5, 0.5), (0.25, 0.5), (0.75, 0.5), (0.5, 0.25), (0.5, 0.75)))
         if not actions:
             actions.append({"action": "wait", "duration": 0.2})
@@ -393,6 +393,7 @@ class AdaptiveExplorer:
             self._active_trial_remaining = max(0, round(self.last_trial_horizon_s / 0.2) - 1)
         action = dict(self.candidates[action_index])
         if action.get("action") in {"click", "click_hold", "mouse_move"}:
+            action["coordinate_space"] = "pixels"
             action["x"] = float(action["x"]) * self.viewport[0]
             action["y"] = float(action["y"]) * self.viewport[1]
         if action.get("action") == "set_keys":
@@ -533,7 +534,8 @@ class AdaptiveExplorer:
 
     @staticmethod
     def _action_id(index: int, action: dict[str, Any]) -> str:
-        canonical = json.dumps(action, sort_keys=True, separators=(",", ":"),
+        canonical = json.dumps({key: value for key, value in action.items()
+                                if key != "coordinate_space"}, sort_keys=True, separators=(",", ":"),
                                 ensure_ascii=True)
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
         return f"action:{digest}"

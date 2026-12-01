@@ -960,6 +960,8 @@ async def _run_game(
             dispatched = {"event_id": uuid.uuid4().hex,
                           **(execution_context if execution_context else {}), **dict(event),
                           "input_dispatch_monotonic_s": time.monotonic()}
+            if "client_x" in dispatched:
+                dispatched["coordinate_space"] = "pixels"
             actual_inputs_since_observation.append(dispatched)
             if len(actual_inputs_since_observation) > 128:
                 del actual_inputs_since_observation[:-128]
@@ -1697,7 +1699,7 @@ async def _run_game(
                             mode="controller" if retained_owner else "cpu",
                             execution_owner=retained_owner or harness.controller_id)
                     try:
-                        executed_actions = ([] if retained_owner else _validated_cpu_macro_fallback(
+                        executed_actions = ([] if retained_owner or harness.last_trace.get("execution_lifecycle_owner") else _validated_cpu_macro_fallback(
                             harness, game.game_id, validate_actions))
                     except (TypeError, ValueError) as exc:
                         executed_actions = []

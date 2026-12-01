@@ -67,6 +67,8 @@ class StrategicRequest:
     target_controller_id: str | None = None
     target_controller_version: str | None = None
     triggering_events: tuple[dict[str, Any], ...] = ()
+    lifecycle_state: str | None = None
+    lifecycle_evidence_key: tuple[Any, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
