@@ -1951,6 +1951,8 @@ class HybridHarness:
             event["effective_mode"] = mode
         event["effective_reason"] = reason
         event["arbitration_outcome"] = reason
+        if execution_owner is not None:
+            event["effective_execution_owner"] = execution_owner
         if reason == "suppressed_by_active_controller":
             execution_owner = execution_owner or (
                 getattr(self._active_generated_runtime, "controller_id", None) or "controller")
@@ -2049,11 +2051,13 @@ class HybridHarness:
         if proposal is not None and state in {
                 "interrupted", "execution_failed", "rejected", "expired",
                 "validation_failed", "compilation_failed"}:
-            controller_owned = reason == "suppressed_by_active_controller"
+            runtime = self._active_generated_runtime
+            controller_owned = (runtime is not None and not getattr(runtime, "_closed", True)
+                                and reason != "episode_end")
             self._set_macro_effective_mode(proposal,
                 mode="controller" if controller_owned else "cpu", reason=reason,
-                execution_owner=(getattr(self._active_generated_runtime, "controller_id", None)
-                    if controller_owned else "cpu"))
+                execution_owner=(getattr(runtime, "controller_id", None)
+                    if controller_owned else self.controller_id))
         response_event = next((item for item in reversed(self.metrics["response_mode_events"])
                                if item.get("proposal_id") == proposal_id), None)
         if response_event is not None:

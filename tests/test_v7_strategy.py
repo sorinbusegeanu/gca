@@ -596,6 +596,51 @@ def test_bug28_actual_program_dispatch_is_recorded_before_interruption():
     asyncio.run(run())
 
 
+def test_bug33_generated_controller_macro_records_actual_dispatch_without_response():
+    from gca.gga_benchmark import _execute_program, _record_macro_input_dispatch
+
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+        proposal = SimpleNamespace(proposal_id="generated-p", controller_id="generated:1")
+        context = {}
+        class Executor:
+            async def execute(self, action):
+                _record_macro_input_dispatch(harness, proposal, "generated-m", context)
+                _record_macro_input_dispatch(harness, proposal, "generated-m", context)
+        events = []
+        await _execute_program(Executor(), [{"action": "press_key", "key": "a"}], {},
+            time.monotonic(), execution_id="generated-m", controller_id="generated:1",
+            execution_context=context, execution_events=events)
+        dispatched = [e for e in harness.metrics["macro_events"] if e["state"] == "input_dispatched"]
+        assert len(dispatched) == 1
+        assert dispatched[0]["controller_id"] == "generated:1"
+        assert dispatched[0]["execution_owner"] == "macro:generated-m"
+        assert dispatched[0]["execution_id"] == events[0]["execution_id"]
+        assert any(e["state"] == "completed" and e["controller_id"] == "generated:1" for e in events)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("controller_active", [True, False])
+@pytest.mark.parametrize("terminal_state", ["rejected", "interrupted", "compilation_failed"])
+def test_bug34_macro_terminal_uses_actual_execution_owner(controller_active, terminal_state):
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    if controller_active:
+        harness._active_generated_runtime = SimpleNamespace(controller_id="generated:1", _closed=False)
+    proposal = StrategicProposal(StrategicRequest("r", "ep", "ep:0", 1, 10, "objective"),
+        ActionContract().normalize([]), 1, proposal_id="p", macro_id="m")
+    harness.metrics["response_modes"]["macro"] = 1
+    harness.metrics["response_mode_events"].append({"proposal_id": "p", "requested_mode": "macro",
+        "effective_mode": "macro", "selected_mode": "macro", "executed_mode": "macro",
+        "execution_owner": "macro:m"})
+    assert harness._record_macro_terminal(proposal, state=terminal_state, reason="runtime_failure")
+    event = harness.metrics["response_mode_events"][-1]
+    assert event["effective_mode"] == ("controller" if controller_active else "cpu")
+    assert event["effective_execution_owner"] == ("generated:1" if controller_active else harness.controller_id)
+    assert event["execution_owner"] == "macro:m" and event["executed_mode"] == "macro"
+
+
 def test_bug26_final_controller_failure_arbitration_selects_cpu():
     from harnesses.hybrid import _final_execution_mode
 

@@ -371,6 +371,15 @@ def _record_macro_input_dispatch(harness: HybridHarness, proposal: Any,
                                  macro_id: str, context: dict[str, Any]) -> None:
     if proposal is None or context.get("parent_execution_id") != macro_id:
         return
+    if any(item.get("macro_id") == macro_id and item.get("state") == "input_dispatched"
+           for item in harness.metrics["macro_events"]):
+        return
+    harness.metrics["macro_events"].append({
+        "macro_id": macro_id, "proposal_id": proposal.proposal_id,
+        "controller_id": getattr(proposal, "controller_id", None) or harness.controller_id,
+        "execution_owner": f"macro:{macro_id}", "state": "input_dispatched",
+        "execution_id": context.get("execution_id"),
+    })
     event = next((item for item in reversed(harness.metrics["response_mode_events"])
                   if item.get("proposal_id") == proposal.proposal_id), None)
     if event is not None and event.get("executed_mode") is None:
