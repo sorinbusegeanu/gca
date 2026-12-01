@@ -39,7 +39,8 @@ from harnesses.generated_controller import (DECISION_BUDGET_S, GeneratedControll
     IsolatedControllerRuntime, validate_controller_source)
 from harnesses.strategy import StrategicEventDetector, StrategyTrial, assess_trial_outcome
 from harnesses.objectives import OBJECTIVE_SCHEMA, validate_objective_model, merge_objectives
-from harnesses.lifecycle import VisualLifecycleManager, RejectionFeedback, VisualKnowledgeMemory
+from harnesses.lifecycle import (VisualLifecycleManager, RejectionFeedback,
+    VisualKnowledgeMemory, causal_dispatched_actions, select_causal_dispatch)
 
 
 GUIDANCE_MAX_AGE_S = 30.0
@@ -555,6 +556,19 @@ def validate_visual_findings(value: Any, *, allowed_keys: set[str], allow_mouse:
             kind = action["action"]
             if kind not in {"press_key", "press_keys", "click", "click_hold", "mouse_move"}:
                 raise ValueError(f"visual_findings[{index}].associated_action.action is unsupported")
+            action_fields = {
+                "press_key": {"action", "key", "duration"},
+                "press_keys": {"action", "keys", "duration"},
+                "click": {"action", "x", "y", "button", "duration", "coordinate_space"},
+                "click_hold": {"action", "x", "y", "button", "duration", "coordinate_space"},
+                "mouse_move": {"action", "x", "y", "duration", "coordinate_space"},
+            }[kind]
+            if set(action) - action_fields:
+                raise ValueError(f"visual_findings[{index}].associated_action has unsupported fields")
+            if ("duration" in action and (isinstance(action["duration"], bool) or
+                    not isinstance(action["duration"], (int, float)) or not math.isfinite(action["duration"]) or
+                    not 0 <= action["duration"] <= 10)):
+                raise ValueError(f"visual_findings[{index}].associated_action duration is invalid")
             if kind in {"click", "click_hold", "mouse_move"} and not allow_mouse:
                 raise ValueError(f"visual_findings[{index}].associated_action requires unavailable mouse input")
             allowed = {normalize_key(key) for key in allowed_keys}
@@ -570,8 +584,8 @@ def validate_visual_findings(value: Any, *, allowed_keys: set[str], allow_mouse:
                     raise ValueError(f"visual_findings[{index}].associated_action.keys are not public controls")
                 action = {"action": kind, "keys": [normalize_key(key) for key in keys]}
             else:
-                if any(name not in action for name in ("x", "y")):
-                    raise ValueError(f"visual_findings[{index}].associated_action requires normalized x/y")
+                if ("x" in action) != ("y" in action):
+                    raise ValueError(f"visual_findings[{index}].associated_action requires both normalized x/y")
                 if any(isinstance(action.get(name), bool) or not isinstance(action.get(name), (int, float))
                        or not 0 <= action[name] <= 1 for name in ("x", "y")):
                     raise ValueError(f"visual_findings[{index}].associated_action coordinates must be normalized")
@@ -1410,7 +1424,8 @@ class HybridHarness:
                 penalties = self._ineffective_penalties(scene_id, context_key)
                 penalties.update(self.rejection_feedback.penalties(
                     scene_id=scene_id, now=time.monotonic(),
-                    candidates=self.explorer.action_candidates()))
+                    candidates=self.explorer.action_candidates(),
+                    viewport=self.explorer.viewport))
                 self.explorer.set_action_penalties(penalties)
                 self.metrics["ineffective_memory_applied"] = len(penalties)
             if candidate is not None:
@@ -1503,20 +1518,25 @@ class HybridHarness:
             visual_matches=visual_matches,
             public_instructions=str(getattr(self.explorer, "public_brief", "")),
             allowed_keys=controls, lifecycle_keys=lifecycle_keys, allow_mouse=allow_mouse,
-            viewport=viewport, scene_id=current_scene_id)
+            viewport=viewport, scene_id=current_scene_id,
+            positive_gameplay_evidence=bool((observation.public_info or {}).get("gameplay_active_confirmed")))
         self.metrics["lifecycle"] = copy.deepcopy(self.lifecycle_manager.metrics)
-        previous_effect = next((effect for effect in reversed(new_effects)
-                                if effect.actual_input and effect.actions), None)
         rejection_signature = next((item for item in visual_matches
                                     if item.get("kind") == "rejection"), None)
-        if previous_effect is not None:
-            action_record = dict(previous_effect.actions[0])
-            action_record["candidate_id"] = previous_effect.candidate_id
+        cue_id, cue_onset = self.rejection_feedback.begin_frame(
+            text=self.lifecycle_manager._text, visual_rejection=rejection_signature)
+        input_actions = causal_dispatched_actions(observation, viewport=viewport)
+        causal_action, attribution_confidence = select_causal_dispatch(
+            input_actions, captured_at_monotonic_s=observation.captured_at_monotonic_s)
+        if cue_id and cue_onset and causal_action is not None:
+            action_record = dict(causal_action)
             rejection = self.rejection_feedback.observe(
                 self.lifecycle_manager._text, action_record, scene_id=current_scene_id,
-                now=observation.captured_at_monotonic_s or time.monotonic(),
-                confirmed_dispatch=previous_effect.actual_input,
-                visual_rejection=rejection_signature)
+                now=time.monotonic(), confirmed_dispatch=bool(causal_action.get("dispatches")),
+                visual_rejection=rejection_signature,
+                observation_id=observation.observation_id,
+                execution_id=str(causal_action.get("execution_id") or "") or None,
+                certainty=attribution_confidence, viewport=viewport, cue_onset=cue_onset)
             if rejection:
                 rejection["visual_region"] = (rejection_signature.get("region")
                     if rejection_signature else None)
@@ -1530,7 +1550,7 @@ class HybridHarness:
                 self.metrics["learned_constraints"] = copy.deepcopy(self.learned_rejections)
                 self._emit_v81_event("action_rejection", observation, current_scene_id,
                     ("explicit visual rejection", rejection["text"],
-                     f"candidate={rejection['candidate_id']}",
+                     f"candidate={rejection.get('candidate_id') or rejection['action_identity']}",
                      f"target={rejection['target_region']}"))
         for effect in new_effects:
             if not effect.actual_input or not effect.candidate_id:

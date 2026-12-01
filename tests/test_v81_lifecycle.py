@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 import asyncio
 import time
@@ -9,11 +10,12 @@ from PIL import Image
 
 from catalog.games._base import GameDefinition, PlayerRole, RoleContext, RoleControls
 from harnesses.actions import ActionContract
-from harnesses.base import HarnessContext, HarnessObservation
+from harnesses.base import ActionOutcome, HarnessContext, HarnessObservation
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.hybrid import (HybridHarness, V81_RESPONSE_SCHEMA_VERSION,
     structured_response_schema, validate_visual_findings)
-from harnesses.lifecycle import RejectionFeedback, VisualKnowledgeMemory, VisualLifecycleManager
+from harnesses.lifecycle import (RejectionFeedback, VisualKnowledgeMemory, VisualLifecycleManager,
+    causal_dispatched_actions, select_causal_dispatch)
 
 
 def _features(digest: str, *, scene_change: bool = False, static: bool = False):
@@ -24,31 +26,67 @@ def _observation(step: int, elapsed: float = 0.2):
     return HarnessObservation(step, elapsed * step, episode_id="ep", observation_id=f"ep:{step}")
 
 
-def test_lifecycle_starts_from_public_instructions_and_verifies_fresh_transition():
+def _dispatched_observation(step: int, *, source_step: int, t: float, key="Space"):
+    event = {"event": "keydown", "action": "press_key", "key": key,
+        "source_observation_id": f"ep:{source_step}", "execution_id": f"exec:{source_step}",
+        "action_index": 0, "input_dispatch_monotonic_s": time.monotonic() - 0.01}
+    return replace(HarnessObservation(step, t, episode_id="ep", observation_id=f"ep:{step}"),
+        action_outcome=ActionOutcome(input_events=(event,)))
+
+
+def test_lifecycle_waits_for_positive_transition_evidence():
     manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
     first = manager.observe(_observation(0), features=_features("title"),
         public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"})
     assert first.state == "title"
     assert first.action == {"action": "press_key", "key": "Space", "duration": 0.05}
-    retry = manager.observe(_observation(1), features=_features("title"),
+    waiting = manager.observe(_dispatched_observation(1, source_step=0, t=0.2), features=_features("title", scene_change=True),
         public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"})
-    assert retry.action == first.action
-    active = manager.observe(_observation(2), features=_features("game", scene_change=True),
+    assert waiting.state == "title"
+    assert waiting.control_required and waiting.action is None
+    active = manager.observe(_observation(2, elapsed=1.4), features=_features("game", scene_change=True),
+        visual_matches=[{"kind": "lifecycle", "label": "active", "signature_id": "play",
+                         "meaning": "HUD and active playfield", "confidence": .95, "similarity": .99}],
         public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"})
     assert active.state == "active"
     assert active.action is None
     assert manager.metrics["successful_transitions"] == 1
 
 
-def test_lifecycle_bounds_retries_and_marks_failed_recovery():
+def test_lifecycle_retry_exhaustion_persists_across_twenty_unchanged_observations():
     manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
-    decisions = [manager.observe(_observation(i), features=_features("same"),
-        public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"})
-        for i in range(4)]
-    assert [bool(item.action) for item in decisions] == [True, True, True, False]
-    assert decisions[-1].recovery_failed
+    action = manager.observe(_observation(0), features=_features("same"),
+        public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"}).action
+    exhausted = None
+    t = 0.0
+    source = 0
+    for step in range(1, 22):
+        t += 1.1
+        obs = _dispatched_observation(step, source_step=source, t=t) if action else _observation(step, elapsed=t)
+        result = manager.observe(obs, features=_features("same"),
+            public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"})
+        action = result.action
+        source = step
+        if result.state == "recovery_exhausted":
+            exhausted = result
+    assert exhausted is not None and exhausted.recovery_failed
+    assert exhausted.control_required and exhausted.action is None and exhausted.escalate
+    assert manager.metrics["confirmed_lifecycle_dispatches"] == manager.MAX_ATTEMPTS
     assert manager.metrics["start_attempts"] == manager.MAX_ATTEMPTS
-    assert manager.metrics["recovery_failures"] == 1
+    assert manager.metrics["recovery_exhaustions"] == 1
+    assert manager.state == "recovery_exhausted"
+
+
+def test_lifecycle_failed_dispatch_does_not_consume_retry_budget():
+    manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
+    first = manager.observe(_observation(0), features=_features("same"),
+        public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"})
+    second = manager.observe(_observation(1), features=_features("same"),
+        public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"})
+    assert first.action and second.action == first.action
+    assert manager.metrics["confirmed_lifecycle_dispatches"] == 0
+    assert manager.metrics["failed_lifecycle_dispatches"] == 1
+    assert manager.metrics["start_attempts"] == 0
 
 
 def test_lifecycle_recognizes_terminal_and_overlay_text():
@@ -56,12 +94,14 @@ def test_lifecycle_recognizes_terminal_and_overlay_text():
     assert VisualLifecycleManager.classify_text("Level complete! Continue") == "success"
     assert VisualLifecycleManager.classify_text("Paused - press Escape to resume") == "overlay"
     assert VisualLifecycleManager.classify_text("Press Space to start") == "title"
+    assert VisualLifecycleManager.classify_text("Loading, please wait") == "loading"
 
 
 def test_learned_lifecycle_signature_supplies_its_public_transition_action():
     manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
     item = {"kind": "lifecycle", "label": "title", "meaning": "Start menu",
-        "signature_id": "title-1", "associated_action": "Enter"}
+        "signature_id": "title-1", "region": (.2,.2,.6,.4),
+        "associated_action": {"action": "press_key", "key": "Enter"}}
     result = manager.observe(_observation(0), features=_features("title"),
         visual_matches=[item], public_instructions="Start when ready",
         allowed_keys={"Enter"}, lifecycle_keys={"Enter"})
@@ -69,31 +109,204 @@ def test_learned_lifecycle_signature_supplies_its_public_transition_action():
     assert result.action["key"] == "Enter"
 
 
-def test_rejection_feedback_requires_dispatch_and_penalizes_only_same_scene_target():
+def test_lifecycle_mouse_action_is_normalized_validated_and_region_grounded():
+    manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
+    match = {"kind": "lifecycle", "label": "title", "meaning": "Start button",
+        "signature_id": "title-click", "region": (.25, .4, .5, .2),
+        "associated_action": {"action": "click", "x": .5, "y": .5,
+                              "coordinate_space": "normalized"}, "confidence": .95}
+    decision = manager.observe(_observation(0), features=_features("title"), visual_matches=[match],
+        allowed_keys=(), allow_mouse=True, viewport=(200, 100))
+    assert decision.action == {"action": "click", "x": 100, "y": 50}
+    denied = manager.observe(_observation(0), features=_features("title"), visual_matches=[match],
+        allowed_keys=(), allow_mouse=False, viewport=(200, 100))
+    assert denied.action is None and denied.control_required
+
+
+def test_lifecycle_success_continuation_is_retried_then_exhausted():
+    manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
+    manager.MAX_ATTEMPTS = 2
+    success = [{"kind": "lifecycle", "label": "success", "meaning": "Level complete",
+        "signature_id": "complete", "region": (.4, .4, .2, .2), "confidence": .98,
+        "associated_action": {"action": "press_key", "key": "Enter"}}]
+    first = manager.observe(_observation(0), visual_matches=success, allowed_keys={"Enter"})
+    assert first.state == "success" and first.action["key"] == "Enter"
+    waiting = manager.observe(_dispatched_observation(1, source_step=0, t=1.1, key="Enter"),
+        visual_matches=success, allowed_keys={"Enter"})
+    assert waiting.state == "success" and waiting.action is None and waiting.control_required
+    retry = manager.observe(_observation(2, elapsed=2.2), visual_matches=success, allowed_keys={"Enter"})
+    assert retry.state == "success" and retry.action["key"] == "Enter"
+    exhausted = manager.observe(_dispatched_observation(3, source_step=2, t=3.3, key="Enter"),
+        visual_matches=success, allowed_keys={"Enter"})
+    assert exhausted.state == "recovery_exhausted" and exhausted.escalate
+    assert manager.metrics["restart_attempts"] == 2
+
+
+def test_animated_title_screen_does_not_become_gameplay_from_motion_alone():
+    manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
+    title = [{"kind": "lifecycle", "label": "title", "meaning": "Animated title screen",
+        "signature_id": "title", "region": (.1, .1, .8, .5), "confidence": .98,
+        "associated_action": {"action": "press_key", "key": "Space"}}]
+    first = manager.observe(_observation(0), features=_features("hash1"), visual_matches=title,
+        allowed_keys={"Space"})
+    second = manager.observe(_observation(1), features=_features("hash2", scene_change=True), visual_matches=title,
+        allowed_keys={"Space"})
+    assert first.state == second.state == "title"
+    assert second.control_required
+    uncertain = VisualLifecycleManager(enabled=True, ocr_executable=None).observe(
+        _observation(0), features=_features("changing", scene_change=True))
+    assert uncertain.state == "uncertain" and uncertain.control_required and uncertain.escalate
+
+
+def test_lifecycle_recovery_exhaustion_resets_for_new_visual_strategy():
+    manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
+    manager.MAX_ATTEMPTS = 1
+    first_signature = [{"kind": "lifecycle", "label": "failure", "meaning": "Try again button",
+        "signature_id": "fail-a", "region": (.2, .2, .5, .4), "confidence": .98,
+        "associated_action": {"action": "press_key", "key": "r"}}]
+    first = manager.observe(_observation(0), visual_matches=first_signature, allowed_keys={"r"})
+    exhausted = manager.observe(_dispatched_observation(1, source_step=0, t=1.1, key="r"),
+        visual_matches=first_signature, allowed_keys={"r"})
+    assert exhausted.state == "recovery_exhausted"
+    replacement = [{**first_signature[0], "signature_id": "fail-b",
+        "associated_action": {"action": "press_key", "key": "Enter"}}]
+    recovered = manager.observe(_observation(2, elapsed=1.3), visual_matches=replacement,
+        allowed_keys={"r", "Enter"})
+    assert recovered.state == "failure" and recovered.action["key"] == "Enter"
+    assert manager.metrics["confirmed_lifecycle_dispatches"] == 1
+
+
+def test_rejection_penalties_use_keyboard_identity_and_are_scene_scoped():
     feedback = RejectionFeedback(enabled=True, suppression_s=30)
-    action = {"action": "click", "x": 400, "y": 160, "candidate_id": "click-a"}
-    assert feedback.observe("Can't dig here", action, scene_id="scene-1", now=1,
-                            confirmed_dispatch=False) is None
-    event = feedback.observe("Can't dig here", action, scene_id="scene-1", now=2,
-                             confirmed_dispatch=True)
-    assert event and event["candidate_id"] == "click-a"
-    assert event["target_region"] == "5:2"
-    assert feedback.penalties(scene_id="scene-1", now=3)["click-a"] > 0
-    assert not feedback.penalties(scene_id="scene-2", now=3)
-    assert not feedback.penalties(scene_id="scene-1", now=40)
+    action = {"action": "press_key", "key": "ArrowLeft", "candidate_id": "left"}
+    candidates = ({"id": "left", "action": action},
+                  {"id": "right", "action": {"action": "press_key", "key": "ArrowRight"}})
+    cue = {"signature_id": "reject-1", "meaning": "Can't dig here"}
+    _, onset = feedback.begin_frame(text="", visual_rejection=cue)
+    event = feedback.observe("", action, scene_id="scene-1", now=1,
+        confirmed_dispatch=True, visual_rejection=cue, execution_id="exec-1",
+        observation_id="obs-1", cue_onset=onset)
+    penalties = feedback.penalties(scene_id="scene-1", now=2, candidates=candidates)
+    assert event and event["action_identity"] == "keys:ArrowLeft"
+    assert penalties["left"] > 0 and "right" not in penalties
+    assert not feedback.penalties(scene_id="scene-2", now=2, candidates=candidates)
+    assert not feedback.penalties(scene_id="scene-1", now=40, candidates=candidates)
 
 
 def test_repeated_rejection_increases_penalty_and_scene_change_reconsiders():
     feedback = RejectionFeedback(enabled=True, suppression_s=30)
     action = {"action": "click", "x": 400, "y": 160, "candidate_id": "click-a"}
-    feedback.observe("Can't dig here", action, scene_id="scene-1", now=1,
-                    confirmed_dispatch=True)
-    feedback.observe("Can't dig here", action, scene_id="scene-1", now=2,
-                    confirmed_dispatch=True)
-    penalty = feedback.penalties(scene_id="scene-1", now=3)["click-a"]
+    cue = {"signature_id": "same-cue", "meaning": "Can't dig here"}
+    _, onset = feedback.begin_frame(text="", visual_rejection=cue)
+    feedback.observe("", action, scene_id="scene-1", now=1,
+        confirmed_dispatch=True, visual_rejection=cue, execution_id="exec-1", observation_id="obs-1",
+        cue_onset=onset, viewport=(800, 400))
+    # The same visible indicator persists after an unrelated action: no second count.
+    _, onset = feedback.begin_frame(text="", visual_rejection=cue)
+    assert not onset
+    assert feedback.observe("", {"action": "press_key", "key": "Space"}, scene_id="scene-1", now=2,
+        confirmed_dispatch=True, visual_rejection=cue, execution_id="exec-2", observation_id="obs-2",
+        cue_onset=onset, viewport=(800, 400)) is None
+    # A clear frame followed by the cue creates a distinct attributable occurrence.
+    feedback.begin_frame(text="", visual_rejection=None)
+    _, onset = feedback.begin_frame(text="", visual_rejection=cue)
+    feedback.observe("", action, scene_id="scene-1", now=3,
+        confirmed_dispatch=True, visual_rejection=cue, execution_id="exec-3", observation_id="obs-3",
+        cue_onset=onset, viewport=(800, 400))
+    candidates = ({"id": "click-a", "action": action},)
+    penalty = feedback.penalties(scene_id="scene-1", now=4, candidates=candidates,
+                                 viewport=(800, 400))["click-a"]
     assert penalty == 1.6
     feedback.scene_changed("scene-2")
-    assert not feedback.penalties(scene_id="scene-1", now=3)
+    assert not feedback.penalties(scene_id="scene-2", now=3, candidates=candidates,
+                                  viewport=(800, 400))
+
+
+def test_pixel_and_normalized_coordinates_share_a_spatial_penalty_region():
+    pixel = RejectionFeedback.action_identity(
+        {"action": "click", "x": 200, "y": 200, "button": "left"}, viewport=(800, 400))
+    normalized = RejectionFeedback.action_identity(
+        {"action": "click", "x": .25, "y": .5, "button": "left"}, viewport=(800, 400))
+    distinct = RejectionFeedback.action_identity(
+        {"action": "click", "x": .75, "y": .5, "button": "left"}, viewport=(800, 400))
+    assert pixel == normalized
+    assert pixel != distinct
+
+
+def test_multi_action_macro_attribution_uses_latest_physical_dispatch():
+    capture = time.monotonic()
+    events = (
+        {"event": "keydown", "action": "press_key", "key": "ArrowLeft",
+         "execution_id": "macro:a", "parent_execution_id": "macro", "action_index": 0,
+         "source_observation_id": "obs", "input_dispatch_monotonic_s": capture - .08},
+        {"event": "mousedown", "action": "click", "client_x": 600, "client_y": 200,
+         "button_name": "left", "execution_id": "macro:b", "parent_execution_id": "macro",
+         "action_index": 1, "source_observation_id": "obs",
+         "input_dispatch_monotonic_s": capture - .02},
+    )
+    observation = HarnessObservation(1, .2, observation_id="obs", captured_at_monotonic_s=capture,
+        action_outcome=ActionOutcome(input_events=events))
+    actions = causal_dispatched_actions(observation, viewport=(800, 400))
+    selected, confidence = select_causal_dispatch(actions, captured_at_monotonic_s=capture)
+    assert selected["action"] == "click" and selected["x"] == 600
+    assert selected["execution_id"] == "macro"
+    assert confidence >= .8
+
+
+def test_simultaneous_competing_dispatches_are_not_overconfidently_attributed():
+    capture = time.monotonic()
+    events = tuple({"event": "mousedown", "action": "click", "client_x": x, "client_y": 20,
+        "button_name": "left", "execution_id": f"e{x}", "action_index": x,
+        "source_observation_id": "obs", "input_dispatch_monotonic_s": capture - .01}
+        for x in (10, 80))
+    observation = HarnessObservation(1, .2, observation_id="obs", captured_at_monotonic_s=capture,
+        action_outcome=ActionOutcome(input_events=events))
+    actions = causal_dispatched_actions(observation, viewport=(100, 100))
+    selected, confidence = select_causal_dispatch(actions, captured_at_monotonic_s=capture)
+    assert selected is None and confidence == 0
+
+
+def test_visual_signatures_reject_low_quality_conflicting_and_inapplicable_matches(tmp_path: Path):
+    learned = tmp_path / "learned.png"
+    black = tmp_path / "black.png"
+    red = Image.new("RGB", (64, 64), "black")
+    for x in range(8, 56):
+        for y in range(8, 56):
+            red.putpixel((x, y), (255, 0, 0) if (x + y) % 2 else (0, 0, 255))
+    red.save(learned)
+    Image.new("RGB", (64, 64), "black").save(black)
+    memory = VisualKnowledgeMemory()
+    finding = {"kind": "lifecycle", "label": "title", "meaning": "Start menu",
+        "region": [.1, .1, .8, .8], "visual_anchor": "red blue patterned menu",
+        "associated_action": None, "confidence": .98}
+    assert memory.learn(learned, dict(finding, confidence=.3), observation_id="low", scene_id="s") is None
+    assert memory.learn(learned, finding, observation_id="title", scene_id="s") is not None
+    assert memory.learn(learned, dict(finding, label="overlay", meaning="Pause overlay"),
+        observation_id="overlay", scene_id="s") is not None
+    conflict = memory.recognize(learned, scene_id="s")
+    assert conflict and conflict[0]["label"] == "uncertain"
+    # Resolve the conflict by removing the alternate label; black background stays a non-match.
+    memory._items = [item for item in memory._items if item.label == "title"]
+    assert memory.recognize(learned, scene_id="s")[0]["label"] == "title"
+    assert memory.recognize(black, scene_id="s") == []
+    mechanic = dict(finding, kind="mechanic", label="diggable", meaning="dirt tile")
+    memory.learn(learned, mechanic, observation_id="mechanic", scene_id="s")
+    assert not any(item["kind"] == "mechanic" for item in memory.recognize(learned, scene_id="other"))
+
+
+def test_delayed_ocr_is_discarded_when_capture_or_scene_is_stale():
+    async def run():
+        manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
+        future = asyncio.get_running_loop().create_future()
+        future.set_result("GAME OVER")
+        manager._task = future
+        manager._task_source = ("old-observation", time.monotonic() - .1, "same-scene", "ffffffffffffffff")
+        result = manager.observe(_observation(1), features=_features("0000000000000000"),
+            scene_id="same-scene")
+        assert manager._text == ""
+        assert result.state == "uncertain"
+        await asyncio.sleep(0)
+    asyncio.run(run())
 
 
 def test_vlm_visual_finding_schema_and_validation_are_explicit():
@@ -101,15 +314,16 @@ def test_vlm_visual_finding_schema_and_validation_are_explicit():
     assert "visual_findings" in schema["required"]
     finding = {"kind": "lifecycle", "label": "title",
         "meaning": "Start menu is visible", "region": [0.1, 0.1, 0.8, 0.3],
-        "visual_anchor": "large centered title text", "associated_action": "Space",
+        "visual_anchor": "large centered title text",
+        "associated_action": {"action": "press_key", "key": "Space"},
         "confidence": 0.9}
     valid = validate_visual_findings([finding], allowed_keys={"Space"})
-    assert valid[0]["associated_action"] == "Space"
-    invalid = dict(finding, associated_action="F12")
+    assert valid[0]["associated_action"]["key"] == "Space"
+    invalid = dict(finding, associated_action={"action": "press_key", "key": "F12"})
     try:
         validate_visual_findings([invalid], allowed_keys={"Space"})
     except ValueError as exc:
-        assert "available public control" in str(exc)
+        assert "public control" in str(exc)
     else:
         raise AssertionError("unknown visual action was accepted")
 
@@ -121,7 +335,7 @@ def test_vlm_learned_visual_signature_is_cpu_recognizable_without_ocr(tmp_path: 
     image = Image.new("RGB", (64, 64), "black")
     for x in range(10, 54):
         for y in range(8, 24):
-            image.putpixel((x, y), (255, 255, 255))
+            image.putpixel((x, y), (255, 0, 0) if (x + y) % 2 else (255, 255, 255))
     image.save(title)
     image.save(replay)
     changed_image = Image.new("RGB", (64, 64), "black")
@@ -129,11 +343,12 @@ def test_vlm_learned_visual_signature_is_cpu_recognizable_without_ocr(tmp_path: 
     memory = VisualKnowledgeMemory()
     signature = memory.learn(title, {"kind": "lifecycle", "label": "title",
         "meaning": "Start screen", "region": [0.1, 0.1, 0.8, 0.4],
-        "visual_anchor": "white title bar", "associated_action": "Space",
+        "visual_anchor": "red and white title pattern",
+        "associated_action": {"action": "press_key", "key": "Space"},
         "confidence": 0.95}, observation_id="ep:0", scene_id="scene:0")
     assert signature is not None
-    assert memory.recognize(replay)[0]["label"] == "title"
-    assert not memory.recognize(changed)
+    assert memory.recognize(replay, scene_id="different-scene")[0]["label"] == "title"
+    assert not memory.recognize(changed, scene_id="scene:0")
     assert memory.summaries()[0]["meaning"] == "Start screen"
 
 
@@ -141,17 +356,25 @@ def test_learned_visual_rejection_is_correlated_to_actual_dispatched_action():
     feedback = RejectionFeedback(enabled=True)
     action = {"action": "click", "x": 400, "y": 160, "candidate_id": "dig"}
     signature = {"signature_id": "sig-1", "meaning": "Can't dig here"}
+    _, onset = feedback.begin_frame(text="", visual_rejection=signature)
     assert feedback.observe("", action, scene_id="cave", now=1,
-        confirmed_dispatch=False, visual_rejection=signature) is None
+        confirmed_dispatch=False, visual_rejection=signature, cue_onset=onset) is None
+    feedback.begin_frame(text="", visual_rejection=None)
+    _, onset = feedback.begin_frame(text="", visual_rejection=signature)
     result = feedback.observe("", action, scene_id="cave", now=2,
-        confirmed_dispatch=True, visual_rejection=signature)
+        confirmed_dispatch=True, visual_rejection=signature, execution_id="macro:act:2",
+        observation_id="obs-2", cue_onset=onset)
     assert result["signature_id"] == "sig-1"
     assert result["candidate_id"] == "dig"
 
 
 def test_accepted_visual_findings_are_stored_in_episode_memory(tmp_path: Path):
     image_path = tmp_path / "known.png"
-    Image.new("RGB", (32, 32), "white").save(image_path)
+    image = Image.new("RGB", (32, 32), "black")
+    for x in range(32):
+        for y in range(32):
+            image.putpixel((x, y), (255, 0, 0) if x % 2 else (0, 0, 255))
+    image.save(image_path)
     harness = HybridHarness(model_id="codex-player", response_mode="v8.1-coaching")
     harness._episode_id = "ep"
     proposal = SimpleNamespace(
@@ -160,27 +383,65 @@ def test_accepted_visual_findings_are_stored_in_episode_memory(tmp_path: Path):
         staged_strategic_update={"persistent_knowledge": {}, "scene_state": {},
             "visual_findings": [{"kind": "rejection", "label": "can't dig",
                 "meaning": "The target cannot be dug", "region": [0, 0, 1, 1],
-                "visual_anchor": "red error banner", "associated_action": "",
+                "visual_anchor": "red error banner", "associated_action": None,
                 "confidence": 0.9}]},
         proposal_id="p1")
     harness._commit_strategic_update(proposal)
     assert harness.metrics["visual_signatures_learned"] == 1
-    assert harness.visual_knowledge.recognize(image_path)[0]["meaning"] == "The target cannot be dug"
+    assert harness.visual_knowledge.recognize(image_path, scene_id="scene:1")[0]["meaning"] == "The target cannot be dug"
 
 
-def test_deterministic_rejection_replay_reduces_rejected_candidate_selection_by_over_80_percent():
+def test_deterministic_rejection_replay_reduces_rejected_candidate_selection_by_over_80_percent(tmp_path: Path):
+    from harnesses.base import ActionOutcome
     rejected = {"action": "click", "x": 0.25, "y": 0.5, "button": "left"}
     alternative = {"action": "click", "x": 0.75, "y": 0.5, "button": "left"}
-    baseline = AdaptiveExplorer(ExplorerConfig(seed=67))
-    adapted = AdaptiveExplorer(ExplorerConfig(seed=67))
+    baseline = AdaptiveExplorer(ExplorerConfig(seed=1))
+    adapted = AdaptiveExplorer(ExplorerConfig(seed=1))
     baseline.candidates = [rejected, alternative]
     adapted.candidates = [rejected, alternative]
-    rejected_id = adapted._action_id(0, rejected)
-    adapted.set_action_penalties({rejected_id: 1.6})
-    baseline_repeats = sum(baseline._select("replay", force_explore=True)[0] == 0
-                           for _ in range(100))
-    adapted_repeats = sum(adapted._select("replay", force_explore=True)[0] == 0
-                          for _ in range(100))
+    signature_image = tmp_path / "rejection.png"
+    image = Image.new("RGB", (100, 100), "black")
+    for x in range(10, 40):
+        for y in range(5, 20):
+            image.putpixel((x, y), (255, 0, 0) if (x + y) % 2 else (0, 0, 255))
+    image.save(signature_image)
+    visual = VisualKnowledgeMemory()
+    signature = visual.learn(signature_image, {"kind": "rejection", "label": "can't dig",
+        "meaning": "Can't dig here", "region": [.1, .05, .3, .15],
+        "visual_anchor": "red and blue rejection banner", "associated_action": None,
+        "confidence": .98}, observation_id="discover", scene_id="scene")
+    feedback = RejectionFeedback(enabled=True)
+    baseline_repeats = 0
+    adapted_repeats = 0
+    candidates = adapted.action_candidates()
+    for step in range(100):
+        baseline_repeats += baseline._select("replay", force_explore=True)[0] == 0
+        selected, _ = adapted._select("replay", force_explore=True)
+        if selected == 0:
+            adapted_repeats += 1
+            capture = time.monotonic()
+            event = {"event": "mousedown", "action": "click", "client_x": 25,
+                "client_y": 50, "button_name": "left", "execution_id": f"macro:{step}",
+                "parent_execution_id": f"macro:{step}", "candidate_id": adapted._action_id(0, rejected),
+                "action_index": 0, "source_observation_id": f"obs:{step}",
+                "input_dispatch_monotonic_s": capture - .01}
+            observation = HarnessObservation(step, step * .2, screenshot_path=signature_image,
+                observation_id=f"obs:{step}", captured_at_monotonic_s=capture,
+                action_outcome=ActionOutcome(input_events=(event,)))
+            matched = visual.recognize(signature_image, scene_id="scene")[0]
+            causal, certainty = select_causal_dispatch(
+                causal_dispatched_actions(observation, viewport=(100, 100)),
+                captured_at_monotonic_s=capture)
+            _, onset = feedback.begin_frame(text="", visual_rejection=matched)
+            feedback.observe("", causal, scene_id="scene", now=1,
+                confirmed_dispatch=bool(causal and causal["dispatches"]),
+                visual_rejection=matched, observation_id=f"obs:{step}",
+                execution_id=causal["execution_id"], certainty=certainty,
+                viewport=(100, 100), cue_onset=onset)
+            adapted.set_action_penalties(feedback.penalties(scene_id="scene", now=1,
+                candidates=candidates, viewport=(100, 100)))
+        else:
+            feedback.begin_frame(text="", visual_rejection=None)
     assert baseline_repeats > 0
     assert adapted_repeats <= baseline_repeats * 0.2
 
@@ -193,7 +454,7 @@ def test_hybrid_lifecycle_action_uses_existing_proposal_and_release_authority(tm
                 context=RoleContext(role_description="player", control_notes="Press Space to start"))],
             width=32, height=32)
         context = HarnessContext("test", game, None, ActionContract(), seed=67)
-        harness = HybridHarness(model_id="codex-player", response_mode="strategic",
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1-coaching",
             explorer_config=ExplorerConfig(seed=67), lifecycle_enabled=True)
         await harness.activate(context)
         harness._schedule = lambda observation: None
@@ -205,16 +466,33 @@ def test_hybrid_lifecycle_action_uses_existing_proposal_and_release_authority(tm
             for y in range(12, 22):
                 image.putpixel((x, y), (255, 255, 255))
         image.save(active_path)
+        for x in range(12, 22):
+            for y in range(12, 22):
+                image.putpixel((x, y), (255, 0, 0) if (x + y) % 2 else (0, 0, 255))
+        image.save(active_path)
         started = time.monotonic()
         first = await harness.decide(HarnessObservation(0, 0, screenshot_path=first_path,
             episode_id="test", observation_id="test:0", captured_at_monotonic_s=started,
             remaining_s=10))
-        assert first.decision.plan.actions[0]["key"] == "Space"
+        assert first.decision.plan.actions[0].get("key") == "Space", first.decision.plan.actions
         assert first.release_inputs
-        second = await harness.decide(HarnessObservation(1, 0.2, screenshot_path=active_path,
+        harness.visual_knowledge.learn(active_path, {"kind": "lifecycle", "label": "active",
+            "meaning": "HUD and active playfield", "region": [.2, .2, .6, .6],
+            "visual_anchor": "colored active field", "associated_action": None,
+            "confidence": .98}, observation_id="learned", scene_id="scene:0")
+        dispatch = {"event": "keydown", "action": "press_key", "key": "Space",
+            "source_observation_id": "test:0", "execution_id": "start:0",
+            "action_index": 0, "input_dispatch_monotonic_s": started + .05}
+        second = await harness.decide(HarnessObservation(1, 0.2, screenshot_path=first_path,
             episode_id="test", observation_id="test:1",
-            captured_at_monotonic_s=time.monotonic(), remaining_s=9.8))
+            captured_at_monotonic_s=started + .2, remaining_s=9.8,
+            action_outcome=ActionOutcome(input_events=(dispatch,))))
+        assert harness.last_trace["lifecycle"]["state"] == "title"
+        assert second.release_inputs and not second.decision.plan.actions
+        third = await harness.decide(HarnessObservation(2, 1.4, screenshot_path=active_path,
+            episode_id="test", observation_id="test:2",
+            captured_at_monotonic_s=started + 1.4, remaining_s=8.6))
         assert harness.last_trace["lifecycle"]["state"] == "active"
-        assert all(action.get("key") != "Space" for action in second.decision.plan.actions)
+        assert all(action.get("key") != "Space" for action in third.decision.plan.actions)
         await harness.close()
     asyncio.run(run())
