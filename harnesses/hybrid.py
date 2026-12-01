@@ -183,6 +183,18 @@ COMPACT_RESPONSE_SCHEMA_VERSION = "gca-compact-v1"
 V7_RESPONSE_SCHEMA_VERSION = "gca-v7-coaching-v1"
 V71_RESPONSE_SCHEMA_VERSION = "gca-v7.1-coaching-v1"
 V7_RESPONSE_MODES = frozenset({"v7-coaching", "v7.1-coaching"})
+
+
+def _final_execution_mode(*, macro_selected: bool, generated_controller: bool,
+                          controller_preserved: bool, controller_terminated: bool,
+                          immediate_used: bool, requested_mode: str | None) -> str:
+    if macro_selected:
+        return "macro"
+    if generated_controller or controller_preserved:
+        return "controller"
+    if controller_terminated or (requested_mode == "macro" and not immediate_used):
+        return "cpu"
+    return requested_mode or "cpu"
 V7_COACHING_INSTRUCTIONS = """You are the strategic coach for a continuously running CPU game agent. React to triggering events and compare the previous strategy's expected outcomes with actual inputs and visual effects. Keep the objective persistent when supported; choose continue, adjust, replace, or explore. Required fields: situation, objective, decision, preferred_actions, ineffective_actions, action_combinations, trial_duration_s, expected_outcomes, reassessment_conditions, mechanics, confidence, execution_mode. Candidate arrays must use exact IDs from the supplied list. Trial duration is 0.2, 0.4, 0.8, or null. Describe expected visible outcomes and reassessment conditions. Mechanics updates need confidence and provenance. Choose execution_mode=cpu, macro, or controller. For CPU, macro may be null or omitted. For macro, provide a short DSL program. For controller, provide a complete V6-compatible controller object and controller_decision=replace; set macro=null. Other modes may omit controller fields, or set controller=null and controller_decision=continue. Terminate only the exact active controller identified in runtime_constraints. Controller source is validated and isolated before activation. No evaluator state. Return JSON only."""
 
 V7_RESPONSE_SCHEMA: dict[str, Any] = {
@@ -1086,6 +1098,12 @@ class HybridHarness:
             "macro_generation_attempts": 0, "raw_model_outputs": [],
             "response_modes": {"macro": 0, "cpu": 0, "strategic": 0,
                                 "controller": 0, "native-qwen": 0},
+            "response_requested_modes": {"macro": 0, "cpu": 0, "strategic": 0,
+                                         "controller": 0, "native-qwen": 0},
+            "response_selected_modes": {"macro": 0, "cpu": 0, "strategic": 0,
+                                         "controller": 0, "native-qwen": 0},
+            "response_executed_modes": {"macro": 0, "cpu": 0, "strategic": 0,
+                                         "controller": 0, "native-qwen": 0},
             "response_mode_events": [],
             "structured_response_attempts": 0, "structured_response_valid": 0,
             "structured_response_invalid": 0, "structured_response_received": 0,
@@ -1215,6 +1233,10 @@ class HybridHarness:
     @property
     def last_trial_horizon_s(self):
         return self.explorer.last_trial_horizon_s
+
+    @property
+    def last_reward_updates(self):
+        return self.explorer.last_reward_updates
 
     @property
     def _decision_index(self):
@@ -1699,8 +1721,11 @@ class HybridHarness:
                 self._record_macro_selection(completed, mode="controller",
                     execution_owner=generated_controller_id)
         elif completed is not None and completed.response_mode in {"macro", "cpu", "controller"}:
-            selected_mode = ("controller" if preserve_active_controller else
-                             "cpu" if completed.response_mode == "macro" else completed.response_mode)
+            selected_mode = _final_execution_mode(macro_selected=macro_proposal is not None,
+                generated_controller=generated_controller_id is not None,
+                controller_preserved=preserve_active_controller,
+                controller_terminated=controller_terminated_this_decision,
+                immediate_used=immediate_used, requested_mode=completed.response_mode)
             owner = (getattr(active_before_arbitration, "controller_id", None)
                      if preserve_active_controller else
                      self.controller_id if selected_mode == "cpu" else selected_mode)
@@ -1718,7 +1743,15 @@ class HybridHarness:
                 {name: getattr(guidance, name) for name in guidance.__dataclass_fields__} if guidance else None),
             "immediate_proposal_used": immediate_used,
             "cpu_action": cpu.decision.plan.actions[0] if cpu.decision.plan.actions else None,
+            "cpu_candidate_id": cpu.candidate_id,
             "selected_action": selected_plan.actions[0] if selected_plan.actions else None,
+            "selected_execution_mode": _final_execution_mode(
+                macro_selected=macro_proposal is not None,
+                generated_controller=generated_controller_id is not None,
+                controller_preserved=preserve_active_controller,
+                controller_terminated=controller_terminated_this_decision,
+                immediate_used=immediate_used,
+                requested_mode=completed.response_mode if completed is not None else None),
             "guidance_influenced_cpu": influenced,
             "guidance_effect": dict(self.explorer.last_guidance_effect),
             "scene_changed": scene_changed,
@@ -1930,6 +1963,12 @@ class HybridHarness:
             execution_owner = execution_owner or (
                 getattr(self._active_generated_runtime, "controller_id", None) or "controller")
         elif event.get("executed_mode") is None:
+            previous_selected = event.get("selected_mode")
+            counts = self.metrics.setdefault("response_selected_modes", {})
+            if previous_selected != mode:
+                if previous_selected in counts:
+                    counts[previous_selected] = max(0, int(counts[previous_selected]) - 1)
+                counts[mode] = int(counts.get(mode, 0)) + 1
             event["selected_mode"] = mode
         if execution_owner is not None and (
                 event.get("executed_mode") is None or reason == "suppressed_by_active_controller"):
@@ -1941,10 +1980,20 @@ class HybridHarness:
                       if item.get("proposal_id") == proposal.proposal_id), None)
         if event is None:
             return
+        old_selected = event.get("selected_mode")
+        selected_counts = self.metrics.setdefault("response_selected_modes", {})
+        if old_selected != mode:
+            if old_selected in selected_counts:
+                selected_counts[old_selected] = max(0, int(selected_counts[old_selected]) - 1)
+            selected_counts[mode] = int(selected_counts.get(mode, 0)) + 1
         event["selected_mode"] = mode
         event["execution_owner"] = execution_owner
         if executed:
+            if event.get("executed_mode") is None:
+                counts = self.metrics.setdefault("response_executed_modes", {})
+                counts[mode] = int(counts.get(mode, 0)) + 1
             event["executed_mode"] = mode
+            event["executed_inputs"] = int(event.get("executed_inputs", 0)) + 1
 
     def _register_macro_compilation_attempt(self, macro_id: str | None,
                                             proposal_id: str | None, *,
@@ -3165,12 +3214,17 @@ class HybridHarness:
                     event["proposal_id"] = proposal_id
         self.metrics["response_modes"][response_mode] = int(
             self.metrics["response_modes"].get(response_mode, 0)) + 1
+        for name, selected in (("response_requested_modes", requested_response_mode),
+                               ("response_selected_modes", response_mode)):
+            counts = self.metrics.setdefault(name, {})
+            counts[selected] = int(counts.get(selected, 0)) + 1
+        self.metrics.setdefault("response_executed_modes", {}).setdefault("macro", 0)
         self.metrics["response_mode_events"].append({
             "request_id": request.request_id, "proposal_id": proposal_id,
             "requested_mode": requested_response_mode,
             "effective_mode": response_mode, "reason": response_reason,
             "selected_mode": response_mode, "executed_mode": None,
-            "execution_owner": None,
+            "execution_owner": None, "executed_inputs": 0,
         })
         if macro_id:
             if action_program is not None:

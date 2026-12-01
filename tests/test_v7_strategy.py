@@ -183,6 +183,11 @@ def test_v7_mode_selects_versioned_coaching_prompt_and_contract():
     assert V7_COACHING_INSTRUCTIONS in harness.vlm.config.prompt_suffix
 
 
+def test_hybrid_exposes_explorer_reward_updates_for_benchmark_telemetry():
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    assert harness.last_reward_updates is harness.explorer.last_reward_updates
+
+
 def test_v71_mode_uses_a_separate_typed_macro_contract():
     v7 = HybridHarness(model_id="codex-player", response_mode="v7-coaching")
     v71 = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
@@ -545,6 +550,54 @@ def test_bug20_interruption_preserves_macro_execution_history():
     assert harness.metrics["macro_compilation_successes"] == 1
     assert harness.metrics["macro_execution_attempts"] == 1
     assert harness.metrics["macros_interrupted"] == 1
+
+
+def test_bug25_macro_is_not_executed_until_first_input_dispatch():
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    proposal = StrategicProposal(StrategicRequest("r", "ep", "ep:0", 1, 10, "objective"),
+        ActionContract().normalize([]), 1, proposal_id="dispatch-p", macro_id="dispatch-m")
+    harness.metrics["response_mode_events"].append({"proposal_id": "dispatch-p",
+        "requested_mode": "macro", "selected_mode": "macro", "executed_mode": None})
+    harness.metrics["response_selected_modes"]["macro"] += 1
+    harness._record_macro_selection(proposal, mode="macro", execution_owner="macro:dispatch-m")
+    event = harness.metrics["response_mode_events"][-1]
+    assert event.get("executed_mode") is None
+    assert harness.metrics["response_executed_modes"]["macro"] == 0
+
+    harness._record_macro_selection(proposal, mode="macro",
+        execution_owner="macro:dispatch-m", executed=True)
+    assert event["executed_mode"] == "macro" and event["executed_inputs"] == 1
+    assert harness.metrics["response_executed_modes"]["macro"] == 1
+    harness._record_macro_terminal(proposal, state="interrupted", reason="later_interrupt")
+    assert event["executed_mode"] == "macro"  # terminal outcome does not rewrite history
+
+
+def test_bug26_final_controller_failure_arbitration_selects_cpu():
+    from harnesses.hybrid import _final_execution_mode
+
+    assert _final_execution_mode(macro_selected=False, generated_controller=False,
+        controller_preserved=False, controller_terminated=True, immediate_used=False,
+        requested_mode="controller") == "cpu"
+
+
+def test_bug23_runtime_macro_rejection_can_reuse_valid_cpu_candidate():
+    from gca.gga_benchmark import _validated_cpu_macro_fallback
+
+    harness = SimpleNamespace(last_trace={"cpu_action": {"action": "press_key",
+        "key": "ArrowRight", "duration": 0.1}})
+    actions = _validated_cpu_macro_fallback(harness, "game", lambda values: values)
+    assert actions == [{"action": "press_key", "key": "ArrowRight", "duration": 0.1}]
+    harness.last_trace["cpu_action"] = None
+    assert _validated_cpu_macro_fallback(harness, "game", lambda values: values) == []
+
+
+def test_bug24_scene_identity_ignores_expected_per_action_visual_changes():
+    from gca.gga_benchmark import _macro_scene_transitioned
+
+    assert not _macro_scene_transitioned("ep:0", "ep:0")
+    assert _macro_scene_transitioned("ep:0", "ep:1")
 
 
 def test_bug22_generated_controller_compile_attempts_are_registered_once():

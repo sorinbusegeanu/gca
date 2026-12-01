@@ -350,6 +350,23 @@ def _adapt_and_validate_macro(
     return adapted
 
 
+def _validated_cpu_macro_fallback(harness: HybridHarness, game_id: str,
+                                  validate_action: Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
+                                  ) -> list[dict[str, Any]]:
+    """Return the preselected CPU action when a macro fails runtime checks."""
+    trace = getattr(harness, "last_trace", {})
+    action = trace.get("cpu_action") if isinstance(trace, dict) else None
+    if not isinstance(action, dict):
+        return []
+    return validate_action(_adapt_gga_actions(game_id, [action]))
+
+
+def _macro_scene_transitioned(source_scene_id: str | None,
+                             current_scene_id: str | None) -> bool:
+    """Scene identity, not ordinary frame difference, protects a running macro."""
+    return source_scene_id is not None and current_scene_id is not None and source_scene_id != current_scene_id
+
+
 def _macro_completion_status(*, errors: bool, horizon_reached: bool,
                              completed_actions: int, total_actions: int,
                              interrupted: bool = False) -> str:
@@ -1089,6 +1106,14 @@ async def _run_game(
                 first_action = False
                 if errors:
                     raise RuntimeError(str(errors[0].get("reason", "macro action failed")))
+                if first_action and isinstance(harness, HybridHarness) and active_macro_proposal is not None:
+                    harness._record_macro_selection(active_macro_proposal, mode="macro",
+                        execution_owner=f"macro:{execution_id}", executed=True)
+                    harness.metrics["macro_events"].append({
+                        "macro_id": active_macro_proposal.macro_id,
+                        "proposal_id": active_macro_proposal.proposal_id,
+                        "state": "input_dispatched", "input_count": 1,
+                    })
                 last_macro_action_completed_at = time.monotonic()
 
             await macro_executor.run(compiled, execute_one)
@@ -1309,8 +1334,9 @@ async def _run_game(
                 else None
             )
             if (isinstance(harness, HybridHarness) and active_macro is not None and
-                    harness.last_trace.get("scene_changed") and
-                    not active_macro.coordinate_sensitive):
+                    active_macro_proposal is not None and
+                    _macro_scene_transitioned(active_macro_proposal.request.source_scene_id,
+                                              harness.last_trace.get("scene_id"))):
                 await interrupt_active_macro("scene_change")
             if (isinstance(harness, HybridHarness) and active_macro is not None and
                     active_macro_proposal is not None and
@@ -1451,6 +1477,7 @@ async def _run_game(
             if (isinstance(harness, HybridHarness) and macro_proposal is not None and
                     macro_proposal.action_program is not None):
                 macro = macro_proposal.action_program
+                macro_rejected = False
                 try:
                     macro = _adapt_and_validate_macro(
                         harness, macro_proposal, macro, game_id=game.game_id,
@@ -1465,6 +1492,7 @@ async def _run_game(
                     harness.discard_pending_outcome()
                     macro_proposal = None
                     macro = None
+                    macro_rejected = True
                 if macro is not None:
                     current_scene_id = harness.scene_id
                     valid_macro = macro_proposal.is_action_program_valid_for(
@@ -1482,11 +1510,15 @@ async def _run_game(
                         harness._record_rejection(reason)
                         harness._record_macro_terminal(
                             macro_proposal, state=terminal_state, reason=reason)
+                        harness._record_macro_selection(macro_proposal, mode="cpu",
+                            execution_owner=harness.controller_id)
                         _write_jsonl(macro_events_path, {
                             "status": "rejected", "reason": reason,
                             "elapsed_s": round(time.monotonic() - started, 4),
                             "source": macro.source,
                         })
+                        macro_rejected = True
+                        macro_proposal = None
                     else:
                         if active_macro is not None:
                             await interrupt_active_macro("replaced_by_new_macro")
@@ -1521,7 +1553,7 @@ async def _run_game(
                         held_buttons.clear()
                         harness.metrics["macros_accepted"] += 1
                         harness._record_macro_selection(macro_proposal, mode="macro",
-                            execution_owner=f"macro:{active_macro_id}", executed=True)
+                            execution_owner=f"macro:{active_macro_id}")
                         if getattr(harness, "response_mode", None) == "v7.1-coaching":
                             harness.metrics["macro_acceptance_successes"] += 1
                             harness.metrics["macro_execution_attempts"] += 1
@@ -1543,7 +1575,25 @@ async def _run_game(
                             "macro_id": macro_proposal.macro_id,
                             "proposal_id": macro_proposal.proposal_id,
                             "state": "accepted",
+                            "task_created": True,
                         })
+                if macro_rejected:
+                    original_macro = getattr(proposal, "macro_proposal", None)
+                    if original_macro is not None:
+                        harness._record_macro_selection(original_macro, mode="cpu",
+                            execution_owner=harness.controller_id)
+                    try:
+                        executed_actions = _validated_cpu_macro_fallback(
+                            harness, game.game_id, validate_actions)
+                    except (TypeError, ValueError) as exc:
+                        executed_actions = []
+                        action_failures += 1
+                        previous_result = {"actions": [], "errors": [
+                            {"reason": f"CPU macro fallback validation: {exc}"}]}
+                    if executed_actions:
+                        action = executed_actions[0]
+                        # The CPU candidate was computed before macro arbitration.
+                        harness.last_trace["macro_fallback_selected"] = True
             if (isinstance(harness, HybridHarness) and active_macro is not None and
                     program is not None and not program.done()):
                 harness.discard_pending_outcome()
@@ -1570,7 +1620,10 @@ async def _run_game(
                             macro_proposal is None):
                         harness.metrics["decisions_influenced"] += 1
                     selected_candidate_id = (
-                        proposal.candidate_id if proposal is not None and
+                        (harness.last_trace.get("cpu_candidate_id")
+                         if isinstance(harness, HybridHarness) and
+                         harness.last_trace.get("macro_fallback_selected") else
+                         proposal.candidate_id) if proposal is not None and
                         not (isinstance(harness, HybridHarness) and
                              harness.last_trace.get("immediate_proposal_used")) and
                         macro_proposal is None else None
