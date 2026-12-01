@@ -334,6 +334,9 @@ def test_v71_invalid_macro_keeps_guidance_and_records_validation_fallback(tmp_pa
         assert proposal.response_mode == "cpu"
         assert "fallback" in proposal.response_reason
         assert proposal.controller_decision == "continue"
+        strategy_update = proposal.staged_strategic_update["scene_state"]["strategy"]
+        assert strategy_update["execution_mode"] == "cpu"
+        assert strategy_update["controller_requested"] is False
         assert harness.metrics["macro_validation_attempts"] == 1
         assert harness.metrics["macro_validation_successes"] == 0
         assert harness.metrics["macro_compilation_attempts"] == 0
@@ -342,6 +345,54 @@ def test_v71_invalid_macro_keeps_guidance_and_records_validation_fallback(tmp_pa
         assert harness.metrics["macro_failure_reasons"] == {
             "tap interval must be in 50..5000 ms": 1}
         await harness.close()
+    asyncio.run(run())
+
+
+def test_v71_compilation_failure_updates_staged_mode_and_preserves_controller_decision(tmp_path, monkeypatch):
+    import harnesses.hybrid as hybrid_module
+
+    def fail_compile(*_args, **_kwargs):
+        raise ActionProgramError("forced compiler rejection")
+
+    monkeypatch.setattr(hybrid_module, "compile_typed_macro", fail_compile)
+
+    async def run():
+        game = SimpleNamespace(game_rules="Press a to move.", width=48, height=32,
+            player=SimpleNamespace(controls=SimpleNamespace(allowed_keys={"a"},
+                lifecycle_keys=set(), allow_clicks=False),
+                context=SimpleNamespace(control_notes="Press a.", role_description="Player")))
+        harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+        await harness.activate(HarnessContext("ep", game, None, ActionContract(), seed=67))
+        candidate_ids = tuple(item["id"] for item in harness.explorer.action_candidates())
+        response = _response(execution_mode="macro", macro=[{
+            "command": "tap", "key": "a", "count": 1, "interval_ms": 50,
+        }], preferred_actions=[candidate_ids[0]], ineffective_actions=[], action_combinations=[])
+
+        class Backend:
+            action_contract = harness.vlm.action_contract
+            _client = None
+            async def reset(self, _context): pass
+            async def step(self, _observation): return Decision(structured_response=response)
+            async def close(self): pass
+
+        harness.vlm = Backend()
+        path = tmp_path / "compiler-failure.png"
+        Image.new("RGB", (48, 32), "black").save(path)
+        now = time.monotonic()
+        observation = HarnessObservation(0, 0, screenshot_path=path, episode_id="ep",
+            observation_id="ep:0", captured_at_monotonic_s=now, remaining_s=20,
+            public_info={"width": 48, "height": 32})
+        request = StrategicRequest("req-compile-failure", "ep", "ep:0", now, now + 90,
+            "reach the exit", source_scene_id="ep:0", candidate_ids=candidate_ids)
+        proposal = await harness.propose(request, observation)
+        assert proposal.guidance.immediate_objective == "reach the exit"
+        assert proposal.action_program is None
+        assert proposal.response_mode == "cpu"
+        assert proposal.controller_decision == "continue"
+        assert proposal.staged_strategic_update["scene_state"]["strategy"]["execution_mode"] == "cpu"
+        assert proposal.staged_strategic_update["scene_state"]["strategy"]["controller_requested"] is False
+        await harness.close()
+
     asyncio.run(run())
 
 
@@ -382,6 +433,8 @@ def test_v71_coordinate_macro_survives_one_second_when_latest_target_is_unchange
         proposal = await harness.propose(request, observation)
         assert proposal.action_program is not None
         assert proposal.action_program.max_observation_age_s == 30.0
+        from harnesses.macros import COORDINATE_REGION_MAX_DISTANCE
+        assert proposal.applicability_conditions["screenshot_similarity_max_distance"] == COORDINATE_REGION_MAX_DISTANCE
         assert proposal.is_action_program_valid_for(observation, now + 1.5, scene_id="ep:0")
         assert harness._applicability_failures(proposal, observation) == []
         await harness.close()

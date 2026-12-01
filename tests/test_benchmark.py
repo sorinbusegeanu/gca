@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,9 +13,9 @@ from catalog.tasks import load_task
 from gca.benchmark import (
     _inference_mode_for_suite, build_results, parser, read_decision_metrics, select_cases,
 )
-from gca.gga_benchmark import _macro_completion_status
+from gca.gga_benchmark import _latest_observation, _macro_completion_status
 from harnesses.actions import ActionContract
-from harnesses.base import Decision, PublicTaskInstructions
+from harnesses.base import Decision, HarnessObservation, PublicTaskInstructions
 from tools.session_runner.automated import AutomatedTrajectoryRecorder
 from tools.session_runner import runner as session_runner_module
 from tools.session_runner.runner import SessionConfig, SessionRunner
@@ -32,9 +33,25 @@ def test_macro_completion_status_counts_only_full_success_as_completed():
     assert _macro_completion_status(errors=False, horizon_reached=True,
                                     completed_actions=3, total_actions=3) == "completed"
     assert _macro_completion_status(errors=False, horizon_reached=False,
-                                    completed_actions=1, total_actions=3) == "horizon_exhausted"
+                                    completed_actions=1, total_actions=3) == "execution_failed"
+    assert _macro_completion_status(errors=False, horizon_reached=False,
+                                    completed_actions=1, total_actions=3,
+                                    interrupted=True) == "interrupted"
     assert _macro_completion_status(errors=True, horizon_reached=False,
                                     completed_actions=1, total_actions=3) == "execution_failed"
+
+
+def test_coordinate_macro_revalidation_selects_newest_available_frame(tmp_path):
+    old = tmp_path / "old.png"
+    new = tmp_path / "new.png"
+    old.touch()
+    new.touch()
+    observation = HarnessObservation(0, 1.0, screenshot_path=old,
+                                     screenshot_archive_path=old)
+    current = _latest_observation(observation, deque([(1.1, new)]))
+    assert current is not None
+    assert current.screenshot_path == new
+    assert current.screenshot_archive_path == new
 
 
 def test_catalog_contains_all_bundled_tasks() -> None:

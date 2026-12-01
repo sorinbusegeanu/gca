@@ -22,6 +22,21 @@ MAX_TAP_COUNT = 100
 MAX_EXPANDED_ACTIONS = 256
 MAX_SIMULTANEOUS_KEYS = 8
 MIN_TAP_INTERVAL_MS = round(TAP_DURATION_S * 1000)
+COORDINATE_REGION_MAX_DISTANCE = 0.02
+MACRO_TERMINAL_STATES = frozenset({
+    "completed", "horizon_exhausted", "interrupted", "execution_failed",
+    "rejected", "expired", "validation_failed", "compilation_failed",
+})
+MACRO_TERMINAL_COUNTERS = {
+    "completed": "macros_completed",
+    "horizon_exhausted": "macro_horizon_completions",
+    "interrupted": "macros_interrupted",
+    "execution_failed": "macros_interrupted",
+    "rejected": "macros_rejected",
+    "expired": "macros_expired",
+    "validation_failed": "macros_rejected",
+    "compilation_failed": "macros_rejected",
+}
 _DURATION = re.compile(r"^[0-9]+$")
 # Codex strict structured output rejected a literal quote enum value. Conservatively
 # omit quote, backslash and control characters from the shared schema's key vocabulary.

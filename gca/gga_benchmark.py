@@ -39,7 +39,8 @@ from harnesses.actions import validate_competition_actions
 from harnesses.vlm import VLMConfig, VLMHarness
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.hybrid import HybridHarness
-from harnesses.macros import CompiledActionProgram, MacroExecutor
+from harnesses.macros import (COORDINATE_REGION_MAX_DISTANCE,
+                              CompiledActionProgram, MacroExecutor)
 from harnesses.runtime import GameplayController
 from tools.trace import TraceWriter
 from tools.trace.render import render_episode, render_tree
@@ -282,12 +283,29 @@ def _adapt_compiled_macro(game_id: str, program: CompiledActionProgram,
 
 
 def _macro_completion_status(*, errors: bool, horizon_reached: bool,
-                             completed_actions: int, total_actions: int) -> str:
+                             completed_actions: int, total_actions: int,
+                             interrupted: bool = False) -> str:
+    if interrupted:
+        return "interrupted"
     if errors:
         return "execution_failed"
     if completed_actions == total_actions:
         return "completed"
-    return "horizon_exhausted" if horizon_reached or completed_actions < total_actions else "execution_failed"
+    return "horizon_exhausted" if horizon_reached else "execution_failed"
+
+
+class _MacroTargetValidationError(RuntimeError):
+    """Raised when a coordinate target cannot be verified before dispatch."""
+
+
+def _latest_observation(observation: HarnessObservation | None,
+                        frames: deque[tuple[float, Path]]) -> HarnessObservation | None:
+    if observation is None:
+        return None
+    if frames and frames[-1][0] > observation.t:
+        path = frames[-1][1]
+        return replace(observation, screenshot_path=path, screenshot_archive_path=path)
+    return observation
 
 
 def _game_context(game, seed: int, action_contract) -> HarnessContext:
@@ -684,6 +702,7 @@ async def _run_game(
     generated_input_time = GeneratedInputTimeTracker()
     held_execution: dict[str, Any] = {}
     frames: deque[tuple[float, Path]] = deque(maxlen=8)
+    latest_observation: HarnessObservation | None = None
     frame_counter = [0]
     try:
         if isinstance(harness, HybridHarness):
@@ -787,8 +806,12 @@ async def _run_game(
                 result = finished_program.result()
                 if isinstance(result, list):
                     completed_errors = result
+            except _MacroTargetValidationError as exc:
+                completed_errors = [{"reason": str(exc), "kind": "macro_target_validation"}]
             except Exception as exc:
                 completed_errors = [{"reason": f"{type(exc).__name__}: {exc}"}]
+            target_invalidated = any(
+                error.get("kind") == "macro_target_validation" for error in completed_errors)
             if active_macro is not None:
                 now = time.monotonic()
                 executor_start = macro_executor.started_at_monotonic_s if macro_executor else None
@@ -799,25 +822,24 @@ async def _run_game(
                 completion_status = _macro_completion_status(
                     errors=bool(completed_errors), horizon_reached=horizon_reached,
                     completed_actions=macro_executor.completed_action_count if macro_executor else 0,
-                    total_actions=len(active_macro.actions))
+                    total_actions=len(active_macro.actions), interrupted=target_invalidated)
                 harness.metrics["macro_seconds"] += duration
                 harness.metrics["macro_duration_samples_s"].append(duration)
                 if completion_status == "execution_failed":
                     harness.metrics["macro_execution_failures"] += 1
                     harness.metrics["proposal_execution_failures"] += 1
-                    harness.metrics["macros_interrupted"] += 1
                     reasons = harness.metrics.setdefault("macro_interrupt_reasons", {})
                     reasons["execution_failure"] = int(reasons.get("execution_failure", 0)) + 1
-                    macro_status = "interrupted"
+                    macro_status = "execution_failed"
                     macro_reason = "execution_failure"
+                elif completion_status == "interrupted":
+                    macro_status = "interrupted"
+                    macro_reason = (completed_errors[0].get("reason")
+                                    if completed_errors else "coordinate_target_invalidated")
                 elif completion_status == "horizon_exhausted":
-                    harness.metrics["macro_horizon_completions"] += 1
                     macro_status = "horizon_exhausted"
                     macro_reason = "horizon_reached" if horizon_reached else "incomplete_action_sequence"
                 else:
-                    harness.metrics["macros_completed"] += 1
-                    if getattr(harness, "response_mode", None) == "v7.1-coaching":
-                        harness.metrics["macro_execution_successes"] += 1
                     macro_status = "completed"
                     macro_reason = None
                 previous_result = {
@@ -831,27 +853,29 @@ async def _run_game(
                     "execution_id": (active_macro_proposal.macro_id if active_macro_proposal else "macro"),
                     "controller_id": (getattr(active_macro_proposal, "controller_id", None)
                                       or getattr(harness, "controller_id", "hybrid")),
-                    "state": ("failed" if completed_errors else
-                              "horizon_exhausted" if macro_status == "horizon_exhausted" else "completed"),
+                    "state": ("failed" if completion_status == "execution_failed" else
+                              "cancelled" if completion_status == "interrupted" else macro_status),
                     "completion_status": macro_reason,
                     "duration_s": duration,
                     "source_observation_id": (active_macro_proposal.request.observation_id
                                               if active_macro_proposal else None),
                 })
                 if isinstance(harness, HybridHarness) and active_macro_proposal:
-                    harness.metrics["macro_events"].append({
-                        "macro_id": active_macro_proposal.macro_id,
-                        "proposal_id": active_macro_proposal.proposal_id,
-                        "state": ("execution_failed" if completed_errors else
-                                  "horizon_exhausted" if macro_status == "horizon_exhausted" else "completed"),
-                        "reason": macro_reason,
-                        "started_at_monotonic_s": macro_executor.started_at_monotonic_s if macro_executor else None,
-                        "terminated_at_monotonic_s": macro_executor.terminated_at_monotonic_s if macro_executor else now,
-                        "duration_s": duration,
-                    })
+                    terminal_state = ("execution_failed" if completion_status == "execution_failed"
+                                      else macro_status)
+                    terminal_recorded = harness._record_macro_terminal(
+                        active_macro_proposal, state=terminal_state, reason=macro_reason)
+                    if terminal_recorded:
+                        harness.metrics["macro_events"][-1].update({
+                            "started_at_monotonic_s": macro_executor.started_at_monotonic_s if macro_executor else None,
+                            "terminated_at_monotonic_s": macro_executor.terminated_at_monotonic_s if macro_executor else now,
+                            "duration_s": duration,
+                        })
+                        if (completion_status == "completed" and
+                                getattr(harness, "response_mode", None) == "v7.1-coaching"):
+                            harness.metrics["macro_execution_successes"] += 1
                 _write_jsonl(macro_events_path, {
-                    "status": ("failed" if completed_errors else
-                               "horizon_exhausted" if macro_status == "horizon_exhausted" else "completed"),
+                    "status": macro_status,
                     "reason": macro_reason,
                     "elapsed_s": round((now - started) if started else 0.0, 4),
                     "duration_s": round(duration, 6),
@@ -864,7 +888,7 @@ async def _run_game(
                 active_macro_proposal = None
                 active_macro_started_at = None
                 program_started_at = None
-            if completed_errors:
+            if completed_errors and not target_invalidated:
                 action_failures += len(completed_errors)
                 previous_result = {
                     **(previous_result or {}),
@@ -889,7 +913,6 @@ async def _run_game(
                            (executor_start or active_macro_started_at or now))
             harness.metrics["macro_seconds"] += duration
             harness.metrics["macro_duration_samples_s"].append(duration)
-            harness.metrics["macros_interrupted"] += 1
             reasons = harness.metrics.setdefault("macro_interrupt_reasons", {})
             reasons[reason] = int(reasons.get(reason, 0)) + 1
             previous_result = {
@@ -909,14 +932,13 @@ async def _run_game(
                                           if active_macro_proposal else None),
             })
             if isinstance(harness, HybridHarness) and active_macro_proposal:
-                harness.metrics["macro_events"].append({
-                    "macro_id": active_macro_proposal.macro_id,
-                    "proposal_id": active_macro_proposal.proposal_id,
-                    "state": "interrupted", "reason": reason,
-                    "started_at_monotonic_s": macro_executor.started_at_monotonic_s if macro_executor else None,
-                    "terminated_at_monotonic_s": macro_executor.terminated_at_monotonic_s if macro_executor else now,
-                    "duration_s": duration,
-                })
+                if harness._record_macro_terminal(
+                        active_macro_proposal, state="interrupted", reason=reason):
+                    harness.metrics["macro_events"][-1].update({
+                        "started_at_monotonic_s": macro_executor.started_at_monotonic_s if macro_executor else None,
+                        "terminated_at_monotonic_s": macro_executor.terminated_at_monotonic_s if macro_executor else now,
+                        "duration_s": duration,
+                    })
             _write_jsonl(macro_events_path, {
                 "status": "interrupted",
                 "elapsed_s": round((now - started) if started else 0.0, 4),
@@ -941,6 +963,17 @@ async def _run_game(
 
             async def execute_one(action: dict[str, Any]) -> None:
                 nonlocal first_action
+                coordinate_sensitive = any(key in action for key in ("x", "y", "x1", "y1", "x2", "y2"))
+                if (coordinate_sensitive and isinstance(harness, HybridHarness) and
+                        getattr(harness, "response_mode", None) == "v7.1-coaching"):
+                    current_observation = _latest_observation(latest_observation, frames)
+                    failures = (harness._applicability_failures(
+                        active_macro_proposal, current_observation, during_execution=True,
+                        actions=[action]) if current_observation is not None and
+                        active_macro_proposal is not None else ["coordinate_region_evidence_unavailable"])
+                    if failures:
+                        raise _MacroTargetValidationError(
+                            "coordinate target failed pre-dispatch validation: " + ",".join(failures))
                 action = validate_actions([action])[0]
                 errors = await _execute_program(
                     executor, [action], execution_metrics, capture_started_at,
@@ -1060,6 +1093,7 @@ async def _run_game(
                 last_action=previous_result or {},
                 frame_number=round(obs_t * 20),
             )
+            latest_observation = observation
             observations += 1
             _write_jsonl(observation_path, {
                 "step": observations - 1,
@@ -1336,19 +1370,15 @@ async def _run_game(
                     if not valid_macro:
                         age = time.monotonic() - macro_proposal.request.observation_monotonic_s
                         if age > macro.max_observation_age_s:
-                            harness.metrics["macros_expired"] += 1
                             reason = "expired_before_execution"
+                            terminal_state = "expired"
                         else:
-                            harness.metrics["macros_rejected"] += 1
                             harness.metrics["macro_scene_invalidations"] += 1
                             reason = "scene_or_episode_changed_before_execution"
+                            terminal_state = "rejected"
                         harness._record_rejection(reason)
-                        harness.metrics["macro_events"].append({
-                            "macro_id": macro_proposal.macro_id,
-                            "proposal_id": macro_proposal.proposal_id,
-                            "state": "expired" if age > macro.max_observation_age_s else "rejected",
-                            "reason": reason,
-                        })
+                        harness._record_macro_terminal(
+                            macro_proposal, state=terminal_state, reason=reason)
                         _write_jsonl(macro_events_path, {
                             "status": "rejected", "reason": reason,
                             "elapsed_s": round(time.monotonic() - started, 4),

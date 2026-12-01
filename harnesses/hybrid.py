@@ -28,7 +28,8 @@ from harnesses.runtime import (ControllerProposal, StrategicGuidance,
                                StrategicProposal, StrategicRequest)
 from harnesses.vlm import VLMConfig, VLMHarness
 from harnesses.macros import (ActionProgramError, CompiledActionProgram,
-                              MacroRuntimeConstraints, compile_action_program,
+                              COORDINATE_REGION_MAX_DISTANCE, MACRO_TERMINAL_COUNTERS,
+                              MACRO_TERMINAL_STATES, MacroRuntimeConstraints, compile_action_program,
                               compile_typed_macro, macro_command_reference,
                               SCHEMA_SAFE_PLAYWRIGHT_KEYS,
                               macro_command_schema, normalize_provider_program,
@@ -252,6 +253,9 @@ feedback. When the visible screen explicitly instructs a single start or restart
 keypress, select macro mode and return one tap command for that key, with count 1 and
 the minimum valid interval. Never use CPU mode for that single instructed keypress.
 Use CPU coaching for ongoing exploration. Never use evaluator-only state.
+For coordinate macros, use a conservative target-region similarity limit of 0.02; the
+runtime checks the target at arbitration and again immediately before each coordinate
+command. Missing, changed, displaced or replaced targets must reject or interrupt the macro.
 """
 
 
@@ -710,9 +714,7 @@ def reconcile_lifecycle_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
         if event.get("state") in proposal_terminal_states and event.get("proposal_id")
     }
 
-    macro_terminal_states = {"completed", "horizon_exhausted", "interrupted",
-                             "execution_failed", "rejected", "expired",
-                             "validation_failed", "compilation_failed"}
+    macro_terminal_states = MACRO_TERMINAL_STATES
     macro_events = metrics.get("macro_events", [])
     macro_ids = {event.get("macro_id") for event in macro_events
                  if event.get("state") == "generated" and event.get("macro_id")}
@@ -1374,23 +1376,23 @@ class HybridHarness:
             else:
                 age = validity_now - completed.request.observation_monotonic_s
                 if age > completed.action_program.max_observation_age_s:
-                    self.metrics["macros_expired"] += 1
                     self._record_rejection("macro_expired")
+                    terminal_state = "expired"
                 else:
                     self.metrics["macro_scene_invalidations"] += 1
                     self._record_rejection("macro_scene_or_episode_invalid")
-                self.metrics["macros_rejected"] += 1
+                    terminal_state = "rejected"
                 self.metrics["applicability_rejections"] += 1
-                self.metrics["macro_events"].append({
-                    "macro_id": completed.macro_id,
-                    "proposal_id": completed.proposal_id,
-                    "state": "rejected",
-                    "reason": ("stale_or_wrong_context" if not provenance_valid
-                               else "applicability_conditions_failed"),
-                    "age_s": round(age, 4),
-                    "max_age_s": completed.action_program.max_observation_age_s,
-                    "failed_conditions": applicability_failures,
-                })
+                terminal_recorded = self._record_macro_terminal(
+                    completed, state=terminal_state,
+                    reason=("stale_or_wrong_context" if not provenance_valid
+                            else "applicability_conditions_failed"))
+                if terminal_recorded:
+                    self.metrics["macro_events"][-1].update({
+                        "age_s": round(age, 4),
+                        "max_age_s": completed.action_program.max_observation_age_s,
+                        "failed_conditions": applicability_failures,
+                    })
                 if applicability_failures:
                     self._record_rejection("macro_applicability_conditions_failed")
 
@@ -1610,12 +1612,8 @@ class HybridHarness:
             selected_plan = cpu.decision.plan
         if not self.macro_execution_enabled:
             if macro_proposal is not None:
-                self.metrics["macros_rejected"] += 1
-                self.metrics["macro_events"].append({
-                    "macro_id": macro_proposal.macro_id,
-                    "proposal_id": macro_proposal.proposal_id,
-                    "state": "rejected", "reason": "macro_execution_disabled",
-                })
+                self._record_macro_terminal(
+                    macro_proposal, state="rejected", reason="macro_execution_disabled")
                 self._record_rejection("macro_execution_disabled")
             macro_proposal = None
 
@@ -1855,22 +1853,25 @@ class HybridHarness:
         reasons = self.metrics.setdefault("rejection_reasons", {})
         reasons[reason] = int(reasons.get(reason, 0)) + 1
 
-    def _record_macro_terminal(self, proposal: StrategicProposal, *,
-                               state: str, reason: str) -> bool:
-        macro_id = proposal.macro_id
+    def _record_macro_terminal(self, proposal: StrategicProposal | None = None, *,
+                               state: str, reason: str,
+                               macro_id: str | None = None,
+                               proposal_id: str | None = None) -> bool:
+        macro_id = macro_id or (proposal.macro_id if proposal is not None else None)
+        proposal_id = proposal_id or (proposal.proposal_id if proposal is not None else None)
         if not macro_id:
             return False
-        terminal_states = {"completed", "interrupted", "execution_failed", "rejected",
-                           "expired", "validation_failed", "compilation_failed"}
-        if any(event.get("macro_id") == macro_id and event.get("state") in terminal_states
+        if state not in MACRO_TERMINAL_STATES:
+            raise ValueError(f"not a macro terminal state: {state}")
+        if any(event.get("macro_id") == macro_id and event.get("state") in MACRO_TERMINAL_STATES
                for event in self.metrics["macro_events"]):
             return False
         self.metrics["macro_events"].append({
-            "macro_id": macro_id, "proposal_id": proposal.proposal_id,
+            "macro_id": macro_id, "proposal_id": proposal_id,
             "state": state, "reason": reason,
         })
-        if state in {"rejected", "expired", "validation_failed", "compilation_failed"}:
-            self.metrics["macros_rejected"] += 1
+        counter = MACRO_TERMINAL_COUNTERS[state]
+        self.metrics[counter] = int(self.metrics.get(counter, 0)) + 1
         return True
 
     def _termination_directive_rejection(
@@ -2118,7 +2119,8 @@ class HybridHarness:
     def _applicability_failures(self, proposal: StrategicProposal,
                                 observation: HarnessObservation, *,
                                 during_execution: bool = False,
-                                phase: str = "activation") -> list[str]:
+                                phase: str = "activation",
+                                actions: list[dict[str, Any]] | None = None) -> list[str]:
         conditions = proposal.applicability_conditions
         if not conditions:
             return []
@@ -2130,20 +2132,24 @@ class HybridHarness:
         if conditions.get("scene_id") and conditions["scene_id"] != self.scene_id:
             failures.append("scene_id")
         expected_distance = conditions.get("screenshot_similarity_max_distance")
-        if expected_distance is not None and not during_execution and phase != "ongoing":
+        program = getattr(proposal, "action_program", None)
+        coordinate_program = bool(program is not None and program.coordinate_sensitive)
+        if (expected_distance is not None and not during_execution and phase != "ongoing" and
+                not (self.response_mode == "v7.1-coaching" and coordinate_program)):
             current = self.explorer.assessor.last_features
             if current is None or not proposal.context_fingerprint:
                 failures.append("screenshot_similarity_unavailable")
             elif self.temporal_memory.hash_distance(
                     proposal.context_fingerprint, current.perceptual_hash) > expected_distance:
                 failures.append("screenshot_similarity")
-        program = getattr(proposal, "action_program", None)
-        if (program is not None and program.coordinate_sensitive and
+        if (coordinate_program and
                 (self.response_mode == "v6-structured" or expected_distance is not None)):
-            region_distance = self._coordinate_region_distance(proposal, observation)
-            if expected_distance is None or region_distance is None:
+            region_distance = self._coordinate_region_distance(proposal, observation, actions=actions)
+            threshold = (COORDINATE_REGION_MAX_DISTANCE
+                         if self.response_mode == "v7.1-coaching" else expected_distance)
+            if threshold is None or region_distance is None:
                 failures.append("coordinate_region_evidence_unavailable")
-            elif region_distance > expected_distance:
+            elif region_distance > threshold:
                 failures.append("coordinate_region_changed")
         visual_state = conditions.get("visual_state", "any")
         features = self.explorer.assessor.last_features
@@ -2169,7 +2175,8 @@ class HybridHarness:
 
     @staticmethod
     def _coordinate_region_distance(proposal: StrategicProposal,
-                                   observation: HarnessObservation) -> float | None:
+                                   observation: HarnessObservation, *,
+                                   actions: list[dict[str, Any]] | None = None) -> float | None:
         """Compare pixels around every macro target against its source screenshot."""
         source_name = proposal.request.source_screenshot_path
         current_path = observation.screenshot_archive_path or observation.screenshot_path
@@ -2182,7 +2189,9 @@ class HybridHarness:
             if source.size != current.size:
                 return None
             points: list[tuple[float, float]] = []
-            for action in proposal.action_program.actions if proposal.action_program else ():
+            target_actions = (actions if actions is not None else
+                              proposal.action_program.actions if proposal.action_program else ())
+            for action in target_actions:
                 if all(key in action for key in ("x", "y")):
                     points.append((float(action["x"]), float(action["y"])))
                 for xkey, ykey in (("x1", "y1"), ("x2", "y2")):
@@ -2625,6 +2634,12 @@ class HybridHarness:
                         self.metrics["coaching_response_normalizations"].append({
                             "request_id": request.request_id, "normalization": normalization})
                     exec_mode = v7_coaching["execution_mode"]
+                    has_coordinate_macro = (
+                        self.response_mode == "v7.1-coaching" and exec_mode == "macro" and
+                        any(isinstance(item, dict) and item.get("command") in {"click", "move", "drag"}
+                            for item in typed_macro_commands or ()))
+                    macro_similarity_limit = (COORDINATE_REGION_MAX_DISTANCE
+                                              if has_coordinate_macro else 0.8)
                     source = (json.dumps(v7_coaching["macro"], separators=(",", ":"))
                               if self.response_mode == "v7.1-coaching" and exec_mode == "macro"
                               else v7_coaching["macro"] if exec_mode == "macro" else "")
@@ -2643,7 +2658,7 @@ class HybridHarness:
                             "applicability": "strategy remains applicable while scene is stable",
                             "max_age_s": 30.0,
                             "conditions": {"scene_id": request.source_scene_id,
-                                "screenshot_similarity_max_distance": 0.8,
+                                "screenshot_similarity_max_distance": macro_similarity_limit,
                                 "visual_state": "any", "held_keys": None,
                                 "remaining_time_min_s": None, "remaining_time_max_s": None}},
                         "guidance": {"preferred_actions": list(v7_coaching["preferred_actions"]),
@@ -2880,7 +2895,6 @@ class HybridHarness:
                             "coordinate-sensitive V6 macros require screenshot applicability")
             except (ActionProgramError, TypeError, ValueError) as exc:
                 self.metrics["macro_parse_failures"] += 1
-                self.metrics["macros_rejected"] += 1
                 macro_compile_error = str(exc)[:300]
                 if self.response_mode == "v7.1-coaching" and not macro_contract_error:
                     failures = self.metrics["macro_failure_reasons"]
@@ -2894,6 +2908,12 @@ class HybridHarness:
                 if response_mode == "macro":
                     response_mode = "cpu"
                     response_reason = "macro rejected; CPU coaching fallback"
+                    if v7_coaching is not None:
+                        v7_coaching["execution_mode"] = "cpu"
+                    if staged_update is not None:
+                        strategy_update = staged_update["scene_state"].get("strategy")
+                        if strategy_update is not None:
+                            strategy_update["execution_mode"] = "cpu"
         generated_runtime = None
         if generated_controller is not None:
             validation_started = time.monotonic()
@@ -2957,13 +2977,7 @@ class HybridHarness:
             self.metrics["controller_generation_latency_s"].append(
                 round(time.monotonic() - validation_started, 6))
         proposal_id = uuid.uuid4().hex
-        if macro_id:
-            self.metrics["macro_events"].append({"macro_id": macro_id,
-                "proposal_id": proposal_id,
-                "state": ("compiled" if action_program else
-                          "validation_failed" if macro_contract_error else "compilation_failed"),
-                "reason": macro_compile_error})
-        return StrategicProposal(
+        proposal = StrategicProposal(
             request=request,
             plan=ActionPlan([immediate] if immediate else []),
             created_at_monotonic_s=max(started, time.monotonic()),
@@ -2986,6 +3000,17 @@ class HybridHarness:
             controller_decision=response.get("controller_decision", "continue")
                 if structured_mode and self.response_mode in {"v6-structured", *V7_RESPONSE_MODES} else "continue",
         )
+        if macro_id:
+            if action_program is not None:
+                self.metrics["macro_events"].append({"macro_id": macro_id,
+                    "proposal_id": proposal_id, "state": "compiled",
+                    "reason": macro_compile_error})
+            else:
+                self._record_macro_terminal(
+                    proposal,
+                    state="validation_failed" if macro_contract_error else "compilation_failed",
+                    reason=macro_compile_error or "macro compilation failed")
+        return proposal
 
     async def cancel(self, request_id: str) -> None:
         """Cancel only the matching episode request; the CPU controller remains usable."""
@@ -3218,11 +3243,8 @@ class HybridHarness:
                 self.metrics["last_episode_guidance"] = (
                     proposal.guidance.immediate_objective if proposal.guidance else None)
                 if proposal.action_program is not None:
-                    self.metrics["macros_rejected"] += 1
-                    self.metrics["macro_events"].append({
-                        "macro_id": proposal.macro_id, "proposal_id": proposal.proposal_id,
-                        "state": "rejected", "reason": "episode_ended_before_arbitration",
-                    })
+                    self._record_macro_terminal(
+                        proposal, state="rejected", reason="episode_ended_before_arbitration")
         elif task is not None:
             await self.cancel(request_id or "")
 
@@ -3245,19 +3267,15 @@ class HybridHarness:
         await self._stop_generated_controller("episode_end")
         await self._drain_runtime_cleanup()
 
-        macro_terminal = {"completed", "horizon_exhausted", "interrupted",
-                          "execution_failed", "rejected", "expired",
-                          "validation_failed", "compilation_failed"}
+        macro_terminal = MACRO_TERMINAL_STATES
         macro_ids = {event.get("macro_id") for event in self.metrics["macro_events"]
                      if event.get("state") == "generated" and event.get("macro_id")}
         terminal_macro_ids = {event.get("macro_id") for event in self.metrics["macro_events"]
                               if event.get("state") in macro_terminal and event.get("macro_id")}
         for macro_id in macro_ids - terminal_macro_ids:
-            self.metrics["macros_rejected"] += 1
-            self.metrics["macro_events"].append({
-                "macro_id": macro_id, "state": "rejected",
-                "reason": "episode ended without executor terminal event",
-            })
+            self._record_macro_terminal(
+                state="rejected", macro_id=macro_id,
+                reason="episode ended without executor terminal event")
         self.metrics["telemetry_reconciliation"] = reconcile_lifecycle_metrics(self.metrics)
 
     async def close(self) -> None:

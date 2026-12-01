@@ -154,7 +154,11 @@ def test_coordinate_macro_freshness_compares_target_regions_only(tmp_path):
     source = tmp_path / "source.png"
     outside = tmp_path / "outside.png"
     target = tmp_path / "target.png"
+    disappeared = tmp_path / "disappeared.png"
+    displaced = tmp_path / "displaced.png"
+    replaced = tmp_path / "replaced.png"
     base = Image.new("RGB", (100, 100), "black")
+    base.paste("white", (20, 20, 40, 40))
     base.save(source)
     changed_outside = base.copy()
     changed_outside.paste("white", (70, 70, 90, 90))
@@ -162,6 +166,13 @@ def test_coordinate_macro_freshness_compares_target_regions_only(tmp_path):
     changed_target = base.copy()
     changed_target.paste("white", (5, 5, 55, 55))
     changed_target.save(target)
+    Image.new("RGB", (100, 100), "black").save(disappeared)
+    moved_target = Image.new("RGB", (100, 100), "black")
+    moved_target.paste("white", (60, 20, 80, 40))
+    moved_target.save(displaced)
+    replaced_target = base.copy()
+    replaced_target.paste("red", (20, 20, 40, 40))
+    replaced_target.save(replaced)
     request = StrategicRequest("r", "ep", "ep:0", 1.0, 10.0, "click",
                                source_scene_hash="same", source_scene_id="scene",
                                source_screenshot_path=str(source))
@@ -173,12 +184,42 @@ def test_coordinate_macro_freshness_compares_target_regions_only(tmp_path):
         proposal, _observation(outside, episode="ep")) == 0.0
     assert HybridHarness._coordinate_region_distance(
         proposal, _observation(target, episode="ep")) > 0.5
+    from harnesses.macros import COORDINATE_REGION_MAX_DISTANCE
+    assert COORDINATE_REGION_MAX_DISTANCE == 0.02
     harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
     harness.scene_id = "scene"
     harness.explorer.assessor.last_features = SimpleNamespace(perceptual_hash="same")
     harness.temporal_memory.hash_distance = lambda _old, _new: 0.0
     assert "coordinate_region_changed" in harness._applicability_failures(
         proposal, _observation(target, episode="ep"))
+    for changed in (disappeared, displaced, replaced):
+        assert HybridHarness._coordinate_region_distance(
+            proposal, _observation(changed, episode="ep")) > COORDINATE_REGION_MAX_DISTANCE
+        assert "coordinate_region_changed" in harness._applicability_failures(
+            proposal, _observation(changed, episode="ep"))
+    assert "coordinate_region_changed" not in harness._applicability_failures(
+        proposal, _observation(source, episode="ep"))
+    two_target_program = compile_action_program(
+        "click 30 30; click 70 70", allow_mouse=True, width=100, height=100)
+    two_target_proposal = StrategicProposal(request, ActionContract().normalize([]), 1.0,
+        action_program=two_target_program,
+        applicability_conditions={"scene_id": "scene",
+            "screenshot_similarity_max_distance": 0.5})
+    second_target_changed = base.copy()
+    second_target_changed.paste("white", (60, 60, 80, 80))
+    latest = tmp_path / "second-target-changed.png"
+    second_target_changed.save(latest)
+    current = _observation(latest, episode="ep")
+    assert harness._coordinate_region_distance(
+        two_target_proposal, current, actions=[two_target_program.actions[0]]) == 0.0
+    assert harness._coordinate_region_distance(
+        two_target_proposal, current, actions=[two_target_program.actions[1]]) > COORDINATE_REGION_MAX_DISTANCE
+    assert "coordinate_region_changed" not in harness._applicability_failures(
+        two_target_proposal, current, during_execution=True,
+        actions=[two_target_program.actions[0]])
+    assert "coordinate_region_changed" in harness._applicability_failures(
+        two_target_proposal, current, during_execution=True,
+        actions=[two_target_program.actions[1]])
     assert "coordinate_region_evidence_unavailable" in harness._applicability_failures(
         proposal, _observation(None, episode="ep"))
 
@@ -805,6 +846,26 @@ def test_runtime_cleanup_bounds_blocked_ipc_and_handles_already_exited_process()
         assert exited.cleanup_status == "completed"
 
     asyncio.run(run())
+
+
+def test_expired_macro_terminal_updates_only_expiration_counter_once():
+    from harnesses.hybrid import HybridHarness, reconcile_lifecycle_metrics
+    from harnesses.macros import MACRO_TERMINAL_STATES
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    request = StrategicRequest("r-expired", "episode-1", "episode-1:0", 1.0, 10.0, "move")
+    proposal = StrategicProposal(request, ActionContract().normalize([]), 1.0,
+        proposal_id="proposal-expired", macro_id="macro-expired")
+    harness.metrics["macro_events"].append({"macro_id": "macro-expired", "state": "generated"})
+    assert {"horizon_exhausted", "validation_failed"} <= MACRO_TERMINAL_STATES
+    assert harness._record_macro_terminal(proposal, state="expired", reason="stale")
+    assert not harness._record_macro_terminal(proposal, state="expired", reason="duplicate")
+    assert harness.metrics["macros_expired"] == 1
+    assert harness.metrics["macros_rejected"] == 0
+    result = reconcile_lifecycle_metrics(harness.metrics)
+    assert result["macros"]["reconciled"]
+    assert result["macro_terminals_match_counters"]
 
 
 def test_controller_replacement_provenance_and_pending_activation_preservation():

@@ -290,12 +290,13 @@ def test_macro_executor_reports_only_successfully_returned_actions() -> None:
     class Authority:
         def __init__(self):
             self.calls = 0
+            self.released = 0
         async def execute_actions(self, _actions):
             self.calls += 1
             if self.calls == 2:
                 raise RuntimeError("action failed")
         async def release_all_inputs(self):
-            pass
+            self.released += 1
 
     async def run():
         authority = Authority()
@@ -303,6 +304,7 @@ def test_macro_executor_reports_only_successfully_returned_actions() -> None:
         with pytest.raises(RuntimeError, match="action failed"):
             await runner.run(compile_action_program("wait 10; wait 10; wait 10"))
         assert runner.completed_action_count == 1
+        assert authority.released == 1
 
     asyncio.run(run())
 
