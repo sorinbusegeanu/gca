@@ -205,12 +205,20 @@ Return markdown strings for: trace_analysis (confirmed facts and hypotheses in d
         start=time.monotonic()
         try:
             response=session.turn(prompt,schema,sandbox="read-only")
-            blocked = any(marker in response.get("quality_notes", "").lower() for marker in
-                ("shell reads failed", "not readable", "could not be performed", "couldn't inspect"))
+            blocked = _investigation_was_limited(response.get("quality_notes", ""))
             return {"status":"limited" if blocked else "complete","duration_s":round(time.monotonic()-start,3),"token_usage":logged_usage(log),**response}
         except Exception as exc:
             return {"status":"failed","duration_s":round(time.monotonic()-start,3),"token_usage":logged_usage(log),
                 "error":f"{type(exc).__name__}: {exc}","quality_notes":"Codex failed; deterministic results remain available."}
+
+
+def _investigation_was_limited(quality_notes: str) -> bool:
+    notes = quality_notes.lower()
+    return any(marker in notes for marker in (
+        "shell reads failed", "not readable", "could not be performed", "couldn't inspect",
+        "could not inspect", "could not directly inspect", "failed before any file access",
+        "does not satisfy the requested direct artifact", "does not satisfy the requested direct inspection",
+    ))
 
 
 def _archive_prior_reports(directory: Path) -> None:

@@ -99,6 +99,10 @@ Value: `{"held_at_end": {}, "owner_conflicts": 0}`
 
 ## Codex Investigation
 
+## Investigation status: Limited
+
+Codex could not directly inspect the original benchmark artifacts or source files because its read-only shell failed before file access. The investigation is therefore a partial assessment; game-specific leads and root-cause statements are unverified.
+
 ## Confirmed facts from the supplied summary
 
 - The run is marked `configuration_validity: valid`, completed all four 300-second episodes, and scored all four games. Per instruction, retain the scores, but do not describe this run as a controlled comparison. The supplied compatibility check labels V7-300s compatible; that does not override the instruction about run validity.

@@ -45,6 +45,19 @@ def test_registry_contains_only_fifteen_stable_checks():
         "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08"]
 
 
+@pytest.mark.parametrize("notes", [
+    "The read-only shell failed before any file access.",
+    "I could not inspect the artifact directory or source files.",
+    "This does not satisfy the requested direct artifact inspection.",
+])
+def test_codex_investigation_access_failures_are_marked_limited(notes):
+    assert analysis._investigation_was_limited(notes)
+
+
+def test_codex_investigation_with_source_review_is_not_limited():
+    assert not analysis._investigation_was_limited("Reviewed the traces and source functions.")
+
+
 def test_standard_configuration_and_scores_pass():
     result=standard_results()
     rows=run_checks({},config=result["config"],results=result,references=[],malformed=[])
