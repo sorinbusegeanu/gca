@@ -360,7 +360,7 @@ def test_abti_cli_passes_investigation_model_and_reasoning(tmp_path, monkeypatch
         argv.extend([prefix + "model", "gpt-6-luna", prefix + "reasoning", "high"])
     assert abti_cli.main(argv) == 0
     assert (captured["model"], captured["reasoning"]) == (
-        ("gpt-6-luna", "high") if override else ("gpt-6-luna", "medium")
+        ("gpt-6-luna", "high") if override else ("gpt-6.2-sol", "medium")
     )
 
 
@@ -517,6 +517,37 @@ def test_historical_scheduling_reconstructs_grid_from_paired_dispatch_clocks():
     result = scheduling_attribution([capture, *dispatches], [gap])[0]
     assert result["clock"] == "reconstructed_from_dispatch"
     assert result["phase_overlap"] == {"startup_capture": 5}
+
+
+def test_scheduling_uses_standalone_decision_timing_when_phase_events_are_absent():
+    from tools.abti.scheduling import scheduling_attribution
+
+    timing = {"episode_id": "ep", "event_type": "runtime.decision_timing",
+              "payload": {"observation_id": "ep:4", "decision_started_monotonic_s": 5.0,
+                          "decision_completed_monotonic_s": 5.7}}
+    gap = {"episode_id": "ep", "event_type": "runtime.missed_decision_boundaries",
+           "payload": {"missed": 2, "observation_id": "ep:4",
+                       "first_skipped_deadline_monotonic_s": 5.2}}
+    result = scheduling_attribution([timing], [gap])[0]
+    assert result["phase_overlap"] == {"decision": 2}
+
+
+def test_scheduling_uses_enclosing_decision_for_gaps_between_named_subphases():
+    from tools.abti.scheduling import scheduling_attribution
+
+    timing = {"episode_id": "ep", "event_type": "runtime.decision_timing",
+              "payload": {"observation_id": "ep:4", "decision_started_monotonic_s": 5.0,
+                          "decision_completed_monotonic_s": 5.8}}
+    decision = {"episode_id": "ep", "event_type": "agent.decision",
+                "payload": {"observation_id": "ep:4", "decision_started_monotonic_s": 5.0,
+                            "decision_completed_monotonic_s": 5.8,
+                            "hybrid": {"decision_phase_monotonic_s": {
+                                "cpu": [5.1, 5.2], "arbitration": [5.5, 5.6]}}}}
+    gap = {"episode_id": "ep", "event_type": "runtime.missed_decision_boundaries",
+           "payload": {"missed": 1, "observation_id": "ep:4",
+                       "first_skipped_deadline_monotonic_s": 5.4}}
+    result = scheduling_attribution([timing, decision], [gap])[0]
+    assert result["phase_overlap"] == {"decision": 1}
 
 
 def test_effectiveness_checks_report_state_denominators_and_missing_evidence():

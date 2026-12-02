@@ -1,4 +1,4 @@
-"""Compact benchmark artifact analysis and one Codex investigation pass."""
+"""Deterministic benchmark analysis with staged, resumable Codex investigation."""
 from __future__ import annotations
 
 import json
@@ -19,7 +19,7 @@ from .runtime_evidence import episode_runtime
 from . import staged
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ANALYSIS_MODEL = "gpt-6-luna"
+DEFAULT_ANALYSIS_MODEL = "gpt-6.2-sol"
 DEFAULT_ANALYSIS_REASONING = "medium"
 
 
@@ -506,10 +506,12 @@ def _summary_report(data: dict[str, Any]) -> str:
     checks = data.get("checks", [])
     counts = {status: sum(row.get("status") == status for row in checks)
               for status in ("PASS", "WARNING", "FAIL", "INSUFFICIENT_EVIDENCE", "NOT_APPLICABLE")}
-    findings = [row for row in checks if row.get("status") == "FAIL" or
-                row.get("status") == "WARNING" and row.get("severity") in {"critical", "high"}]
-    if not findings:
-        findings = [row for row in checks if row.get("status") == "WARNING"][:5]
+    findings = [row for row in checks if row.get("status") in {
+        "FAIL", "WARNING", "INSUFFICIENT_EVIDENCE"}]
+    severity_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    findings.sort(key=lambda row: (severity_rank.get(row.get("severity"), 4),
+                                   {"FAIL": 0, "WARNING": 1, "INSUFFICIENT_EVIDENCE": 2}.get(row.get("status"), 3),
+                                   row.get("check_id", "")))
     lines = ["# ABTI Summary", "", f"- **Run:** `{benchmark.get('config', {}).get('benchmark_version') or 'unknown'}` / `"
              f"{benchmark.get('config', {}).get('run_id') or Path(data.get('artifact_directory', '.')).name}`",
              f"- **Configuration:** {data.get('configuration_validity', 'unknown')}",
@@ -521,16 +523,16 @@ def _summary_report(data: dict[str, Any]) -> str:
              f"{counts['FAIL']} fail, {counts['INSUFFICIENT_EVIDENCE']} insufficient evidence, "
              f"{counts['NOT_APPLICABLE']} not applicable",
              f"- **Model calls:** {metrics.get('model_calls', 'N/A')}", "",
-             "## Critical findings", ""]
+             "## Warnings, failures and evidence gaps", ""]
     if findings:
-        for row in findings[:8]:
+        for row in findings:
             lines.append(f"- **{row.get('status')} {row.get('check_id')}:** {row.get('description')} — {row.get('explanation')}")
     else:
-        lines.append("- No failing or warning checks were reported.")
+        lines.append("- No failing, warning or insufficient-evidence checks were reported.")
     lines.extend(["", "## Prioritized next activities", ""])
     if findings:
-        for row in findings[:5]:
-            lines.append(f"1. Resolve **{row.get('check_id')}** ({row.get('status')}): {row.get('explanation')}")
+        for index, row in enumerate(findings, 1):
+            lines.append(f"{index}. Address **{row.get('check_id')}** ({row.get('status')}): {row.get('explanation')}")
     else:
         lines.append("1. Preserve this run as the current validated baseline and review its detailed reports.")
     lines.append("")
@@ -552,6 +554,9 @@ def _improvements_report(investigation: dict[str, Any]) -> str:
         counts = Counter(issue.get(field) or "Unclassified" for issue in issues)
         lines.extend([f"**Counts by {field.replace('_', ' ')}**", "",
                       ", ".join(f"{name} ({count})" for name, count in sorted(counts.items())), ""])
+    severity_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    issues = sorted(issues, key=lambda issue: (not bool(issue.get("blocks_progression")),
+        severity_rank.get(issue.get("severity"), 4), issue.get("issue_id", "")))
     sections = {
         "Current-version corrections": {"DEFECT", "CAPABILITY_GAP"},
         "Future roadmap capabilities": {"ROADMAP"},
@@ -586,9 +591,15 @@ def _improvements_report(investigation: dict[str, Any]) -> str:
                 ("Acceptance criteria", "acceptance"),
             ):
                 value = issue.get(key)
-                if isinstance(value, list):
+                if isinstance(value, (list, dict)):
                     value = ", ".join(value)
+                    if isinstance(issue.get(key), dict):
+                        value = json.dumps(issue[key], ensure_ascii=False, sort_keys=True)
                 lines.extend([f"**{label}**", "", str(value if value is not None else "Unavailable"), ""])
+            for history_key in ("classification_history", "investigation_history"):
+                if issue.get(history_key):
+                    lines.extend([f"**{history_key.replace('_', ' ').title()}**", "",
+                                  "```json", json.dumps(issue[history_key], ensure_ascii=False, indent=2), "```", ""])
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -613,10 +624,20 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
                       f"{row['mapped_check'] or '—'} | {row['result'] or '—'} |\n")
     if investigation.get("investigation_counts") is not None:
         summary += "\nInvestigation statuses: " + json.dumps(investigation["investigation_counts"], sort_keys=True) + "\n"
-        summary += "\n| Issue | Status | Duration (s) | Attempts | Error |\n|---|---|---:|---:|---|\n"
+        summary += "Investigation attempt outcomes: " + json.dumps(
+            investigation.get("investigation_attempt_counts", {}), sort_keys=True) + "\n"
+        summary += (f"\nClassification freshness: `{investigation.get('classification_freshness', 'unknown')}`; "
+                    f"classification duration: `{investigation.get('classification_duration_s', 'N/A')}s`; "
+                    f"investigation duration this resume: `{investigation.get('investigation_duration_s', 'N/A')}s`; "
+                    f"cumulative investigation duration: `{investigation.get('cumulative_investigation_duration_s', 'N/A')}s`; "
+                    f"new calls: `{investigation.get('new_investigation_calls', 'N/A')}`; "
+                    f"recorded calls: `{investigation.get('total_recorded_issue_calls', 'N/A')}`; "
+                    f"reused results: `{investigation.get('reused_investigations', 'N/A')}`; "
+                    f"remaining budget: `{investigation.get('remaining_total_budget_s', 'N/A')}s`.\n")
+        summary += "\n| Issue | Current status | Last attempt | Duration (s) | Attempts | Error |\n|---|---|---|---:|---:|---|\n"
         for ident, item in investigation.get("investigation_details", {}).items():
             error = str(item.get("error") or "").replace("|", "\\|").replace("\n", " ")
-            summary += f"| {ident} | {item.get('status')} | {item.get('duration_s', 'N/A')} | {item.get('attempts', 0)} | {error} |\n"
+            summary += f"| {ident} | {item.get('status')} | {item.get('last_attempt_status', 'N/A')} | {item.get('duration_s', 'N/A')} | {item.get('attempts', 0)} | {error} |\n"
     if "issue_count" in investigation:
         summary += (f"\nCodex reported {investigation['issue_count']} distinct issues and "
                     f"{investigation['actionable_improvement_count']} actionable improvements.\n")
@@ -639,7 +660,7 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     data["investigation"]={key:investigation.get(key) for key in (
         "status", "artifact_access", "inspected_games", "evidence_references",
         "evidence_limitations", "failure_reason", "duration_s", "token_usage",
-        "quality_notes", "issues", "issue_count", "actionable_improvement_count", "investigation_counts", "investigation_details", "current_version") if key in investigation}
+        "quality_notes", "issues", "issue_count", "actionable_improvement_count", "investigation_counts", "investigation_attempt_counts", "investigation_details", "cumulative_investigation_duration_s", "total_recorded_issue_calls", "current_version") if key in investigation}
     data["proposed_issue_register_updates"] = {
         "benchmark": run_id, "issues": investigation.get("issues", []),
     }

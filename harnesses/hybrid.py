@@ -1234,6 +1234,7 @@ class HybridHarness:
         self._strategy_last_outcome = "inconclusive"
         self._v7_trigger_events: tuple[dict[str, Any], ...] = ()
         self._committed_update_ids: set[str] = set()
+        self._learned_visual_finding_proposal_ids: set[str] = set()
         self._macro_compilation_attempt_ids: set[str] = set()
         self._harness_context: HarnessContext | None = None
         self._active_generated_runtime: IsolatedControllerRuntime | None = None
@@ -1392,6 +1393,7 @@ class HybridHarness:
         self._strategy_last_outcome = "inconclusive"
         self._v7_trigger_events = ()
         self._committed_update_ids.clear()
+        self._learned_visual_finding_proposal_ids.clear()
         self._macro_compilation_attempt_ids.clear()
         self._active_generated_runtime = None
         self._active_generated_spec = None
@@ -1521,6 +1523,11 @@ class HybridHarness:
                         self._record_rejection("scene_changed_during_inference")
                     else:
                         self._record_rejection("invalid_provenance")
+                    # Guidance can expire while an asynchronous response is in
+                    # flight. Its screenshot-grounded visual findings remain
+                    # useful only after learning and matching them against the
+                    # current screenshot below; never revive its action/guidance.
+                    self._learn_visual_findings(candidate)
                     # A proposal with valid guidance is terminally accepted once.
                     # Its later expiry is a guidance lifecycle event, not a second
                     # contradictory terminal result for the same proposal.
@@ -1580,8 +1587,8 @@ class HybridHarness:
             allowed_keys=controls, lifecycle_keys=lifecycle_keys, allow_mouse=allow_mouse,
             viewport=viewport, scene_id=current_scene_id)
         self.metrics["lifecycle"] = copy.deepcopy(self.lifecycle_manager.metrics)
-        rejection_signature = next((item for item in visual_matches
-                                    if item.get("kind") == "rejection"), None)
+        rejection_signatures = [item for item in visual_matches if item.get("kind") == "rejection"]
+        rejection_signature = rejection_signatures[0] if rejection_signatures else None
         cue_id, cue_onset = self.rejection_feedback.begin_frame(
             text=self.lifecycle_manager._text, visual_rejection=rejection_signature)
         if cue_id and cue_onset:
@@ -1605,9 +1612,36 @@ class HybridHarness:
                 item for item in (*self._rejection_dispatch_history, *input_actions)
                 if item["dispatch_monotonic_s"] >= capture - 2.0
             ][-64:]
-        causal_action, attribution_confidence = select_causal_dispatch(
-            self._rejection_dispatch_history, captured_at_monotonic_s=capture,
-            scene_id=current_scene_id, visual_rejection=rejection_signature, viewport=viewport)
+        attribution_candidates = []
+        if rejection_signature:
+            for matched_signature in rejection_signatures:
+                hints = self.visual_knowledge.action_hints(matched_signature)
+                if matched_signature.get('associated_action') and matched_signature['associated_action'] not in hints:
+                    hints.insert(0, matched_signature['associated_action'])
+                for hint in hints:
+                    candidate_signature = {**matched_signature, 'associated_action': hint}
+                    selected, confidence = select_causal_dispatch(
+                        self._rejection_dispatch_history, captured_at_monotonic_s=capture,
+                        scene_id=current_scene_id, visual_rejection=candidate_signature,
+                        viewport=viewport)
+                    if selected is not None:
+                        attribution_candidates.append((selected, confidence, candidate_signature))
+        else:
+            selected, confidence = select_causal_dispatch(
+                self._rejection_dispatch_history, captured_at_monotonic_s=capture,
+                scene_id=current_scene_id, visual_rejection=None, viewport=viewport)
+            if selected is not None:
+                attribution_candidates.append((selected, confidence, None))
+        # A cue is attributable only if the learned hints identify one physical
+        # execution. Competing same-target or alternate-template explanations
+        # remain explicitly ambiguous.
+        executions = {item[0].get('execution_id') for item in attribution_candidates}
+        if len(executions) == 1:
+            causal_action, attribution_confidence, chosen_signature = attribution_candidates[0]
+            if chosen_signature is not None:
+                rejection_signature = chosen_signature
+        else:
+            causal_action, attribution_confidence = None, 0.0
         if self.rejection_feedback.enabled and cue_id and cue_onset and causal_action is None:
             self.metrics["unattributed_rejection_cues"] += 1
             self._ambiguous_rejections = [*self._ambiguous_rejections[-7:], {
@@ -2670,6 +2704,43 @@ class HybridHarness:
                 penalties[key[-1]] = min(1.5, 0.25 * (count - 2))
         return penalties
 
+    def _learn_visual_findings(self, proposal: StrategicProposal) -> None:
+        """Learn validated screenshot findings independently of coaching freshness.
+
+        Model guidance may arrive after its action window. Visual knowledge is
+        retained with source provenance and only affects policy after CPU
+        recognition matches the current frame.
+        """
+        if (proposal.proposal_id in self._learned_visual_finding_proposal_ids or
+                proposal.request.episode_id != self._episode_id or
+                not proposal.request.source_screenshot_path):
+            return
+        findings = (proposal.staged_strategic_update or {}).get("visual_findings", ())
+        if not findings:
+            return
+        self._learned_visual_finding_proposal_ids.add(proposal.proposal_id)
+        for finding in findings:
+            signature = self.visual_knowledge.learn(
+                proposal.request.source_screenshot_path, finding,
+                observation_id=proposal.request.observation_id,
+                scene_id=proposal.request.source_scene_id)
+            if signature is None:
+                continue
+            self.metrics["visual_signatures_learned"] += 1
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("visual.signature_learned", {
+                    "signature_id": signature.signature_id, "kind": signature.kind,
+                    "label": signature.label, "meaning": signature.meaning,
+                    "region": signature.region, "visual_anchor": signature.visual_anchor,
+                    "associated_action": signature.associated_action,
+                    "observation_id": signature.observation_id,
+                    "scene_id": signature.scene_id, "confidence": signature.confidence,
+                    "learned_without_guidance_commit":
+                        proposal.request.request_id not in self._accepted_guidance_ids,
+                }, correlations={"proposal_id": proposal.proposal_id,
+                                 "observation_id": proposal.request.observation_id})
+
     def _commit_strategic_update(self, proposal: StrategicProposal) -> None:
         if proposal.request.episode_id != self._episode_id:
             self.metrics["strategic_updates_rejected"] += 1
@@ -2741,25 +2812,7 @@ class HybridHarness:
         if next_model is not None:
             self.strategic_state["objective_model"] = next_model
         self._strategic_state_owner_proposal_id = proposal.proposal_id
-        for finding in update.get("visual_findings", ()):
-            signature = self.visual_knowledge.learn(
-                proposal.request.source_screenshot_path or "", finding,
-                observation_id=proposal.request.observation_id,
-                scene_id=proposal.request.source_scene_id)
-            if signature is None:
-                continue
-            self.metrics["visual_signatures_learned"] += 1
-            writer = getattr(self, "trace_writer", None)
-            if writer is not None:
-                writer.emit("visual.signature_learned", {
-                    "signature_id": signature.signature_id, "kind": signature.kind,
-                    "label": signature.label, "meaning": signature.meaning,
-                    "region": signature.region, "visual_anchor": signature.visual_anchor,
-                    "associated_action": signature.associated_action,
-                    "observation_id": signature.observation_id,
-                    "scene_id": signature.scene_id, "confidence": signature.confidence,
-                }, correlations={"proposal_id": proposal.proposal_id,
-                                 "observation_id": proposal.request.observation_id})
+        self._learn_visual_findings(proposal)
         self.metrics["strategic_updates_accepted"] += 1
         self._committed_update_ids.add(proposal.proposal_id)
         for item in incoming.get("mechanic_updates", ()):

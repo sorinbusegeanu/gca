@@ -10,13 +10,14 @@ import pytest
 from PIL import Image
 
 from catalog.games._base import GameDefinition, PlayerRole, RoleContext, RoleControls
-from harnesses.actions import ActionContract
+from harnesses.actions import ActionContract, ActionPlan
 from harnesses.base import ActionOutcome, HarnessContext, HarnessObservation
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.hybrid import (HybridHarness, V81_RESPONSE_SCHEMA_VERSION,
     structured_response_schema, validate_visual_findings)
 from harnesses.lifecycle import (RejectionFeedback, VisualKnowledgeMemory, VisualLifecycleManager,
     causal_dispatched_actions, select_causal_dispatch)
+from harnesses.runtime import StrategicProposal, StrategicRequest
 
 
 def _features(digest: str, *, scene_change: bool = False, static: bool = False):
@@ -287,6 +288,104 @@ def test_simultaneous_competing_dispatches_are_not_overconfidently_attributed():
     assert selected is None and confidence == 0
 
 
+def test_same_target_multiple_executions_remain_causally_ambiguous():
+    capture = time.monotonic()
+    events = tuple({"event": "mousedown", "action": "click_hold", "client_x": 40,
+        "client_y": 70, "coordinate_space": "pixels", "button_name": "left",
+        "execution_id": f"exec:{index}", "action_index": index,
+        "source_observation_id": "obs", "input_dispatch_monotonic_s": capture-.1-index*.1}
+        for index in range(2))
+    observation = HarnessObservation(1, .2, observation_id="obs", captured_at_monotonic_s=capture,
+        action_outcome=ActionOutcome(input_events=events))
+    actions = causal_dispatched_actions(observation, viewport=(100, 100))
+    selected, confidence = select_causal_dispatch(actions, captured_at_monotonic_s=capture,
+        visual_rejection={"associated_action": {"action": "click", "x": .4, "y": .7,
+            "coordinate_space": "normalized", "button": "left"}}, viewport=(100, 100))
+    assert selected is None and confidence == 0
+
+
+def test_saved_cavebots_rejection_onset_replay_recognizes_attributes_and_changes_cpu_selection():
+    import json
+
+    artifact = Path("data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_cavebots")
+    trace_path = artifact/"trace.jsonl"
+    if not trace_path.is_file():
+        pytest.skip("saved V8.1 Cavebots trace is not present in this checkout")
+    rows = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    memory = VisualKnowledgeMemory()
+    scene = "20261201_2155_r01_cavebots:3"
+    for row in rows:
+        payload = row.get("payload") or {}
+        if (row.get("event_type") == "visual.signature_learned" and
+                payload.get("kind") == "rejection" and
+                payload.get("observation_id") in {
+                    "20261201_2155_r01_cavebots:393", "20261201_2155_r01_cavebots:653"}):
+            source_step = int(payload["observation_id"].rsplit(":", 1)[1])
+            memory.learn(artifact/"observations"/f"observation_{source_step:06d}.png", payload,
+                observation_id=payload["observation_id"], scene_id=payload.get("scene_id"))
+
+    frame_paths = {step: artifact/"observations"/f"observation_{step:06d}.png"
+                   for step in (1035, 1036, 1037)}
+    assert memory.recognize(frame_paths[1035], scene_id=scene) == []
+    matched = memory.recognize(frame_paths[1036], scene_id=scene)
+    cue = next(item for item in matched if item["kind"] == "rejection")
+    feedback = RejectionFeedback(enabled=True, suppression_s=30)
+    _, onset_before = feedback.begin_frame(text="", visual_rejection=None)
+    assert not onset_before
+    cue_id, onset = feedback.begin_frame(text="", visual_rejection=cue)
+    assert cue_id and onset
+
+    observation_event = next(row for row in rows if row.get("event_type") == "observation.available"
+        and (row.get("payload") or {}).get("step") == 1036)
+    capture = observation_event["payload"]["capture_started_monotonic_s"]
+    inputs = [dict(row["payload"]) for row in rows if row.get("event_type") == "input.dispatched"
+        and capture - 2 <= (row.get("payload") or {}).get("input_dispatch_monotonic_s", float("inf")) <= capture]
+    for event in inputs:
+        event["source_scene_id"] = scene
+    observation = HarnessObservation(1036, 218.3, episode_id="20261201_2155_r01_cavebots",
+        observation_id="20261201_2155_r01_cavebots:1036", screenshot_path=frame_paths[1036],
+        captured_at_monotonic_s=capture,
+        action_outcome=ActionOutcome(input_events=tuple(inputs)))
+    actions = causal_dispatched_actions(observation, viewport=(1600, 900))
+    candidates = []
+    for hint in memory.action_hints(cue):
+        selected, confidence = select_causal_dispatch(actions, captured_at_monotonic_s=capture,
+            scene_id=scene, visual_rejection={**cue, "associated_action": hint}, viewport=(1600, 900))
+        if selected is not None:
+            candidates.append((selected, confidence, hint))
+    assert len({item[0]["execution_id"] for item in candidates}) == 1
+    selected, confidence, hint = candidates[0]
+    assert selected["action"] == "click_hold"
+    assert selected["execution_id"] == "eef212c913ea4e56a35ce9098f728449"
+    assert hint["y"] == .7
+    rejection = feedback.observe("", selected, scene_id=scene, now=1,
+        confirmed_dispatch=True, visual_rejection={**cue, "associated_action": hint},
+        observation_id=observation.observation_id, execution_id=selected["execution_id"],
+        certainty=confidence, viewport=(1600, 900), cue_onset=onset)
+    assert rejection and rejection["target_region"] == "25:35"
+
+    rejected = {"action": "click", "x": .5, "y": .7,
+                "coordinate_space": "normalized", "button": "left"}
+    alternative = {"action": "click", "x": .75, "y": .7,
+                   "coordinate_space": "normalized", "button": "left"}
+    baseline = AdaptiveExplorer(ExplorerConfig(seed=1))
+    baseline.candidates = [rejected, alternative]
+    assert baseline._select("replay", force_explore=True)[0] == 0
+    adapted = AdaptiveExplorer(ExplorerConfig(seed=1))
+    adapted.candidates = [rejected, alternative]
+    pool = adapted.action_candidates()
+    penalties = feedback.penalties(scene_id=scene, now=2, candidates=pool, viewport=(1600, 900))
+    assert penalties[pool[0]["id"]] >= .8
+    adapted.set_action_penalties(penalties)
+    assert adapted._select("replay", force_explore=True)[0] == 1
+    assert feedback.penalties(scene_id=scene, now=32, candidates=pool, viewport=(1600, 900)) == {}
+
+    persistent = memory.recognize(frame_paths[1037], scene_id=scene)
+    assert any(item["kind"] == "rejection" for item in persistent)
+    _, persistent_onset = feedback.begin_frame(text="", visual_rejection=persistent[0])
+    assert not persistent_onset
+
+
 def test_visual_signatures_reject_low_quality_conflicting_and_inapplicable_matches(tmp_path: Path):
     learned = tmp_path / "learned.png"
     black = tmp_path / "black.png"
@@ -539,6 +638,41 @@ def test_hybrid_lifecycle_action_uses_existing_proposal_and_release_authority(tm
         assert harness.last_trace["lifecycle"]["state"] == "active"
         assert abs(harness.lifecycle_manager.metrics["recovery_latency_s"][0] - 1.35) < 1e-6
         assert all(action.get("key") != "Space" for action in third.decision.plan.actions)
+        await harness.close()
+    asyncio.run(run())
+
+
+def test_expired_guidance_visual_findings_are_revalidated_on_current_frame(tmp_path: Path):
+    async def run():
+        game = GameDefinition(game_name="test", game_rules="Explore the playfield.",
+            game_roles=[PlayerRole(name="player", controls=RoleControls(allowed_keys={"Space"}),
+                context=RoleContext(role_description="player", control_notes="Space starts"))],
+            width=64, height=64)
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1-coaching",
+            explorer_config=ExplorerConfig(seed=67), lifecycle_enabled=True)
+        await harness.activate(HarnessContext("test", game, None, ActionContract(), seed=67))
+        harness._schedule = lambda observation: None
+        image = Image.new("RGB", (64, 64), "black")
+        for x in range(8, 56):
+            for y in range(8, 56):
+                image.putpixel((x, y), ((x * 17) % 255, (y * 13) % 255, ((x+y) * 7) % 255))
+        frame = tmp_path / "vlm-active.png"
+        image.save(frame)
+        now = time.monotonic()
+        finding = {"kind": "lifecycle", "label": "active", "meaning": "HUD and active playfield",
+            "region": [.125, .125, .75, .75], "visual_anchor": "playfield and HUD",
+            "associated_action": None, "confidence": .98}
+        request = StrategicRequest("req-1", "test", "test:0", now - 5, now + 10,
+            "play", source_scene_id="scene:old", source_screenshot_path=str(frame))
+        harness._proposal = StrategicProposal(request, ActionPlan([]), now,
+            max_observation_age_s=.1, staged_strategic_update={"visual_findings": [finding]},
+            proposal_id="proposal-old")
+        observation = HarnessObservation(1, 1, screenshot_path=frame, episode_id="test",
+            observation_id="test:1", captured_at_monotonic_s=now, remaining_s=9)
+        await harness.decide(observation)
+        assert harness.metrics["visual_signatures_learned"] == 1
+        assert harness.last_trace["lifecycle"]["state"] == "active"
+        assert harness.metrics["strategic_updates_accepted"] == 0
         await harness.close()
     asyncio.run(run())
 

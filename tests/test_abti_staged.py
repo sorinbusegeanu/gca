@@ -17,7 +17,9 @@ def issue(ident, blocker=False):
 def result():
     return dict(status='complete', confirmed_evidence='event', root_cause='cause', confidence='high',
                 source='source', correction='fix', test='test', acceptance='passes',
-                updated_classification='', uncertainties='')
+                updated_classification={'category': 'DEFECT', 'severity': 'high', 'functions': ['F2'],
+                    'roadmap_milestone': 'V8.1', 'target_version': 'V8.1',
+                    'blocks_progression': True, 'justification': 'Supported by evidence.'}, uncertainties='')
 
 
 def dataset():
@@ -37,7 +39,7 @@ def test_stages_resume_after_individual_timeout(tmp_path, monkeypatch):
     opts = dict(model='model', reasoning='medium', output=tmp_path/'out', timeout_s=5, total_budget_s=60)
     first = staged.run(dataset(), tmp_path, [], **opts)
     assert calls == ['classification', 'V81-05', 'V81-06', 'V81-01']
-    assert first['issue_count'] == 3 and first['investigation_counts']['failed'] == 1
+    assert first['issue_count'] == 3 and first['investigation_counts']['timed_out'] == 1
     assert first['actionable_improvement_count'] == 2
     assert (tmp_path/'out/issues/V81-05.json').exists()
     calls.clear()
@@ -55,7 +57,8 @@ def test_classification_validation_failure_preserves_evidence(tmp_path, monkeypa
     monkeypatch.setattr(staged, 'codex_call', bad)
     out = tmp_path/'out'
     result_data = staged.run(dataset(), tmp_path, [], model='m', reasoning='medium', output=out)
-    assert result_data['status'] == 'failed'
+    assert result_data['status'] == 'limited'
+    assert result_data['classification_freshness'] == 'unavailable'
     assert json.loads((out/'evidence-package.json').read_text())['data']['checks'] == []
     assert json.loads((out/'investigation-manifest.json').read_text())['stages']['classification']['status'] == 'failed'
 
@@ -139,10 +142,145 @@ def test_failed_rerun_keeps_previous_issue_evidence(tmp_path, monkeypatch):
         raise TimeoutError('timed out')
     monkeypatch.setattr(staged, 'codex_call', fail)
     review = staged.run(dataset(), tmp_path, [], rerun=('V81-05',), **opts)
-    assert review['investigation_counts']['failed'] == 1
+    assert review['investigation_counts']['timed_out'] == 1
     assert review['issues'][0]['root_cause'] == 'cause'
-    assert review['issues'][0]['investigation_status'] == 'failed'
+    assert review['issues'][0]['investigation_status'] == 'timed_out'
     assert review['investigation_details']['V81-05']['retained_previous_result']
+
+
+def test_incomplete_results_are_reused_and_cached_work_does_not_consume_issue_limit(tmp_path, monkeypatch):
+    calls = []
+    partial = result() | {'status': 'incomplete', 'root_cause': 'partial cause'}
+    def fake(prompt, schema, model, reasoning, directory, timeout):
+        calls.append(directory.name)
+        if directory.name == 'classification':
+            return {'issues': [issue('V81-05', True), issue('V81-06', True)]}
+        return partial
+    monkeypatch.setattr(staged, 'codex_call', fake)
+    opts = dict(model='m', reasoning='medium', output=tmp_path/'out', max_issues=1)
+    first = staged.run(dataset(), tmp_path, [], **opts)
+    assert first['investigation_counts']['incomplete'] == 1
+    assert first['investigation_counts']['deferred'] == 1
+    calls.clear()
+    second = staged.run(dataset(), tmp_path, [], **opts)
+    # The incomplete cached result is reused without a new Codex call, so the
+    # deferred higher-priority issue can use the one-call allowance.
+    assert calls == ['V81-06']
+    assert second['investigation_counts']['incomplete'] == 2
+    assert second['reused_investigations'] == 1
+    assert second['new_investigation_calls'] == 1
+    calls.clear()
+    third = staged.run(dataset(), tmp_path, [], max_issues=0, model='m', reasoning='medium', output=tmp_path/'out')
+    assert calls == []
+    assert third['investigation_counts']['incomplete'] == 2
+
+
+def test_progression_blocker_precedes_unresolved_nonblocking_investigation(tmp_path, monkeypatch):
+    calls = []
+    def fake(prompt, schema, model, reasoning, directory, timeout):
+        calls.append(directory.name)
+        if directory.name == 'classification':
+            return {'issues': [issue('V81-02'), issue('V81-05', True)]}
+        return result()
+    monkeypatch.setattr(staged, 'codex_call', fake)
+    report = staged.run(dataset(), tmp_path, [], model='m', reasoning='medium',
+        output=tmp_path/'out', max_issues=1)
+    assert calls == ['classification', 'V81-05']
+    assert report['investigation_counts']['deferred'] == 1
+
+
+def test_deferred_issue_keeps_its_last_attempt_outcome(tmp_path, monkeypatch):
+    def timeout_blocker(prompt, schema, model, reasoning, directory, timeout):
+        if directory.name == 'classification':
+            return {'issues': [issue('V81-05', True), issue('V81-06')]}
+        raise TimeoutError('bounded issue call timed out')
+    monkeypatch.setattr(staged, 'codex_call', timeout_blocker)
+    opts = dict(model='m', reasoning='medium', output=tmp_path/'out', max_issues=1)
+    first = staged.run(dataset(), tmp_path, [], **opts)
+    assert first['investigation_counts']['timed_out'] == 1
+    second = staged.run(dataset(), tmp_path, [], max_issues=0, **{k: v for k, v in opts.items() if k != 'max_issues'})
+    detail = second['investigation_details']['V81-05']
+    assert detail['status'] == 'deferred'
+    assert detail['last_attempt_status'] == 'timed_out'
+    assert second['investigation_attempt_counts']['timed_out'] == 1
+
+
+def test_classification_refresh_failure_retains_valid_classification_and_current_evidence(tmp_path, monkeypatch):
+    calls = []
+    def valid(prompt, schema, model, reasoning, directory, timeout):
+        calls.append(directory.name)
+        return {'issues': [issue('V81-05', True)]}
+    monkeypatch.setattr(staged, 'codex_call', valid)
+    opts = dict(model='m', reasoning='medium', output=tmp_path/'out')
+    staged.run(dataset(), tmp_path, [], **opts)
+    monkeypatch.setattr(staged, 'codex_call', lambda *a, **k: (_ for _ in ()).throw(TimeoutError('classification timed out')))
+    changed_data = dataset() | {'checks': [{'check_id': 'R-04', 'status': 'WARNING', 'evidence': ['ev-1']} ]}
+    review = staged.run(changed_data, tmp_path, [], refresh=True, **opts)
+    assert review['classification_freshness'] == 'retained_stale'
+    assert review['classification_failure'].startswith('TimeoutError')
+    assert review['issue_count'] == 1 and review['issues'][0]['issue_id'] == 'V81-05'
+    saved = json.loads((tmp_path/'out/evidence-package.json').read_text())
+    assert saved['data']['checks'][0]['check_id'] == 'R-04'
+
+
+def test_classification_reused_when_only_investigation_implementation_changes(tmp_path, monkeypatch):
+    calls = []
+    def fake(prompt, schema, model, reasoning, directory, timeout):
+        calls.append(directory.name)
+        return {'issues': [issue('V81-05')]} if directory.name == 'classification' else result()
+    monkeypatch.setattr(staged, 'codex_call', fake)
+    opts = dict(model='m', reasoning='medium', output=tmp_path/'out', max_issues=0)
+    staged.run(dataset(), tmp_path, [], **opts)
+    manifest_path = tmp_path/'out/investigation-manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    manifest['analysis_revision'] = 'changed investigation workflow'
+    manifest['fingerprint'] = 'changed whole-analysis fingerprint'
+    staged.atomic_json(manifest_path, manifest)
+    calls.clear()
+    resumed = staged.run(dataset(), tmp_path, [], **opts)
+    assert calls == []
+    assert resumed['classification_freshness'] == 'current'
+
+
+def test_changed_evidence_merges_contradictory_findings_with_provenance(tmp_path, monkeypatch):
+    calls = []
+    def fake(prompt, schema, model, reasoning, directory, timeout):
+        calls.append(directory.name)
+        if directory.name == 'classification':
+            return {'issues': [issue('V81-05', True)]}
+        if len(calls) <= 2:
+            return result()
+        return result() | {'status': 'incomplete', 'root_cause': 'different hypothesis'}
+    monkeypatch.setattr(staged, 'codex_call', fake)
+    opts = dict(model='m', reasoning='medium', output=tmp_path/'out')
+    staged.run(dataset(), tmp_path, [], **opts)
+    changed = dataset() | {'checks': [{'check_id': 'E-01', 'status': 'WARNING'}]}
+    report = staged.run(changed, tmp_path, [], **opts)
+    item = report['issues'][0]
+    assert 'Previously established: cause' in item['root_cause']
+    assert 'Latest investigation: different hypothesis' in item['root_cause']
+    assert len(item['investigation_history']) == 1
+    assert item['classification_evidence'] == 'trace event'
+    assert 'V81-05' in item['registered_issue_evidence']
+
+
+def test_structured_classification_updates_and_roadmap_labels_are_validated(tmp_path, monkeypatch):
+    valid = result()
+    valid['updated_classification']['target_version'] = 'V999'
+    monkeypatch.setattr(staged, 'codex_call', lambda prompt, schema, model, reasoning, directory, timeout:
+        {'issues': [issue('V81-05', True)]} if directory.name == 'classification' else valid)
+    report = staged.run(dataset(), tmp_path, [], model='m', reasoning='medium', output=tmp_path/'out')
+    assert report['investigation_counts']['failed'] == 1
+    assert report['issues'][0]['investigation_status'] == 'failed'
+
+
+def test_classification_roadmap_unknowns_must_be_explicit(tmp_path, monkeypatch):
+    invalid = issue('V81-05', True)
+    invalid['target_version'] = 'V999'
+    monkeypatch.setattr(staged, 'codex_call', lambda *a, **k: {'issues': [invalid]})
+    report = staged.run(dataset(), tmp_path, [], model='m', reasoning='medium', output=tmp_path/'out')
+    assert report['classification_freshness'] == 'unavailable'
+    assert report['classification_failure'] and 'absent from the authoritative roadmap' in report['classification_failure']
 
 
 def test_only_referenced_source_invalidates_issue(tmp_path, monkeypatch):

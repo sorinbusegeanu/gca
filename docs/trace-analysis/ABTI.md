@@ -1,6 +1,6 @@
 # ABTI: Lightweight benchmark analysis
 
-ABTI is the post-benchmark workflow for GCA. It runs the existing GGA benchmark, performs a small deterministic trace and score review, and starts one read-only Codex investigation to explain gameplay behaviour and recommend engineering changes. It never puts evaluator data in gameplay-agent observations.
+ABTI is the post-benchmark workflow for GCA. It runs the existing GGA benchmark, performs deterministic trace and score checks, then performs bounded, staged, read-only Codex investigation to explain gameplay behaviour and recommend engineering changes. It never puts evaluator data in gameplay-agent observations.
 
 ## Run
 
@@ -11,7 +11,7 @@ From the repository root:
 .venv/bin/python -m tools.abti.cli analyse data/experiments/V8/<run-id> --reference data/experiments/V7-300s/<run-id>
 ```
 
-The standard benchmark is the four public GGA games, 300 seconds per game, one run, seed 67, headless, GPT-6-Luna/medium, using the runner's profile for the requested version. Set `--run-id` or `--output` to choose the artifact destination. `analyse` reads an existing completed run and does not repeat gameplay. Both commands run deterministic checks and one read-only Codex investigation, defaulting to GPT-6-Luna with medium reasoning and a 720-second timeout. The benchmark uses `--analysis-model` and `--analysis-reasoning` for investigation overrides. The standalone `analyse` command uses `--model` and `--reasoning`.
+The standard benchmark is the four public GGA games, 300 seconds per game, one run, seed 67, headless, GPT-6-Luna/medium, using the runner's profile for the requested version. Set `--run-id` or `--output` to choose the artifact destination. `analyse` reads an existing completed run and does not repeat gameplay. Both commands run deterministic checks followed by roadmap-aware classification and independently bounded issue investigations. ABTI reasoning defaults to GPT-6.2-Sol with medium reasoning; the gameplay benchmark model remains GPT-6-Luna/medium. The benchmark uses `--analysis-model` and `--analysis-reasoning` for investigation overrides. The standalone `analyse` command uses `--model` and `--reasoning`.
 
 The run writes `benchmark-report.md`, `trace-analysis.md`, and `improvements.md` in both `data/experiments/<version>/<run-id>/abti/` and `abti/<run-id>/`. `analysis.json` beside the run reports stores compact comparisons, per-game summaries, check results, and investigation duration/token usage. Historical report files are archived once under each report directory's `legacy/` subfolder when a report set is regenerated. Benchmark configuration, scores, traces, screenshots and recordings are not changed by analysis.
 
@@ -29,7 +29,16 @@ ABTI reports the number of checks by status and keeps unavailable counts distinc
 
 ## Codex investigation
 
-A single `CodexSession` runs with the repository as its read-only working root and reads the original traces, screenshots, recordings, prompts/responses, benchmark configuration, deterministic checks, and specified historical references directly. The prompt includes `docs/design/GCA-reference-design-v0.2.md` and `docs/design/functional-mapping.md` as the F1–F9 guide. Codex is instructed to address every warning, failed check and material game regression, consolidate related evidence under distinct issue IDs, establish root causes only when supported, distinguish confirmed defects from hypotheses and gameplay weaknesses, and give concrete source locations, changes, regression tests and acceptance criteria. It cannot edit the benchmarked source or artifacts. Investigation failure is recorded while the deterministic and benchmark reports are still generated.
+The staged pipeline sends the compact deterministic evidence package, roadmap,
+F1–F9 mapping and issue register to a read-only classification call. Separate
+calls investigate prioritized issues using relevant trace windows, screenshots,
+source excerpts and accumulated prior findings. Codex addresses warnings,
+failures and material regressions, consolidates recurring issues under stable
+IDs, and separates confirmed root causes from hypotheses. Every proposed
+correction includes source locations, regression tests and acceptance criteria.
+The pipeline cannot edit gameplay source, the persistent issue register or the
+roadmap. Failed and timed-out calls retain their evidence and do not prevent
+deterministic reports from being generated.
 
 ## Extending ABTI
 
@@ -86,7 +95,7 @@ error are recorded immediately. Completed compatible responses are reused on
 resume. Changes in evidence, analysis code, model, roadmap, issue register or
 relevant runtime source invalidate the cached results. When source references are unavailable, ABTI conservatively fingerprints all runtime source.
 
-For saved artifacts, use `python -m tools.abti.cli analyse ARTIFACTS
+For saved artifacts, use `.venv/bin/python -m tools.abti.cli analyse ARTIFACTS
 --report-label staged-reanalysis --timeout-s 180
 --total-investigation-budget-s 900 --max-issues 4`. Repeat the command to
 resume. Add `--refresh-classification` to request a new classification or
@@ -94,6 +103,30 @@ resume. Add `--refresh-classification` to request a new classification or
 accepts the same options and uses `--analysis-timeout-s` for each call.
 Codex calls use read-only sandbox access. The issue register and roadmap are
 only updated following explicit review and authorization.
+
+The version-1 manifest also records the benchmark and source fingerprints,
+roadmap/register revisions, stage status, call attempts, per-call context bytes,
+elapsed time, failures, and the configured and remaining budgets. A new issue
+call consumes the issue limit; a schema-valid cached complete **or incomplete**
+result does not. Incomplete results are retained as provenance when new evidence
+requires a rerun. A failed classification refresh retains the last roadmap-valid
+classification and marks it `retained_stale`; deterministic evidence is always
+written before model calls. Reports reconcile all checks and distinguish
+complete, incomplete, failed, timed-out, deferred, and unnecessary investigations.
+Classification updates are schema- and roadmap-validated proposals; they do not
+modify `docs/abti-issues.md` or `docs/roadmap.md`.
+
+Per-issue calls receive only relevant checks, game metrics, trace windows,
+referenced screenshots, source function excerpts, and the previous result for
+that issue. The investigation limit counts actual calls, while total elapsed
+budget includes classification time. A timed-out worker is terminated with its
+process group. Repeating the same analysis command resumes valid persisted work.
+
+For run `20261201_2155`, timing replay reconciles all 65 missed boundaries: five
+overlap startup screenshot capture, 59 overlap a measured decision interval
+(one Asteroid Capitalist and 58 Cavebots), and one remains unresolved. The
+enclosing `runtime.decision_timing` span attributes boundaries left between
+instrumented subphases; it does not claim which subphase caused the delay.
 
 Effectiveness checks E-01 through E-04 report lifecycle uncertainty, exhausted
 recovery, rejected-cue attribution and objective initialization latency. They

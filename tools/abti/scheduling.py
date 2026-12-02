@@ -8,6 +8,7 @@ from .priority_checks import _number
 def scheduling_attribution(events, gaps, interval_s=0.2):
     spans = defaultdict(list)
     offsets = defaultdict(list)
+    decision_spans = defaultdict(list)
 
     def add(event, name, start, end):
         if _number(start) and _number(end) and start <= end:
@@ -27,8 +28,22 @@ def scheduling_attribution(events, gaps, interval_s=0.2):
             relative, absolute = row.get("t"), row.get("input_dispatch_monotonic_s")
             if _number(relative) and _number(absolute):
                 offsets[event.get("episode_id")].append(absolute - relative)
+        elif kind == "runtime.decision_timing":
+            # This event is emitted independently of the agent.decision event;
+            # it is the authoritative enclosing span when phase instrumentation
+            # is absent or leaves a gap.
+            start = row.get("decision_started_monotonic_s")
+            end = row.get("decision_completed_monotonic_s")
+            if _number(start) and _number(end) and start <= end:
+                decision_spans[event.get("episode_id")].append((start, end, "decision",
+                    row.get("observation_id") or (event.get("correlations") or {}).get("observation_id")))
         elif kind == "agent.decision":
             phases = (row.get("hybrid") or {}).get("decision_phase_monotonic_s") or {}
+            start = row.get("decision_started_monotonic_s")
+            end = row.get("decision_completed_monotonic_s")
+            if _number(start) and _number(end) and start <= end:
+                decision_spans[event.get("episode_id")].append((start, end, "decision",
+                    row.get("observation_id") or (event.get("correlations") or {}).get("observation_id")))
             for name, timestamps in phases.items():
                 if isinstance(timestamps, list) and len(timestamps) == 2:
                     add(event, name, *timestamps)
@@ -59,6 +74,17 @@ def scheduling_attribution(events, gaps, interval_s=0.2):
             tick = first + offset * interval_s if _number(first) else None
             phases = sorted({name for start, stop, name in spans[event.get("episode_id")]
                              if tick is not None and start <= tick < stop})
+            # Prefer specific phases. If their instrumentation leaves a gap,
+            # use the measured enclosing decision interval before declaring it
+            # unresolved. Startup/steady capture spans remain specific phases.
+            if tick is not None and not phases:
+                target_ids = {row.get('observation_id'), row.get('previous_observation_id')} - {None}
+                candidates = decision_spans[event.get("episode_id")]
+                correlated = [item for item in candidates if item[3] in target_ids] if target_ids else []
+                if correlated:
+                    candidates = correlated
+                phases = sorted({name for start, stop, name, _ in candidates
+                                 if start <= tick < stop})
             counts[" + ".join(phases) if phases else "unresolved"] += 1
         findings.append({"game": event.get("game_id"), "event_id": event.get("event_id"),
                          "observation_id": row.get("observation_id"),

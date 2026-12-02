@@ -79,9 +79,68 @@ class VisualKnowledgeMemory:
         self.minimum_confidence = minimum_confidence
         self.conflict_margin = conflict_margin
         self._items: list[VisualSignature] = []
+        self._relocated_regions: dict[str, tuple[float, float, float, float]] = {}
 
     def clear(self) -> None:
         self._items.clear()
+        self._relocated_regions.clear()
+
+    @staticmethod
+    def _similarity(signature: VisualSignature, image, color, box) -> float:
+        gray_bytes = image.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+        color_bytes = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+        gray_similarity = 1.0 - sum(abs(a - b) for a, b in
+            zip(signature.template_bytes, gray_bytes)) / (255 * len(gray_bytes))
+        color_similarity = 1.0 - sum(abs(a - b) for a, b in
+            zip(signature.color_template_bytes, color_bytes)) / (255 * len(color_bytes))
+        return 0.4 * gray_similarity + 0.6 * color_similarity
+
+    @staticmethod
+    def _has_rejection_color_evidence(signature: VisualSignature, color, box) -> bool:
+        """Require a learned chromatic cue if the template contains one."""
+        template = signature.color_template_bytes
+        count = len(template) // 3
+        template_chroma = sum(max(template[i:i+3])-min(template[i:i+3]) >= 48
+                              and max(template[i:i+3]) >= 80
+                              for i in range(0, len(template), 3)) / max(1, count)
+        if template_chroma < .01:
+            return True
+        current = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+        current_chroma = sum(max(current[i:i+3])-min(current[i:i+3]) >= 48
+                             and max(current[i:i+3]) >= 80
+                             for i in range(0, len(current), 3)) / max(1, count)
+        return current_chroma >= max(.005, template_chroma * .25)
+
+    @classmethod
+    def _relocated_rejection_match(cls, signature, image, color):
+        """Match a VLM-grounded notice near its learned spatial action anchor."""
+        action = signature.associated_action or {}
+        if action.get('action') not in {'click', 'click_hold'}:
+            return None
+        width, height = image.size
+        x, y, w, h = signature.region
+        rw = round((x + w) * width) - round(x * width)
+        rh = round((y + h) * height) - round(y * height)
+        # The indicator may animate vertically; use a narrow x band at the
+        # learned horizontal anchor and a bounded vertical search.
+        left_center = round((x + w/2) * width)
+        lefts = range(max(0, left_center - rw//2 - 8), min(width-rw, left_center-rw//2+8)+1, 8)
+        center_y = y + h/2
+        tops = range(max(0, round((center_y-.25)*height)),
+                     min(height-rh, round((center_y+.25)*height))+1, 6)
+        best_score, best_box = 0.0, None
+        for left in lefts:
+            for top in tops:
+                box = (left, top, left+rw, top+rh)
+                score = cls._similarity(signature, image, color, box)
+                if (score > best_score and (score < .90 or
+                        cls._has_rejection_color_evidence(signature, color, box))):
+                    best_score, best_box = score, box
+        if best_box is None:
+            return None
+        return best_score, (best_box[0]/width, best_box[1]/height,
+                            (best_box[2]-best_box[0])/width,
+                            (best_box[3]-best_box[1])/height)
 
     def summaries(self) -> list[dict[str, Any]]:
         """Return bounded semantic memory without exposing retained image bytes."""
@@ -92,6 +151,14 @@ class VisualKnowledgeMemory:
                  "observation_id": item.observation_id,
                  "confidence": item.confidence}
                 for item in self._items]
+
+    def action_hints(self, match: dict[str, Any]) -> list[dict[str, Any]]:
+        """Return chronologically learned actions for the same visual cue class."""
+        kind, label = match.get('kind'), match.get('label')
+        values = [item for item in self._items if item.kind == kind and item.label == label
+                  and item.associated_action]
+        values.reverse()
+        return [item.associated_action for item in values]
 
     @staticmethod
     def _templates(path: Path, region: tuple[float, float, float, float]) -> tuple[bytes, bytes, float]:
@@ -147,6 +214,7 @@ class VisualKnowledgeMemory:
             with Image.open(path) as source:
                 color = source.convert("RGB")
                 image = color.convert("L")
+                relocated_searches = 0
                 for signature in self._items:
                     if signature.confidence < self.minimum_confidence or signature.quality < 3.0:
                         continue
@@ -158,22 +226,46 @@ class VisualKnowledgeMemory:
                     x, y, w, h = signature.region
                     box = (round(x * width), round(y * height),
                            round((x + w) * width), round((y + h) * height))
-                    crop = image.crop(box)
-                    current = crop.resize((32, 32), Image.Resampling.BILINEAR).tobytes()
-                    gray_similarity = 1.0 - sum(abs(a - b) for a, b in
-                        zip(signature.template_bytes, current)) / (255 * len(current))
-                    current_color = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
-                    color_similarity = 1.0 - sum(abs(a - b) for a, b in
-                        zip(signature.color_template_bytes, current_color)) / (255 * len(current_color))
-                    similarity = 0.4 * gray_similarity + 0.6 * color_similarity
+                    similarity = self._similarity(signature, image, color, box)
                     threshold = self.similarity_threshold
                     if cross_scene and signature.kind == "rejection":
                         threshold = max(threshold, 0.97)
+                    matched_region = signature.region
+                    if (signature.kind == 'rejection' and similarity >= threshold and
+                            not self._has_rejection_color_evidence(signature, color, box)):
+                        similarity = 0.0
+                    if similarity < threshold and signature.kind == 'rejection':
+                        prior_region = self._relocated_regions.get(signature.signature_id)
+                        relocated = None
+                        relocated_threshold = max(.98, threshold)
+                        if prior_region:
+                            # Once a high-confidence cue is located, allow its
+                            # observed animation to shift slightly frame to frame.
+                            relocated_threshold = max(.975, threshold)
+                            px, py, pw, ph = prior_region
+                            pbox = (round(px*width), round(py*height),
+                                    round((px+pw)*width), round((py+ph)*height))
+                            prior_score = self._similarity(signature, image, color, pbox)
+                            if not self._has_rejection_color_evidence(signature, color, pbox):
+                                prior_score = 0.0
+                            if prior_score >= max(.97, threshold):
+                                relocated = (prior_score, prior_region)
+                                relocated_threshold = max(.97, threshold)
+                        if relocated is None:
+                            # Bound work per decision. Previously matched cue
+                            # locations are checked cheaply; only two new
+                            # spatial searches run in one 200 ms control turn.
+                            if relocated_searches < 2:
+                                relocated_searches += 1
+                                relocated = self._relocated_rejection_match(signature, image, color)
+                        if relocated and relocated[0] >= relocated_threshold:
+                            similarity, matched_region = relocated
+                            self._relocated_regions[signature.signature_id] = matched_region
                     score = similarity * signature.confidence
                     if similarity >= threshold and score >= 0.7:
                         matches.append({"signature_id": signature.signature_id,
                             "kind": signature.kind, "label": signature.label,
-                            "meaning": signature.meaning, "region": signature.region,
+                            "meaning": signature.meaning, "region": matched_region,
                             "visual_anchor": signature.visual_anchor,
                             "associated_action": signature.associated_action,
                             "observation_id": signature.observation_id,
@@ -316,11 +408,11 @@ def select_causal_dispatch(actions: list[dict[str, Any]], *, captured_at_monoton
                     (region in ("", "unknown") or item["target_region"] == region)]
     if not eligible:
         return None, 0.0
-    latest = max(eligible, key=lambda item: item["dispatch_monotonic_s"])
-    identities = {(item["identity"], item["target_region"]) for item in eligible}
-    if len(identities) > 1:
+    # Two executions at the same target are still causally ambiguous. Selecting
+    # the latest one merely because their identities match invents precision.
+    if len(eligible) != 1:
         return None, 0.0
-    return latest, 0.95 if len(eligible) == 1 else 0.8
+    return eligible[0], 0.95
 
 
 class VisualLifecycleManager:
