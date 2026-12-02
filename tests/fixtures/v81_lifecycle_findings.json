@@ -1,0 +1,168 @@
+[
+  {
+    "observation_id": "20261201_2155_r01_off_line:660",
+    "scene_id": "20261201_2155_r01_off_line:0",
+    "screenshot": "data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_off_line/screenshots/observation_000660.png",
+    "finding": {
+      "kind": "lifecycle",
+      "label": "title",
+      "meaning": "Title screen instructs pressing Space to start.",
+      "region": [
+        0.15,
+        0.12,
+        0.7,
+        0.37
+      ],
+      "visual_anchor": "OFF LINE heading and \u201cpress space to start\u201d text",
+      "associated_action": {
+        "action": "press_key",
+        "key": "Space"
+      },
+      "confidence": 1
+    }
+  },
+  {
+    "observation_id": "20261201_2155_r01_asteroid_capitalist:243",
+    "scene_id": "20261201_2155_r01_asteroid_capitalist:1",
+    "screenshot": "data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_asteroid_capitalist/screenshots/observation_000243.png",
+    "finding": {
+      "kind": "lifecycle",
+      "label": "active gameplay",
+      "meaning": "Gameplay is in progress: ship, rival ships, lives, and score are visible.",
+      "region": [
+        0,
+        0,
+        1,
+        0.9
+      ],
+      "visual_anchor": "Player ship and $540 score with rival ships visible",
+      "confidence": 0.98
+    }
+  },
+  {
+    "observation_id": "20261201_2155_r01_asteroid_capitalist:373",
+    "scene_id": "20261201_2155_r01_asteroid_capitalist:1",
+    "screenshot": "data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_asteroid_capitalist/screenshots/observation_000373.png",
+    "finding": {
+      "kind": "lifecycle",
+      "label": "active gameplay",
+      "meaning": "Space scene, score, lives, player ship, and enemies indicate active gameplay.",
+      "region": [
+        0,
+        0,
+        1,
+        0.9
+      ],
+      "visual_anchor": "Dark starfield with rival ships, player ship, and $110 score at top center.",
+      "confidence": 0.97
+    }
+  },
+  {
+    "observation_id": "20261201_2155_r01_asteroid_capitalist:505",
+    "scene_id": "20261201_2155_r01_asteroid_capitalist:1",
+    "screenshot": "data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_asteroid_capitalist/screenshots/observation_000505.png",
+    "finding": {
+      "kind": "lifecycle",
+      "label": "active_gameplay",
+      "meaning": "Visible player ship, rival ships, lives and dollar score indicate gameplay is active.",
+      "region": [
+        0,
+        0,
+        1,
+        0.9
+      ],
+      "visual_anchor": "Dark starfield with red-and-white ships, green player ship at lower left, life icons at top left, and $60 at top center.",
+      "confidence": 0.98
+    }
+  },
+  {
+    "observation_id": "20261201_2155_r01_asteroid_capitalist:949",
+    "scene_id": "20261201_2155_r01_asteroid_capitalist:1",
+    "screenshot": "data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_asteroid_capitalist/screenshots/observation_000949.png",
+    "finding": {
+      "kind": "lifecycle",
+      "label": "active gameplay",
+      "meaning": "The playfield, score display, life indicators, and rival ships are visible, indicating active gameplay.",
+      "region": [
+        0,
+        0,
+        1,
+        0.9
+      ],
+      "visual_anchor": "Dark starfield playfield with rival ships, score $70, and four green life icons.",
+      "confidence": 0.98
+    }
+  },
+  {
+    "observation_id": "20261201_2155_r01_asteroid_capitalist:1206",
+    "scene_id": "20261201_2155_r01_asteroid_capitalist:1",
+    "screenshot": "data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_asteroid_capitalist/screenshots/observation_001206.png",
+    "finding": {
+      "kind": "lifecycle",
+      "label": "active_gameplay",
+      "meaning": "Space battlefield is active, with the player ship, rival ships, score and lives HUD visible.",
+      "region": [
+        0,
+        0,
+        1,
+        0.9
+      ],
+      "visual_anchor": "Green-and-white player ship at lower left; red rival ships across center/right; score and life icons along the top.",
+      "confidence": 0.98
+    }
+  },
+  {
+    "observation_id": "20261201_2155_r01_asteroid_capitalist:1325",
+    "scene_id": "20261201_2155_r01_asteroid_capitalist:1",
+    "screenshot": "data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_asteroid_capitalist/screenshots/observation_001325.png",
+    "finding": {
+      "kind": "lifecycle",
+      "label": "active gameplay",
+      "meaning": "Scrolling space battlefield, visible player HUD and rival ships indicate live play.",
+      "region": [
+        0,
+        0,
+        1,
+        0.9
+      ],
+      "visual_anchor": "Dark starfield with ships, upper-left life icons, and score at top center",
+      "confidence": 0.97
+    }
+  },
+  {
+    "observation_id": "20261201_2155_r01_cavebots:83",
+    "scene_id": "20261201_2155_r01_cavebots:1",
+    "screenshot": "data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_cavebots/screenshots/observation_000083.png",
+    "finding": {
+      "kind": "lifecycle",
+      "label": "active_gameplay",
+      "meaning": "Active battle is visible: terrain, units, HUD resources, and a contextual movement order hint.",
+      "region": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "visual_anchor": "Bottom HUD reads Energy: 19 (+1.0), Iron: 0, Stone: 1; forest hint says RMB to move here.",
+      "confidence": 0.98
+    }
+  },
+  {
+    "observation_id": "20261201_2155_r01_cavebots:783",
+    "scene_id": "20261201_2155_r01_cavebots:1",
+    "screenshot": "data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_cavebots/screenshots/observation_000783.png",
+    "finding": {
+      "kind": "lifecycle",
+      "label": "active_gameplay",
+      "meaning": "A live Cavebots playfield is visible with Core, tunnel, enemies, and resource HUD.",
+      "region": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "visual_anchor": "HUD showing Energy, Icon, and Stone beneath the rocky playfield",
+      "confidence": 0.98
+    }
+  }
+]

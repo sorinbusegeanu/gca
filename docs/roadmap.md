@@ -26,9 +26,9 @@ from completed or experimentally validated capabilities.
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Implemented and measured; standard 4×600 s aggregates: Game2Player-4B 0.089392, GPT-6-Luna medium 0.113557; below prior GPT baselines; see `docs/experiments/V7.md` |
 | V7.1 | Typed macro response contract and deterministic compilation (F6, F7) | Implementation and regression suite complete; GPT macro smoke passed 2/2; 4B/SGLang did not propose a macro; standard benchmark stopped at owner's request (partial first game only); `docs/experiments/V7.1.md` |
 | ABTI (post-V7.1 workflow) | Automated benchmark, trace analysis and improvement recommendations | Initial 300-second V7 reference and historical trace analysis; mandatory evaluation path for subsequent functional development |
-| V8.0 | Structured objective understanding (F1) | Development benchmark complete; aggregate regressed against V7.1, with objective correctness and resource-importance gaps; `docs/experiments/V8.0.md` |
-| V8.1 | Visual lifecycle management and action rejection feedback (F2, F4, F7–F9) | VLM visual-finding contract and CPU-reusable episode signatures implemented; focused tests pass. Benchmark was stopped at owner's request and was not rerun; impact remains unmeasured. `docs/experiments/V8.1.md` |
-| V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Knowledge types established; algorithms/model planned |
+| V8.0 | Structured objective understanding (F1) | Run 1814 scored 0.150060. V8.0-corrected run 1927 scored 0.124728 after objective consistency corrections; `docs/experiments/V8.0.md` |
+| V8.1 | Visual lifecycle management and action rejection feedback (F2, F4, F7–F9) | Two completed standard four-game runs: 2119 scored 0.055141 and 2155 scored 0.086359. Lifecycle confirmation and rejection attribution remain open in the ABTI issue register. `docs/experiments/V8.1.md` |
+| V8.2 | Reusable visual algorithms and structured world modelling (F2, F3) | Knowledge types established; algorithms/model planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
 | V10 | Objective-aligned reward extraction (F8) | Planned |
 | V11 | Controller optimization and cross-game skill transfer (F9) | Planned |

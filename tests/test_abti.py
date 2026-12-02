@@ -233,6 +233,8 @@ def test_missed_boundaries_action_errors_and_model_parse_failures():
     rows=run_checks(trace,config=standard_config(),results=standard_results(),references=[],malformed=[])
     status={r["check_id"]:r["status"] for r in rows}
     assert status["R-04"]=="WARNING" and status["R-05"]=="FAIL" and status["R-06"]=="WARNING"
+    inference = next(row for row in rows if row["check_id"] == "R-06")
+    assert inference["observed"] == {"failed_requests": 0, "parse_failures": 1}
 
 
 def test_lifecycle_reconciliation_and_input_release():
@@ -468,3 +470,50 @@ def test_artifact_checks(tmp_path, invalid):
     assert checks["F2-01"]["observed"]["inspected"] == 1
     if not invalid:
         assert checks["F1-01"]["observed"]["first_recorded_s_by_episode"] == {"episode": 4}
+
+
+@pytest.mark.parametrize(("misses", "capture_end", "expected"), [
+    (0, 10.1, {}),
+    (1, 10.3, {"startup_capture": 1}),
+    (3, 10.45, {"startup_capture": 2, "unresolved": 1}),
+])
+def test_scheduling_attribution(misses, capture_end, expected):
+    from tools.abti.scheduling import scheduling_attribution
+
+    capture = {"episode_id": "episode", "event_type": "observation.available",
+               "payload": {"step": 0, "capture_started_monotonic_s": 10.05,
+                           "capture_completed_monotonic_s": capture_end}}
+    gaps = [{"episode_id": "episode", "payload": {
+        "missed": misses, "scheduled_boundary_monotonic_s": 10.2 + misses * 0.2,
+    }}] if misses else []
+    actual = scheduling_attribution([capture], gaps)
+    assert (actual[0]["phase_overlap"] if actual else {}) == expected
+
+
+def test_roadmap_improvements_group_and_count_classified_issues():
+    report = analysis._improvements_report({"issues": [
+        {"issue_id": "V81-06", "category": "DEFECT", "severity": "high",
+         "title": "Rejection attribution", "target_version": "V8.1", "blocks_progression": False},
+        {"issue_id": "V9-01", "category": "ROADMAP", "severity": "low",
+         "title": "Mechanics discovery", "target_version": "V9", "functions": ["F4"]},
+    ]})
+    assert report.index("Current-version corrections") < report.index("V81-06")
+    assert report.index("Future roadmap capabilities") < report.index("V9-01")
+    assert "DEFECT (1), ROADMAP (1)" in report
+    assert "V8.1 (1), V9 (1)" in report
+    assert "**Blocks progression**\n\nFalse" in report
+
+
+def test_historical_scheduling_reconstructs_grid_from_paired_dispatch_clocks():
+    from tools.abti.scheduling import scheduling_attribution
+
+    capture = {"episode_id": "episode", "event_type": "observation.available",
+               "payload": {"step": 0, "capture_started_monotonic_s": 10.2,
+                           "capture_completed_monotonic_s": 11.3}}
+    dispatches = [{"episode_id": "episode", "event_type": "input.dispatched",
+                   "payload": {"t": t, "input_dispatch_monotonic_s": 10 + t}}
+                  for t in (1.6, 2.1)]
+    gap = {"episode_id": "episode", "payload": {"missed": 5, "current_tick": 7}}
+    result = scheduling_attribution([capture, *dispatches], [gap])[0]
+    assert result["clock"] == "reconstructed_from_dispatch"
+    assert result["phase_overlap"] == {"startup_capture": 5}

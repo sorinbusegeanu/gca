@@ -230,7 +230,9 @@ Implement the project incrementally:
 | V6 | Runtime-generated closed-loop controllers (F6, F7) |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) |
 | V7.1 | Typed macro response contract and deterministic compilation (F6, F7) |
-| V8 | Reusable visual algorithms and structured world modelling (F2, F3) |
+| V8.0 | Structured objective understanding (F1) |
+| V8.1 | Visual lifecycle management and action rejection feedback (F2, F4, F7–F9) |
+| V8.2 | Reusable visual algorithms and structured world modelling (F2, F3) |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) |
 | V10 | Objective-aligned reward extraction (F8) |
 | V11 | Controller optimization and cross-game skill transfer (F9) |

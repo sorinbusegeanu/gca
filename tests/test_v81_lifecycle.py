@@ -258,7 +258,7 @@ def test_delayed_macro_click_attribution_uses_visual_action_evidence():
         {"event": "keydown", "action": "press_key", "key": "ArrowLeft",
          "execution_id": "macro:a", "parent_execution_id": "macro", "action_index": 0,
          "source_observation_id": "obs", "input_dispatch_monotonic_s": capture - .02},
-        {"event": "mousedown", "action": "click", "client_x": 600, "client_y": 200,
+        {"event": "mousedown", "action": "click_hold", "client_x": 600, "client_y": 200,
          "button_name": "left", "execution_id": "macro:b", "parent_execution_id": "macro",
          "action_index": 1, "source_observation_id": "obs",
          "input_dispatch_monotonic_s": capture - .18},
@@ -269,7 +269,7 @@ def test_delayed_macro_click_attribution_uses_visual_action_evidence():
     assert select_causal_dispatch(actions, captured_at_monotonic_s=capture) == (None, 0.0)
     selected, confidence = select_causal_dispatch(actions, captured_at_monotonic_s=capture,
         visual_rejection={"associated_action": {"action": "click"}})
-    assert selected["action"] == "click" and selected["x"] == 600
+    assert selected["action"] == "click_hold" and selected["x"] == 600
     assert selected["execution_id"] == "macro"
     assert confidence >= .8
 
@@ -839,3 +839,101 @@ def test_dispatch_after_capture_is_confirmed_by_the_following_frame():
     assert manager.observe(late, **options).action is None
     assert manager.metrics["confirmed_lifecycle_dispatches"] == 1
     assert manager.metrics["failed_lifecycle_dispatches"] == 0
+
+
+def test_saved_cavebots_rejections_match_adapted_dispatch_and_penalty():
+    import json
+
+    fixture = Path(__file__).parent / "fixtures/v81_cavebots_rejection.json"
+    for row in json.loads(fixture.read_text()):
+        finding, capture = row["finding"], row["capture"]
+        observation = HarnessObservation(0, 0, observation_id=finding["observation_id"],
+            captured_at_monotonic_s=capture, action_outcome=ActionOutcome(input_events=tuple(row["inputs"])))
+        actions = causal_dispatched_actions(observation, viewport=(1600, 900))
+        action, confidence = select_causal_dispatch(actions, captured_at_monotonic_s=capture,
+            scene_id=finding["scene_id"], visual_rejection=finding, viewport=(1600, 900))
+        assert action is not None and action["action"] == "click_hold"
+        feedback = RejectionFeedback()
+        cue, onset = feedback.begin_frame(text="", visual_rejection=finding)
+        record = feedback.observe("", action, scene_id=finding["scene_id"], now=capture,
+            confirmed_dispatch=True, visual_rejection=finding, observation_id=finding["observation_id"],
+            execution_id=action["execution_id"], certainty=confidence, viewport=(1600, 900), cue_onset=onset)
+        assert cue and record
+        target = finding["associated_action"]
+        penalties = feedback.penalties(scene_id=finding["scene_id"], now=capture,
+            candidates=({"id": "target", "action": target},
+                        {"id": "other", "action": {**target, "x": 0.1}}), viewport=(1600, 900))
+        assert penalties == {"target": 0.8}
+
+
+def test_saved_cavebots_rejection_screenshots_recognize_without_ocr():
+    import json
+
+    fixture = Path(__file__).parent / "fixtures/v81_cavebots_rejection.json"
+    for row in json.loads(fixture.read_text()):
+        path = Path(__file__).resolve().parents[1] / row["screenshot"]
+        if not path.is_file():
+            pytest.skip("Saved Cavebots screenshots are not installed")
+        finding = row["finding"]
+        memory = VisualKnowledgeMemory()
+        assert memory.learn(path, finding, observation_id=finding["observation_id"],
+                            scene_id=finding["scene_id"])
+        assert any(match["label"] == "invalid_dig" for match in
+                   memory.recognize(path, scene_id=finding["scene_id"]))
+
+
+def test_learning_same_rejection_in_another_scene_preserves_original_template(tmp_path):
+    path = tmp_path / "cue.png"
+    image = Image.new("RGB", (64, 64), "black")
+    image.paste("cyan", (12, 12, 32, 32))
+    image.save(path)
+    finding = {"kind": "rejection", "label": "invalid", "meaning": "Invalid action",
+               "region": [0.0, 0.0, 1.0, 1.0], "visual_anchor": "cyan sign",
+               "associated_action": None, "confidence": 0.8}
+    memory = VisualKnowledgeMemory()
+    first = memory.learn(path, finding, observation_id="a:0", scene_id="a")
+    second = memory.learn(path, finding, observation_id="b:0", scene_id="b")
+    assert first is not None and second is not None
+    assert [item["signature_id"] for item in memory.recognize(path, scene_id="a")] == [
+        first.signature_id]
+
+
+def test_saved_lifecycle_findings_accept_observed_aliases_and_missing_optional_action():
+    import json
+
+    fixture = Path(__file__).parent / "fixtures/v81_lifecycle_findings.json"
+    rows = json.loads(fixture.read_text())
+    assert len(rows) == 9
+    for row in rows:
+        finding = validate_visual_findings([row["finding"]], allowed_keys={"Space"})[0]
+        expected = "title" if "off_line" in row["observation_id"] else "active"
+        assert finding["label"] == expected
+        if "associated_action" not in row["finding"]:
+            assert finding["associated_action"] is None
+
+
+def test_saved_lifecycle_signatures_drive_current_state():
+    import json
+
+    fixture = Path(__file__).parent / "fixtures/v81_lifecycle_findings.json"
+    rows = json.loads(fixture.read_text())
+    classified = set()
+    for row in rows:
+        path = Path(__file__).resolve().parents[1] / row["screenshot"]
+        if not path.is_file():
+            pytest.skip("Saved lifecycle screenshots are not installed")
+        finding = validate_visual_findings([row["finding"]], allowed_keys={"Space"})[0]
+        memory = VisualKnowledgeMemory()
+        signature = memory.learn(path, finding, observation_id=row["observation_id"], scene_id=row["scene_id"])
+        if signature is None:
+            continue
+        matches = memory.recognize(path, scene_id=row["scene_id"])
+        manager = VisualLifecycleManager()
+        result = manager.observe(HarnessObservation(0, 0, screenshot_path=path,
+            observation_id=row["observation_id"]), visual_matches=matches,
+            lifecycle_keys={"Space"}, scene_id=row["scene_id"])
+        assert result.state == finding["label"]
+        if result.state == "title":
+            assert result.action["key"] == "Space"
+        classified.add(result.state)
+    assert classified == {"active", "title"}

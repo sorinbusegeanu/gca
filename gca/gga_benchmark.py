@@ -1249,6 +1249,8 @@ async def _run_game(
                         "previous_observation_id": f"{episode_id}:{observations - 1}",
                         "observation_id": f"{episode_id}:{observations}",
                         "scheduled_boundary_monotonic_s": started + tick * GGA_DECISION_INTERVAL_S,
+                        "first_skipped_deadline_monotonic_s": started + (previous_tick + 1) * GGA_DECISION_INTERVAL_S,
+                        "loop_started_monotonic_s": loop_started_at,
                         "capture_started_monotonic_s": capture_start,
                         "boundary_lateness_s": round(
                             capture_start - (started + tick * GGA_DECISION_INTERVAL_S), 6),
@@ -1366,6 +1368,7 @@ async def _run_game(
             trace_writer.emit("runtime.observation_timing", {
                 "observation_id": observation.observation_id,
                 "decision_tick": tick,
+                "capture_phase": "startup" if observations == 1 else "steady_state",
                 "missed_boundaries": missed,
                 "loop_started_monotonic_s": loop_started_at,
                 "boundary_wait_completed_monotonic_s": boundary_wait_completed_at,

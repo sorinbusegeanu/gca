@@ -1,0 +1,1176 @@
+[
+  {
+    "request_id": "7c497916cc4d4afcaad5c701385db57c",
+    "response": {
+      "situation": "The game is still loading: the screen is black with a centered \u201cLoading...\u201d label and progress bar. No gameplay or start prompt is visible yet.",
+      "objective": "Once loaded, fly home, destroy rival ships, and stay alive to maximize dollars earned from kills.",
+      "decision": "explore",
+      "preferred_actions": [],
+      "ineffective_actions": [],
+      "action_combinations": [],
+      "expected_outcomes": [
+        "The loading screen may advance to a title/menu or active gameplay without unnecessary input."
+      ],
+      "reassessment_conditions": [
+        "Reassess when the loading screen changes or a clear start/restart prompt or active gameplay becomes visible."
+      ],
+      "mechanics": [],
+      "confidence": 0.99,
+      "execution_mode": "macro",
+      "macro": [
+        {
+          "command": "wait",
+          "duration_ms": 5000
+        }
+      ],
+      "objective_model": {
+        "primary": {
+          "text": "Fly home through a lawless solar system, destroying rival ships while staying alive; maximize dollars earned from kills.",
+          "source": "documented",
+          "evidence": {
+            "kind": "public_instruction",
+            "reference": "Task Instruction: Asteroid Capitalist objective"
+          },
+          "confidence": 1
+        },
+        "success_conditions": [],
+        "failure_conditions": [],
+        "constraints": [],
+        "progress_indicators": [],
+        "unknowns": [
+          {
+            "text": "The current loading screen has not yet revealed the menu or gameplay state.",
+            "source": "visual",
+            "evidence": {
+              "kind": "screenshot",
+              "reference": "Centered Loading... label and progress bar on black screen",
+              "observation_id": "20261201_2155_r01_asteroid_capitalist:0"
+            },
+            "confidence": 0.99
+          }
+        ],
+        "resources": [],
+        "intermediate": [
+          {
+            "id": "start_or_load",
+            "priority": 1,
+            "claim": {
+              "text": "Wait for the loading screen to resolve, then identify the available start prompt or active gameplay.",
+              "source": "visual",
+              "evidence": {
+                "kind": "screenshot",
+                "reference": "Centered Loading... label and progress bar on black screen",
+                "observation_id": "20261201_2155_r01_asteroid_capitalist:0"
+              },
+              "confidence": 0.99
+            }
+          }
+        ],
+        "current_id": "start_or_load",
+        "refinement_reason": ""
+      },
+      "addressed_objective_id": "start_or_load",
+      "visual_findings": [
+        {
+          "kind": "lifecycle",
+          "label": "loading",
+          "meaning": "The game is loading; no start prompt or gameplay is visible.",
+          "region": [
+            0.299,
+            0.414,
+            0.404,
+            0.05
+          ],
+          "visual_anchor": "Small centered \u201cLoading...\u201d text directly above a long light-gray horizontal progress bar.",
+          "confidence": 0.99
+        }
+      ]
+    }
+  },
+  {
+    "request_id": "8d6090b81437477ab00dad83068325d0",
+    "response": {
+      "situation": "The screen shows the title card \u201cASCEND. DETONATE. BLOOM.\u201d and no active run yet. No previous gameplay effects to compare.",
+      "objective": "Start the game, then gather nutrients and batteries while navigating to the stairs before power runs out.",
+      "decision": "explore",
+      "preferred_actions": [],
+      "ineffective_actions": [],
+      "action_combinations": [],
+      "expected_outcomes": [
+        "A start keypress should transition from the title screen into active gameplay."
+      ],
+      "reassessment_conditions": [
+        "After the start input, inspect the next screen for the player, dungeon layout, and resource indicators."
+      ],
+      "mechanics": [],
+      "confidence": 0.99,
+      "execution_mode": "macro",
+      "macro": [
+        {
+          "command": "tap",
+          "key": "Space",
+          "count": 1,
+          "interval_ms": 50
+        }
+      ],
+      "controller_decision": "continue",
+      "objective_model": {
+        "primary": {
+          "text": "Traverse a turn-based dungeon, gathering nutrients from flowers and batteries for power, and take the stairs down before the battery runs out.",
+          "source": "documented",
+          "evidence": {
+            "kind": "public_instruction",
+            "reference": "Task Instruction: Official public GGA practice game; Game Rules"
+          },
+          "confidence": 1
+        },
+        "success_conditions": [
+          {
+            "text": "Reach the stairs down before the battery runs out.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Task Instruction: Game Rules"
+            },
+            "confidence": 1
+          }
+        ],
+        "failure_conditions": [
+          {
+            "text": "Battery reaches 0 before the stairs are reached.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Task Instruction: Game Rules"
+            },
+            "confidence": 1
+          }
+        ],
+        "constraints": [
+          {
+            "text": "Use arrow keys for one grid step per press; every move, including bumping a wall, costs battery.",
+            "source": "documented",
+            "evidence": {
+              "kind": "control_definition",
+              "reference": "Role and Controls"
+            },
+            "confidence": 1
+          }
+        ],
+        "progress_indicators": [
+          {
+            "text": "Visible flowers/nutrients collected and batteries gathered, and reaching stairs down.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Task Instruction: Game Rules"
+            },
+            "confidence": 0.99
+          }
+        ],
+        "unknowns": [],
+        "resources": [
+          {
+            "id": "nutrients",
+            "importance": "high",
+            "claim": {
+              "text": "Flowers provide nutrients contributing to score.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: Game Rules"
+              },
+              "confidence": 1
+            }
+          },
+          {
+            "id": "battery",
+            "importance": "critical",
+            "claim": {
+              "text": "Batteries provide power needed to continue; run ends when battery reaches 0.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: Game Rules"
+              },
+              "confidence": 1
+            }
+          }
+        ],
+        "intermediate": [
+          {
+            "id": "start_run",
+            "priority": 1,
+            "claim": {
+              "text": "Start the game and identify the active dungeon state.",
+              "source": "visual",
+              "evidence": {
+                "kind": "screenshot",
+                "reference": "Title text \u201cASCEND. DETONATE. BLOOM.\u201d visible; game has not started.",
+                "observation_id": "20261201_2155_r01_blarglike:0"
+              },
+              "confidence": 0.99
+            }
+          },
+          {
+            "id": "collect_and_descend",
+            "priority": 2,
+            "claim": {
+              "text": "Gather nutrients and batteries, then reach the stairs down before battery depletion.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: Game Rules"
+              },
+              "confidence": 1
+            }
+          }
+        ],
+        "current_id": "start_run",
+        "refinement_reason": ""
+      },
+      "addressed_objective_id": "start_run",
+      "visual_findings": [
+        {
+          "kind": "lifecycle",
+          "label": "title",
+          "meaning": "Title screen; awaiting start input.",
+          "region": [
+            0.28,
+            0.5,
+            0.16,
+            0.02
+          ],
+          "visual_anchor": "Centered text \u201cASCEND. DETONATE. BLOOM.\u201d",
+          "associated_action": {
+            "action": "press_key",
+            "key": "Space",
+            "duration": 0.05
+          },
+          "confidence": 0.99
+        }
+      ]
+    }
+  },
+  {
+    "request_id": "212c39031f1d40aebb1d6e9cbb1337bd",
+    "response": {
+      "situation": "The run has ended: the HUD shows Battery 0/50 and the screen displays \u201cMISSION SUCCESS! Press 'R' to restart!\u201d The previous directional inputs produced no visible movement; the run",
+      "objective": "Gather nutrients and batteries, then take the stairs down before the battery runs out.",
+      "decision": "adjust",
+      "preferred_actions": [],
+      "ineffective_actions": [
+        "action:0d44223ff9a2d01f",
+        "action:2ddac5e22c8f2383",
+        "action:79f5e0b637a7b713",
+        "action:88dec47c43791522"
+      ],
+      "action_combinations": [],
+      "expected_outcomes": [
+        "Pressing R should restart the run and return to a playable state."
+      ],
+      "reassessment_conditions": [
+        "After restart, inspect the HUD and player position before choosing a route."
+      ],
+      "mechanics": [
+        {
+          "claim": "When the battery reaches 0 the run ends; the screen instructs pressing R to restart.",
+          "confidence": 1,
+          "provenance": "Visible current screenshot: Battery 0/50 and restart instruction."
+        }
+      ],
+      "confidence": 1,
+      "execution_mode": "macro",
+      "macro": [
+        {
+          "command": "tap",
+          "key": "r",
+          "count": 1,
+          "interval_ms": 50
+        }
+      ],
+      "objective_model": {
+        "primary": {
+          "text": "Gather nutrients and batteries, then take the stairs down before the battery runs out.",
+          "source": "documented",
+          "evidence": {
+            "kind": "public_instruction",
+            "reference": "Task Instruction: Game Rules"
+          },
+          "confidence": 1
+        },
+        "success_conditions": [
+          {
+            "text": "Reach the stairs and descend while retaining battery.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Task Instruction: take the stairs down before the battery runs out"
+            },
+            "confidence": 1
+          }
+        ],
+        "failure_conditions": [
+          {
+            "text": "Battery reaches zero before descending.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Task Instruction: When the battery reaches 0 the run ends"
+            },
+            "confidence": 1
+          }
+        ],
+        "constraints": [
+          {
+            "text": "Every move, including bumping a wall, costs battery.",
+            "source": "documented",
+            "evidence": {
+              "kind": "control_definition",
+              "reference": "Game Rules and Controls"
+            },
+            "confidence": 1
+          }
+        ],
+        "progress_indicators": [
+          {
+            "text": "Battery and nutrient counters increase, and the floor counter advances after stairs.",
+            "source": "visual",
+            "evidence": {
+              "kind": "screenshot",
+              "reference": "HUD counters in current screenshot",
+              "observation_id": "20261201_2155_r01_blarglike:218"
+            },
+            "confidence": 0.9
+          }
+        ],
+        "unknowns": [],
+        "resources": [
+          {
+            "id": "nutrients",
+            "importance": "medium",
+            "claim": {
+              "text": "Flowers provide nutrients used in the score.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: gather nutrients from flowers; score is floor number times nutrients gathered"
+              },
+              "confidence": 1
+            }
+          },
+          {
+            "id": "battery",
+            "importance": "critical",
+            "claim": {
+              "text": "Battery powers continued movement; reaching zero ends the run.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: battery runs out; at 0 the run ends"
+              },
+              "confidence": 1
+            }
+          },
+          {
+            "id": "stairs",
+            "importance": "high",
+            "claim": {
+              "text": "Stairs lead down to the next floor.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: take the stairs down"
+              },
+              "confidence": 1
+            }
+          }
+        ],
+        "intermediate": [
+          {
+            "id": "reach_battery_pickup",
+            "priority": 1,
+            "claim": {
+              "text": "Move toward the nearby orange battery pickup to conserve enough power for the stairs.",
+              "source": "hypothesis",
+              "evidence": {
+                "kind": "screenshot",
+                "reference": "Orange outlined object right of player in prior scene",
+                "observation_id": "20261201_2155_r01_blarglike:87"
+              },
+              "confidence": 0.58
+            }
+          },
+          {
+            "id": "reach_stairs",
+            "priority": 2,
+            "claim": {
+              "text": "Reach the visible stairs and descend.",
+              "source": "visual",
+              "evidence": {
+                "kind": "screenshot",
+                "reference": "Stair icon near map center-right",
+                "observation_id": "20261201_2155_r01_blarglike:87"
+              },
+              "confidence": 0.9
+            }
+          }
+        ],
+        "current_id": "reach_battery_pickup",
+        "refinement_reason": ""
+      },
+      "addressed_objective_id": "reach_battery_pickup",
+      "visual_findings": [
+        {
+          "kind": "lifecycle",
+          "label": "failure",
+          "meaning": "Battery is depleted and the run has ended; press R to restart.",
+          "region": [
+            0.05,
+            0.67,
+            0.28,
+            0.07
+          ],
+          "visual_anchor": "\u201c== MISSION SUCCESS! Press 'R' to restart! ==\u201d message across lower-left map",
+          "associated_action": {
+            "action": "press_key",
+            "key": "r"
+          },
+          "confidence": 1
+        }
+      ]
+    }
+  },
+  {
+    "request_id": "d40829c3f60c4c00a4c31f41191bb39d",
+    "response": {
+      "situation": "The run has ended: the screen shows battery 0 and \u201cMISSION SUCCESS! Press 'R' to restart!\u201d Previous alternating arrow inputs produced no visual movement.",
+      "objective": "Restart the run, then gather nutrients and batteries and reach the stairs before battery depletion.",
+      "decision": "replace",
+      "preferred_actions": [],
+      "ineffective_actions": [
+        "action:0d44223ff9a2d01f",
+        "action:79f5e0b637a7b713"
+      ],
+      "action_combinations": [],
+      "expected_outcomes": [
+        "Pressing R restarts the run and returns to a playable screen."
+      ],
+      "reassessment_conditions": [
+        "After restart, inspect the active screen and counters before choosing movement."
+      ],
+      "mechanics": [
+        {
+          "claim": "The visible mission-success message explicitly instructs pressing R to restart.",
+          "confidence": 1,
+          "provenance": "Current screenshot, observation 20261201_2155_r01_blarglike:328"
+        }
+      ],
+      "confidence": 1,
+      "execution_mode": "macro",
+      "macro": [
+        {
+          "command": "tap",
+          "key": "r",
+          "count": 1,
+          "interval_ms": 50
+        }
+      ],
+      "controller_decision": "continue",
+      "objective_model": {
+        "primary": {
+          "text": "Gather nutrients and batteries, then take the stairs down before the battery runs out.",
+          "source": "documented",
+          "evidence": {
+            "kind": "public_instruction",
+            "reference": "Task Instruction: Game Rules"
+          },
+          "confidence": 1
+        },
+        "success_conditions": [
+          {
+            "text": "Reach the stairs and descend while retaining battery.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Task Instruction: take the stairs down before the battery runs out"
+            },
+            "confidence": 1
+          }
+        ],
+        "failure_conditions": [
+          {
+            "text": "Battery reaches zero before descending.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Task Instruction: When the battery reaches 0 the run ends"
+            },
+            "confidence": 1
+          }
+        ],
+        "constraints": [
+          {
+            "text": "Every move, including bumping a wall, costs battery.",
+            "source": "documented",
+            "evidence": {
+              "kind": "control_definition",
+              "reference": "Game Rules and Controls"
+            },
+            "confidence": 1
+          }
+        ],
+        "progress_indicators": [
+          {
+            "text": "Battery and nutrient counters increase, and the floor counter advances after stairs.",
+            "source": "visual",
+            "evidence": {
+              "kind": "screenshot",
+              "reference": "HUD counters",
+              "observation_id": "20261201_2155_r01_blarglike:328"
+            },
+            "confidence": 0.85
+          }
+        ],
+        "unknowns": [],
+        "resources": [
+          {
+            "id": "nutrients",
+            "importance": "medium",
+            "claim": {
+              "text": "Flowers provide nutrients used in the score.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: gather nutrients from flowers; score is floor number times nutrients gathered"
+              },
+              "confidence": 1
+            }
+          },
+          {
+            "id": "battery",
+            "importance": "critical",
+            "claim": {
+              "text": "Battery powers continued movement; reaching zero ends the run.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: battery runs out; at 0 the run ends"
+              },
+              "confidence": 1
+            }
+          },
+          {
+            "id": "stairs",
+            "importance": "high",
+            "claim": {
+              "text": "Stairs lead down to the next floor.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: take the stairs down"
+              },
+              "confidence": 1
+            }
+          }
+        ],
+        "intermediate": [
+          {
+            "id": "reach_battery_pickup",
+            "priority": 1,
+            "claim": {
+              "text": "Move toward the nearby orange battery pickup to conserve enough power for the stairs.",
+              "source": "hypothesis",
+              "evidence": {
+                "kind": "screenshot",
+                "reference": "Orange outlined object visible on map",
+                "observation_id": "20261201_2155_r01_blarglike:328"
+              },
+              "confidence": 0.58
+            }
+          },
+          {
+            "id": "reach_stairs",
+            "priority": 2,
+            "claim": {
+              "text": "Reach the visible stairs and descend.",
+              "source": "visual",
+              "evidence": {
+                "kind": "screenshot",
+                "reference": "Stair icon near map center-right",
+                "observation_id": "20261201_2155_r01_blarglike:328"
+              },
+              "confidence": 0.9
+            }
+          }
+        ],
+        "current_id": "reach_battery_pickup",
+        "refinement_reason": ""
+      },
+      "addressed_objective_id": "reach_battery_pickup",
+      "visual_findings": [
+        {
+          "kind": "lifecycle",
+          "label": "mission_success_restart_prompt",
+          "meaning": "Run ended at zero battery; screen prompts restart with R.",
+          "region": [
+            0.05,
+            0.68,
+            0.3,
+            0.04
+          ],
+          "visual_anchor": "== MISSION SUCCESS == Press 'R' to restart! ==",
+          "associated_action": {
+            "action": "press_key",
+            "key": "r"
+          },
+          "confidence": 1
+        }
+      ]
+    }
+  },
+  {
+    "request_id": "86d8fc10610d4e26899ccda05b32c0b1",
+    "response": {
+      "situation": "The screen explicitly shows \u201cMISSION SUCCESS\u201d and instructs pressing R to restart; the battery is 0, so this run has ended.",
+      "objective": "Restart the run, then gather nutrients and batteries and reach the stairs before the battery runs out.",
+      "decision": "replace",
+      "preferred_actions": [],
+      "ineffective_actions": [
+        "action:0d44223ff9a2d01f",
+        "action:2ddac5e22c8f2383",
+        "action:79f5e0b637a7b713",
+        "action:88dec47c43791522"
+      ],
+      "action_combinations": [],
+      "expected_outcomes": [
+        "Pressing R should restart the run and return the game to a playable state."
+      ],
+      "reassessment_conditions": [
+        "After restart, inspect the new screen and counters before selecting movement."
+      ],
+      "mechanics": [
+        {
+          "claim": "When the battery reaches 0 the run ends and the screen instructs pressing R to restart.",
+          "confidence": 1,
+          "provenance": "Current screenshot, observation 20261201_2155_r01_blarglike:432"
+        }
+      ],
+      "confidence": 1,
+      "execution_mode": "macro",
+      "macro": [
+        {
+          "command": "tap",
+          "key": "r",
+          "count": 1,
+          "interval_ms": 50
+        }
+      ],
+      "objective_model": {
+        "primary": {
+          "text": "Gather nutrients and batteries, then take the stairs down before the battery runs out.",
+          "source": "documented",
+          "evidence": {
+            "kind": "public_instruction",
+            "reference": "Task Instruction: Game Rules"
+          },
+          "confidence": 1
+        },
+        "success_conditions": [
+          {
+            "text": "Reach the stairs and descend while retaining battery.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Task Instruction: take the stairs down before the battery runs out"
+            },
+            "confidence": 1
+          }
+        ],
+        "failure_conditions": [
+          {
+            "text": "Battery reaches zero before descending.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Task Instruction: When the battery reaches 0 the run ends"
+            },
+            "confidence": 1
+          }
+        ],
+        "constraints": [
+          {
+            "text": "Every move, including bumping a wall, costs battery.",
+            "source": "documented",
+            "evidence": {
+              "kind": "control_definition",
+              "reference": "Game Rules and Controls"
+            },
+            "confidence": 1
+          }
+        ],
+        "progress_indicators": [
+          {
+            "text": "Battery and nutrient counters increase, and the floor counter advances after stairs.",
+            "source": "visual",
+            "evidence": {
+              "kind": "screenshot",
+              "reference": "HUD counters in current screenshot",
+              "observation_id": "20261201_2155_r01_blarglike:432"
+            },
+            "confidence": 0.85
+          }
+        ],
+        "unknowns": [],
+        "resources": [
+          {
+            "id": "nutrients",
+            "importance": "medium",
+            "claim": {
+              "text": "Flowers provide nutrients used in the score.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: gather nutrients from flowers; score is floor number times nutrients gathered"
+              },
+              "confidence": 1
+            }
+          },
+          {
+            "id": "battery",
+            "importance": "critical",
+            "claim": {
+              "text": "Battery powers continued movement; reaching zero ends the run.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: battery runs out; at 0 the run ends"
+              },
+              "confidence": 1
+            }
+          },
+          {
+            "id": "stairs",
+            "importance": "high",
+            "claim": {
+              "text": "Stairs lead down to the next floor.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task Instruction: take the stairs down"
+              },
+              "confidence": 1
+            }
+          }
+        ],
+        "intermediate": [
+          {
+            "id": "reach_battery_pickup",
+            "priority": 1,
+            "claim": {
+              "text": "Move toward the nearby orange battery pickup to conserve enough power for the stairs.",
+              "source": "hypothesis",
+              "evidence": {
+                "kind": "screenshot",
+                "reference": "Orange outlined object right of player",
+                "observation_id": "20261201_2155_r01_blarglike:87"
+              },
+              "confidence": 0.58
+            }
+          },
+          {
+            "id": "reach_stairs",
+            "priority": 2,
+            "claim": {
+              "text": "Reach the visible stairs and descend.",
+              "source": "visual",
+              "evidence": {
+                "kind": "screenshot",
+                "reference": "Stair icon near map center-right",
+                "observation_id": "20261201_2155_r01_blarglike:87"
+              },
+              "confidence": 0.9
+            }
+          }
+        ],
+        "current_id": "reach_battery_pickup",
+        "refinement_reason": ""
+      },
+      "addressed_objective_id": "reach_battery_pickup",
+      "visual_findings": [
+        {
+          "kind": "lifecycle",
+          "label": "success_restart_prompt",
+          "meaning": "Run ended at zero battery; visible prompt instructs pressing R to restart.",
+          "region": [
+            0.05,
+            0.68,
+            0.3,
+            0.06
+          ],
+          "visual_anchor": "== MISSION SUCCESS == Press 'R' to restart! ==",
+          "associated_action": {
+            "action": "press_key",
+            "key": "r"
+          },
+          "confidence": 1
+        }
+      ]
+    }
+  },
+  {
+    "request_id": "5d3cf01d1cc14b9882daf8bb291e9de5",
+    "response": {
+      "situation": "Title screen shows \u201cpress space to start\u201d; gameplay has not begun.",
+      "objective": "Start Off Line, then stay on the green line to preserve health, collect blue healing squares, and avoid orange squares; maximize time on the line.",
+      "decision": "continue",
+      "preferred_actions": [
+        "action:07e467fc027b02c8"
+      ],
+      "ineffective_actions": [],
+      "action_combinations": [],
+      "expected_outcomes": [
+        "A single Space press starts the game and changes the screen from the title to active gameplay."
+      ],
+      "reassessment_conditions": [
+        "After the start action, inspect the playfield and identify the green line, player position, and hazards before steering."
+      ],
+      "mechanics": [
+        {
+          "claim": "Space starts the game from the title screen.",
+          "confidence": 1.0,
+          "provenance": "Public control instructions and title-screen text in observation 20261201_2155_r01_off_line:0."
+        },
+        {
+          "claim": "Score is time spent on the green line; leaving it drains health, blue squares increase health, and\u6a59?",
+          "confidence": 0.99,
+          "provenance": "Public game instructions visible in observation 20261201_2155_r01_off_line:0."
+        }
+      ],
+      "confidence": 0.99,
+      "execution_mode": "macro",
+      "macro": [
+        {
+          "command": "tap",
+          "key": "Space",
+          "count": 1,
+          "interval_ms": 50
+        }
+      ],
+      "objective_model": {
+        "primary": {
+          "text": "Stay on the green line to preserve health, collect blue healing squares, avoid orange squares, and maximize time on the line.",
+          "source": "documented",
+          "evidence": {
+            "kind": "public_instruction",
+            "reference": "Task Instruction: Official public GGA practice game: Off Line (Racing)."
+          },
+          "confidence": 1.0
+        },
+        "success_conditions": [
+          {
+            "text": "Remain on the green line and maximize time spent on it.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Game Rules: Score is time spent on the line."
+            },
+            "confidence": 1.0
+          }
+        ],
+        "failure_conditions": [
+          {
+            "text": "Health drains off the green line and drains very quickly on orange squares.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Game Rules and visible title-screen instructions."
+            },
+            "confidence": 1.0
+          }
+        ],
+        "constraints": [
+          {
+            "text": "Use arrow keys to steer; Space starts the game.",
+            "source": "documented",
+            "evidence": {
+              "kind": "control_definition",
+              "reference": "Role and Controls: Press Space to start; use arrow keys to steer."
+            },
+            "confidence": 1.0
+          }
+        ],
+        "progress_indicators": [
+          {
+            "text": "Visible score increases while the player remains on the line.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Game Rules: Score is time spent on the line."
+            },
+            "confidence": 0.99
+          }
+        ],
+        "unknowns": [
+          {
+            "text": "The active playfield layout, initial direction, and line position are not yet visible.",
+            "source": "hypothesis",
+            "evidence": {
+              "kind": "screenshot",
+              "reference": "Title screen does not show active gameplay.",
+              "observation_id": "20261201_2155_r01_off_line:0"
+            },
+            "confidence": 1.0
+          }
+        ],
+        "resources": [
+          {
+            "id": "health",
+            "importance": "high",
+            "claim": {
+              "text": "Health is preserved by staying on the green line and increased by collecting blue squares.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Game Rules: stay on green line; collect blue healing squares."
+              },
+              "confidence": 1.0
+            }
+          }
+        ],
+        "intermediate": [
+          {
+            "id": "start_game",
+            "priority": 1,
+            "claim": {
+              "text": "Start the game from the title screen.",
+              "source": "documented",
+              "evidence": {
+                "kind": "control_definition",
+                "reference": "Role and Controls: Press Space to start."
+              },
+              "confidence": 1.0
+            }
+          },
+          {
+            "id": "stay_on_line",
+            "priority": 2,
+            "claim": {
+              "text": "Steer along the green line while avoiding orange squares and collecting blue healing squares.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Game Rules: Stay on the green line, collect blue healing squares, and avoid orange squares."
+              },
+              "confidence": 1.0
+            }
+          }
+        ],
+        "current_id": "start_game",
+        "refinement_reason": ""
+      },
+      "addressed_objective_id": "start_game",
+      "visual_findings": [
+        {
+          "kind": "lifecycle",
+          "label": "title",
+          "meaning": "Title screen prompts the player to start with Space.",
+          "region": [
+            0.16,
+            0.1,
+            0.68,
+            0.2
+          ],
+          "visual_anchor": "Large blue \u201cOFF LINE\u201d title and \u201cpress space to start\u201d text.",
+          "associated_action": {
+            "action": "press_key",
+            "key": "Space"
+          },
+          "confidence": 1.0
+        }
+      ]
+    }
+  },
+  {
+    "request_id": "192add77b3104d9184ea47d35d4afec2",
+    "response": {
+      "situation": "The game is on its title screen, showing \u201cpress space to start\u201d; the displayed score is 3 and high score is 10. Previous arrow-key inputs produced no visible change because the run",
+      "objective": "Start the game, then stay on the green line, collect blue healing squares, and avoid orange squares to maximize time on the line.",
+      "decision": "adjust",
+      "preferred_actions": [
+        "action:81574b78db0d4279"
+      ],
+      "ineffective_actions": [
+        "action:d450ab55eee563d1",
+        "action:36d0fef8e665e056",
+        "action:45bb6fb697604da9",
+        "action:e6b8a9f3941bb9e6"
+      ],
+      "action_combinations": [],
+      "expected_outcomes": [
+        "A single Space press should leave the title screen and begin gameplay."
+      ],
+      "reassessment_conditions": [
+        "After starting, inspect the playfield and identify the green line, player, and hazards before choosing steering inputs."
+      ],
+      "mechanics": [
+        {
+          "claim": "Space starts the game; arrow keys steer.",
+          "confidence": 1,
+          "provenance": "Public control instructions."
+        },
+        {
+          "claim": "Time spent on the green line determines score; blue squares heal and orange squares quickly drain,",
+          "confidence": 1,
+          "provenance": "Public game instructions visible on title screen."
+        }
+      ],
+      "confidence": 1,
+      "execution_mode": "macro",
+      "macro": [
+        {
+          "command": "tap",
+          "key": "Space",
+          "count": 1,
+          "interval_ms": 50
+        }
+      ],
+      "controller_decision": "continue",
+      "objective_model": {
+        "primary": {
+          "text": "Stay on the green line, collect blue healing squares, avoid orange squares, and maximize time spent on the line.",
+          "source": "documented",
+          "evidence": {
+            "kind": "public_instruction",
+            "reference": "Task instruction: Off Line (Racing) public brief"
+          },
+          "confidence": 1
+        },
+        "success_conditions": [
+          {
+            "text": "Remain on the green line for as long as possible.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Task instruction: Off Line (Racing) public brief"
+            },
+            "confidence": 1
+          }
+        ],
+        "failure_conditions": [
+          {
+            "text": "Health drains off the green line and very quickly on orange squares.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Title-screen instructions",
+              "observation_id": "20261201_2155_r01_off_line:553"
+            },
+            "confidence": 1
+          }
+        ],
+        "constraints": [
+          {
+            "text": "Steer with arrow keys; press Space to start or restart after dying.",
+            "source": "documented",
+            "evidence": {
+              "kind": "control_definition",
+              "reference": "Task instruction: Controls"
+            },
+            "confidence": 1
+          }
+        ],
+        "progress_indicators": [
+          {
+            "text": "Visible movement along the line and continued gameplay indicate progress; score is time spent on the line.",
+            "source": "documented",
+            "evidence": {
+              "kind": "public_instruction",
+              "reference": "Title-screen instructions",
+              "observation_id": "20261201_2155_r01_off_line:553"
+            },
+            "confidence": 1
+          }
+        ],
+        "unknowns": [
+          {
+            "text": "Current gameplay layout and player location are not visible on the title screen.",
+            "source": "visual",
+            "evidence": {
+              "kind": "screenshot",
+              "reference": "Current title-screen image",
+              "observation_id": "20261201_2155_r01_off_line:553"
+            },
+            "confidence": 1
+          }
+        ],
+        "resources": [
+          {
+            "id": "health",
+            "importance": "high",
+            "claim": {
+              "text": "Health is preserved by staying on the green line and replenished by blue squares.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Title-screen instructions",
+                "observation_id": "20261201_2155_r01_off_line:553"
+              },
+              "confidence": 1
+            }
+          }
+        ],
+        "intermediate": [
+          {
+            "id": "start_game",
+            "priority": 1,
+            "claim": {
+              "text": "Start the run by pressing Space.",
+              "source": "documented",
+              "evidence": {
+                "kind": "control_definition",
+                "reference": "Task instruction: Controls"
+              },
+              "confidence": 1
+            }
+          },
+          {
+            "id": "survive_on_line",
+            "priority": 2,
+            "claim": {
+              "text": "Stay on the green line while avoiding orange squares and collecting blue healing squares.",
+              "source": "documented",
+              "evidence": {
+                "kind": "public_instruction",
+                "reference": "Task instruction: Off Line (Racing) public brief"
+              },
+              "confidence": 1
+            }
+          }
+        ],
+        "current_id": "start_game",
+        "refinement_reason": ""
+      },
+      "addressed_objective_id": "start_game",
+      "visual_findings": [
+        {
+          "kind": "lifecycle",
+          "label": "title",
+          "meaning": "Title screen explicitly prompts Space to start.",
+          "region": [
+            0.15,
+            0.12,
+            0.7,
+            0.36
+          ],
+          "visual_anchor": "Large blue OFF LINE heading and \u201cpress space to start\u201d text",
+          "associated_action": {
+            "action": "press_key",
+            "key": "Space"
+          },
+          "confidence": 1
+        }
+      ]
+    }
+  }
+]

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 import asyncio
 import time
@@ -131,14 +133,19 @@ def test_v81_duration_is_optional_in_schema_and_defaults_to_no_guidance():
     assert "trial_duration_s" not in v81["required"]
     assert "trial_duration_s" in v80["required"]
 
-    # Seven saved V8.1 parser failures had the same missing optional field.
-    for _ in range(7):
-        prepared = prepare_v81_strategy_response(_response(macro=[]))
-        prepared.pop("trial_duration_s")
-        prepared = prepare_v81_strategy_response(prepared)
-        parsed = validate_v71_response(prepared, candidate_ids={"right", "jump", "idle"},
-            macro_constraints=MacroRuntimeConstraints())
+    fixtures = json.loads((Path(__file__).parent / "fixtures/v81_missing_trial_duration.json").read_text())
+    assert len(fixtures) == 7
+    for fixture in fixtures:
+        response = {key: value for key, value in fixture["response"].items()
+                    if key not in {"visual_findings", "objective_model", "addressed_objective_id"}}
+        assert "trial_duration_s" not in response, fixture["request_id"]
+        ids = set(response["preferred_actions"]) | set(response["ineffective_actions"])
+        for combination in response["action_combinations"]:
+            ids.update(combination["actions"])
+        parsed = validate_v71_response(prepare_v81_strategy_response(response), candidate_ids=ids,
+            macro_constraints=MacroRuntimeConstraints(), contract_name="V8.1")
         assert parsed["trial_duration_s"] is None
+        assert parsed["situation"] == response["situation"]
 
     with pytest.raises(ValueError, match="trial_duration_s"):
         validate_v7_response(_response(trial_duration_s=1.7),

@@ -38,7 +38,9 @@ measured results from the previous baseline.
 | V6.4 | Local response protocols and controller arbitration | Native and compact structured smokes validated; all unit/regression tests pass. Compact macro generation remains unreliable and no standard benchmark was run. See [`docs/experiments/V6.4.md`](docs/experiments/V6.4.md). |
 | V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Implemented and measured; Game2Player-4B 0.089392, GPT-6-Luna medium 0.113557; both below prior GPT baselines; see `docs/experiments/V7.md` |
 | V7.1 | Typed macro contract and deterministic compilation (F6, F7) | Implemented and regression validated; GPT macro smoke passed 2/2; local 4B did not propose a macro; standard benchmark was stopped at owner request. See [`docs/experiments/V7.1.md`](docs/experiments/V7.1.md) |
-| V8 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
+| V8.0 | Structured objective understanding (F1) | Benchmarked; corrected four-game aggregate 0.124728. See [`docs/experiments/V8.0.md`](docs/experiments/V8.0.md). |
+| V8.1 | Visual lifecycle management and action rejection feedback (F2, F4, F7–F9) | Two four-game benchmarks completed: 0.055141 and 0.086359. Remaining issues are tracked in [`docs/abti-issues.md`](docs/abti-issues.md). See [`docs/experiments/V8.1.md`](docs/experiments/V8.1.md). |
+| V8.2 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
 | V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
 | V10 | Objective-aligned reward extraction (F8) | Planned |
 | V11 | Controller optimization and cross-game skill transfer (F9) | Planned |

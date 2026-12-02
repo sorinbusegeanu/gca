@@ -128,7 +128,8 @@ class VisualKnowledgeMemory:
             float(finding["confidence"]), template, color_template, quality)
         # Avoid retaining duplicate signatures from repeated strategic requests.
         for index, prior in enumerate(self._items):
-            if (prior.kind, prior.label, prior.region) == (signature.kind, signature.label, signature.region):
+            if (prior.kind, prior.label, prior.region, prior.scene_id) == (
+                    signature.kind, signature.label, signature.region, signature.scene_id):
                 distance = sum(abs(a - b) for a, b in zip(prior.template_bytes, template)) / (255 * len(template))
                 if distance < 0.04:
                     if prior.associated_action == signature.associated_action and prior.scene_id == scene_id:
@@ -814,6 +815,10 @@ class RejectionFeedback:
                                      for key in keys if key))
             return "keys:" + "+".join(canonical), ""
         if kind in {"click", "click_hold", "mouse_move", "drag"}:
+            # Runtime adaptation can turn a click into a held click. Both
+            # dispatch the same button-down at the rejection target.
+            if kind == "click_hold":
+                kind = "click"
             x = action.get("x", action.get("x1"))
             y = action.get("y", action.get("y1"))
             if x is None or y is None:

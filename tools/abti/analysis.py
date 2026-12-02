@@ -383,7 +383,6 @@ def _investigate(data: dict[str, Any], model: str, reasoning: str, timeout_s: in
     references = [path.expanduser().resolve() for path in references]
     access = _investigation_access(artifact_root, references, games)
     compact_games = {}
-    compact_games = {}
     for game, row in data.get("per_game", {}).items():
         scores = row.get("score_progression", [])
         compact_games[game] = {"episode_id": row.get("episode_id"), "score_samples": len(scores),
@@ -402,6 +401,17 @@ def _investigate(data: dict[str, Any], model: str, reasoning: str, timeout_s: in
         "artifact_access": access, "configuration_validity": data["configuration_validity"],
         "benchmark": compact_benchmark, "checks": [{k: row.get(k) for k in ("check_id","status","severity","description","expected","observed","explanation","evidence")}
             for row in data["checks"]], "references": data["references"], "trace_summary": data["trace_summary"], "per_game": compact_games}
+    roadmap_paths = ["AGENTS.md", "docs/roadmap.md", "docs/design/functional-mapping.md",
+                     "docs/architecture.md", "docs/abti-issues.md"]
+    version = str(benchmark.get("config", {}).get("hybrid_config") or "")
+    experiment = next((path for path in (ROOT / "docs/experiments").glob("*.md")
+                       if path.stem == version), None)
+    if experiment:
+        roadmap_paths.append(str(experiment.relative_to(ROOT)))
+    investigation_context["roadmap_sources"] = {
+        name: (ROOT / name).read_text(encoding="utf-8")
+        for name in roadmap_paths if (ROOT / name).is_file()
+    }
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="abti-codex-") as temp:
         log=Path(temp)/"codex.jsonl"
@@ -432,10 +442,20 @@ def _investigate(data: dict[str, Any], model: str, reasoning: str, timeout_s: in
                     "evidence":{"type":"string"}},"required":["game_id","artifact_path","event_id","evidence"],
                     "additionalProperties":False}},
                 "issues": {"type": "array", "items": {"type": "object", "additionalProperties": False,
-                    "properties": {key: {"type": "string"} for key in ("issue_id", "severity", "classification",
-                        "affected_games", "evidence", "source", "root_cause", "correction", "test", "acceptance")},
-                    "required": ["issue_id", "severity", "classification", "affected_games", "evidence",
-                                 "source", "root_cause", "correction", "test", "acceptance"]}},
+                    "properties": {
+                        **{key: {"type": "string"} for key in ("issue_id", "title", "affected_games",
+                            "evidence", "source", "root_cause", "correction", "test", "acceptance",
+                            "roadmap_milestone", "target_version")},
+                        "severity": {"type": "string", "enum": ["critical", "high", "medium", "low"]},
+                        "category": {"type": "string", "enum": ["DEFECT", "CAPABILITY_GAP", "ROADMAP",
+                            "OPTIMIZATION", "INVESTIGATION"]},
+                        "functions": {"type": "array", "items": {"type": "string",
+                            "enum": [f"F{i}" for i in range(1, 10)]}},
+                        "blocks_progression": {"type": "boolean"},
+                    },
+                    "required": ["issue_id", "title", "severity", "category", "functions", "affected_games",
+                                 "evidence", "source", "root_cause", "correction", "test", "acceptance",
+                                 "roadmap_milestone", "target_version", "blocks_progression"]}},
                 "trace_analysis":{"type":"string"}, "improvements":{"type":"string"},
                 "quality_notes":{"type":"string"}},
             "required":["status","inspected_games","evidence_limitations","failure_reason",
@@ -447,7 +467,7 @@ Use the repository root as the working directory. Read the artifact directory an
 
 Status rules: `complete` only when all listed games and required evidence classes were inspected and you can cite existing artifact files/events for findings; `limited` when some direct inspection occurred but evidence coverage is incomplete; `failed` when you cannot meaningfully inspect the source/artifacts. List exactly which games you inspected and the evidence limitations. Return an evidence_references entry for each game, using an absolute artifact_path, an actual event_id when citing a JSONL event, and a brief evidence description. Do not claim a file/event was inspected unless you read it.
 
-Interpret benchmark validity and references consistently: trust `configuration_validity` and each deterministic reference `compatible` field. A valid configuration compared with a compatible reference is a controlled comparison; an incompatible reference is contextual only. Preserve scores as recorded. F1-F9 guide investigation, but prioritize observed defects and gameplay impact. Evaluate every failed or warning check and every material per-game regression. Map each to unique issue IDs or explain why it needs no issue. Consolidate duplicate causes and preserve all supporting evidence. Classify issues as confirmed defect, gameplay limitation, or optimization hypothesis. For each issue, put the supporting artifact path and exact event IDs, observation IDs, or timestamps directly in its evidence field. In acceptance, specify what to run, what to measure, and the threshold or expected result. For a hypothesis, define what evidence would justify an implementation change. Preserve the concrete code change and regression test in their own fields. Return structured status, inspected_games, evidence_limitations, failure_reason, evidence_references, trace_analysis, improvements and quality_notes."""
+Interpret benchmark validity and references consistently: trust `configuration_validity` and each deterministic reference `compatible` field. A valid configuration compared with a compatible reference is a controlled comparison; an incompatible reference is contextual only. Preserve scores as recorded. F1-F9 guide investigation, but prioritize observed defects and gameplay impact. Evaluate every failed or warning check and every material per-game regression. Map each to unique issue IDs or explain why it needs no issue. Consolidate duplicate causes and preserve all supporting evidence. Read roadmap_sources before classifying issues. Use DEFECT for incorrect existing behavior, CAPABILITY_GAP for ineffective existing behavior, ROADMAP for work requiring a future milestone, OPTIMIZATION for potential efficiency improvements, and INVESTIGATION for unresolved causes. Learned rejection recognition belongs to V8.1; comprehensive mechanics discovery belongs to V9. Identify affected F1–F9 capabilities, related implementation and milestone, recommended target version and whether the issue blocks progression. Reuse registered issue IDs for recurring causes and group overlapping evidence under one ID. Propose new stable IDs only for distinct issues. Treat returned issues as proposed register updates; never edit the issue register or mark a fix benchmark-validated without a new qualifying result. For each issue, put the supporting artifact path and exact event IDs, observation IDs, or timestamps directly in its evidence field. In acceptance, specify what to run, what to measure, and the threshold or expected result. For a hypothesis, define what evidence would justify an implementation change. Preserve the concrete code change and regression test in their own fields. Return structured status, inspected_games, evidence_limitations, failure_reason, evidence_references, trace_analysis, improvements and quality_notes."""
         try:
             response=session.turn(prompt,schema,sandbox="read-only")
             return _investigation_result(
@@ -524,15 +544,37 @@ def _improvements_report(investigation: dict[str, Any]) -> str:
     lines = ["# Improvements", ""]
     if overview:
         lines.extend(["## Priorities", "", overview.removeprefix("# Improvements").strip(), ""])
-    for issue in issues:
-        lines.extend([f"## {issue['issue_id']} — {issue.get('title') or issue.get('classification', 'Finding')}", ""])
-        for label, key in (
-            ("Severity", "severity"), ("Affected games", "affected_games"),
-            ("Evidence", "evidence"), ("Source", "source"),
-            ("Cause assessment", "root_cause"), ("Proposed change", "correction"),
-            ("Regression test", "test"), ("Acceptance criteria", "acceptance"),
-        ):
-            lines.extend([f"**{label}**", "", str(issue.get(key) or "Unavailable"), ""])
+    from collections import Counter
+
+    for field in ("category", "severity", "target_version"):
+        counts = Counter(issue.get(field) or "Unclassified" for issue in issues)
+        lines.extend([f"**Counts by {field.replace('_', ' ')}**", "",
+                      ", ".join(f"{name} ({count})" for name, count in sorted(counts.items())), ""])
+    sections = {
+        "Current-version corrections": {"DEFECT", "CAPABILITY_GAP"},
+        "Future roadmap capabilities": {"ROADMAP"},
+        "Optimization opportunities": {"OPTIMIZATION"},
+        "Required investigations": {"INVESTIGATION"},
+    }
+    for section, categories in sections.items():
+        lines.extend([f"## {section}", ""])
+        group = [issue for issue in issues if (issue.get("category") or "INVESTIGATION") in categories]
+        if not group:
+            lines.extend(["No issues recorded.", ""])
+        for issue in group:
+            lines.extend([f"### {issue['issue_id']} — {issue.get('title') or 'Finding'}", ""])
+            for label, key in (
+                ("Category", "category"), ("Severity", "severity"), ("Functional areas", "functions"),
+                ("Affected games", "affected_games"), ("Evidence", "evidence"), ("Source", "source"),
+                ("Roadmap milestone", "roadmap_milestone"), ("Target version", "target_version"),
+                ("Blocks progression", "blocks_progression"), ("Cause assessment", "root_cause"),
+                ("Proposed change", "correction"), ("Regression test", "test"),
+                ("Acceptance criteria", "acceptance"),
+            ):
+                value = issue.get(key)
+                if isinstance(value, list):
+                    value = ", ".join(value)
+                lines.extend([f"**{label}**", "", str(value if value is not None else "Unavailable"), ""])
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -578,6 +620,9 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
         "status", "artifact_access", "inspected_games", "evidence_references",
         "evidence_limitations", "failure_reason", "duration_s", "token_usage",
         "quality_notes", "issues", "issue_count", "actionable_improvement_count") if key in investigation}
+    data["proposed_issue_register_updates"] = {
+        "benchmark": run_id, "issues": investigation.get("issues", []),
+    }
     (out/"analysis.json").write_text(json.dumps(data,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     # Retire only superseded ABTI analysis products for this reanalysed run.
     for name in ("evidence-index.json","evidence-packages.json","investigation-queue.json","improvements.json","investigation.json"):

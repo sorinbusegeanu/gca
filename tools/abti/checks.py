@@ -9,6 +9,7 @@ from typing import Any
 from .artifact_checks import artifact_checks
 from .priority_checks import priority_evidence
 from .runtime_evidence import episode_runtime
+from .scheduling import scheduling_attribution
 
 from gca.gga import OFFICIAL_GAME_ORDER, aggregate_gga_scores, load_practice_games, normalize_gga_score
 
@@ -238,7 +239,8 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     boundary_count = sum(int(_payload(e).get("missed", 0) or 0) for e in boundary_events)
     checks.append(_result(CHECK_BY_ID["R-04"], "WARNING" if boundary_count else "PASS" if flat else "INSUFFICIENT_EVIDENCE",
         f"{boundary_count} decision boundaries were missed." if boundary_count else "No missed boundaries recorded." if flat else "No trace evidence.",
-        occurrences=boundary_events, observed=boundary_count))
+        occurrences=boundary_events, observed={"count": boundary_count,
+            "attribution": scheduling_attribution(flat, boundary_events)}))
 
     error_events = [e for e in flat if e.get("event_type") in {"action.error", "execution.error", "runtime.execution_error", "runtime.decision_timeout"}
         or e.get("event_type") == "action.execution" and str(_payload(e).get("state", _payload(e).get("status", ""))).lower() in {"failed", "error", "timeout"}]
@@ -249,24 +251,33 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
 
     inference_events = [e for e in flat if e.get("event_type") == "model.inference_lifecycle"]
     failed_inference = []
-    latest: dict[str, dict[str, Any]] = {}
+    parse_failures = {}
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
     for e in inference_events:
         request_id = _payload(e).get("request_id") or (e.get("correlations") or {}).get("request_id")
         if request_id:
-            latest[str(request_id)] = e
+            latest[(_episode_ref(e), str(request_id))] = e
     for e in latest.values():
         state = str(_payload(e).get("state", "")).lower()
         reason = str(_payload(e).get("reason", "")).lower()
-        if state in {"failed", "error", "timeout", "timed_out", "parsing_failed"}:
+        if state == "parsing_failed":
+            parse_failures[(_episode_ref(e), _payload(e).get("request_id"))] = e
+        elif state in {"failed", "error", "timeout", "timed_out"}:
             failed_inference.append(e)
         elif state in {"cancelled", "canceled"} and reason not in {
                 "request cancelled by episode lifecycle", "episode_end", "episode ended", "episode end"}:
             failed_inference.append(e)
-    response_parse_errors = [e for e in flat if e.get("event_type") == "model.response" and (_payload(e).get("parse_error") or _payload(e).get("validation", {}).get("valid") is False)]
-    bad_model = failed_inference + response_parse_errors
+    for event in flat:
+        row = _payload(event)
+        validation = row.get("validation") or {}
+        if event.get("event_type") == "model.response" and (
+                row.get("parse_error") or isinstance(validation, dict) and validation.get("valid") is False):
+            ident = row.get("request_id") or (event.get("correlations") or {}).get("request_id")
+            parse_failures.setdefault((_episode_ref(event), ident or event.get("event_id")), event)
+    bad_model = failed_inference + list(parse_failures.values())
     checks.append(_result(CHECK_BY_ID["R-06"], "WARNING" if bad_model else "PASS" if inference_events else "INSUFFICIENT_EVIDENCE",
         "Inference failure, unexpected cancellation or response parsing failure occurred." if bad_model else "Recorded inference lifecycle completed without failures." if inference_events else "No inference lifecycle evidence.",
-        occurrences=bad_model, observed={"failed_requests": len(failed_inference), "parse_failures": len(response_parse_errors)}))
+        occurrences=bad_model, observed={"failed_requests": len(failed_inference), "parse_failures": len(parse_failures)}))
 
     requests = [e for e in flat if e.get("event_type") == "model.request.created"]
     responses = [e for e in flat if e.get("event_type") == "model.response"]

@@ -502,7 +502,7 @@ def _cached_structured_schema(
                         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
                     },
                     "required": ["kind", "label", "meaning", "region", "visual_anchor",
-                                 "associated_action", "confidence"]}}
+                                 "confidence"]}}
             schema["required"].append("visual_findings")
             # Trial duration is optional guidance. Responses that omit it safely
             # mean no duration recommendation, matching the downstream default.
@@ -551,13 +551,17 @@ def validate_visual_findings(value: Any, *, allowed_keys: set[str], allow_mouse:
     for index, item in enumerate(value):
         required = {"kind", "label", "meaning", "region", "visual_anchor",
                     "associated_action", "confidence"}
-        if not isinstance(item, dict) or set(item) != required:
+        if (not isinstance(item, dict) or not required - {"associated_action"} <= item.keys()
+                or item.keys() - required):
             raise ValueError(f"visual_findings[{index}] fields do not match the V8.1 contract")
         if item["kind"] not in {"lifecycle", "rejection", "mechanic"}:
             raise ValueError(f"visual_findings[{index}].kind is invalid")
         if not isinstance(item["label"], str) or not item["label"].strip() or len(item["label"]) > 48:
             raise ValueError(f"visual_findings[{index}].label must be a nonempty short string")
-        if item["kind"] == "lifecycle" and item["label"] not in {
+        label = item["label"]
+        if item["kind"] == "lifecycle" and label in {"active gameplay", "active_gameplay"}:
+            label = "active"
+        if item["kind"] == "lifecycle" and label not in {
                 "title", "overlay", "loading", "active", "failure", "success", "recovery", "uncertain"}:
             raise ValueError(f"visual_findings[{index}] has an unknown lifecycle label")
         if not isinstance(item["meaning"], str) or not item["meaning"].strip() or len(item["meaning"]) > 200:
@@ -573,7 +577,7 @@ def validate_visual_findings(value: Any, *, allowed_keys: set[str], allow_mouse:
         anchor = item["visual_anchor"]
         if not isinstance(anchor, str) or not anchor.strip() or len(anchor) > 120:
             raise ValueError(f"visual_findings[{index}].visual_anchor must describe visible evidence")
-        action = item["associated_action"]
+        action = item.get("associated_action")
         if action is not None:
             if not isinstance(action, dict) or not isinstance(action.get("action"), str):
                 raise ValueError(f"visual_findings[{index}].associated_action must be typed action or null")
@@ -619,7 +623,7 @@ def validate_visual_findings(value: Any, *, allowed_keys: set[str], allow_mouse:
         confidence = item["confidence"]
         if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not math.isfinite(confidence) or not 0 <= confidence <= 1:
             raise ValueError(f"visual_findings[{index}].confidence must be between 0 and 1")
-        result.append({**item, "region": [x, y, width, height],
+        result.append({**item, "label": label, "region": [x, y, width, height],
                        "associated_action": action, "confidence": float(confidence)})
     return result
 
@@ -1175,7 +1179,7 @@ class HybridHarness:
             response_instructions += ("\nFor `visual_findings`, inspect the current screenshot and identify only visible, localized evidence: "
                 "lifecycle labels title/overlay/loading/active/failure/success/recovery/uncertain; explicit action rejection indicators; "
                 "or reusable mechanics cues. Each finding must give a normalized screenshot region [x,y,width,height], "
-                "a visible visual_anchor, semantic meaning, confidence 0..1, and an associated_action object or null. "
+                "a visible visual_anchor, semantic meaning, and confidence 0..1. Omit associated_action or use null when no action is supported. "
                 "Identify active gameplay from visible evidence. During lifecycle recovery propose a validated alternative action, macro or controller. "
                 "For rejection cues specify the causal associated_action only when supported by evidence. "
                 "Use canonical press_key/press_keys or click/click_hold/mouse_move actions only; mouse x/y are normalized "
@@ -1539,7 +1543,8 @@ class HybridHarness:
         cpu = await self.explorer.decide(
             observation, before_select=apply_current_context,
             select_action=not controller_owned_at_observation)
-        cpu_decision_latency_s = time.monotonic() - cpu_started
+        cpu_completed = time.monotonic()
+        cpu_decision_latency_s = cpu_completed - cpu_started
         penalty_effect = dict(self.explorer.last_penalty_effect)
         if penalty_effect.get("selection_changed"):
             self.metrics["penalty_selection_changes"] += 1
@@ -1558,9 +1563,11 @@ class HybridHarness:
             require_dispatched_input=self.response_mode in {"v5.1-structured", "v6-structured", *V7_RESPONSE_MODES})
         new_effects = list(self.temporal_memory.last_batch_effects)
         self.rejection_feedback.scene_changed(current_scene_id)
+        recognition_started = time.monotonic()
         visual_matches = (self.visual_knowledge.recognize(observation.screenshot_path,
                           scene_id=current_scene_id)
                           if self.response_mode == "v8.1-coaching" and observation.screenshot_path else [])
+        recognition_completed = time.monotonic()
         controls = getattr(getattr(getattr(self._game, "player", None), "controls", None), "allowed_keys", ())
         lifecycle_keys = getattr(getattr(getattr(self._game, "player", None), "controls", None), "lifecycle_keys", ())
         allow_mouse = bool(getattr(getattr(getattr(self._game, "player", None), "controls", None), "allow_clicks", True))
@@ -2171,6 +2178,7 @@ class HybridHarness:
                          release_inputs=controller_release_inputs,
                          decision=decision,
                          macro_proposal=macro_proposal)
+        arbitration_completed = time.monotonic()
         self.last_trace = {
             "guidance_valid": current_guidance_valid,
             "guidance": guidance.__dict__ if guidance and hasattr(guidance, "__dict__") else (
@@ -2245,6 +2253,11 @@ class HybridHarness:
                     "monotonic_s": event.monotonic_s,
                 } for event in queued)
             self._schedule(observation)
+        self.last_trace["decision_phase_monotonic_s"] = {
+            "cpu": [cpu_started, cpu_completed],
+            "recognition": [recognition_started, recognition_completed],
+            "hybrid_arbitration": [recognition_completed, arbitration_completed],
+        }
         self.last_trace["decision_phase_latency_s"] = {
             "cpu_assessment_and_selection": round(cpu_decision_latency_s, 6),
             "generated_controller_call": round(generated_decision_latency_s, 6),
@@ -3364,14 +3377,19 @@ class HybridHarness:
                                 public_controls = getattr(getattr(self._game, "player", None), "controls", None)
                                 allowed_visual_keys = set(getattr(public_controls, "allowed_keys", ()) or ())
                                 allowed_visual_keys.update(getattr(public_controls, "lifecycle_keys", ()) or ())
-                                try:
-                                    visual_findings = validate_visual_findings(
-                                        raw_visual_findings, allowed_keys=allowed_visual_keys,
-                                        allow_mouse=bool(getattr(public_controls, "allow_clicks", True)))
-                                except (TypeError, ValueError) as exc:
-                                    self.metrics["visual_finding_validation_errors"] += 1
-                                    self.metrics.setdefault("visual_finding_errors", []).append({
-                                        "request_id": request.request_id, "reason": str(exc)[:240]})
+                                findings = (raw_visual_findings if isinstance(raw_visual_findings, list)
+                                            and len(raw_visual_findings) <= 8 else None)
+                                for index, item in enumerate(findings if findings is not None else [None]):
+                                    try:
+                                        visual_findings.extend(validate_visual_findings(
+                                            [item] if findings is not None else raw_visual_findings,
+                                            allowed_keys=allowed_visual_keys,
+                                            allow_mouse=bool(getattr(public_controls, "allow_clicks", True))))
+                                    except (TypeError, ValueError) as exc:
+                                        self.metrics["visual_finding_validation_errors"] += 1
+                                        self.metrics.setdefault("visual_finding_errors", []).append({
+                                            "request_id": request.request_id, "finding_index": index,
+                                            "reason": str(exc)[:240]})
                             raw_objective = raw_v7.pop("objective_model", None)
                             requested_objective_id = raw_v7.pop("addressed_objective_id", None)
                             try:

@@ -58,3 +58,20 @@ analyser. Screenshot checks decode each distinct referenced observation image.
 Objective initialization checks for a committed primary objective per episode
 using the structured response contract. Semantic correctness remains part of
 the investigation.
+
+## Roadmap and recurring issues
+
+The read-only investigator receives AGENTS.md, the roadmap, architecture and
+F1–F9 mapping, available documentation for the execution profile, and the
+persistent issue register. It assigns DEFECT, CAPABILITY_GAP, ROADMAP,
+OPTIMIZATION, or INVESTIGATION, and records functional areas, the target
+milestone and whether an issue blocks progression. It reuses matching register
+IDs and returns proposed updates in analysis.json. Reviewed updates belong in
+docs/abti-issues.md. Implementation and benchmark validation are separate
+status changes.
+
+R-06 separates response parsing from inference failure and deduplicates parsing
+records by episode and request. R-04 correlates skipped boundaries with recorded
+monotonic phase spans, including startup and steady capture. Overlap identifies
+work running at the boundary. It does not prove why that work ran long.
+Historical traces can reconstruct the episode clock when multiple dispatch records agree. Gaps without a usable clock join yield unresolved attribution.
