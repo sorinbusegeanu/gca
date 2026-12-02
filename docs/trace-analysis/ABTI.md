@@ -11,7 +11,7 @@ From the repository root:
 .venv/bin/python -m tools.abti.cli analyse data/experiments/V8/<run-id> --reference data/experiments/V7-300s/<run-id>
 ```
 
-The standard benchmark is the four public GGA games, 300 seconds per game, one run, seed 67, headless, GPT-6-Luna/medium, using the runner's profile for the requested version. Set `--run-id` or `--output` to choose the artifact destination. `analyse` reads an existing completed run and does not repeat gameplay. Both commands run deterministic checks and one Codex investigation. The investigation defaults to GPT-6.2-Sol with medium reasoning and a 720-second timeout. The benchmark uses `--analysis-model` and `--analysis-reasoning` for investigation overrides. The standalone `analyse` command uses `--model` and `--reasoning`.
+The standard benchmark is the four public GGA games, 300 seconds per game, one run, seed 67, headless, GPT-6-Luna/medium, using the runner's profile for the requested version. Set `--run-id` or `--output` to choose the artifact destination. `analyse` reads an existing completed run and does not repeat gameplay. Both commands run deterministic checks and one read-only Codex investigation, defaulting to GPT-6-Luna with medium reasoning and a 720-second timeout. The benchmark uses `--analysis-model` and `--analysis-reasoning` for investigation overrides. The standalone `analyse` command uses `--model` and `--reasoning`.
 
 The run writes `benchmark-report.md`, `trace-analysis.md`, and `improvements.md` in both `data/experiments/<version>/<run-id>/abti/` and `abti/<run-id>/`. `analysis.json` beside the run reports stores compact comparisons, per-game summaries, check results, and investigation duration/token usage. Historical report files are archived once under each report directory's `legacy/` subfolder when a report set is regenerated. Benchmark configuration, scores, traces, screenshots and recordings are not changed by analysis.
 
@@ -75,3 +75,27 @@ records by episode and request. R-04 correlates skipped boundaries with recorded
 monotonic phase spans, including startup and steady capture. Overlap identifies
 work running at the boundary. It does not prove why that work ran long.
 Historical traces can reconstruct the episode clock when multiple dispatch records agree. Gaps without a usable clock join yield unresolved attribution.
+
+## Staged investigation and resume
+
+Analysis writes an evidence package and a versioned manifest under
+`abti/<report-label>/staged-investigation/` within the benchmark artifact
+folder. It then runs a roadmap-aware classification call and separate calls for
+selected issues. Each validated response and its duration, attempts, status and
+error are recorded immediately. Completed compatible responses are reused on
+resume. Changes in evidence, analysis code, model, roadmap, issue register or
+relevant runtime source invalidate the cached results. When source references are unavailable, ABTI conservatively fingerprints all runtime source.
+
+For saved artifacts, use `python -m tools.abti.cli analyse ARTIFACTS
+--report-label staged-reanalysis --timeout-s 180
+--total-investigation-budget-s 900 --max-issues 4`. Repeat the command to
+resume. Add `--refresh-classification` to request a new classification or
+`--rerun-issue V81-05` to repeat a particular issue. The benchmark command
+accepts the same options and uses `--analysis-timeout-s` for each call.
+Codex calls use read-only sandbox access. The issue register and roadmap are
+only updated following explicit review and authorization.
+
+Effectiveness checks E-01 through E-04 report lifecycle uncertainty, exhausted
+recovery, rejected-cue attribution and objective initialization latency. They
+use configurable thresholds passed through the Python analysis interface or `--threshold E-01=0.5` and
+report insufficient evidence when the relevant trace records are unavailable.

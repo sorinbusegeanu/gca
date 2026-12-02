@@ -34,6 +34,7 @@ Follow an incremental, experiment-driven approach inspired by VISTA.
 - Investigate regressions using recorded gameplay sessions.
 - Prioritize improvements supported by measurable results.
 - Introduce additional abstractions and complexity when justified by demonstrated requirements.
+- Use [`docs/roadmap.md`](docs/roadmap.md) as the authoritative version sequence, scope and acceptance record. Preserve historical revision and benchmark identities; propose roadmap scope changes for owner review rather than inferring approval from an ABTI finding.
 
 ## 4. Repository guidelines
 
@@ -216,30 +217,13 @@ Preserve held-out games for independent generalization assessment.
 
 ## 11. Incremental development roadmap
 
-Implement the project incrementally:
-
-| Version | Capability |
-|---|---|
-| V0 | Game2Player baseline |
-| V1 | GGA integration and synchronous GPT baseline |
-| V1.1 | Architecture alignment and interface contracts |
-| V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) |
-| V3 | Asynchronous VLM integration and action arbitration (F5, F7) |
-| V4 | Compact action language and macros (F6, F7) |
-| V5 | Temporal visual memory and action-effect history (F3, F4, F8) |
-| V6 | Runtime-generated closed-loop controllers (F6, F7) |
-| V7 | Strategic coaching and event-driven reflection (F5, F8, F9) |
-| V7.1 | Typed macro response contract and deterministic compilation (F6, F7) |
-| V8.0 | Structured objective understanding (F1) |
-| V8.1 | Visual lifecycle management and action rejection feedback (F2, F4, F7–F9) |
-| V8.2 | Reusable visual algorithms and structured world modelling (F2, F3) |
-| V9 | Mechanics discovery and reusable controller library (F4, F6) |
-| V10 | Objective-aligned reward extraction (F8) |
-| V11 | Controller optimization and cross-game skill transfer (F9) |
-
-Treat this roadmap as an initial architectural direction. Refine priorities based on
-experimental results. Local VLM benchmarking and dataset acquisition remain independent
-workstreams. Model training is outside the current development roadmap.
+Follow the version history, revised V8.0–V11 sequence, implementation status,
+dependencies and measurable acceptance criteria in [`docs/roadmap.md`](docs/roadmap.md).
+Revision 2.0 restores V8.2–V8.5, adds V8.6–V8.8, assigns reusable visual/world modelling
+to V9 and the mechanics/controller library to V10, and preserves controller optimization
+and cross-game transfer as V11. Keep dataset acquisition and local VLM benchmarking
+independent; model training is outside the current roadmap. ABTI findings inform
+corrective work and proposed refinements but do not authorize roadmap scope changes.
 
 ## 12. Working instructions
 
@@ -256,3 +240,15 @@ For each assigned initiative:
 Maintain a clear distinction between implemented, experimentally validated and planned capabilities.
 
 Execute only the initiatives requested by the project owner.
+
+### Staged ABTI investigation
+
+ABTI persists deterministic evidence before roadmap-aware classification, then
+investigates selected issues independently and consolidates persisted results.
+Resume a saved run with `python -m tools.abti.cli analyse <artifact-directory>
+--report-label <label>`. Set `--timeout-s`, `--total-investigation-budget-s`,
+and `--max-issues` to control the analysis. Use `--refresh-classification` or
+`--rerun-issue <issue-id>` for targeted reruns. The versioned manifest and
+stage artifacts reside under the run's `abti/<label>/staged-investigation/`.
+Investigations are read-only and propose issue-register updates. Apply roadmap
+changes and corrective development only with explicit approval.

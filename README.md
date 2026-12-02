@@ -40,14 +40,22 @@ measured results from the previous baseline.
 | V7.1 | Typed macro contract and deterministic compilation (F6, F7) | Implemented and regression validated; GPT macro smoke passed 2/2; local 4B did not propose a macro; standard benchmark was stopped at owner request. See [`docs/experiments/V7.1.md`](docs/experiments/V7.1.md) |
 | V8.0 | Structured objective understanding (F1) | Benchmarked; corrected four-game aggregate 0.124728. See [`docs/experiments/V8.0.md`](docs/experiments/V8.0.md). |
 | V8.1 | Visual lifecycle management and action rejection feedback (F2, F4, F7–F9) | Two four-game benchmarks completed: 0.055141 and 0.086359. Remaining issues are tracked in [`docs/abti-issues.md`](docs/abti-issues.md). See [`docs/experiments/V8.1.md`](docs/experiments/V8.1.md). |
-| V8.2 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
-| V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
-| V10 | Objective-aligned reward extraction (F8) | Planned |
+| V8.2 | Objective-aligned reward extraction (F8, F9) | Planned; see authoritative [`docs/roadmap.md`](docs/roadmap.md). |
+| V8.3 | Context-specific learning from ineffective actions (F4, F9) | Planned |
+| V8.4 | Sustained objective-oriented macros and controllers (F6, F7) | Planned |
+| V8.5 | Independent evaluation of structured objectives (F1, F5) | Planned |
+| V8.6 | Active mechanics experimentation (F4, F9) | Planned |
+| V8.7 | Adaptive strategic planning (F5, F8) | Planned |
+| V8.8 | Evidence-based controller selection and fallback (F6, F8, F9) | Planned |
+| V9 | Reusable visual algorithms and structured world modelling (F2, F3) | Planned |
+| V10 | Reusable mechanics and controller library (F4, F6) | Planned |
 | V11 | Controller optimization and cross-game skill transfer (F9) | Planned |
 
 The V1.1 F1–F9 implementation map and design decisions are in
 [`docs/design/functional-mapping.md`](docs/design/functional-mapping.md) and
 [`docs/design/architecture-decisions.md`](docs/design/architecture-decisions.md).
+The authoritative milestone scopes, dependencies and acceptance criteria are in
+[`docs/roadmap.md`](docs/roadmap.md).
 Local VLM benchmarking and browser-game dataset acquisition remain independent
 workstreams; model training is outside the current roadmap.
 

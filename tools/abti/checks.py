@@ -51,10 +51,14 @@ CHECKS = (
     Check("M-05", "model", "Inference latency outliers", "Responses stay within their request deadline and any configured latency limit."),
     Check("F2-01", "perception", "Screenshot availability and integrity", "Referenced observation screenshots exist and decode."),
     Check("F1-01", "objective", "Primary objective initialization", "Each episode using structured objectives commits a primary objective."),
+    Check("E-01", "F2", "Lifecycle uncertainty", "The fraction of observed lifecycle time in uncertain or unknown states stays below the configured limit."),
+    Check("E-02", "F7", "Recovery exhaustion", "The fraction of observed lifecycle time spent exhausted stays below the configured limit."),
+    Check("E-03", "F4", "Rejection attribution", "Recognized rejection cue onsets are attributed to actual actions when evidence supports it."),
+    Check("E-04", "F1", "Objective initialization latency", "Primary objectives are committed within the configured time."),
 )
 CHECK_BY_ID = {check.check_id: check for check in CHECKS}
 OFFICIAL_GAMES = OFFICIAL_GAME_ORDER
-DEFAULT_THRESHOLDS = {"R-01": 0.5, "R-02": 2.0, "R-03": 2.0, "R-09": 8.0, "R-10": 8.0}
+DEFAULT_THRESHOLDS = {"R-01": 0.5, "R-02": 2.0, "R-03": 2.0, "R-09": 8.0, "R-10": 8.0, "E-01": 0.5, "E-02": 0.25, "E-03": 0.5, "E-04": 60.0, "E-02-min-attempts": 3, "E-02-min-success": 0.2}
 
 
 def _all_events(events: Any) -> list[dict[str, Any]]:
@@ -397,4 +401,55 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             occurrences=bad, observed={"verified": verified, "eligible": len(samples)}))
     checks.extend(artifact_checks(flat, config, episode_paths, thresholds,
                                   lambda ident, *args, **kwargs: _result(CHECK_BY_ID[ident], *args, **kwargs)))
+    for ident, states in (("E-01", {"uncertain", "unknown"}), ("E-02", {"recovery_exhausted"})):
+        observations = {}
+        for game, item in evidence.items():
+            times = item.get("lifecycle_state_seconds") or {}
+            total = sum(times.values())
+            if total > 0:
+                observed = sum(times.get(state, 0) for state in states)
+                observations[game] = {"observed_s": observed, "lifecycle_s": total, "fraction": observed / total}
+                if ident == "E-02" and isinstance(item.get("recovery"), dict):
+                    recovery = item["recovery"]
+                    attempts = recovery.get("recovery_program_attempts")
+                    successes = recovery.get("successful_transitions")
+                    observations[game]["attempts"] = attempts
+                    observations[game]["successful_transitions"] = successes
+                    if isinstance(attempts, int) and attempts > 0 and isinstance(successes, int):
+                        observations[game]["success_fraction"] = successes / attempts
+        bad = [game for game, row in observations.items() if row["fraction"] > thresholds[ident] or
+               (ident == "E-02" and row.get("attempts", 0) is not None and
+                row.get("attempts", 0) >= thresholds["E-02-min-attempts"] and
+                row.get("success_fraction", 1) < thresholds["E-02-min-success"])]
+        checks.append(_result(CHECK_BY_ID[ident], "WARNING" if bad else "PASS" if observations else "INSUFFICIENT_EVIDENCE",
+            f"Observed state duration fraction, threshold {thresholds[ident]}.", observed=observations))
+    cues = [e for e in flat if e.get("event_type") == "perception.action_rejection_cue"]
+    unattributed = [e for e in flat if e.get("event_type") == "learning.rejection_unattributed"]
+    cue_ids = {(_episode_ref(e), _payload(e).get("observation_id")) for e in cues}
+    unresolved = {(_episode_ref(e), _payload(e).get("observation_id")) for e in unattributed} & cue_ids
+    attributed = set()
+    for event in flat:
+        if event.get("event_type") != "agent.decision":
+            continue
+        hybrid = _payload(event).get("hybrid") or {}
+        for record in hybrid.get("action_rejections", ()):
+            if record.get("confirmed") and record.get("execution_id"):
+                attributed.add((_episode_ref(event), record.get("observation_id")))
+    attributed &= cue_ids
+    covered = len(unresolved | attributed)
+    fraction = len(unresolved) / covered if covered else None
+    status = ("WARNING" if fraction is not None and fraction > thresholds["E-03"] else
+              "PASS" if cue_ids and covered == len(cue_ids) else "INSUFFICIENT_EVIDENCE")
+    checks.append(_result(CHECK_BY_ID["E-03"], status,
+        "Cue onset outcomes with confirmed attribution or explicit unattributed evidence.",
+        observed={"cues": len(cue_ids), "attributed": len(attributed), "unattributed": len(unresolved),
+                  "covered": covered, "unattributed_fraction": fraction}))
+    objective = next(row for row in checks if row["check_id"] == "F1-01")
+    first = (objective.get("observed") or {}).get("first_recorded_s_by_episode", {})
+    valid = {k: v for k, v in first.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    checks.append(_result(CHECK_BY_ID["E-04"], "WARNING" if any(v > thresholds["E-04"] for v in valid.values()) else
+        "PASS" if valid and len(valid) == (objective.get("observed") or {}).get("episodes_with_decisions") else "INSUFFICIENT_EVIDENCE",
+        f"First committed objective per episode, threshold {thresholds['E-04']} seconds.", observed=valid))
+    for row in checks[-4:]:
+        row["roadmap_milestone"] = "V8.0" if row["check_id"] == "E-04" else "V8.1"
     return checks

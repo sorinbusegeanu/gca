@@ -1,43 +1,324 @@
-# GCA Roadmap
+# GCA Development Roadmap — Revision 2.0
 
-This roadmap refines the initial sequence in `AGENTS.md` based on the recorded V0/V1
-results and the V1.1 architecture review. Each stage begins with a reproducible baseline
-and is evaluated against the previous version. Implemented interfaces are distinguished
-from completed or experimentally validated capabilities.
+**Revision date:** 2026-12-02  
+**Status:** Authoritative development roadmap  
+**Supersedes:** Revision 1.0, preserved at [`roadmap-revision-1.0.md`](roadmap-revision-1.0.md)
 
-| Version | Capability | Status |
+## Revision history
+
+| Revision | Date | Change |
 |---|---|---|
-| V0 | Game2Player baseline | Implemented and measured; `docs/experiments/V0.md` |
-| V1 | GGA integration and synchronous GPT baseline | Implemented and measured locally; supplemental Cavebots score backfill gives 4/4 coverage; official-runtime parity remains limited; `docs/experiments/V1.md` |
-| V1.1 | Architecture alignment, Cavebots rendering/scoring repair, and standard baseline | Corrected Cavebots evaluator and complete standard four-game baseline recorded; `docs/experiments/V1.1.md` |
-| V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Implemented; 83 tests pass; DS-01 smoke 10/10; standard 4×600 s baseline recorded as V2-final in `docs/benchmark-results.md` and analyzed in `docs/experiments/V2.md` |
-| V3 | Asynchronous VLM integration and action arbitration (F5, F7) | Shared hybrid runtime implemented; V3-A 4×600 s baseline complete; V3-B/C profiles configured but local inference unvalidated; `docs/experiments/V3.md` |
-| V4 | Compact action language and macros (F6, F7) | Implemented and measured; 4×600 s benchmark complete at 0.113274; GPT emitted no programs; see `docs/experiments/V4.md` |
-| V4.1 | Macro activation and discrete input semantics (F4, F6–F8) | Implemented and measured; Blarglike press/restart diagnostic passes; standard 4×600 s benchmark 0.165781; model adherence and navigation remain limitations; see `docs/experiments/V4.1.md` |
-| V5 | Temporal visual memory, action effects and persistent strategy (F1–F6, F8–F9) | Implemented and measured; standard 4×600 s aggregate 0.094033; 96.76% structured response validity; `docs/experiments/V5.md` |
-| V5.1 | Correctness, execution reliability and regression fixes | Implemented; 132 tests pass; corrected 4×600 s baseline complete at 0.127105; `docs/experiments/V5.1.md` |
-| V6 | Runtime-generated closed-loop controllers (F4–F8) | Implemented and measured; corrected standard aggregate 0.130329; `docs/experiments/V6.md` |
-| V6.1 | Closed-loop correctness and runtime reliability | Ownership/arbitration, lifecycle, validation and attribution corrections; full unit/regression suite 159 passed. No new gameplay benchmark; `docs/experiments/V6.1.md` |
-| V6.2 | Remaining controller correctness fixes | Strategic termination provenance, absolute decision deadlines, same-interval CPU fallback, applicability phases, bounded cleanup and macro lifecycle accounting; unit-test validation only; `docs/experiments/V6.2.md` |
-| V6.3 | Local Game2Player-4B compatibility | Native Qwen protocol adapter and constrained structured-response feasibility; benchmark artifacts and compatibility limits in `docs/experiments/V6.3.md` |
-| V6.4 | Local response modes and arbitration correctness | Implemented; 196 regression tests and native/compact local smokes pass. Compact model macros remain invalid often enough to defer the standard benchmark; `docs/experiments/V6.4.md` |
-| V6.5 | Benchmark observability and trace analysis | Implemented across GGA and automated V0 sessions; 205 tests pass; CPU smoke reports 6.91 ms writer overhead in 10 s; legacy V6.4 artifacts render through marked reconstruction; `docs/experiments/V6.5.md` |
-| V6.6 | Live benchmark observability dashboard | Implemented as a separate read-only FastAPI/SSE process with historical replay; V7 remains next gameplay milestone; validation and overhead in `docs/experiments/V6.6.md` |
-| V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Implemented and measured; standard 4×600 s aggregates: Game2Player-4B 0.089392, GPT-6-Luna medium 0.113557; below prior GPT baselines; see `docs/experiments/V7.md` |
-| V7.1 | Typed macro response contract and deterministic compilation (F6, F7) | Implementation and regression suite complete; GPT macro smoke passed 2/2; 4B/SGLang did not propose a macro; standard benchmark stopped at owner's request (partial first game only); `docs/experiments/V7.1.md` |
-| ABTI (post-V7.1 workflow) | Automated benchmark, trace analysis and improvement recommendations | Initial 300-second V7 reference and historical trace analysis; mandatory evaluation path for subsequent functional development |
-| V8.0 | Structured objective understanding (F1) | Run 1814 scored 0.150060. V8.0-corrected run 1927 scored 0.124728 after objective consistency corrections; `docs/experiments/V8.0.md` |
-| V8.1 | Visual lifecycle management and action rejection feedback (F2, F4, F7–F9) | Two completed standard four-game runs: 2119 scored 0.055141 and 2155 scored 0.086359. Lifecycle confirmation and rejection attribution remain open in the ABTI issue register. `docs/experiments/V8.1.md` |
-| V8.2 | Reusable visual algorithms and structured world modelling (F2, F3) | Knowledge types established; algorithms/model planned |
-| V9 | Mechanics discovery and reusable controller library (F4, F6) | Planned |
-| V10 | Objective-aligned reward extraction (F8) | Planned |
-| V11 | Controller optimization and cross-game skill transfer (F9) | Planned |
+| 1.0 | Date not recorded | Historical version sequence and recorded V0–V8.1 results; preserved verbatim. |
+| 2.0 | 2026-12-02 | Restores staged V8.2–V8.8 work, moves reusable visual modelling to V9 and the mechanics/controller library to V10, assigns measurable gates, and aligns ABTI issue classification. |
 
-Keep local VLM benchmarking and dataset acquisition as independent workstreams. Model
-training is outside the current roadmap. Promote capabilities only through explicit
-initiatives. Preserve V0/V1 configurations and recordings so future versions can be
-compared under the same game set, model profile, seeds, budgets and scoring protocol.
+## Project objective
 
-The independent acquisition initiative follows DS-01–DS-05 without changing these
-harness milestones. Its status and commands are in `docs/datasets/roadmap.md` and
-`datasets/browser_games_v1/README.md`.
+Develop a model-independent generalist gaming agent that learns unfamiliar browser games from public instructions and permitted visual observations, then acts within real-time constraints. Maximize gameplay performance and generalization through reproducible, evidence-driven development. Cloud GPT/Codex and local VLMs remain interchangeable development backends; competition execution must support offline inference. Evaluator state is isolated from gameplay observations and used only for scoring and offline diagnosis.
+
+Each initiative introduces one coherent capability, states a measurable hypothesis, reuses existing interfaces, records the exact configuration, adds focused regression tests, and compares results with a compatible reference. Code completion, correctness validation and demonstrated gameplay benefit are reported separately. The standard four-game 300-second seed-67 GGA benchmark and ABTI run are required for each standard version evaluation. Use controlled repeated-seed or ablation experiments when making causal claims; a single standard run is evidence of an outcome, not proof of causality.
+
+## Functional architecture F1–F9
+
+| Function | Responsibility |
+|---|---|
+| **F1 — Objective understanding** | Interpret public instructions, constraints, success/failure conditions and intermediate goals; retain supported objective knowledge. |
+| **F2 — Visual perception** | Extract meaningful entities, interface elements, motion, events and progress evidence from screenshots. |
+| **F3 — World modelling** | Maintain an agent-side, time-aware model of observed state, entities, relations, uncertainty and provenance. |
+| **F4 — Mechanics discovery** | Form and test hypotheses about controls, interactions, dynamics and action effects. |
+| **F5 — Strategic planning** | Choose and assess objectives and strategies at a slower timescale than the real-time controller. |
+| **F6 — Controller development** | Generate, validate, select and reuse action macros and closed-loop controllers. |
+| **F7 — Real-time execution** | Schedule observations and actions, arbitrate exclusive input ownership, enforce deadlines and recover safely. |
+| **F8 — Performance assessment** | Measure objective-aligned progress, outcomes, reliability and latency while isolating evaluator-only measurements. |
+| **F9 — Learning and adaptation** | Improve action selection and reusable behavior from evidence, reward, failures and successful outcomes. |
+
+## Version summary
+
+Historical scores below are official normalized aggregates unless marked otherwise. V0 uses its separate 12-task Game2Player suite. GGA historical 600-second records and post-V7.1 300-second records remain distinct in [`benchmark-results.md`](benchmark-results.md). Experiment-specific conditions and limitations are in the linked record.
+
+| Version | Capability | Implementation / validation status |
+|---|---|---|
+| V0 | Game2Player baseline | 12/12 tasks, 100/100 aggregate after same-protocol recovery; `experiments/V0.md`. |
+| V1 | GGA practice integration | 4/4 score coverage; 0.083855 historical 600-second aggregate, including supplemental Cavebots result; `experiments/V1.md`. |
+| V1.1 | Architecture alignment and Cavebots evaluator repair | Completed 4/4 standard run; 0.093822 at 600 seconds; `experiments/V1.1.md`. |
+| V2 | CPU adaptive explorer | Implemented; final corrected 600-second aggregate 0.125550, 4/4 coverage; `experiments/V2.md`. |
+| V3 / V3-A | Asynchronous model guidance and arbitration | V3-A completed at 0.176639, 4/4, 600 seconds. |
+| V3-B / V3-C | Local Game2Player-4B/9B hybrid profiles | Configuration and parser validated; local inference was not validated in the V3 experiment. |
+| V4 | Compact action DSL and macro execution | Implemented and benchmarked; 0.113274, 4/4, 600 seconds. |
+| V4.1 | Macro activation and discrete-control correction | Implemented and benchmarked; 0.165781, 4/4, 600 seconds. |
+| V5 | Temporal visual memory and action-effect history | Implemented and benchmarked; 0.094033, 4/4, 600 seconds. |
+| V5.1 | Guidance, attribution, learning and lifecycle corrections | Implemented and benchmarked; 0.127105, 4/4, 600 seconds. |
+| V6 | Sandboxed generated closed-loop controllers | Implemented and benchmarked; corrected aggregate 0.130329, 4/4. |
+| V6.1 | Controller correctness and runtime reliability | 159 tests; preserved V6 benchmark; no new benchmark. |
+| V6.2 | Remaining controller correctness fixes | Unit/regression validation only; no gameplay run. |
+| V6.3 | Game2Player-4B compatibility | Native adapter and smoke validated; standard run did not yield a valid baseline due context overflow; rerun remains required. |
+| V6.4 | Local protocols and arbitration | Implemented; 4B Native 0.130007 and Structured 0.103783, 4/4 each; controlled gain not established. |
+| V6.5 | Benchmark observability and trace format | Implemented; 205 tests and short CPU trace smoke; not a standard gameplay version benchmark. |
+| V6.6 | Read-only live trace dashboard | Implemented with replay and bounded event access; no standalone gameplay score. |
+| V7 | Strategic coaching and event-triggered reflection | Implemented; 600-second aggregates 0.089392 (4B) and 0.113557 (GPT-6-Luna), both 4/4. |
+| V7.1 | Typed macro contract and deterministic compilation | Implemented; 300-second completed runs include 0.118993 and 0.063747. The 600-second attempt was stopped; run `20261201_1331` is configuration-invalid. |
+| ABTI | Post-V7.1 evaluation workflow | Mandatory benchmark, deterministic analysis, read-only investigation and owner-reviewed improvement recommendations. |
+| V8.0 | Structured objective understanding | Implemented; aggregates 0.080851, 0.150060 and corrected 0.124728, all 4/4 at 300 seconds. |
+| V8.1 | Visual lifecycle and rejection feedback | Implemented; two completed four-game runs scored 0.055141 and 0.086359. Lifecycle confirmation and rejection effectiveness remain ABTI issues. |
+| V8.2 | Objective-aligned reward extraction | Planned; F8/F9. |
+| V8.3 | Context-specific learning from ineffective actions | Planned; F4/F9, building on V8.1–V8.2. |
+| V8.4 | Sustained objective-oriented macros and controllers | Planned; F6/F7, building on V8.0, V8.2 and existing macro/controller runtimes. |
+| V8.5 | Independent evaluation of structured objectives | Planned; F1/F5, builds on V8.0. |
+| V8.6 | Active mechanics experimentation | Planned; F4/F9, builds on V8.1–V8.3. |
+| V8.7 | Adaptive strategic planning | Planned; F5/F8, builds on V8.0, V8.2 and V8.6. |
+| V8.8 | Evidence-based controller selection and fallback | Planned; F6/F8/F9, builds on V8.2–V8.4 and existing V6 execution. |
+| V9 | Reusable visual algorithms and structured world modelling | Planned; F2/F3. |
+| V10 | Reusable mechanics and controller library | Planned; F4/F6, builds on V8.4, V8.6 and V8.8. |
+| V11 | Controller optimization and cross-game skill transfer | Planned; F9, builds on validated V8–V10 capabilities. |
+
+## Development and validation gates
+
+All versions retain the public-observation/evaluator boundary, a single authoritative input executor, asynchronous reasoning independent of the 200 ms gameplay cadence, configurable model backends and the standard ABTI workflow. A version is **implemented** when its code and focused tests exist; **validated** when tests and required runtime checks pass; and **experimentally supported** only when compatible, recorded benchmark evidence meets its acceptance criteria.
+
+For planned capabilities, each initiative must additionally:
+
+- Define observable behavior, applicable contexts, uncertainty handling and source provenance before implementation.
+- Add deterministic fixtures for success, failure, missing evidence, stale evidence and cross-episode isolation where relevant.
+- Record model calls, latency, token use, actions, objective/reward evidence, controller ownership and errors in correlated traces.
+- Preserve evaluator-side scores for offline correlation only; never feed evaluator state to the agent.
+- Run the standard benchmark and ABTI after implementation. Use paired, controlled runs for claims about causal contribution; keep held-out games out of tuning.
+- Meet its milestone acceptance tests below and show no input-safety, trace-integrity or benchmark-coverage regression. Report score changes with uncertainty and compatibility limits.
+
+## Historical milestones: V0–V8.1
+
+### V0 — Game2Player baseline
+
+- **Scope:** Reuse upstream VLM Player, Codex CLI, browser runtime, action schema and 12 Memory Match/Simon Sequence tasks; model pauses gameplay while reasoning.
+- **Status and evidence:** Initial sweep was 93.75/100 with 11/12 successes; the interrupted Memory Match task was rerun with the same configuration, yielding 12/12 and a combined 100/100. Preserve the initial timeout caveat and recovery artifacts (`experiments/V0.md`).
+- **Dependency:** Existing Game2Player checkout and browser/evaluator runtime.
+- **Acceptance:** Reproducible task/configuration artifacts and complete task coverage; achieved after recovery.
+
+### V1 — GGA practice integration
+
+- **Scope:** Add the four public GGA games to the V0 `VLMHarness`; sequential 600-second play, public screenshots/instructions, evaluator-only score readers, WebM, timestamped observations, decisions and inputs.
+- **Status and evidence:** 4/4 scores and 0.083855 aggregate; Cavebots used a supplemental same-protocol run because the original score was unavailable (`experiments/V1.md`, benchmark table).
+- **Dependency:** V0 model/browser/action path.
+- **Acceptance:** All four game adapters, scores and reconstructable artifacts; achieved, with Cavebots supplemental coverage clearly marked.
+
+### V1.1 — Architecture alignment and evaluation repair
+
+- **Scope:** Align gameplay/controller contracts and repair Cavebots rendering/scoring; establish complete standard baseline.
+- **Status and evidence:** Initial run was interrupted and is not a baseline. The later 4/4 run scored 0.093822 at 600 seconds (`experiments/V1.1.md`).
+- **Dependency:** V1 GGA runner and evaluator.
+- **Acceptance:** Correct evaluator behavior and four finite scores under one compatible run; achieved by the later completed run.
+
+### V2 — Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9)
+
+- **Scope:** Add episode-local seeded contextual UCB, candidate construction, visual-change/novelty/controllability rewards, bounded 200–800 ms trials, stagnation alternatives and generic screenshot features. Keep evaluator state out of policy.
+- **Status and evidence:** Implemented with successive corrected/final runs; V2-final aggregate 0.125550 with 4/4 coverage. DS-01 smoke reached 10/10; see `experiments/V2.md` and benchmark table.
+- **Dependency:** V1.1 gameplay controller, `ActionExecutor`, public observation contract.
+- **Acceptance:** Deterministic controller tests, 200 ms control loop, episode reset and complete standard benchmark; achieved by V2-final.
+
+### V3 — Asynchronous VLM and action arbitration (F5, F7)
+
+- **Scope:** Keep CPU exploration active during one outstanding model request; validate freshness, episode/scene applicability and candidate IDs; allow only one compatible strategic action to replace CPU selection; otherwise fall back to CPU.
+- **Status and evidence:** V3-A GPT-6-Luna/Codex completed four 600-second games at 0.176639 aggregate. V3-B (4B) and V3-C (9B) profile/parser paths exist; inference was not validated without a local SGLang service (`experiments/V3.md`).
+- **Dependency:** V2 CPU explorer and the shared action executor.
+- **Acceptance:** A slow or invalid model response does not block the 200 ms controller; stale proposals are rejected; all four V3-A games complete. Achieved for V3-A; local V3-B/C remain unvalidated.
+
+### V4 — Compact action language and macros (F6, F7)
+
+- **Scope:** Parse typed textual `tap`, `hold`, `click`, `move`, `drag` and `wait` programs; validate keys, mouse permission, viewport, horizon and freshness; execute through the sole `ActionExecutor` while observations and inference continue; interrupt/release reliably.
+- **Status and evidence:** Implemented; 4/4 aggregate 0.113274 at 600 seconds. GPT emitted no program in the standard run (`experiments/V4.md`).
+- **Dependency:** V3 asynchronous proposal lifecycle and V2 CPU fallback.
+- **Acceptance:** Invalid programs never dispatch, interrupted programs release inputs, and standard-run lifecycle is traceable; achieved. Macro usefulness was not demonstrated in that benchmark.
+
+### V4.1 — Macro activation and discrete controls (F4, F6–F8)
+
+- **Scope:** Add explicit macro-first response contract; preserve the strategic path; use public game-specific continuous/discrete input profiles; correct Blarglike turn presses and restart controls; reconcile scores.
+- **Status and evidence:** 4/4 standard 600-second benchmark scored 0.165781; tests and Blarglike input diagnostic passed (`experiments/V4.1.md`).
+- **Dependency:** V4 DSL/compiler/executor.
+- **Acceptance:** Mode contract is parsed deterministically, game inputs use intended semantics, score coverage is 4/4; achieved. Model macro adherence/navigation remain limitations.
+
+### V5 — Temporal visual memory and action-effect history (F1–F6, F8–F9)
+
+- **Scope:** Maintain bounded screenshot/history memory, observed action and actual-dispatch outcomes, scene changes and strategic state. Penalize repeated stagnant actions in matched episode/scene context; stage model updates until validation.
+- **Status and evidence:** Standard 4/4 aggregate 0.094033 and 96.76% structured response validity (`experiments/V5.md`).
+- **Dependency:** V4.1 hybrid runtime, proposal checks and macro executor.
+- **Acceptance:** Bounded episode-isolated memory, actual-input attribution, validated state commits and complete benchmark; achieved. Visual change remains an imperfect proxy for objective progress.
+
+### V5.1 — Correctness and execution reliability
+
+- **Scope:** Correct guidance-to-UCB plumbing, actual action attribution, contextual penalties, staged knowledge commits, macro freshness/applicability, persistent holds and lifecycle reconciliation.
+- **Status and evidence:** 132 tests and corrected 4/4, 600-second aggregate 0.127105 (`experiments/V5.1.md`).
+- **Dependency:** V5 episode memory and V4.1 proposal/executor contracts.
+- **Acceptance:** Regression suite passes and run reports reconciled action/request lifecycles with full scoring coverage; achieved.
+
+### V6 — Runtime-generated closed-loop controllers (F4–F8)
+
+- **Scope:** Generate, validate and execute persistent Python controllers with initialize/process/terminate lifecycle, current/recent screenshots and bounded public context. Isolate in resource-limited, no-network runtime; validate output; return to CPU on failure, expiry, handoff or invalidation.
+- **Status and evidence:** Implemented; corrected standard aggregate 0.130329, 4/4 (`experiments/V6.md`).
+- **Dependency:** V5 memory/action effects, V3 arbitration and shared executor.
+- **Acceptance:** Invalid source/actions never execute; ownership and cleanup are exclusive and bounded; complete standard benchmark. Achieved for implementation and recorded result.
+
+### V6.1 — Controller correctness and runtime reliability
+
+- **Scope:** Preserve active ownership during replacement, validate lifecycle/deadlines, correct held-input state and ensure CPU fallback/cleanup under failures.
+- **Status and evidence:** 159 tests passed; no gameplay benchmark; V6 result 0.130329 preserved (`experiments/V6.1.md`).
+- **Dependency:** V6 generated-controller worker and executor.
+- **Acceptance:** Focused ownership/replacement/fallback tests pass; historical V6 result remains unmodified. Benchmark effects remain unmeasured.
+
+### V6.2 — Remaining controller correctness fixes
+
+- **Scope:** Bind delayed termination to exact episode/controller/version/scene; share one absolute decision deadline; allow same-interval CPU fallback; separate activation from ongoing conditions; bound cleanup and reconcile macro lifecycle.
+- **Status and evidence:** Unit/regression tests only; no browser, inference or benchmark run (`experiments/V6.2.md`).
+- **Dependency:** V6.1 ownership and lifecycle corrections.
+- **Acceptance:** Delayed/stale termination cannot revoke a different controller, deadline cannot drift, fallback occurs in the same decision interval and cleanup reaches terminal states; validated offline only.
+
+### V6.3 — Game2Player-4B compatibility
+
+- **Scope:** Retain Qwen-native codec and test local multimodal SGLang prompt limits; cap native text/action/image history after context overflow.
+- **Status and evidence:** Native Off Line smoke validated; original four-game 4B run exceeded the available context and is not a valid baseline. History cap is implemented; rerun remains required (`experiments/V6.3.md`).
+- **Dependency:** V3 model-independent backend and V6 structured hybrid runtime.
+- **Acceptance:** Each request fits configured context with complete action bodies and all four games finish with compatible metrics; not yet met for a standard run.
+
+### V6.4 — Local response protocols and arbitration
+
+- **Scope:** Compare native Qwen and compact structured response modes; honor explicit inference settings; reject truncation; resolve runtime ownership/arbitration and input paths.
+- **Status and evidence:** Both 4B 64K runs completed 4/4: Native 0.130007, Structured 0.103783. Structured macros controlled only 0.20% of gameplay; a causal gain was not established (`experiments/V6.4.md`).
+- **Dependency:** V6.3 native compatibility and V6.2 deadline/arbitration correctness.
+- **Acceptance:** Full-run request contracts, no truncation-based action acceptance, complete metrics and arbitration regressions; achieved. Efficacy remains unproven.
+
+### V6.5 — Benchmark observability and trace analysis
+
+- **Scope:** Unified correlated trace schema, bounded asynchronous persistence, artifact reconstruction/rendering and runtime metrics for GGA and automated Game2Player sessions.
+- **Status and evidence:** 205 tests; short 10-second CPU smoke with 49 decisions, zero missed boundaries/errors/drops and 6.91 ms writer overhead; no controlled standard benchmark (`experiments/V6.5.md`).
+- **Dependency:** V1 observation/action artifacts and V2–V6 execution lifecycle events.
+- **Acceptance:** Stable IDs/sequences, bounded writer, persisted drop/error counts and compatibility reconstruction; achieved in tests and smoke.
+
+### V6.6 — Read-only live trace dashboard
+
+- **Scope:** Separate FastAPI/SSE process with bounded tailing/pagination, reconnect cursors, correlated detail on demand, safe screenshot path resolution and legacy replay; never controls the runner or exposes evaluator state to the agent.
+- **Status and evidence:** Dashboard is implemented and documented in `experiments/V6.6.md`; historical replay and API tests validate it.
+- **Dependency:** V6.5 trace schema and artifacts.
+- **Acceptance:** Concurrent readers resume without duplicates/loss, paths remain episode-confined, and evaluator files are excluded from agent-facing data; validated. No separate gameplay benchmark applies.
+
+### V7 — Strategic coaching and event-driven reflection (F5, F8, F9)
+
+- **Scope:** Persistent evidence-grounded coaching; prioritized/coalesced events, cooldowns and periodic review; expected outcomes and reassessment; confidence/provenance mechanics; stage updates until proposal acceptance; measure actual guidance influence.
+- **Status and evidence:** 600-second runs completed 4/4 at 0.089392 with 4B and 0.113557 with GPT-6-Luna (`experiments/V7.md`).
+- **Dependency:** V5 strategic state, V6 arbitration/controller path and V4 macro path.
+- **Acceptance:** One outstanding request, episode/scene freshness, CPU continuity and auditable influence; completed. Aggregate remains below previous GPT baseline in the recorded comparison.
+
+### V7.1 — Typed macro contract (F6, F7)
+
+- **Scope:** Structured typed macro commands, deterministic schema/validation/compilation, independent macro versus strategic validation, clear terminal reasons and reliable executor cleanup.
+- **Status and evidence:** Focused contracts/smoke implemented. The 600-second run was stopped by owner request. Later completed 300-second runs scored 0.118993 (`20261201_1610`) and 0.063747 (`20261201_1632`). Run `20261201_1331` is configuration-invalid and remains historical only (`experiments/V7.1.md`, benchmark results).
+- **Dependency:** V7 coaching and V4 DSL execution, retaining V6 controller ownership.
+- **Acceptance:** Valid typed macros compile and run; malformed ones cannot discard otherwise-valid guidance; 300-second standard protocol has 4/4 scores and ABTI records compatibility. Achieved for completed runs, with substantial score variation and invalid historical configuration disclosed.
+
+### ABTI — Mandatory post-benchmark evaluation
+
+- **Scope:** Run deterministic checks and a read-only Codex investigation against benchmark traces, screenshots, source and compatible references; produce reports and proposed cumulative issue updates. Project-owner review remains required before updating issue status or implementing recommendations.
+- **Status and evidence:** CLI supports standard gameplay-plus-analysis and artifact-only analysis. `docs/trace-analysis/ABTI.md` documents checks, investigation and staged resume; `docs/abti-issues.md` preserves stable issue IDs.
+- **Dependency:** V6.5 trace/artifact format, V6.6 viewer, benchmark result records and reference design.
+- **Acceptance:** Every standard run retains gameplay results even if analysis fails; status, evidence limits and configuration are explicit; issue proposals are not auto-applied.
+
+### V8.0 — Structured objective understanding (F1)
+
+- **Scope:** Represent primary objective, success/failure conditions, prioritized intermediate objectives, resources, constraints, progress indicators and unknowns as evidence/provenance/confidence-bearing data. Preserve objective identity/consistency and episode isolation; use only public instructions and screenshots.
+- **Status and evidence:** Implemented and benchmarked in 300-second runs: 0.080851, 0.150060, and corrected 0.124728, all 4/4. The V8.0 report documents objective evidence and unresolved correctness/importance representation limits.
+- **Dependency:** V7.1 structured coaching, temporal memory and staged strategic state.
+- **Acceptance:** Objective model validates, claims include support/confidence, updates preserve stable identities, and evaluator data stays excluded. Tests and runs meet structural gates; objective-enabled causal gameplay gain is not established.
+
+### V8.1 — Visual lifecycle management and action rejection feedback (F2/F4/F7/F8/F9)
+
+- **Scope:** Recognize lifecycle states and visible rejection cues; learn bounded visual signatures with VLM and reuse through CPU matching; discover controls from public instructions; correlate cues with dispatched input; apply contextual penalties; retain bounded recovery, asynchronous inference and exclusive input ownership.
+- **Status and evidence:** Implemented; two completed 300-second 4/4 runs scored 0.055141 and 0.086359. ABTI register V81-01–V81-06 retains parser, cadence, gameplay regression, lifecycle recovery and rejection-effectiveness evidence. Later targeted corrections have offline validation, but their isolated gameplay contribution remains unmeasured (`experiments/V8.1.md`, `abti-issues.md`).
+- **Dependency:** V8.0 objectives, V6.5 traces, V6 controllers and V7 asynchronous coaching.
+- **Acceptance:** Menus/loading/death/success/active states are distinguished using evidence; lifecycle actions are public, dispatched and verified; uncertainty permits safe CPU play; confirmed rejection is attributable and changes matching action selection only. Progression requires closing blocking V81-05/V81-06 criteria in ABTI and benchmark validation.
+
+## Planned capability sequence
+
+### V8.2 — Objective-aligned reward extraction (F8/F9)
+
+- **Scope:** Discover visible score, health, resource, progress and penalty indicators; associate them with structured objectives; extract values/changes and classify benefit, detriment or neutrality. Combine objective rewards with visual exploration rewards, attribute them to actual inputs/controller trials, handle delay/conflict/uncertainty, adapt CPU selection and expose evidence to strategy. Compare with evaluator-side progress only in offline diagnostics.
+- **Dependencies:** V8.0 objective schema; V8.1 visual signatures and actual-input correlation; V5/V5.1 action-effect history. Do not consume evaluator state in gameplay.
+- **Acceptance:** Labelled screenshot fixtures produce indicator identity/value/change with documented precision, recall and calibration; uncertain/conflicting evidence emits bounded low-confidence/no reward; delayed reward attribution points to actual executions; paired offline diagnostics report reward/progress alignment without leaking score. Full tests and standard ABTI pass.
+
+### V8.3 — Context-specific learning from ineffective actions (F4/F9)
+
+- **Scope:** Detect ineffective actions from visual cues, outcomes and V8.2 rewards; bind evidence to scene, target, objective and context; distinguish negative evidence from delay or uncertainty; learn temporary/persistent constraints; apply narrow penalties; expire/reconsider them when context changes; retain both success and failure examples to reduce repetition without ending exploration.
+- **Dependencies:** V8.1 cue recognition/dispatch attribution and V8.2 objective rewards; V5.1 contextual action-effect memory.
+- **Acceptance:** Replay fixtures suppress only a confirmed action-target/context match, retain alternatives, expire or reconsider on relevant change, and never learn from an unexecuted proposal. On held-out trace replays, repeated confirmed ineffective sequences are reduced versus the same policy without learning; report false-suppression rate and objective progress.
+
+### V8.4 — Sustained objective-oriented macros and controllers (F6/F7)
+
+- **Scope:** Generate programs aimed at explicit intermediate objectives, with expected outcomes and applicability conditions; sustain execution across decision intervals; observe progress and adapt horizon; continue productive programs; stop on achievement, lost applicability or ineffectiveness; preserve ownership, runtime limits and CPU fallback; measure actual use/contribution.
+- **Dependencies:** V8.0 objectives, V8.2 progress rewards, V8.3 ineffective-action evidence, V4/V7.1 typed macros and V6 sandboxed controllers.
+- **Acceptance:** Tests prove objective/program linkage, freshness, execution progress sampling, interruption and fallback with no overlapping owners or leaked inputs. Traces reconcile generated→validated→activated→completed/terminated programs. A controlled macro/controller-versus-CPU comparison reports utilization, reliability, objective progress and score under matched conditions.
+
+### V8.5 — Independent evaluation of structured objectives (F1/F5)
+
+- **Scope:** Evaluate V8.0 objective representation independently using controlled objective-enabled/baseline configurations; measure correctness, stability, initialization latency and completion; test influence on strategy, rewards and action choice; diagnose churn, unsupported claims and ineffective intermediate objectives; retain only evidence-supported refinements.
+- **Dependencies:** V8.0 schema and lifecycle; V8.2 reward evidence; V7 strategic traces and ABTI objective checks.
+- **Acceptance:** Pre-registered paired ablations report objective accuracy against public-instruction/screenshot annotations, initialization latency, update/churn rate, downstream influence and gameplay outcomes. Evaluator state is used only offline. Changes must improve a predefined objective-quality or gameplay measure without reducing coverage/reliability.
+
+### V8.6 — Active mechanics experimentation and hypothesis validation (F4/F9)
+
+- **Scope:** Form explicit control/mechanics hypotheses, design bounded informative experiments, state expected outcomes before dispatch, compare prediction with visual effect, update confidence/provenance/applicability, confirm/refine/reject hypotheses and prioritize tests by uncertainty/objective relevance; reuse confirmed knowledge.
+- **Dependencies:** V8.1 actual-input and rejection evidence, V8.2 progress reward, V8.3 action context and V5 action effects.
+- **Acceptance:** Deterministic fixtures verify experiment bounds, preregistered predictions, actual-input attribution, temporal matching and confidence updates. On a labelled mechanics test set report hypothesis confirmation precision and discovery cost (actions/inference per validated mechanic); unsupported or evaluator-derived claims cannot be confirmed.
+
+### V8.7 — Adaptive strategic planning and intervention timing (F5/F8)
+
+- **Scope:** Assess strategies using objective rewards and observed progress; trigger requests from meaningful events; identify failure/opportunity; adapt trial length; continue productive or replace ineffective strategies; rank requests by expected benefit; incorporate mechanics; reduce redundant context and inference cost.
+- **Dependencies:** V8.0/V8.5 objective quality, V8.2 reward evidence, V8.6 mechanics and V7 asynchronous event-driven coaching.
+- **Acceptance:** Trace tests reconcile trigger→request→proposal→accepted/rejected→outcome. Controlled evaluation reports intervention latency, duplicate/stale requests, strategy lifetime, inference cost, objective progress and benchmark score against V7-style periodic/event baseline; CPU cadence and single-owner guarantees do not regress.
+
+### V8.8 — Evidence-based controller selection and fallback (F6/F8/F9)
+
+- **Scope:** Compare CPU exploration, macros and generated controllers on equivalent evidence; retain context-conditioned effectiveness/reliability; select for current objective and scene; detect deterioration; replace/fallback based on observed contribution; update controller records over time.
+- **Dependencies:** V6 arbitration/sandbox, V8.2 reward evidence, V8.4 program lifecycle, V8.7 strategy assessment.
+- **Acceptance:** Replay proves selection uses only compatible evidence and preserves one owner, bounded runtime and CPU fallback. On held-out contexts, compare selection quality with fixed CPU/macro/controller policies; report objective progress, score, failure rate, switch cost and negative transfer.
+
+### V9 — Reusable visual algorithms and structured world modelling (F2/F3)
+
+- **Scope:** Build reusable screenshot algorithms; detect interface elements/entities; extract position, movement, appearance and state; track them over time; represent spatial relations, obstacles and navigable regions; maintain confidence/provenance-aware world state; update from screenshots and actual effects; use strategic reasoning/runtime development to discover reusable algorithms; integrate them into CPU and strategy.
+- **Dependencies:** V8.1 bounded visual signatures; V8.0 objective/resource representation; V8.2 progress indicators; V8.6 observed mechanics; V6.5 trace and screenshot artifacts.
+- **Acceptance:** A shared, game-independent visual component passes annotated multi-game fixture tests for detection/tracking/state updates and uncertainty/provenance. Report per-task precision/recall, ID switches/state consistency and p95 processing latency within the allocated 200 ms decision budget. Demonstrate reuse on games not used to develop the component; no evaluator fields enter the model.
+
+### V10 — Reusable mechanics and controller library (F4/F6)
+
+- **Scope:** Consolidate validated mechanics, macros and closed-loop controllers into versioned entries with applicability, observation/control requirements and expected outcomes; retrieve, adapt and compose for unfamiliar games; record reliability/performance; refine from benchmark evidence.
+- **Dependencies:** V8.4 macro/controller contracts, V8.6 validated mechanics, V8.8 controller selection, V9 world/entity representations.
+- **Acceptance:** Library entries include provenance, tests and bounded applicability. On held-out games, report retrieval precision, adaptation success/cost, execution reliability and score/objective progress against no-library baselines. Invalid or unsupported entries are rejected and removable without affecting unrelated skills.
+
+### V11 — Controller optimization and cross-game skill transfer (F9)
+
+- **Scope:** Tune controller policies using observed outcomes; retain successful strategy/skills; transfer only applicable knowledge across related games; adapt through current observations/rewards; assess transfer; balance exploration/exploitation; refine library; evaluate on development, validation and held-out sets. Model training stays outside this roadmap.
+- **Dependencies:** V8.2 reward signal, V8.3 learning, V8.8 selection, V9 world model and V10 validated library.
+- **Acceptance:** Predefined held-out evaluation compares transfer-enabled and no-transfer baselines with paired game/seed controls. Report positive/negative transfer frequency, learning efficiency, score and objective progress, coverage and reliability. Demonstrate repeatable aggregate benefit without a material held-out regression; preserve offline competition compatibility.
+
+## Milestone migration from revision 1.0
+
+| Previous milestone | Revision 2.0 disposition |
+|---|---|
+| V8.0 structured objectives | Preserved as V8.0; implementation and historical benchmarks retained. |
+| V8.1 lifecycle/rejection | Preserved as V8.1; stable ABTI IDs and historical evidence retained. |
+| V8.2 visual algorithms/world modelling | Reassigned to V9 to allow reward, learning, objective evaluation and control milestones to be tested incrementally first. |
+| V9 mechanics discovery/controller library | Split: active mechanics hypothesis testing moves to V8.6; reusable library moves to V10. |
+| V10 objective-aligned rewards | Moved earlier to V8.2; it becomes a dependency for V8.3, V8.5, V8.7 and V8.8. |
+| V11 controller optimization/transfer | Preserved as V11, dependent on validated V8.2–V10 capabilities. |
+| V8.2–V8.5 staged sequence | Restored: rewards (8.2), context learning (8.3), objective programs (8.4), independent objective evaluation (8.5). |
+| New staged milestones | Added V8.6 mechanics experimentation, V8.7 adaptive strategy and V8.8 evidence-based controller selection. |
+
+Version labels in completed runs, experiment directories, benchmark rows and issue IDs are historical identities and must not be renamed. New work follows the revised milestone numbering.
+
+## Roadmap-aware ABTI and progression
+
+ABTI distinguishes **DEFECT** (incorrect existing behavior), **CAPABILITY_GAP** (implemented behavior does not meet its declared function), **ROADMAP** (a capability not yet in scope), **OPTIMIZATION** (measurable efficiency opportunity) and **INVESTIGATION** (cause unresolved). Each finding retains its stable ID, evidence, first/latest run, current/future milestone association, owner-reviewed status and verification evidence. A broader capability gap must not be disguised as a current implementation defect; conversely a confirmed defect in an existing capability is fixed and verified before relying on it as a later milestone dependency.
+
+Current V8.1 evidence remains in [`abti-issues.md`](abti-issues.md): V81-01 is implemented pending benchmark verification; V81-02 and V81-03 remain under investigation; V81-05 lifecycle progression and V81-06 rejection effectiveness remain progression blockers until their documented acceptance criteria are demonstrated. Their stable IDs and original evidence are preserved. ABTI may propose associations and target versions but does not edit this roadmap, change blocker status or approve scope. Project-owner review is required for roadmap changes.
+
+New ABTI classifications should associate evidence with the narrowest applicable milestone: V8.2 reward extraction; V8.3 context-specific ineffective-action learning; V8.4 macro/controller execution; V8.5 objective evaluation; V8.6 mechanics experiments; V8.7 strategic planning; V8.8 controller selection; V9 visual/world modelling; V10 reusable library; V11 optimization/transfer. If a finding is a current defect, retain the current-version correction target and record a later milestone only as a dependency or follow-on capability.
+
+## Independent workstreams
+
+- **Dataset acquisition:** DS-01–DS-05 remain independent of the harness roadmap. DS-01 has ten validated games, one per category; later quotas and gates are in [`datasets/roadmap.md`](datasets/roadmap.md) and [`experiments/DS-01.md`](experiments/DS-01.md) (see also `docs/datasets/roadmap.md` where maintained).
+- **Local VLM benchmarking:** local model/profile, context and runtime compatibility work remains separate, tracked in `experiments/V3.md`, `experiments/V6.3.md` and `experiments/V6.4.md`. Successful local inference can enable harness experiments but is not itself a gameplay capability milestone.
+- **Model training:** outside the current roadmap.

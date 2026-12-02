@@ -40,10 +40,10 @@ def events(*rows):
 
 
 def test_registry_contains_twenty_eight_stable_checks():
-    assert len(CHECKS)==28
+    assert len(CHECKS)==32
     assert [c.check_id for c in CHECKS]==["B-01","B-02","B-03","B-04","T-01","T-02","T-03",
         "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08","R-09","R-10","R-11","R-12",
-        "F2-02","F5-03","F6-03","F7-07","F9-04","F6-04","M-05","F2-01","F1-01"]
+        "F2-02","F5-03","F6-03","F7-07","F9-04","F6-04","M-05","F2-01","F1-01","E-01","E-02","E-03","E-04"]
 
 
 def _investigation_fixture(tmp_path, monkeypatch):
@@ -164,7 +164,7 @@ def test_codex_investigation_partial_status_records_coverage_and_limits(tmp_path
 def test_standard_configuration_and_scores_pass():
     result=standard_results()
     rows=run_checks({},config=result["config"],results=result,references=[],malformed=[])
-    assert len(rows)==28
+    assert len(rows)==32
     assert {r["check_id"]:r["status"] for r in rows}["B-01"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-02"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-03"]=="PASS"
@@ -263,7 +263,7 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
         calls.append(kwargs)
         return {"status":"complete","duration_s":2.5,"token_usage":{"input_tokens":20,"output_tokens":4},
             "trace_analysis":"# Trace Analysis\nconfirmed evidence","improvements":"# Improvements\n1. Fix with test.","quality_notes":"Actionable."}
-    monkeypatch.setattr(analysis,"_investigate",fake_investigate)
+    monkeypatch.setattr(analysis.staged,"run",fake_investigate)
     data=analysis.analyse_artifacts(root,references=[])
     assert len(calls)==1 and data["configuration_validity"]=="valid"
     assert data["per_game"]["off_line"]["score_progression"][0]["visibility"]=="evaluator_only"
@@ -293,7 +293,7 @@ def test_old_reports_are_archived_before_replacement(tmp_path, monkeypatch):
     (root/"results.json").write_text(json.dumps(result))
     def fake(data,*args,**kwargs):
         return {"status":"failed","duration_s":1,"token_usage":None,"error":"offline"}
-    monkeypatch.setattr(analysis,"_investigate",fake)
+    monkeypatch.setattr(analysis.staged,"run",fake)
     analysis.analyse_artifacts(root,references=[])
     assert (out/"legacy"/"abti-summary.md").read_text()=="old summary"
     assert (out/"legacy"/"benchmark-report.md").read_text()=="old benchmark"
@@ -360,7 +360,7 @@ def test_abti_cli_passes_investigation_model_and_reasoning(tmp_path, monkeypatch
         argv.extend([prefix + "model", "gpt-6-luna", prefix + "reasoning", "high"])
     assert abti_cli.main(argv) == 0
     assert (captured["model"], captured["reasoning"]) == (
-        ("gpt-6-luna", "high") if override else ("gpt-6.2-sol", "medium")
+        ("gpt-6-luna", "high") if override else ("gpt-6-luna", "medium")
     )
 
 
@@ -517,3 +517,42 @@ def test_historical_scheduling_reconstructs_grid_from_paired_dispatch_clocks():
     result = scheduling_attribution([capture, *dispatches], [gap])[0]
     assert result["clock"] == "reconstructed_from_dispatch"
     assert result["phase_overlap"] == {"startup_capture": 5}
+
+
+def test_effectiveness_checks_report_state_denominators_and_missing_evidence():
+    episode = [
+        {'episode_id': 'ep', 'game_id': 'game', 'event_type': 'agent.decision',
+         'elapsed_gameplay_s': t, 'payload': {'hybrid': {'lifecycle': {'state': state}}}}
+        for t, state in ((0, 'uncertain'), (10, 'recovery_exhausted'), (20, 'active'))
+    ]
+    checks = run_checks({'ep': episode}, config=standard_config(), results=standard_results(), references=[],
+                        thresholds={'E-01': 0.4, 'E-02': 0.4})
+    by_id = {row['check_id']: row for row in checks}
+    assert by_id['E-01']['status'] == 'WARNING'
+    assert by_id['E-02']['status'] == 'WARNING'
+    assert by_id['E-01']['observed']['game'] == {'observed_s': 10, 'lifecycle_s': 20, 'fraction': 0.5}
+    assert by_id['E-03']['status'] == 'INSUFFICIENT_EVIDENCE'
+    assert by_id['E-04']['status'] == 'INSUFFICIENT_EVIDENCE'
+
+
+def test_persisted_investigations_regenerate_identical_reports(tmp_path, monkeypatch):
+    monkeypatch.setattr(analysis, 'ROOT', tmp_path)
+    root = tmp_path/'run'
+    root.mkdir()
+    result_data = standard_results()
+    (root/'results.json').write_text(json.dumps(result_data))
+    def fake(data, *args, **kwargs):
+        return {'status': 'limited', 'issues': [], 'issue_count': 0,
+                'actionable_improvement_count': 0, 'investigation_counts': {'failed': 1},
+                'investigation_details': {'V81-05': {'status': 'failed', 'duration_s': 1, 'attempts': 1}},
+                'trace_analysis': 'Timed-out issue remains available.', 'evidence_limitations': [],
+                'failure_reason': None}
+    monkeypatch.setattr(analysis.staged, 'run', fake)
+    analysis.analyse_artifacts(root, references=[], report_label='replay')
+    report = root/'abti'/'replay'/'abti-summary.md'
+    original = report.read_bytes()
+    analysis.analyse_artifacts(root, references=[], report_label='replay')
+    assert report.read_bytes() == original
+    assert 'V81-05' in report.read_text()
+    assert (tmp_path/'abti'/'sample-run'/'replay'/'proposed-issue-register-updates.json').exists() or \
+           (tmp_path/'abti'/'run'/'replay'/'proposed-issue-register-updates.json').exists()

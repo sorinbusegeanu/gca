@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import statistics
 import subprocess
@@ -15,9 +16,10 @@ from tools.codex_session import CodexSession, logged_usage
 from .checks import run_checks, _profile_mismatches
 from .priority_checks import original_coverage
 from .runtime_evidence import episode_runtime
+from . import staged
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ANALYSIS_MODEL = "gpt-6.2-sol"
+DEFAULT_ANALYSIS_MODEL = "gpt-6-luna"
 DEFAULT_ANALYSIS_REASONING = "medium"
 
 
@@ -558,7 +560,16 @@ def _improvements_report(investigation: dict[str, Any]) -> str:
     }
     for section, categories in sections.items():
         lines.extend([f"## {section}", ""])
-        group = [issue for issue in issues if (issue.get("category") or "INVESTIGATION") in categories]
+        current_version = investigation.get("current_version")
+        group = []
+        for issue in issues:
+            category = issue.get("category") or "INVESTIGATION"
+            target = issue.get("target_version")
+            future = bool(current_version and target and target != current_version)
+            if (category in categories and not (section == "Current-version corrections" and future)
+                    or section == "Future roadmap capabilities" and future
+                    and category in {"DEFECT", "CAPABILITY_GAP"}):
+                group.append(issue)
         if not group:
             lines.extend(["No issues recorded.", ""])
         for issue in group:
@@ -566,8 +577,11 @@ def _improvements_report(investigation: dict[str, Any]) -> str:
             for label, key in (
                 ("Category", "category"), ("Severity", "severity"), ("Functional areas", "functions"),
                 ("Affected games", "affected_games"), ("Evidence", "evidence"), ("Source", "source"),
-                ("Roadmap milestone", "roadmap_milestone"), ("Target version", "target_version"),
-                ("Blocks progression", "blocks_progression"), ("Cause assessment", "root_cause"),
+                ("Roadmap milestone", "roadmap_milestone"), ("Candidate future roadmap associations", "candidate_roadmap_associations"), ("Target version", "target_version"),
+                ("Blocks progression", "blocks_progression"), ("Investigation status", "investigation_status"),
+                ("Confirmed evidence", "confirmed_evidence"), ("Cause assessment", "root_cause"),
+                ("Confidence", "confidence"), ("Updated classification proposal", "updated_classification"),
+                ("Remaining uncertainties", "uncertainties"),
                 ("Proposed change", "correction"), ("Regression test", "test"),
                 ("Acceptance criteria", "acceptance"),
             ):
@@ -597,6 +611,12 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
         for row in coverage:
             trace += (f"| {row['check_id']} | {row['description']} | {row['coverage']} | "
                       f"{row['mapped_check'] or '—'} | {row['result'] or '—'} |\n")
+    if investigation.get("investigation_counts") is not None:
+        summary += "\nInvestigation statuses: " + json.dumps(investigation["investigation_counts"], sort_keys=True) + "\n"
+        summary += "\n| Issue | Status | Duration (s) | Attempts | Error |\n|---|---|---:|---:|---|\n"
+        for ident, item in investigation.get("investigation_details", {}).items():
+            error = str(item.get("error") or "").replace("|", "\\|").replace("\n", " ")
+            summary += f"| {ident} | {item.get('status')} | {item.get('duration_s', 'N/A')} | {item.get('attempts', 0)} | {error} |\n"
     if "issue_count" in investigation:
         summary += (f"\nCodex reported {investigation['issue_count']} distinct issues and "
                     f"{investigation['actionable_improvement_count']} actionable improvements.\n")
@@ -619,11 +639,14 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     data["investigation"]={key:investigation.get(key) for key in (
         "status", "artifact_access", "inspected_games", "evidence_references",
         "evidence_limitations", "failure_reason", "duration_s", "token_usage",
-        "quality_notes", "issues", "issue_count", "actionable_improvement_count") if key in investigation}
+        "quality_notes", "issues", "issue_count", "actionable_improvement_count", "investigation_counts", "investigation_details", "current_version") if key in investigation}
     data["proposed_issue_register_updates"] = {
         "benchmark": run_id, "issues": investigation.get("issues", []),
     }
     (out/"analysis.json").write_text(json.dumps(data,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
+    for directory in mirrors:
+        staged.atomic_json(directory/"proposed-issue-register-updates.json",
+                           data["proposed_issue_register_updates"])
     # Retire only superseded ABTI analysis products for this reanalysed run.
     for name in ("evidence-index.json","evidence-packages.json","investigation-queue.json","improvements.json","investigation.json"):
         (out/name).unlink(missing_ok=True)
@@ -633,7 +656,9 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
 def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
                       model: str=DEFAULT_ANALYSIS_MODEL, reasoning: str=DEFAULT_ANALYSIS_REASONING,
                       timeout_s: int=720, thresholds: dict[str,float] | None=None,
-                      report_label: str | None = None, deterministic_only: bool = False) -> dict[str,Any]:
+                      report_label: str | None = None, deterministic_only: bool = False,
+                      total_budget_s: int = 900, max_issues: int = 4,
+                      refresh_classification: bool = False, rerun_issues: tuple[str, ...] = ()) -> dict[str,Any]:
     root=root.expanduser().resolve()
     references=[path.expanduser().resolve() for path in (references or [])]
     results=_read_results(root)
@@ -666,8 +691,27 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
     data={"schema_version":2,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"artifact_directory":str(root),
         "source_revision":config.get("source_revision"),"benchmark":benchmark,"configuration_validity":"invalid" if checks[0]["status"]=="FAIL" else "valid",
         "checks":checks,"original_checklist_coverage":original_coverage(checks),"references":refs,"trace_summary":trace_summary,"per_game":per_game}
+    # Save deterministic evidence before any external investigation starts.
+    evidence_dir = root / "abti"
+    if report_label:
+        evidence_dir /= report_label
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=evidence_dir,
+                                     prefix=".evidence-", delete=False) as stream:
+        temporary_path = Path(stream.name)
+        try:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            temporary_path.unlink(missing_ok=True)
+            raise
+    os.replace(temporary_path, evidence_dir / "deterministic-evidence.json")
     investigation = ({"status": "skipped", "failure_reason": "Deterministic historical replay."}
-                     if deterministic_only else _investigate(data, model, reasoning, timeout_s,
-                         artifact_root=root, references=references))
+                     if deterministic_only else staged.run(data, root, references, model=model, reasoning=reasoning,
+                         output=evidence_dir / 'staged-investigation', timeout_s=timeout_s,
+                         total_budget_s=total_budget_s, max_issues=max_issues,
+                         refresh=refresh_classification, rerun=rerun_issues))
     _write_reports(root, data, investigation, report_label=report_label)
     return data

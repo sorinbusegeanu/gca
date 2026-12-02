@@ -58,19 +58,38 @@ def _parser() -> argparse.ArgumentParser:
     analyze.add_argument("--reasoning", default=DEFAULT_ANALYSIS_REASONING)
     analyze.add_argument("--timeout-s", type=int, default=720)
     analyze.add_argument("--reference", action="append", type=Path, default=[])
+    for command in (benchmark, analyze):
+        command.add_argument('--total-investigation-budget-s', type=int, default=900)
+        command.add_argument('--max-issues', type=int, default=4)
+        command.add_argument('--refresh-classification', action='store_true')
+        command.add_argument('--rerun-issue', action='append', default=[])
+        command.add_argument('--report-label', help='write a separate report and investigation directory')
+        command.add_argument('--threshold', action='append', default=[], metavar='CHECK=VALUE',
+                             help='override a deterministic check threshold')
     return parser
 
 
 def _analyse_with_log(artifacts: Path, *, references: list[Path], model: str,
-                      reasoning: str, timeout_s: int, log_path: Path):
+                      reasoning: str, timeout_s: int, log_path: Path, **options):
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w", encoding="utf-8") as log, redirect_stdout(log), redirect_stderr(log):
         return analyse_artifacts(artifacts, references=references, model=model,
-            reasoning=reasoning, timeout_s=timeout_s)
+            reasoning=reasoning, timeout_s=timeout_s, **options)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.total_investigation_budget_s <= 0 or args.max_issues < 0:
+        raise ValueError('investigation budget must be positive and max issues nonnegative')
+    thresholds = {}
+    for entry in args.threshold:
+        name, separator, value = entry.partition('=')
+        if not separator or not name:
+            raise ValueError(f'invalid threshold {entry!r}; expected CHECK=VALUE')
+        thresholds[name] = float(value)
+    options = dict(thresholds=thresholds or None, total_budget_s=args.total_investigation_budget_s, max_issues=args.max_issues,
+                   refresh_classification=args.refresh_classification, rerun_issues=tuple(args.rerun_issue),
+                   report_label=args.report_label)
     if args.command == "benchmark":
         run_id = args.run_id or _default_run_id()
         output = (args.output or ROOT / "data" / "experiments" / args.version / run_id).resolve()
@@ -117,12 +136,12 @@ def main(argv: list[str] | None = None) -> int:
         (output / "abti" / "benchmark.log").write_text(benchmark_output, encoding="utf-8")
         data = _analyse_with_log(output, references=refs, model=args.analysis_model,
             reasoning=args.analysis_reasoning, timeout_s=args.analysis_timeout_s,
-            log_path=output / "abti" / "investigation.log")
+            log_path=output / "abti" / "investigation.log", **options)
     else:
         refs = args.reference or _references(exclude=args.artifacts)
         data = _analyse_with_log(args.artifacts, references=refs, model=args.model,
             reasoning=args.reasoning, timeout_s=args.timeout_s,
-            log_path=args.artifacts / "abti" / "investigation.log")
+            log_path=args.artifacts / "abti" / "investigation.log", **options)
     print(f"ABTI complete | {data['artifact_directory']} | config {data['configuration_validity']} | "
           f"{len(data['checks'])} checks | investigation {data['investigation']['status']} | "
           "reports: benchmark-report.md, trace-analysis.md, improvements.md")
