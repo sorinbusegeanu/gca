@@ -10,7 +10,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .analysis import analyse_artifacts
+from .analysis import DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_REASONING, analyse_artifacts
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -48,14 +48,14 @@ def _parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
     benchmark.add_argument("--output", type=Path, help="explicit artifact directory")
     benchmark.add_argument("--hybrid-config", help="execution profile override, if supported by the runner")
-    benchmark.add_argument("--analysis-model", default="gpt-6-luna")
-    benchmark.add_argument("--analysis-reasoning", default="medium")
+    benchmark.add_argument("--analysis-model", default=DEFAULT_ANALYSIS_MODEL)
+    benchmark.add_argument("--analysis-reasoning", default=DEFAULT_ANALYSIS_REASONING)
     benchmark.add_argument("--analysis-timeout-s", type=int, default=720)
     benchmark.add_argument("--reference", action="append", type=Path, default=[])
     analyze = sub.add_parser("analyse", help="analyse existing benchmark artifacts without replaying gameplay")
     analyze.add_argument("artifacts", type=Path)
-    analyze.add_argument("--model", default="gpt-6-luna")
-    analyze.add_argument("--reasoning", default="medium")
+    analyze.add_argument("--model", default=DEFAULT_ANALYSIS_MODEL)
+    analyze.add_argument("--reasoning", default=DEFAULT_ANALYSIS_REASONING)
     analyze.add_argument("--timeout-s", type=int, default=720)
     analyze.add_argument("--reference", action="append", type=Path, default=[])
     return parser

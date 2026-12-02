@@ -11,7 +11,7 @@ From the repository root:
 .venv/bin/python -m tools.abti.cli analyse data/experiments/V8/<run-id> --reference data/experiments/V7-300s/<run-id>
 ```
 
-The standard benchmark is the four public GGA games, 300 seconds per game, one run, seed 67, headless, GPT-6-Luna/medium, using the runner's profile for the requested version. Set `--run-id` or `--output` to choose the artifact destination. `analyse` reads an existing completed run and does not repeat gameplay. Both commands run the deterministic checks and one Codex investigation; analysis defaults to GPT-6-Luna/medium and a 720-second timeout, independently of the gameplay model settings.
+The standard benchmark is the four public GGA games, 300 seconds per game, one run, seed 67, headless, GPT-6-Luna/medium, using the runner's profile for the requested version. Set `--run-id` or `--output` to choose the artifact destination. `analyse` reads an existing completed run and does not repeat gameplay. Both commands run deterministic checks and one Codex investigation. The investigation defaults to GPT-6.2-Sol with medium reasoning and a 720-second timeout. The benchmark uses `--analysis-model` and `--analysis-reasoning` for investigation overrides. The standalone `analyse` command uses `--model` and `--reasoning`.
 
 The run writes `benchmark-report.md`, `trace-analysis.md`, and `improvements.md` in both `data/experiments/<version>/<run-id>/abti/` and `abti/<run-id>/`. `analysis.json` beside the run reports stores compact comparisons, per-game summaries, check results, and investigation duration/token usage. Historical report files are archived once under each report directory's `legacy/` subfolder when a report set is regenerated. Benchmark configuration, scores, traces, screenshots and recordings are not changed by analysis.
 
@@ -23,6 +23,8 @@ ABTI extracts official per-game scores and aggregate, evaluator score progressio
 
 The default starvation and ownership thresholds are eight seconds. Checks use consecutive decisions with a valid CPU action opportunity and compare their timestamps with physical dispatches. Recorded intentional waits, turns that are not ready, held inputs and running programs exclude an interval from starvation detection. Historical traces may lack these fields. Lifecycle state and ownership durations are sampled between decisions, with no extrapolation beyond the last sample. Executor completions count high-level actions, while physical dispatch counts count browser input events. A held-key update or wait can complete successfully without a new browser input.
 
+Runtime traces also include `runtime.observation_timing` and `runtime.decision_timing` events. They record monotonic loop, screenshot capture, screenshot persistence, decision start/completion, scheduled boundary and lateness measurements. A missed-boundary event references adjacent observations so capture and decision phases can be compared to the gap. Rejection feedback emits cue detection, unattributed-cue and applied-penalty events; these expose whether a visible rejection reached action attribution and changed candidate scoring.
+
 ABTI reports the number of checks by status and keeps unavailable counts distinct from measured zero. Historical reanalysis can write a separate report set through the analysis API's `report_label` argument. The `deterministic_only` argument skips model investigation for offline replay.
 
 ## Codex investigation
@@ -32,3 +34,27 @@ A single `CodexSession` runs with the repository as its read-only working root a
 ## Extending ABTI
 
 Add a deterministic predicate only when the trace or benchmark artifact makes its result reproducible; test valid, violating and missing evidence. Keep semantic gameplay diagnosis in Codex investigation. Prefer adding essential telemetry to the existing trace writer rather than building a second retrieval/indexing subsystem. Keep evaluator-side score events outside agent observations.
+
+## Original checklist coverage
+
+The trace analysis report and its JSON artifact map all 100 original requirements
+to current checks where available. Partial coverage means the check evaluates a
+narrower rule. Missing evidence means the run could not establish the rule.
+Unimplemented requirements do not contribute to the deterministic check count.
+
+Five checks cover capture completion to decision start, recorded proposal age
+budgets, adapted macro command durations, command to physical input correlation
+for supported commands, and rejection evidence tied to preceding input. Dispatch
+checks verify matching input types and keyboard keys. They do not fully compare
+pointer coordinates, held states, or key sequences. Rejection checks verify logged
+causal evidence and do not independently interpret the visual cue. Older artifacts
+may lack the necessary timestamps or identifiers.
+
+The registry also checks macro rejection reasons (F6-04), inference latency
+(M-05), screenshot decoding (F2-01), and committed primary objective
+initialization (F1-01). Inference latency is summarized per game and compared
+with recorded deadlines or an optional M-05 threshold supplied to the Python
+analyser. Screenshot checks decode each distinct referenced observation image.
+Objective initialization checks for a committed primary objective per episode
+using the structured response contract. Semantic correctness remains part of
+the investigation.

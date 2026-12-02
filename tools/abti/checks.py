@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .artifact_checks import artifact_checks
+from .priority_checks import priority_evidence
 from .runtime_evidence import episode_runtime
 
 from gca.gga import OFFICIAL_GAME_ORDER, aggregate_gga_scores, load_practice_games, normalize_gga_score
@@ -39,6 +41,15 @@ CHECKS = (
     Check("R-10", "lifecycle", "Lifecycle ownership", "Unresolved lifecycle ownership yields to gameplay within the configured limit."),
     Check("R-11", "lifecycle", "Lifecycle telemetry completeness", "Lifecycle decisions record state and ownership consistently."),
     Check("R-12", "runtime", "Action accounting", "Completed high-level action counts reconcile to executor events."),
+    Check("F2-02", "perception", "Screenshot freshness", "Decision starts within 200 ms after capture completion."),
+    Check("F5-03", "strategy", "Proposal freshness", "Recorded acceptance age is within its configured budget."),
+    Check("F6-03", "macro", "Macro horizon", "Adapted scheduled duration fits the configured macro horizon."),
+    Check("F7-07", "runtime", "Dispatch reconciliation", "Supported completed commands have a matching physical dispatch."),
+    Check("F9-04", "adaptation", "Rejection penalty attribution", "Attributed rejections have plausible preceding dispatch evidence."),
+    Check("F6-04", "macro", "Macro rejection reasons", "Rejection and expiry records include a specific reason."),
+    Check("M-05", "model", "Inference latency outliers", "Responses stay within their request deadline and any configured latency limit."),
+    Check("F2-01", "perception", "Screenshot availability and integrity", "Referenced observation screenshots exist and decode."),
+    Check("F1-01", "objective", "Primary objective initialization", "Each episode using structured objectives commits a primary objective."),
 )
 CHECK_BY_ID = {check.check_id: check for check in CHECKS}
 OFFICIAL_GAMES = OFFICIAL_GAME_ORDER
@@ -110,7 +121,8 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
 
 def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
                references: list[dict[str, Any]], malformed: list[str] | None = None,
-               thresholds: dict[str, float] | None = None) -> list[dict[str, Any]]:
+               thresholds: dict[str, float] | None = None,
+               episode_paths: dict[str, Path] | None = None) -> list[dict[str, Any]]:
     """Run the registered checks over one benchmark without model inference."""
     flat = _all_events(events)
     by_episode = events if isinstance(events, dict) else {}
@@ -359,4 +371,19 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         if counted and len(counted) == len(accounting) else "INSUFFICIENT_EVIDENCE",
         "Physical inputs and high-level completions have distinct counts. Held-state updates and waits can complete without new input.",
         observed=accounting))
+    evidence_by_check = {}
+    for ident, event, valid in priority_evidence(flat):
+        evidence_by_check.setdefault(ident, []).append((event, valid))
+    for ident in ("F2-02", "F5-03", "F6-03", "F7-07", "F9-04"):
+        check = CHECK_BY_ID[ident]
+        samples = evidence_by_check.get(check.check_id, [])
+        bad = [event for event, valid in samples if valid is False]
+        verified = sum(valid is not None for _, valid in samples)
+        status = ("FAIL" if bad else "PASS" if verified and verified == len(samples)
+                  else "INSUFFICIENT_EVIDENCE")
+        checks.append(_result(check, status,
+            f"Verified {verified} of {len(samples)} eligible samples. {len(bad)} violated the rule.",
+            occurrences=bad, observed={"verified": verified, "eligible": len(samples)}))
+    checks.extend(artifact_checks(flat, config, episode_paths, thresholds,
+                                  lambda ident, *args, **kwargs: _result(CHECK_BY_ID[ident], *args, **kwargs)))
     return checks

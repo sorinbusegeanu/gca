@@ -276,12 +276,21 @@ command. Missing, changed, displaced or replaced targets must reject or interrup
 """
 
 
-def validate_v7_response(value: Any, *, candidate_ids: set[str]) -> dict[str, Any]:
+def validate_v7_response(value: Any, *, candidate_ids: set[str],
+                         contract_name: str = "V7") -> dict[str, Any]:
     """Validate a V7 coach response against the originating action vocabulary."""
     required = set(V7_RESPONSE_SCHEMA["required"])
     if (not isinstance(value, dict) or not required <= set(value) or
             set(value) - (required | {"macro", "controller", "controller_decision"})):
-        raise ValueError("V7 response fields do not match the coaching contract")
+        missing = sorted(required - set(value)) if isinstance(value, dict) else sorted(required)
+        unexpected = sorted(set(value) - (required | {"macro", "controller", "controller_decision"})) if isinstance(value, dict) else []
+        details = []
+        if missing:
+            details.append("missing: " + ", ".join(missing))
+        if unexpected:
+            details.append("unexpected: " + ", ".join(unexpected))
+        raise ValueError(f"{contract_name} response fields do not match the coaching contract" +
+                         (" (" + "; ".join(details) + ")" if details else ""))
     value = dict(value)
     normalizations: list[str] = []
     value.setdefault("macro", None)
@@ -398,10 +407,11 @@ def validate_v7_response(value: Any, *, candidate_ids: set[str]) -> dict[str, An
 
 
 def validate_v71_response(value: Any, *, candidate_ids: set[str],
-                          macro_constraints: MacroRuntimeConstraints) -> dict[str, Any]:
+                          macro_constraints: MacroRuntimeConstraints,
+                          contract_name: str = "V7.1") -> dict[str, Any]:
     """Validate strategic fields while keeping typed macro failures independent."""
     if not isinstance(value, dict):
-        raise ValueError("V7.1 response must be an object")
+        raise ValueError(f"{contract_name} response must be an object")
     raw = dict(value)
     mode = raw.get("execution_mode")
     macro = raw.get("macro")
@@ -420,10 +430,21 @@ def validate_v71_response(value: Any, *, candidate_ids: set[str],
         if macro != []:
             macro_error = "macro must be an empty array outside macro execution mode"
         raw["macro"] = None
-    response = validate_v7_response(raw, candidate_ids=candidate_ids)
+    response = validate_v7_response(raw, candidate_ids=candidate_ids,
+                                     contract_name=contract_name)
     response["macro"] = checked_macro if mode == "macro" and macro_error is None else []
     response["_macro_validation_error"] = macro_error
     return response
+
+
+def prepare_v81_strategy_response(value: Any) -> dict[str, Any]:
+    """Prepare V8.1's shared coaching fields for the V7.1 strategy validator."""
+    if not isinstance(value, dict):
+        raise ValueError("V8.1 response must be an object")
+    prepared = dict(value)
+    # Duration guidance is optional; absence has the same meaning as null.
+    prepared.setdefault("trial_duration_s", None)
+    return prepared
 
 
 COMPACT_RESPONSE_INSTRUCTIONS = """Return only the compact JSON response required by the schema. `objective` is the immediate gameplay objective supported by the current screenshot and public game brief. `preferred_actions` and `ineffective_actions` must copy exact candidate IDs from the supplied list; use empty arrays when uncertain. `macro` is either null or a short action DSL program (maximum five seconds) using only listed controls. The complete DSL is: `tap KEY [COUNT [INTERVAL_MS]]`; `hold KEYS DURATION_MS`; `click X Y [BUTTON]`; `move X Y`; `drag X1 Y1 X2 Y2 DURATION_MS [BUTTON]`; `wait DURATION_MS`. Separate commands with semicolons. Valid examples: `tap Space`; `hold ArrowRight 800; tap Space`; `click 320 240`. Do not use CPU candidate action names such as `set_keys` in the macro. Prefer null when autonomous CPU exploration is more appropriate. Coordinate values use pixels from the current screenshot. No extra fields and no prose outside JSON."""
@@ -483,6 +504,9 @@ def _cached_structured_schema(
                     "required": ["kind", "label", "meaning", "region", "visual_anchor",
                                  "associated_action", "confidence"]}}
             schema["required"].append("visual_findings")
+            # Trial duration is optional guidance. Responses that omit it safely
+            # mean no duration recommendation, matching the downstream default.
+            schema["required"].remove("trial_duration_s")
         constraints = macro_constraints or MacroRuntimeConstraints()
         schema["properties"]["macro"]["items"] = macro_command_schema(constraints)
         schema["properties"]["macro"]["maxItems"] = constraints.max_commands
@@ -1143,6 +1167,11 @@ class HybridHarness:
             MACRO_FIRST_INSTRUCTIONS if response_mode == "macro-first" else GUIDANCE_INSTRUCTIONS
         )
         if response_mode == "v8.1-coaching":
+            response_instructions = response_instructions.replace(
+                "action_combinations, trial_duration_s, expected_outcomes",
+                "action_combinations, expected_outcomes")
+            response_instructions += ("\n`trial_duration_s` is optional guidance. If omitted, the runtime uses no "
+                                      "duration recommendation; when supplied use 0.2, 0.4, 0.8, or null.")
             response_instructions += ("\nFor `visual_findings`, inspect the current screenshot and identify only visible, localized evidence: "
                 "lifecycle labels title/overlay/loading/active/failure/success/recovery/uncertain; explicit action rejection indicators; "
                 "or reusable mechanics cues. Each finding must give a normalized screenshot region [x,y,width,height], "
@@ -1284,6 +1313,7 @@ class HybridHarness:
             "action_rejections": 0, "repeated_rejected_actions": 0,
             "unattributed_rejection_cues": 0,
             "rejection_selection_changes": 0, "learned_constraints": [],
+            "rejection_cue_events": [], "rejection_penalty_events": [],
             "visual_signatures_learned": 0, "visual_signatures_recognized": 0,
             "visual_finding_validation_errors": 0, "visual_finding_errors": [],
             "strategic_events": {}, "strategic_event_log": [],
@@ -1431,12 +1461,24 @@ class HybridHarness:
                 visual = self.explorer.assessor.last_features
                 context_key = self.explorer._context_key(visual)
                 penalties = self._ineffective_penalties(scene_id, context_key)
-                penalties.update(self.rejection_feedback.penalties(
+                rejection_penalties = self.rejection_feedback.penalties(
                     scene_id=scene_id, now=time.monotonic(),
                     candidates=self.explorer.action_candidates(),
-                    viewport=self.explorer.viewport))
+                    viewport=self.explorer.viewport)
+                penalties.update(rejection_penalties)
                 self.explorer.set_action_penalties(penalties)
                 self.metrics["ineffective_memory_applied"] = len(penalties)
+                if rejection_penalties:
+                    record = {"observation_id": observation.observation_id,
+                              "scene_id": scene_id,
+                              "candidate_penalties": rejection_penalties,
+                              "source": "visual_action_rejection"}
+                    self.metrics.setdefault("rejection_penalty_events", []).append(record)
+                    writer = getattr(self, "trace_writer", None)
+                    if writer is not None:
+                        writer.emit("learning.rejection_penalty_applied", record,
+                            correlations={"observation_id": record["observation_id"]}
+                                if record["observation_id"] else None)
             if candidate is not None:
                 now = time.monotonic()
                 current_guidance_valid = candidate.is_guidance_valid_for(
@@ -1452,6 +1494,8 @@ class HybridHarness:
                         self.metrics["proposal_events"].append({
                             "proposal_id": candidate.proposal_id,
                             "request_id": request_id, "state": "accepted",
+                            "age_s": now - candidate.request.observation_monotonic_s,
+                            "max_age_s": candidate.guidance_max_age_s,
                         })
                     if (candidate.staged_strategic_update and
                             candidate.proposal_id not in self._committed_update_ids):
@@ -1533,6 +1577,18 @@ class HybridHarness:
                                     if item.get("kind") == "rejection"), None)
         cue_id, cue_onset = self.rejection_feedback.begin_frame(
             text=self.lifecycle_manager._text, visual_rejection=rejection_signature)
+        if cue_id and cue_onset:
+            cue_record = {"cue_id": cue_id, "observation_id": observation.observation_id,
+                "scene_id": current_scene_id,
+                "visual_signature_id": (rejection_signature or {}).get("signature_id"),
+                "meaning": (rejection_signature or {}).get("meaning") or self.lifecycle_manager._text,
+                "source": "visual_finding" if rejection_signature else "ocr_text"}
+            self.metrics.setdefault("rejection_cue_events", []).append(cue_record)
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("perception.action_rejection_cue", cue_record,
+                    elapsed_s=observation.t,
+                    correlations={"observation_id": observation.observation_id})
         input_actions = causal_dispatched_actions(observation, viewport=viewport)
         capture = observation.captured_at_monotonic_s
         if self.rejection_feedback.enabled and capture is not None:
@@ -1551,6 +1607,15 @@ class HybridHarness:
                 "cue": cue_id, "observation_id": observation.observation_id,
                 "scene_id": current_scene_id, "candidate_executions": [
                     item["execution_id"] for item in self._rejection_dispatch_history]}]
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("learning.rejection_unattributed", {
+                    "cue_id": cue_id, "observation_id": observation.observation_id,
+                    "scene_id": current_scene_id,
+                    "candidate_execution_ids": [item["execution_id"]
+                        for item in self._rejection_dispatch_history],
+                }, elapsed_s=observation.t,
+                    correlations={"observation_id": observation.observation_id})
         if cue_id and cue_onset and causal_action is not None:
             action_record = dict(causal_action)
             rejection = self.rejection_feedback.observe(
@@ -3327,10 +3392,15 @@ class HybridHarness:
                                     "request_id": request.request_id, "reason": str(exc)[:240]})
                             if effective_objective_model and not addressed_objective_id:
                                 addressed_objective_id = (effective_objective_model.get("current_id") or "primary")
+                            if self.response_mode == "v8.1-coaching":
+                                raw_v7 = prepare_v81_strategy_response(raw_v7)
                         v7_coaching = validate_v71_response(
                             raw_v7,
                             candidate_ids=set(request.candidate_ids),
-                            macro_constraints=self._macro_runtime_constraints())
+                            macro_constraints=self._macro_runtime_constraints(),
+                            contract_name=("V8.1" if self.response_mode == "v8.1-coaching"
+                                           else "V8.0" if self.response_mode == "v8.0-coaching"
+                                           else "V7.1"))
                         macro_contract_error = v7_coaching.get("_macro_validation_error")
                         if (v7_coaching["execution_mode"] == "macro" or
                                 macro_contract_error is not None):
@@ -3940,6 +4010,8 @@ class HybridHarness:
             "controller_id": runtime.controller_id, "proposal_id": proposal.proposal_id,
             "state": "activated", "observation_id": observation.observation_id,
             "at_monotonic_s": self._active_generated_started_s,
+            "age_s": self._active_generated_started_s - proposal.request.observation_monotonic_s,
+            "max_age_s": spec.max_age_s,
         })
         return True
 

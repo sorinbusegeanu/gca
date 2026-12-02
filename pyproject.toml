@@ -39,6 +39,7 @@ include = ["agents*", "catalog*", "env*", "gca*", "harnesses*", "tools*"]
 exclude = ["tests*"]
 
 [tool.setuptools.package-data]
+"tools.abti" = ["original_checklist.json"]
 "env" = ["browser_scripts/*.js"]
 "catalog.prompt_templates" = ["*.j2"]
 "catalog" = ["agents/*.yaml"]

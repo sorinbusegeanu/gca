@@ -33,6 +33,7 @@ from gca.gga_benchmark import (
     _sample_frames,
     _score_improves,
     _resolve_version_execution_profile,
+    _decision_tick,
 )
 from harnesses.actions import ActionContract
 
@@ -56,6 +57,16 @@ def test_version_profile_resolves_v71_and_rejects_inconsistent_protocol() -> Non
     with pytest.raises(SystemExit, match="requires hybrid_config=V7.1"):
         _resolve_version_execution_profile(args,
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
+
+
+@pytest.mark.parametrize(("elapsed_s", "previous_tick", "expected_tick", "expected_missed"), [
+    (0.4, 1, 2, 0),
+    (0.6, 1, 3, 1),
+    (1.4, 1, 7, 5),
+])
+def test_decision_tick_reports_exact_missed_boundaries(
+        elapsed_s, previous_tick, expected_tick, expected_missed):
+    assert _decision_tick(elapsed_s, previous_tick) == (expected_tick, expected_missed)
 
 
 def test_public_practice_catalog_matches_official_four_games() -> None:

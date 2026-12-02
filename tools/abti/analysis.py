@@ -13,9 +13,12 @@ from typing import Any
 from gca.gga import OFFICIAL_GAME_ORDER
 from tools.codex_session import CodexSession, logged_usage
 from .checks import run_checks, _profile_mismatches
+from .priority_checks import original_coverage
 from .runtime_evidence import episode_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_ANALYSIS_MODEL = "gpt-6.2-sol"
+DEFAULT_ANALYSIS_REASONING = "medium"
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -444,7 +447,7 @@ Use the repository root as the working directory. Read the artifact directory an
 
 Status rules: `complete` only when all listed games and required evidence classes were inspected and you can cite existing artifact files/events for findings; `limited` when some direct inspection occurred but evidence coverage is incomplete; `failed` when you cannot meaningfully inspect the source/artifacts. List exactly which games you inspected and the evidence limitations. Return an evidence_references entry for each game, using an absolute artifact_path, an actual event_id when citing a JSONL event, and a brief evidence description. Do not claim a file/event was inspected unless you read it.
 
-Interpret benchmark validity and references consistently: trust `configuration_validity` and each deterministic reference `compatible` field. A valid configuration compared with a compatible reference is a controlled comparison; an incompatible reference is contextual only. Preserve scores as recorded. F1-F9 guide investigation, but prioritize observed defects and gameplay impact. Evaluate every failed or warning check and every material per-game regression. Map each to unique issue IDs or explain why it needs no issue. Consolidate duplicate causes and preserve all supporting evidence. Classify issues as confirmed defect, gameplay limitation, or optimization hypothesis. For each recommendation include supporting artifact/event/time, source file/function when established, a concrete code change, regression test, and measurable acceptance criteria. Return structured status, inspected_games, evidence_limitations, failure_reason, evidence_references, trace_analysis, improvements and quality_notes."""
+Interpret benchmark validity and references consistently: trust `configuration_validity` and each deterministic reference `compatible` field. A valid configuration compared with a compatible reference is a controlled comparison; an incompatible reference is contextual only. Preserve scores as recorded. F1-F9 guide investigation, but prioritize observed defects and gameplay impact. Evaluate every failed or warning check and every material per-game regression. Map each to unique issue IDs or explain why it needs no issue. Consolidate duplicate causes and preserve all supporting evidence. Classify issues as confirmed defect, gameplay limitation, or optimization hypothesis. For each issue, put the supporting artifact path and exact event IDs, observation IDs, or timestamps directly in its evidence field. In acceptance, specify what to run, what to measure, and the threshold or expected result. For a hypothesis, define what evidence would justify an implementation change. Preserve the concrete code change and regression test in their own fields. Return structured status, inspected_games, evidence_limitations, failure_reason, evidence_references, trace_analysis, improvements and quality_notes."""
         try:
             response=session.turn(prompt,schema,sandbox="read-only")
             return _investigation_result(
@@ -512,6 +515,27 @@ def _summary_report(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _improvements_report(investigation: dict[str, Any]) -> str:
+    """Render the structured issues so their evidence and tests survive summarization."""
+    issues = investigation.get("issues") or []
+    overview = (investigation.get("improvements") or "").strip()
+    if not issues:
+        return (overview or "# Improvements\n\nNo actionable proposals were recorded. See `trace-analysis.md`.") + "\n"
+    lines = ["# Improvements", ""]
+    if overview:
+        lines.extend(["## Priorities", "", overview.removeprefix("# Improvements").strip(), ""])
+    for issue in issues:
+        lines.extend([f"## {issue['issue_id']} — {issue.get('title') or issue.get('classification', 'Finding')}", ""])
+        for label, key in (
+            ("Severity", "severity"), ("Affected games", "affected_games"),
+            ("Evidence", "evidence"), ("Source", "source"),
+            ("Cause assessment", "root_cause"), ("Proposed change", "correction"),
+            ("Regression test", "test"), ("Acceptance criteria", "acceptance"),
+        ):
+            lines.extend([f"**{label}**", "", str(issue.get(key) or "Unavailable"), ""])
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, Any], *, report_label=None) -> None:
     out=root/"abti"
     run_id=str(data["benchmark"]["config"].get("run_id") or root.name)
@@ -523,6 +547,14 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     benchmark=_benchmark_report(data)
     summary=_summary_report(data)
     trace=_deterministic_report(data["checks"])
+    coverage = data.get("original_checklist_coverage", [])
+    if coverage:
+        trace += "\n## Original 100-check coverage\n\n"
+        trace += "| Original check | Requirement | Coverage | Current check | Result |\n"
+        trace += "|---|---|---|---|---|\n"
+        for row in coverage:
+            trace += (f"| {row['check_id']} | {row['description']} | {row['coverage']} | "
+                      f"{row['mapped_check'] or '—'} | {row['result'] or '—'} |\n")
     if "issue_count" in investigation:
         summary += (f"\nCodex reported {investigation['issue_count']} distinct issues and "
                     f"{investigation['actionable_improvement_count']} actionable improvements.\n")
@@ -532,13 +564,10 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
             trace += "\n## Investigation status: Limited\n\n" + "\n".join(
                 f"- {item}" for item in investigation.get("evidence_limitations", [])) + "\n"
         if investigation.get("quality_notes"): trace += "\n## Analysis quality and limits\n\n"+investigation["quality_notes"].strip()+"\n"
-        improvements=investigation["improvements"].rstrip()+"\n"
     else:
         trace += f"\n## Codex Investigation: {investigation.get('status', 'failed').title()}\n\n" + str(
             investigation.get("failure_reason") or "Investigation could not proceed.") + "\n"
-        improvements=investigation.get("improvements") or (
-            "# Improvements\n\nCodex investigation did not produce recommendations; "
-            "review deterministic findings in `trace-analysis.md`.\n")
+    improvements = _improvements_report(investigation)
     for directory in mirrors:
         directory.mkdir(parents=True,exist_ok=True)
         (directory/"abti-summary.md").write_text(summary,encoding="utf-8")
@@ -556,8 +585,9 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     shutil.rmtree(out/"investigator",ignore_errors=True)
 
 
-def analyse_artifacts(root: Path, *, references: list[Path] | None=None, model: str="gpt-6-luna",
-                      reasoning: str="medium", timeout_s: int=720, thresholds: dict[str,float] | None=None,
+def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
+                      model: str=DEFAULT_ANALYSIS_MODEL, reasoning: str=DEFAULT_ANALYSIS_REASONING,
+                      timeout_s: int=720, thresholds: dict[str,float] | None=None,
                       report_label: str | None = None, deterministic_only: bool = False) -> dict[str,Any]:
     root=root.expanduser().resolve()
     references=[path.expanduser().resolve() for path in (references or [])]
@@ -565,12 +595,13 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None, model: 
     config=results.get("config") or _read_json(root/"config.json")
     events_by_episode: dict[str,list[dict[str,Any]]]={}
     malformed=[]
-    for episode in _episodes(root):
+    episode_paths = {episode.name: episode for episode in _episodes(root)}
+    for episode in episode_paths.values():
         events,bad=_load_episode(episode)
         events_by_episode[episode.name]=events
         malformed.extend(f"{episode.name}/{item}" for item in bad)
     refs=_reference_info(results,config,references or [])
-    checks=run_checks(events_by_episode,config=config,results=results,references=refs,malformed=malformed,thresholds=thresholds)
+    checks=run_checks(events_by_episode,config=config,results=results,references=refs,malformed=malformed,thresholds=thresholds,episode_paths=episode_paths)
     trace_summary, per_game = _summarize_trace(events_by_episode, malformed)
     games=_result_games(results)
     for game,row in games.items():
@@ -589,7 +620,7 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None, model: 
         "config":config,"games":games,"metrics":metrics}
     data={"schema_version":2,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"artifact_directory":str(root),
         "source_revision":config.get("source_revision"),"benchmark":benchmark,"configuration_validity":"invalid" if checks[0]["status"]=="FAIL" else "valid",
-        "checks":checks,"references":refs,"trace_summary":trace_summary,"per_game":per_game}
+        "checks":checks,"original_checklist_coverage":original_coverage(checks),"references":refs,"trace_summary":trace_summary,"per_game":per_game}
     investigation = ({"status": "skipped", "failure_reason": "Deterministic historical replay."}
                      if deterministic_only else _investigate(data, model, reasoning, timeout_s,
                          artifact_root=root, references=references))

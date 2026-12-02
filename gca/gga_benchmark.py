@@ -535,6 +535,12 @@ async def _until_boundary(started: float, now: float | None = None) -> None:
     await asyncio.sleep(max(0.0, started + boundary - current))
 
 
+def _decision_tick(elapsed_s: float, previous_tick: int) -> tuple[int, int]:
+    """Return the observed decision tick and the number skipped since the prior tick."""
+    tick = max(1, round(elapsed_s / GGA_DECISION_INTERVAL_S))
+    return tick, max(0, tick - previous_tick - 1) if previous_tick else 0
+
+
 def _input_control_identity(event: dict[str, Any]) -> str | None:
     """Normalize key and mouse down/up identities for held-input accounting."""
     kind = str(event.get("event", ""))
@@ -1221,9 +1227,12 @@ async def _run_game(
             await macro_executor.run(compiled, execute_one)
 
         while time.monotonic() - started < duration_s:
+            loop_started_at = time.monotonic()
             if not cpu_controller or observations == 0:
                 await _until_boundary(started)
+            boundary_wait_completed_at = time.monotonic()
             collect_program_outcome()
+            pre_capture_completed_at = time.monotonic()
             remaining = max(0.0, duration_s - (time.monotonic() - started))
             capture_start = time.monotonic()
             capture_in_progress = True
@@ -1231,13 +1240,19 @@ async def _run_game(
             captured_held_execution = dict(held_execution)
             captured_held_buttons = sorted(held_buttons)
             captured_pointer = list(pointer) if pointer is not None else None
-            tick = max(1, round((capture_start - started) / GGA_DECISION_INTERVAL_S))
+            tick, missed = _decision_tick(capture_start - started, previous_tick)
             if previous_tick:
-                missed = max(0, tick - previous_tick - 1)
                 execution_metrics["missed_boundaries"] += missed
                 if missed:
                     trace_writer.emit("runtime.missed_decision_boundaries", {
                         "missed": missed, "previous_tick": previous_tick, "current_tick": tick,
+                        "previous_observation_id": f"{episode_id}:{observations - 1}",
+                        "observation_id": f"{episode_id}:{observations}",
+                        "scheduled_boundary_monotonic_s": started + tick * GGA_DECISION_INTERVAL_S,
+                        "capture_started_monotonic_s": capture_start,
+                        "boundary_lateness_s": round(
+                            capture_start - (started + tick * GGA_DECISION_INTERVAL_S), 6),
+                        "attribution": "see runtime.observation_timing events for adjacent observations",
                     }, elapsed_s=capture_start - started,
                         correlations={"observation_id": f"{episode_id}:{observations}"}, critical=True)
             previous_tick = tick
@@ -1265,6 +1280,7 @@ async def _run_game(
                     os.link(saved_shot, screenshot_alias)
                 except OSError:
                     shutil.copyfile(saved_shot, screenshot_alias)
+            persistence_completed_at = time.monotonic()
             obs_t = time.monotonic() - started
             screenshot_latency = time.monotonic() - capture_start
             observation_latency.append(screenshot_latency)
@@ -1331,6 +1347,7 @@ async def _run_game(
             observations += 1
             _write_jsonl(observation_path, {
                 "step": observations - 1,
+                "observation_id": observation.observation_id,
                 "elapsed_s": round(obs_t, 4),
                 "remaining_s": round(remaining, 4),
                 "screenshot": str(screenshot_alias.relative_to(episode_dir)),
@@ -1338,7 +1355,29 @@ async def _run_game(
                 "screenshot_capture_latency_s": round(screenshot_latency, 6),
                 "capture_started_monotonic_s": capture_start,
                 "capture_completed_monotonic_s": capture_completed,
+                "loop_started_monotonic_s": loop_started_at,
+                "boundary_wait_completed_monotonic_s": boundary_wait_completed_at,
+                "pre_capture_completed_monotonic_s": pre_capture_completed_at,
+                "persistence_completed_monotonic_s": persistence_completed_at,
+                "scheduled_boundary_monotonic_s": started + tick * GGA_DECISION_INTERVAL_S,
+                "boundary_lateness_s": round(
+                    capture_start - (started + tick * GGA_DECISION_INTERVAL_S), 6),
             })
+            trace_writer.emit("runtime.observation_timing", {
+                "observation_id": observation.observation_id,
+                "decision_tick": tick,
+                "missed_boundaries": missed,
+                "loop_started_monotonic_s": loop_started_at,
+                "boundary_wait_completed_monotonic_s": boundary_wait_completed_at,
+                "pre_capture_completed_monotonic_s": pre_capture_completed_at,
+                "capture_started_monotonic_s": capture_start,
+                "capture_completed_monotonic_s": capture_completed,
+                "persistence_completed_monotonic_s": persistence_completed_at,
+                "screenshot_capture_latency_s": round(persistence_completed_at - capture_start, 6),
+                "scheduled_boundary_monotonic_s": started + tick * GGA_DECISION_INTERVAL_S,
+                "boundary_lateness_s": round(
+                    capture_start - (started + tick * GGA_DECISION_INTERVAL_S), 6),
+            }, elapsed_s=obs_t, correlations={"observation_id": observation.observation_id})
 
             stop_sampling = asyncio.Event()
             sampler = asyncio.create_task(_sample_frames(
@@ -1347,6 +1386,8 @@ async def _run_game(
                 updated=latest_observation_updated,
             ))
             call_started = time.monotonic()
+            decision_completed_at: float | None = None
+            decision_outcome = "failure"
             if isinstance(harness, VLMHarness):
                 trace_writer.emit("model.request.created", {
                     "model_id": config.get("model"), "deadline_s": GGA_DECISION_LIMIT_S,
@@ -1369,7 +1410,11 @@ async def _run_game(
                     decision = await asyncio.wait_for(
                         harness.step(observation), timeout=GGA_DECISION_LIMIT_S
                     )
+                decision_completed_at = time.monotonic()
+                decision_outcome = "success"
             except asyncio.TimeoutError:
+                decision_completed_at = time.monotonic()
+                decision_outcome = "timeout"
                 decision_timeouts += 1
                 stop_sampling.set()
                 await sampler
@@ -1397,6 +1442,8 @@ async def _run_game(
                 })
                 break
             except Exception as exc:
+                decision_completed_at = time.monotonic()
+                decision_outcome = "failure"
                 stop_sampling.set()
                 await sampler
                 failure_latency = time.monotonic() - call_started
@@ -1437,6 +1484,15 @@ async def _run_game(
                 capture_in_progress = False
                 stop_sampling.set()
                 await sampler
+                completed_at = decision_completed_at or time.monotonic()
+                trace_writer.emit("runtime.decision_timing", {
+                    "observation_id": observation.observation_id,
+                    "decision_started_monotonic_s": call_started,
+                    "decision_completed_monotonic_s": completed_at,
+                    "decision_latency_s": round(completed_at - call_started, 6),
+                    "outcome": decision_outcome,
+                }, elapsed_s=time.monotonic() - started,
+                    correlations={"observation_id": observation.observation_id})
             macro_proposal = (
                 proposal.macro_proposal
                 if proposal is not None and isinstance(harness, HybridHarness)
@@ -1609,8 +1665,9 @@ async def _run_game(
                     macro_rejected = True
                 if macro is not None:
                     current_scene_id = harness.scene_id
+                    applicability_checked_at = time.monotonic()
                     valid_macro = macro_proposal.is_action_program_valid_for(
-                        observation, time.monotonic(), scene_id=current_scene_id,
+                        observation, applicability_checked_at, scene_id=current_scene_id,
                     ) and harness._applicability_matches(macro_proposal, observation)
                     if not valid_macro:
                         age = time.monotonic() - macro_proposal.request.observation_monotonic_s
@@ -1678,6 +1735,9 @@ async def _run_game(
                             "status": "started", "elapsed_s": round(time.monotonic() - started, 4),
                             "source": macro.source, "actions": list(macro.actions),
                             "duration_s": macro.duration_s,
+                            "max_horizon_s": getattr(harness, "macro_horizon_s", 5.0),
+                            "age_s": applicability_checked_at - macro_proposal.request.observation_monotonic_s,
+                            "max_age_s": macro.max_observation_age_s,
                             "scene_id": current_scene_id,
                             "coordinate_sensitive": macro.coordinate_sensitive,
                             "macro_id": macro_proposal.macro_id,

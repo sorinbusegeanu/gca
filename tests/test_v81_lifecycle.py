@@ -197,6 +197,21 @@ def test_rejection_penalties_use_keyboard_identity_and_are_scene_scoped():
     assert not feedback.penalties(scene_id="scene-1", now=40, candidates=candidates)
 
 
+def test_cavebots_ocr_rejection_text_is_attributed_and_penalizes_same_action():
+    feedback = RejectionFeedback(enabled=True, suppression_s=30)
+    action = {"action": "press_key", "key": "d", "candidate_id": "dig"}
+    cue_id, onset = feedback.begin_frame(text="Error: can't dig here", visual_rejection=None)
+    assert cue_id and onset
+    rejection = feedback.observe("Error: can't dig here", action, scene_id="cavebots:1",
+        now=10, confirmed_dispatch=True, observation_id="obs:1", execution_id="exec:1",
+        cue_onset=onset)
+    assert rejection and rejection["confirmed"]
+    penalties = feedback.penalties(scene_id="cavebots:1", now=11,
+        candidates=({"id": "dig", "action": action},
+                    {"id": "move", "action": {"action": "press_key", "key": "a"}}))
+    assert penalties == {"dig": 0.8}
+
+
 def test_repeated_rejection_increases_penalty_and_scene_change_reconsiders():
     feedback = RejectionFeedback(enabled=True, suppression_s=30)
     action = {"action": "click", "x": 400, "y": 160, "candidate_id": "click-a"}

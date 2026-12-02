@@ -12,7 +12,8 @@ from harnesses.hybrid import (
     HybridHarness, V7_COACHING_INSTRUCTIONS, V7_RESPONSE_SCHEMA_VERSION,
     V71_COACHING_INSTRUCTIONS,
     V71_RESPONSE_SCHEMA_VERSION, structured_response_schema,
-    validate_v7_response, validate_v71_response,
+    V81_RESPONSE_SCHEMA_VERSION, V80_RESPONSE_SCHEMA_VERSION,
+    validate_v7_response, validate_v71_response, prepare_v81_strategy_response,
 )
 from harnesses.actions import ActionContract
 from harnesses.macros import MacroRuntimeConstraints, MACRO_COMMAND_SPECS
@@ -115,7 +116,6 @@ def test_v71_command_schema_matches_authoritative_specs_and_runtime_bounds():
     assert variants[2]["properties"]["x"]["exclusiveMaximum"] == 640
     assert variants[2]["properties"]["y"]["exclusiveMaximum"] == 480
     assert "macro" in schema["required"]
-
     keyboard_only = MacroRuntimeConstraints(
         allowed_keys=frozenset({"Space"}), allow_mouse=False, viewport=(10, 10))
     limited = structured_response_schema(V71_RESPONSE_SCHEMA_VERSION, {"left"}, keyboard_only)
@@ -123,6 +123,32 @@ def test_v71_command_schema_matches_authoritative_specs_and_runtime_bounds():
             for variant in limited["properties"]["macro"]["items"]["anyOf"]] == [
                 "tap", "hold", "wait"]
     assert limited != schema
+
+
+def test_v81_duration_is_optional_in_schema_and_defaults_to_no_guidance():
+    v81 = structured_response_schema(V81_RESPONSE_SCHEMA_VERSION, {"right", "jump"})
+    v80 = structured_response_schema(V80_RESPONSE_SCHEMA_VERSION, {"right", "jump"})
+    assert "trial_duration_s" not in v81["required"]
+    assert "trial_duration_s" in v80["required"]
+
+    # Seven saved V8.1 parser failures had the same missing optional field.
+    for _ in range(7):
+        prepared = prepare_v81_strategy_response(_response(macro=[]))
+        prepared.pop("trial_duration_s")
+        prepared = prepare_v81_strategy_response(prepared)
+        parsed = validate_v71_response(prepared, candidate_ids={"right", "jump", "idle"},
+            macro_constraints=MacroRuntimeConstraints())
+        assert parsed["trial_duration_s"] is None
+
+    with pytest.raises(ValueError, match="trial_duration_s"):
+        validate_v7_response(_response(trial_duration_s=1.7),
+            candidate_ids={"right", "jump", "idle"})
+    invalid = _response(macro=[])
+    invalid.pop("situation")
+    with pytest.raises(ValueError, match=r"V8\.1.*missing: situation"):
+        validate_v71_response(prepare_v81_strategy_response(invalid),
+            candidate_ids={"right", "jump", "idle"},
+            macro_constraints=MacroRuntimeConstraints(), contract_name="V8.1")
 
 
 def test_v71_invalid_macro_keeps_valid_strategic_guidance():

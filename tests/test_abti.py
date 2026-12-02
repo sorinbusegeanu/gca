@@ -39,10 +39,11 @@ def events(*rows):
         for i,(kind,payload) in enumerate(rows,1)]}
 
 
-def test_registry_contains_nineteen_stable_checks():
-    assert len(CHECKS)==19
+def test_registry_contains_twenty_eight_stable_checks():
+    assert len(CHECKS)==28
     assert [c.check_id for c in CHECKS]==["B-01","B-02","B-03","B-04","T-01","T-02","T-03",
-        "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08","R-09","R-10","R-11","R-12"]
+        "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08","R-09","R-10","R-11","R-12",
+        "F2-02","F5-03","F6-03","F7-07","F9-04","F6-04","M-05","F2-01","F1-01"]
 
 
 def _investigation_fixture(tmp_path, monkeypatch):
@@ -163,7 +164,7 @@ def test_codex_investigation_partial_status_records_coverage_and_limits(tmp_path
 def test_standard_configuration_and_scores_pass():
     result=standard_results()
     rows=run_checks({},config=result["config"],results=result,references=[],malformed=[])
-    assert len(rows)==19
+    assert len(rows)==28
     assert {r["check_id"]:r["status"] for r in rows}["B-01"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-02"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-03"]=="PASS"
@@ -273,7 +274,11 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     structured=json.loads((root/"abti"/"analysis.json").read_text())
     assert structured["investigation"]["duration_s"]==2.5
     assert structured["investigation"]["token_usage"]["input_tokens"]==20
-    assert "confirmed evidence" in (root/"abti"/"trace-analysis.md").read_text()
+    report = (root/"abti"/"trace-analysis.md").read_text()
+    assert "confirmed evidence" in report
+    assert "Original 100-check coverage" in report
+    assert len(structured["original_checklist_coverage"]) == 100
+    assert "| F2-02 | Screenshot freshness at decision time | Missing evidence |" in report
 
 
 def test_old_reports_are_archived_before_replacement(tmp_path, monkeypatch):
@@ -320,6 +325,43 @@ def test_benchmark_cli_streams_game_progress_and_captures_logs(tmp_path, monkeyp
     assert (run/"abti/investigation.log").read_text().count("Codex progress line")==5
 
 
+@pytest.mark.parametrize("command", ["benchmark", "analyse"])
+@pytest.mark.parametrize("override", [False, True])
+def test_abti_cli_passes_investigation_model_and_reasoning(tmp_path, monkeypatch, command, override):
+    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
+    captured = {}
+
+    class FakeProcess:
+        def __init__(self, argv, **kwargs):
+            assert argv[argv.index("--model") + 1] == "gpt-6-luna"
+            assert argv[argv.index("--reasoning-effort") + 1] == "medium"
+            self.stdout = iter(())
+
+        def wait(self):
+            return 0
+
+    def fake_analyse(artifacts, **kwargs):
+        captured.update(kwargs)
+        return {"artifact_directory": str(artifacts), "configuration_validity": "valid",
+                "checks": [], "investigation": {"status": "complete"}}
+
+    monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(abti_cli, "analyse_artifacts", fake_analyse)
+    output = tmp_path / "run"
+    if command == "benchmark":
+        argv = [command, "--version", "V8.1", "--output", str(output)]
+        prefix = "--analysis-"
+    else:
+        argv = [command, str(output)]
+        prefix = "--"
+    if override:
+        argv.extend([prefix + "model", "gpt-6-luna", prefix + "reasoning", "high"])
+    assert abti_cli.main(argv) == 0
+    assert (captured["model"], captured["reasoning"]) == (
+        ("gpt-6-luna", "high") if override else ("gpt-6.2-sol", "medium")
+    )
+
+
 def test_failed_benchmark_cli_reports_log_location_without_dumping_output(tmp_path,monkeypatch,capsys):
     monkeypatch.setattr(abti_cli,"ROOT",tmp_path)
     class FailedProcess:
@@ -353,3 +395,76 @@ def test_lifecycle_starvation_excludes_waiting_and_held_inputs():
         event["payload"]["turn_ready"] = True
         event["payload"]["held_state"] = {"keys": ["Space"]}
     assert not episode_runtime(events)["starvation_intervals"]
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_restored_check_evidence(invalid):
+    def event(kind, **payload):
+        return {"episode_id": "episode", "event_type": kind, "payload": payload}
+
+    trace = [
+        event("observation.available", observation_id="o", capture_started_monotonic_s=10,
+              capture_completed_monotonic_s=10.05),
+        event("input.dispatched", execution_id="x", event="keydown",
+              key="b" if invalid else "a", input_dispatch_monotonic_s=9.9,
+              candidate_id="other" if invalid else "candidate"),
+        event("agent.decision", observation_id="o",
+              decision_started_monotonic_s=11 if invalid else 10.06,
+              hybrid={"action_rejections": [{"execution_id": "x", "observation_id": "o",
+                  "candidate_id": "candidate", "certainty": 0.9, "confirmed": True}]}),
+        event("action.execution", state="completed", execution_id="x",
+              action={"action": "press_key", "key": "a"}),
+        event("macro.lifecycle", status="started", duration_s=6 if invalid else 1,
+              actions=[{"action": "wait", "duration": 1}], age_s=0.5, max_age_s=1),
+        event("proposal.lifecycle", state="accepted", age_s=2 if invalid else 0.5, max_age_s=1),
+    ]
+    from tools.abti.priority_checks import original_coverage
+
+    checks = run_checks(trace, config=standard_config(), results=standard_results(), references=[])
+    statuses = {row["check_id"]: row["status"] for row in checks}
+    for ident in ("F2-02", "F5-03", "F6-03", "F7-07", "F9-04"):
+        assert statuses[ident] == ("FAIL" if invalid else "PASS")
+    coverage = {row["check_id"]: row for row in original_coverage(checks)}
+    assert len(coverage) == 100
+    assert coverage["F5-03"]["coverage"] == "Partial"
+    assert coverage["F3-01"]["coverage"] == "Unimplemented"
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_artifact_checks(tmp_path, invalid):
+    from PIL import Image
+
+    screenshot = tmp_path / "frame.png"
+    if invalid:
+        screenshot.write_bytes(b"corrupt")
+    else:
+        Image.new("RGB", (2, 2)).save(screenshot)
+
+    def event(kind, **payload):
+        return {"episode_id": "episode", "game_id": "off_line", "event_type": kind,
+                "elapsed_gameplay_s": 4, "payload": payload}
+
+    observation = event("observation.available", screenshot="frame.png")
+    response = event("model.response", request_id="r", state="completed", latency_s=4,
+                     response_arrived_monotonic_s=24)
+    trace = [
+        observation, observation,
+        event("agent.decision"),
+        event("strategy.objectives", current={"primary": {"text": "" if invalid else "Reach exit"}}),
+        event("model.request.created", request_id="r", deadline_monotonic_s=23 if invalid else 25),
+        response, response,
+        event("model.response", request_id="cancelled", state="cancelled", latency_s=80),
+        event("macro.lifecycle", state="expired", reason="" if invalid else "source frame expired"),
+    ]
+    config = {**standard_config(), "hybrid_response_mode": "v8.1-coaching"}
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=standard_results(), references=[],
+        episode_paths={"episode": tmp_path})}
+    for ident in ("F6-04", "F2-01", "F1-01"):
+        assert checks[ident]["status"] == ("FAIL" if invalid else "PASS")
+    assert checks["M-05"]["status"] == ("WARNING" if invalid else "PASS")
+    assert checks["M-05"]["observed"]["games"]["off_line"] == {
+        "count": 1, "median_s": 4, "p95_s": 4}
+    assert checks["F2-01"]["observed"]["inspected"] == 1
+    if not invalid:
+        assert checks["F1-01"]["observed"]["first_recorded_s_by_episode"] == {"episode": 4}
