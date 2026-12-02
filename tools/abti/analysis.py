@@ -13,6 +13,7 @@ from typing import Any
 from gca.gga import OFFICIAL_GAME_ORDER
 from tools.codex_session import CodexSession, logged_usage
 from .checks import run_checks, _profile_mismatches
+from .runtime_evidence import episode_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -112,17 +113,10 @@ def _reference_info(results: dict[str, Any], config: dict[str, Any], references:
 def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malformed: list[str]) -> tuple[dict[str, Any], dict[str, Any]]:
     total = 0
     games = {}
-    all_lifecycle_seconds: dict[str, float] = {}
-    total_lifecycle_transitions = total_lifecycle_rejections = total_repeated_rejections = 0
     for episode, events in events_by_episode.items():
         total += len(events)
         game = next((str(e.get("game_id")) for e in events if e.get("game_id")), episode.rsplit("_",1)[-1])
         scores, actions, durations, inference = [], {}, [], []
-        lifecycle_seconds: dict[str, float] = {}
-        rejection_records: dict[str, dict[str, Any]] = {}
-        lifecycle_transitions = 0
-        last_lifecycle_state = None
-        last_lifecycle_t = None
         for event in events:
             p = event.get("payload") if isinstance(event.get("payload"),dict) else {}
             kind = event.get("event_type")
@@ -130,7 +124,7 @@ def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malform
                 reading = p.get("reading") if isinstance(p.get("reading"),dict) else {}
                 value = reading.get("value", p.get("best"))
                 if isinstance(value,(int,float)):
-                    scores.append({"elapsed_s": event.get("elapsed_gameplay_s"), "score": value, "best": p.get("best"), "event_id": event.get("event_id"), "visibility":"evaluator_only"})
+                    scores.append({"time_s": event.get("elapsed_gameplay_s"), "score": value, "best": p.get("best"), "event_id": event.get("event_id"), "visibility":"evaluator_only"})
             elif kind == "action.execution":
                 action = p.get("action") if isinstance(p.get("action"),dict) else {}
                 key = str(action.get("action",p.get("action_type","unknown")))
@@ -138,41 +132,24 @@ def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malform
                 if isinstance(action.get("duration"),(int,float)): durations.append(float(action["duration"]))
             elif kind == "model.inference_lifecycle":
                 inference.append({"state":p.get("state"),"latency_s":p.get("latency_s")})
-            elif kind == "agent.decision":
-                hybrid = p.get("hybrid") if isinstance(p.get("hybrid"), dict) else {}
-                lifecycle = hybrid.get("lifecycle") if isinstance(hybrid.get("lifecycle"), dict) else {}
-                state = lifecycle.get("state")
-                elapsed = event.get("elapsed_gameplay_s")
-                if state and isinstance(elapsed, (int, float)):
-                    if lifecycle.get("transition"):
-                        lifecycle_transitions += 1
-                    if last_lifecycle_state is not None and last_lifecycle_t is not None:
-                        delta = max(0.0, float(elapsed) - float(last_lifecycle_t))
-                        lifecycle_seconds[last_lifecycle_state] = lifecycle_seconds.get(last_lifecycle_state, 0.0) + delta
-                    last_lifecycle_state, last_lifecycle_t = str(state), float(elapsed)
-                for rejection in hybrid.get("action_rejections", ()):
-                    if not isinstance(rejection, dict):
-                        continue
-                    ident = "|".join(str(rejection.get(key, "")) for key in
-                                     ("observation_id", "candidate_id", "scene_id", "text"))
-                    rejection_records[ident] = rejection
-        for state, seconds in lifecycle_seconds.items():
-            all_lifecycle_seconds[state] = all_lifecycle_seconds.get(state, 0.0) + seconds
-        total_lifecycle_transitions += lifecycle_transitions
-        total_lifecycle_rejections += len(rejection_records)
-        total_repeated_rejections += sum(max(0, int(item.get("count", 1)) - 1)
-                                         for item in rejection_records.values())
-        games[game] = {"episode_id":episode,"events":len(events),"score_progression":scores,"action_distribution":actions,
-            "action_duration_mean_s":statistics.fmean(durations) if durations else None,"inference_lifecycle":inference,
-            "lifecycle_state_seconds":lifecycle_seconds,"lifecycle_transitions":lifecycle_transitions,
-            "action_rejections":len(rejection_records),
-            "repeated_rejected_actions":sum(max(0, int(item.get("count", 1)) - 1)
-                                             for item in rejection_records.values())}
-    return {"episodes":len(events_by_episode),"events":total,"malformed_lines":malformed,
-        "v81_observability":{"lifecycle_state_seconds":all_lifecycle_seconds,
-            "lifecycle_transitions":total_lifecycle_transitions,
-            "action_rejections":total_lifecycle_rejections,
-            "repeated_rejected_actions":total_repeated_rejections}}, games
+        runtime = episode_runtime(events)
+        runtime.pop("starvation_intervals")
+        requests = [event.get("payload") or {} for event in events if event.get("event_type") == "model.request"]
+        payload_sizes = [len(json.dumps(row["request_payload"], ensure_ascii=False).encode("utf-8"))
+                         for row in requests if row.get("request_payload") is not None]
+        runtime["request_payload_bytes_median"] = statistics.median(payload_sizes) if payload_sizes else None
+        component_sizes = {}
+        for request in requests:
+            payload = request.get("request_payload")
+            if isinstance(payload, dict):
+                for key, value in payload.items():
+                    component_sizes.setdefault(key, []).append(len(json.dumps(value, ensure_ascii=False).encode("utf-8")))
+        runtime["request_component_bytes_median"] = {key: statistics.median(values)
+                                                       for key, values in component_sizes.items()}
+        games[game] = {"episode_id": episode, "events": len(events), "score_progression": scores,
+            "action_distribution": actions, "action_duration_mean_s": statistics.fmean(durations) if durations else None,
+            "inference_lifecycle": inference, **runtime}
+    return {"episodes": len(events_by_episode), "events": total, "malformed_lines": malformed}, games
 
 
 def _benchmark_report(data: dict[str, Any]) -> str:
@@ -187,12 +164,17 @@ def _benchmark_report(data: dict[str, Any]) -> str:
     for game in OFFICIAL_GAME_ORDER:
         row = benchmark["games"].get(game,{})
         lines.append(f"| {game} | {row.get('status','missing')} | {row.get('raw_score','N/A')} | {row.get('normalized_score','N/A')} | {row.get('duration_s','N/A')} | {row.get('model_calls','N/A')} | {row.get('execution_errors',0)} | {row.get('decision_timeouts',0)} |")
-    observability = data.get("trace_summary", {}).get("v81_observability", {})
-    lines += ["", "## Visual lifecycle and rejection feedback", "",
-        f"- Lifecycle state time (decision-sampled): `{json.dumps(observability.get('lifecycle_state_seconds', {}), sort_keys=True)}` s",
-        f"- Lifecycle transitions: `{observability.get('lifecycle_transitions', 0)}`",
-        f"- Confirmed action rejections: `{observability.get('action_rejections', 0)}`",
-        f"- Repeated rejected-target actions: `{observability.get('repeated_rejected_actions', 0)}`"]
+    lines += ["", "## Visual lifecycle and action execution", ""]
+    for game, row in data.get("per_game", {}).items():
+        lines.append(f"### {game}")
+        for key in ("lifecycle_state_seconds", "lifecycle_state_percent", "lifecycle_transitions",
+                    "active_gameplay_s", "lifecycle_owned_s", "longest_lifecycle_without_input_s",
+                    "cpu_suppressed_by_lifecycle", "recovery", "recognized_signatures", "action_rejections",
+                    "physical_inputs", "dispatch_rate_hz", "dispatched_actions", "completed_actions",
+                    "request_payload_bytes_median", "request_component_bytes_median"):
+            value = row.get(key)
+            lines.append(f"- {key}: `{json.dumps(value, sort_keys=True) if value is not None else 'N/A'}`")
+        lines.append("")
     lines += ["", f"Official aggregate: **{benchmark.get('aggregate_score','N/A')}**; scoring coverage `{benchmark.get('scoring_coverage','N/A')}`.", "",
         "## Performance and inference", "", "| Metric | Value |", "|---|---|"]
     for key in ("latency_s","effective_actions","effective_actions_per_s","model_calls","tokens","execution_errors","decision_timeouts","episodes","duration_s"):
@@ -372,6 +354,8 @@ def _investigation_result(
             limitations.append("Codex did not report inspecting all required games.")
         if access.get("status") != "available":
             limitations.extend(access.get("missing", []))
+    issues = {issue["issue_id"]: issue for issue in response.get("issues", [])
+              if isinstance(issue, dict) and issue.get("issue_id")}
     failure_reason = response.get("failure_reason")
     if status == "failed" and not failure_reason:
         failure_reason = "Codex did not produce verifiable artifact-backed findings."
@@ -380,6 +364,9 @@ def _investigation_result(
         "evidence_references": evidence, "evidence_limitations": list(dict.fromkeys(limitations)),
         "failure_reason": failure_reason if status == "failed" else None,
         "duration_s": round(duration_s, 3), "token_usage": token_usage,
+        "issues": list(issues.values()), "issue_count": len(issues),
+        "actionable_improvement_count": sum(bool(issue.get("correction") and issue.get("test")
+            and issue.get("acceptance")) for issue in issues.values()),
         "trace_analysis": response.get("trace_analysis", ""),
         "improvements": response.get("improvements", ""),
         "quality_notes": response.get("quality_notes", ""),
@@ -441,10 +428,15 @@ def _investigate(data: dict[str, Any], model: str, reasoning: str, timeout_s: in
                     "artifact_path":{"type":"string"}, "event_id":{"type":["string","null"]},
                     "evidence":{"type":"string"}},"required":["game_id","artifact_path","event_id","evidence"],
                     "additionalProperties":False}},
+                "issues": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                    "properties": {key: {"type": "string"} for key in ("issue_id", "severity", "classification",
+                        "affected_games", "evidence", "source", "root_cause", "correction", "test", "acceptance")},
+                    "required": ["issue_id", "severity", "classification", "affected_games", "evidence",
+                                 "source", "root_cause", "correction", "test", "acceptance"]}},
                 "trace_analysis":{"type":"string"}, "improvements":{"type":"string"},
                 "quality_notes":{"type":"string"}},
             "required":["status","inspected_games","evidence_limitations","failure_reason",
-                "evidence_references","trace_analysis","improvements","quality_notes"],
+                "evidence_references","issues","trace_analysis","improvements","quality_notes"],
             "additionalProperties":False}
         prompt = f"""Read-only investigation of a completed GCA benchmark. Do not modify source/artifacts and do not run gameplay.
 Absolute paths and preflight: {json.dumps(investigation_context,ensure_ascii=False)}
@@ -452,7 +444,7 @@ Use the repository root as the working directory. Read the artifact directory an
 
 Status rules: `complete` only when all listed games and required evidence classes were inspected and you can cite existing artifact files/events for findings; `limited` when some direct inspection occurred but evidence coverage is incomplete; `failed` when you cannot meaningfully inspect the source/artifacts. List exactly which games you inspected and the evidence limitations. Return an evidence_references entry for each game, using an absolute artifact_path, an actual event_id when citing a JSONL event, and a brief evidence description. Do not claim a file/event was inspected unless you read it.
 
-Interpret benchmark validity and references consistently: trust `configuration_validity` and each deterministic reference `compatible` field. A valid configuration compared with a compatible reference is a controlled comparison; an incompatible reference is contextual only. Preserve scores as recorded. F1-F9 guide investigation, but prioritize observed defects and gameplay impact. Separate confirmed findings from hypotheses. For each recommendation include supporting artifact/event/time, source file/function when established, a concrete code change, regression test, and measurable acceptance criteria. Return structured status, inspected_games, evidence_limitations, failure_reason, evidence_references, trace_analysis, improvements and quality_notes."""
+Interpret benchmark validity and references consistently: trust `configuration_validity` and each deterministic reference `compatible` field. A valid configuration compared with a compatible reference is a controlled comparison; an incompatible reference is contextual only. Preserve scores as recorded. F1-F9 guide investigation, but prioritize observed defects and gameplay impact. Evaluate every failed or warning check and every material per-game regression. Map each to unique issue IDs or explain why it needs no issue. Consolidate duplicate causes and preserve all supporting evidence. Classify issues as confirmed defect, gameplay limitation, or optimization hypothesis. For each recommendation include supporting artifact/event/time, source file/function when established, a concrete code change, regression test, and measurable acceptance criteria. Return structured status, inspected_games, evidence_limitations, failure_reason, evidence_references, trace_analysis, improvements and quality_notes."""
         try:
             response=session.turn(prompt,schema,sandbox="read-only")
             return _investigation_result(
@@ -499,7 +491,7 @@ def _summary_report(data: dict[str, Any]) -> str:
              f"- **Benchmark status:** {benchmark.get('status', 'unknown')}",
              f"- **Aggregate normalized score:** {score if score is not None else 'N/A'}",
              f"- **Scoring coverage:** {coverage if coverage is not None else 'N/A'}",
-             f"- **Effective checklist coverage:** {len(checks)} / {len(checks)} registered checks evaluated",
+             f"- **Effective checklist coverage:** {len(checks) - counts['INSUFFICIENT_EVIDENCE'] - counts['NOT_APPLICABLE']} / {len(checks)} registered checks supported by evidence",
              f"- **Checklist results:** {counts['PASS']} pass, {counts['WARNING']} warning, "
              f"{counts['FAIL']} fail, {counts['INSUFFICIENT_EVIDENCE']} insufficient evidence, "
              f"{counts['NOT_APPLICABLE']} not applicable",
@@ -520,14 +512,20 @@ def _summary_report(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, Any]) -> None:
+def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, Any], *, report_label=None) -> None:
     out=root/"abti"
     run_id=str(data["benchmark"]["config"].get("run_id") or root.name)
     mirrors=(out,ROOT/"abti"/run_id)
+    if report_label:
+        mirrors = tuple(directory / report_label for directory in mirrors)
+        out = mirrors[0]
     for directory in mirrors: _archive_prior_reports(directory)
     benchmark=_benchmark_report(data)
     summary=_summary_report(data)
     trace=_deterministic_report(data["checks"])
+    if "issue_count" in investigation:
+        summary += (f"\nCodex reported {investigation['issue_count']} distinct issues and "
+                    f"{investigation['actionable_improvement_count']} actionable improvements.\n")
     if investigation.get("status") in {"complete", "limited"}:
         trace += "\n## Codex Investigation\n\n"+investigation["trace_analysis"].rstrip()+"\n"
         if investigation.get("status") == "limited":
@@ -536,7 +534,7 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
         if investigation.get("quality_notes"): trace += "\n## Analysis quality and limits\n\n"+investigation["quality_notes"].strip()+"\n"
         improvements=investigation["improvements"].rstrip()+"\n"
     else:
-        trace += "\n## Codex Investigation: Failed\n\n" + str(
+        trace += f"\n## Codex Investigation: {investigation.get('status', 'failed').title()}\n\n" + str(
             investigation.get("failure_reason") or "Investigation could not proceed.") + "\n"
         improvements=investigation.get("improvements") or (
             "# Improvements\n\nCodex investigation did not produce recommendations; "
@@ -550,7 +548,7 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     data["investigation"]={key:investigation.get(key) for key in (
         "status", "artifact_access", "inspected_games", "evidence_references",
         "evidence_limitations", "failure_reason", "duration_s", "token_usage",
-        "quality_notes") if key in investigation}
+        "quality_notes", "issues", "issue_count", "actionable_improvement_count") if key in investigation}
     (out/"analysis.json").write_text(json.dumps(data,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     # Retire only superseded ABTI analysis products for this reanalysed run.
     for name in ("evidence-index.json","evidence-packages.json","investigation-queue.json","improvements.json","investigation.json"):
@@ -559,7 +557,8 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
 
 
 def analyse_artifacts(root: Path, *, references: list[Path] | None=None, model: str="gpt-6-luna",
-                      reasoning: str="medium", timeout_s: int=720, thresholds: dict[str,float] | None=None) -> dict[str,Any]:
+                      reasoning: str="medium", timeout_s: int=720, thresholds: dict[str,float] | None=None,
+                      report_label: str | None = None, deterministic_only: bool = False) -> dict[str,Any]:
     root=root.expanduser().resolve()
     references=[path.expanduser().resolve() for path in (references or [])]
     results=_read_results(root)
@@ -572,34 +571,27 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None, model: 
         malformed.extend(f"{episode.name}/{item}" for item in bad)
     refs=_reference_info(results,config,references or [])
     checks=run_checks(events_by_episode,config=config,results=results,references=refs,malformed=malformed,thresholds=thresholds)
-    per_game={}
-    event_count=0
-    for ep,events in events_by_episode.items():
-        event_count+=len(events)
-        game=next((str(e.get("game_id")) for e in events if e.get("game_id")),ep.rsplit("_",1)[-1])
-        from collections import Counter
-        scores=[]; actions=Counter(); holds=[]
-        for e in events:
-            p=e.get("payload") if isinstance(e.get("payload"),dict) else {}
-            if e.get("event_type")=="evaluator.score":
-                reading=p.get("reading") if isinstance(p.get("reading"),dict) else {}
-                val=reading.get("value",p.get("best"))
-                if isinstance(val,(int,float)): scores.append({"time_s":e.get("elapsed_gameplay_s"),"score":val,"best":p.get("best"),"event_id":e.get("event_id"),"visibility":"evaluator_only"})
-            if e.get("event_type")=="action.execution":
-                act=p.get("action") if isinstance(p.get("action"),dict) else {}
-                actions[str(act.get("action",p.get("action_type","unknown")))]+=1
-                if isinstance(act.get("duration"),(int,float)): holds.append(act["duration"])
-        per_game[game]={"episode_id":ep,"score_progression":scores,"action_distribution":dict(actions),"action_duration_mean_s":statistics.fmean(holds) if holds else None}
+    trace_summary, per_game = _summarize_trace(events_by_episode, malformed)
     games=_result_games(results)
     for game,row in games.items():
-        per_game.setdefault(game,{})["benchmark_metrics"]={k:row.get(k) for k in ("latency_s","model_calls","effective_actions","effective_actions_per_s","execution_errors","decision_timeouts")}
+        summary = per_game.setdefault(game, {})
+        hybrid = row.get("hybrid") or {}
+        if summary.get("recovery") is None and isinstance(hybrid.get("lifecycle"), dict):
+            summary["recovery"] = {key: value for key, value in hybrid["lifecycle"].items()
+                if key not in {"states", "state_seconds", "transitions"}}
+        if summary.get("recognized_signatures") is None:
+            summary["recognized_signatures"] = hybrid.get("visual_signatures_recognized")
+        if "action_rejections" in hybrid:
+            summary["action_rejections"] = hybrid["action_rejections"]
+        summary["benchmark_metrics"]={k:row.get(k) for k in ("latency_s","model_calls","effective_actions","effective_actions_per_s","execution_errors","decision_timeouts")}
     metrics=_metrics(results)
     benchmark={"status":results.get("status"),"aggregate_score":results.get("aggregate_score"),"scoring_coverage":results.get("scoring_coverage") or metrics.get("scoring_coverage"),
         "config":config,"games":games,"metrics":metrics}
     data={"schema_version":2,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"artifact_directory":str(root),
         "source_revision":config.get("source_revision"),"benchmark":benchmark,"configuration_validity":"invalid" if checks[0]["status"]=="FAIL" else "valid",
-        "checks":checks,"references":refs,"trace_summary":{"episodes":len(events_by_episode),"events":event_count,"malformed_lines":malformed},"per_game":per_game}
-    investigation=_investigate(data,model,reasoning,timeout_s,
-                                artifact_root=root,references=references)
-    _write_reports(root,data,investigation)
+        "checks":checks,"references":refs,"trace_summary":trace_summary,"per_game":per_game}
+    investigation = ({"status": "skipped", "failure_reason": "Deterministic historical replay."}
+                     if deterministic_only else _investigate(data, model, reasoning, timeout_s,
+                         artifact_root=root, references=references))
+    _write_reports(root, data, investigation, report_label=report_label)
     return data

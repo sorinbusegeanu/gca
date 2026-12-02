@@ -27,6 +27,7 @@ _OVERLAY = re.compile(r"\b(pause|paused|resume|continue|settings|confirm|cancel|
 _LOADING = re.compile(r"\b(loading|please wait|connecting|starting|preparing)\b", re.I)
 _REJECTION = re.compile(r"\b(can't|cannot|invalid|not allowed|can't use|cannot use|blocked|no space|can't dig|cannot dig|failed interaction)\b", re.I)
 _PRESS_KEY = re.compile(r"\bpress\s+(space(?:bar)?|enter|return|escape|esc|[a-z])\b", re.I)
+_KEY_START = re.compile(_PRESS_KEY.pattern + r"\s+to\s+(?:start|begin|play)\b", re.I)
 _CLICK_START = re.compile(r"\b(click|tap)\b.{0,30}\b(start|begin|play|continue)\b", re.I)
 
 
@@ -328,6 +329,8 @@ class VisualLifecycleManager:
     RETRY_BACKOFF_S = 1.0
     TRANSITION_GRACE_S = 1.0
     OCR_MAX_AGE_S = 2.0
+    OWNERSHIP_LIMIT_S = 5.0
+    DISPATCH_CONFIRMATION_S = 0.45
     NON_GAMEPLAY = frozenset({"title", "overlay", "loading", "failure", "success",
                               "recovery", "recovery_exhausted", "uncertain", "unknown"})
 
@@ -344,6 +347,7 @@ class VisualLifecycleManager:
         self._pending_action: dict[str, Any] | None = None
         self._recovery_program: RecoveryProgram | None = None
         self._pending_observation_id: str | None = None
+        self._pending_capture_s: float | None = None
         self._attempts = 0
         self._failed_attempts = 0
         self._last_dispatch_monotonic_s = None
@@ -354,6 +358,8 @@ class VisualLifecycleManager:
         self._last_action: dict[str, Any] | None = None
         self._evidence_key: tuple[Any, ...] | None = None
         self._last_t: float | None = None
+        self._ownership_since: float | None = None
+        self._ownership_timed_out = False
         self._escalated_key: tuple[Any, ...] | None = None
         self.metrics = self._new_metrics()
 
@@ -379,6 +385,7 @@ class VisualLifecycleManager:
         self._pending_action = None
         self._recovery_program = None
         self._pending_observation_id = None
+        self._pending_capture_s = None
         self._attempts = 0
         self._failed_attempts = 0
         self._last_dispatch_monotonic_s = None
@@ -389,6 +396,8 @@ class VisualLifecycleManager:
         self._strategic_alternatives.clear()
         self._evidence_key = None
         self._last_t = None
+        self._ownership_since = None
+        self._ownership_timed_out = False
         self._escalated_key = None
         self.metrics = self._new_metrics()
 
@@ -509,6 +518,12 @@ class VisualLifecycleManager:
         matched = next((event for event in events
             if event.get("source_observation_id") == self._pending_observation_id and
                _dispatch_matches(self._pending_action, event)), None)
+        capture = observation.captured_at_monotonic_s
+        if (matched is None and capture is not None and self._pending_capture_s is not None
+                and capture - self._pending_capture_s < self.DISPATCH_CONFIRMATION_S):
+            # Dispatch on the next grid boundary can follow the next capture start.
+            # The observation stream delivers that physical input on a later frame.
+            return
         self._last_action = self._pending_action
         if matched is not None:
             self._attempts += 1
@@ -546,6 +561,7 @@ class VisualLifecycleManager:
     def track_strategic_dispatch(self, observation, action):
         self._pending_action = action
         self._pending_observation_id = observation.observation_id
+        self._pending_capture_s = observation.captured_at_monotonic_s
 
     @staticmethod
     def _typed_action(raw, region, *, controls, lifecycle, allow_mouse, viewport):
@@ -585,14 +601,16 @@ class VisualLifecycleManager:
         instructions = str(public_instructions)
         text_state = self.classify_text(self._text)
         ranked = [item for item in visual_matches if item.get("kind") == "lifecycle" and
+                  float(item.get("confidence", 0)) >= .75 and
                   item.get("label") in {"title", "overlay", "loading", "active", "failure",
                                         "success", "recovery", "uncertain"}]
         ranked.sort(key=lambda item: float(item.get("similarity", 0)) * float(item.get("confidence", 0)),
                     reverse=True)
-        visual = ranked[0] if ranked else None
+        visual = next((item for item in ranked if item.get("label") == "active"),
+                      ranked[0] if ranked else None)
         state = visual.get("label") if visual else text_state
         evidence: list[str] = []
-        if state is None and positive_gameplay_evidence:
+        if positive_gameplay_evidence:
             state = "active"
             evidence.append("explicit agent-visible gameplay confirmation")
         if text_state:
@@ -606,13 +624,22 @@ class VisualLifecycleManager:
         if state is None and self.state == "active" and not self._awaiting_transition:
             state = "active"
             evidence.append("continuity from previously confirmed gameplay")
-        if state is None and self.state in {"title", "overlay", "loading", "failure", "success", "recovery",
-                                           "recovery_exhausted"}:
-            state = self.state
-            evidence.append("non-gameplay state retained pending positive transition evidence")
-        if state is None and self.state == "unknown" and re.search(r"\b(start|begin|press)\b", instructions, re.I):
+        bootstrap = _KEY_START.search(instructions)
+        waiting = self._awaiting_transition and self._last_dispatch_t is not None and (
+            float(observation.t) - self._last_dispatch_t < self.TRANSITION_GRACE_S - 1e-9)
+        if state is None and (self.recovery_program_running or waiting):
+            state = self.recovery_context_state
+            evidence.append("bounded transition verification")
+        if self.state == "unknown" and bootstrap:
+            self._initial_hash = getattr(features, "perceptual_hash", None)
+        startup_cue = (self._initial_hash is not None and
+                       self._initial_hash == getattr(features, "perceptual_hash", None))
+        if state is None and bootstrap and (self.state == "unknown" or
+                self.state == "title" and startup_cue and not self._ownership_timed_out):
             state = "title"
-            evidence.append("public start instructions on initial frame")
+            evidence.append("explicit public start control at startup")
+        if state is None and self.state == "recovery_exhausted":
+            state = self.state
         if state is None:
             state = "uncertain"
             evidence.append("no positive gameplay or lifecycle evidence")
@@ -622,10 +649,12 @@ class VisualLifecycleManager:
                    str(self._text).casefold()[:160] if text_state else None,
                    instructions.casefold()[:120], tuple(sorted(controls | lifecycle)))
         if (not visual and not text_state and self._evidence_key is not None
-                and state in (self.state, "recovery_exhausted")
+                and state in (self.state, "recovery_exhausted", "uncertain")
                 and cue_key[-2:] == self._evidence_key[-2:]):
             cue_key = self._evidence_key
         if cue_key != self._evidence_key:
+            self._ownership_since = None
+            self._ownership_timed_out = False
             self._strategic_alternatives.clear()
             self._attempts = self._failed_attempts = 0
             self._last_failed_t = None
@@ -639,7 +668,7 @@ class VisualLifecycleManager:
         recovery_failed = False
         actionable = state in {"title", "overlay", "failure", "success", "recovery"}
         if state == "title":
-            match = _PRESS_KEY.search(instructions)
+            match = bootstrap
             key = self._canonical(match.group(1)) if match else None
             if visual and visual.get("associated_action"):
                 raw = visual["associated_action"]
@@ -677,7 +706,7 @@ class VisualLifecycleManager:
                                         allow_mouse=allow_mouse, viewport=viewport)
         if self._awaiting_transition and self._last_dispatch_t is not None:
             elapsed = float(observation.t) - self._last_dispatch_t
-            if elapsed < self.TRANSITION_GRACE_S:
+            if elapsed < self.TRANSITION_GRACE_S - 1e-9:
                 action = None
             else:
                 self._awaiting_transition = False
@@ -704,6 +733,7 @@ class VisualLifecycleManager:
             if capture is not None and dispatch is not None and capture >= dispatch:
                 self.metrics["recovery_latency_s"].append(capture - dispatch)
             self._last_dispatch_monotonic_s = None
+            self._pending_action = None
             self._failed_attempts = 0
             self._last_failed_t = None
             self._attempts = 0
@@ -713,7 +743,7 @@ class VisualLifecycleManager:
         self.state = state
         self.metrics["states"][state] = self.metrics["states"].get(state, 0) + 1
 
-        if self.recovery_program_running:
+        if self.recovery_program_running or self._pending_action is not None:
             action = None
         if state == "recovery_exhausted":
             action = None
@@ -726,14 +756,30 @@ class VisualLifecycleManager:
                 self._escalated_key = self._evidence_key
         elif actionable and not self._awaiting_transition and action is not None:
             last = max((t for t in (self._last_dispatch_t, self._last_failed_t) if t is not None), default=None)
-            if last is None or float(observation.t) - last >= self.RETRY_BACKOFF_S:
+            if last is None or float(observation.t) - last >= self.RETRY_BACKOFF_S - 1e-9:
                 self._pending_action = action
-                self._pending_observation_id = getattr(observation, "observation_id", None)
+                self._pending_observation_id = observation.observation_id
+                self._pending_capture_s = observation.captured_at_monotonic_s
             else:
                 action = None
-        control_required = state != "active"
+        control_required = state != "active" and (
+            self.recovery_program_running or waiting or self._pending_action is not None or action is not None or
+            (state not in {"uncertain", "unknown", "recovery_exhausted"} and bool(visual or text_state)))
+        if control_required and not self.recovery_program_running:
+            if self._ownership_since is None:
+                self._ownership_since = float(observation.t)
+            if not self._ownership_timed_out and float(observation.t) - self._ownership_since >= self.OWNERSHIP_LIMIT_S:
+                self._ownership_timed_out = True
+                self.metrics["ownership_timeouts"] = self.metrics.get("ownership_timeouts", 0) + 1
+            if self._ownership_timed_out:
+                control_required = False
+                action = self._pending_action = None
+                evidence.append("ownership watchdog returned execution to gameplay")
+        elif state == "active":
+            self._ownership_since = None
+            self._ownership_timed_out = False
         escalate = (state in {"uncertain", "unknown", "recovery", "recovery_exhausted", "success"} or
-                    recovery_failed or (state != "active" and actionable and action is None))
+                    self._ownership_timed_out or recovery_failed or (state != "active" and actionable and action is None))
         return LifecycleDecision(state, action, transition, recovery_failed,
             float(visual.get("confidence", 0.0)) if visual else 0.75 if text_state else 0.2,
             tuple(evidence), control_required=control_required, escalate=escalate)

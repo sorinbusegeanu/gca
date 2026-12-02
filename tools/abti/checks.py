@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .runtime_evidence import episode_runtime
+
 from gca.gga import OFFICIAL_GAME_ORDER, aggregate_gga_scores, load_practice_games, normalize_gga_score
 
 
@@ -33,10 +35,14 @@ CHECKS = (
     Check("R-06", "model", "Model inference and response parsing failures", "Model inference and response parsing complete successfully."),
     Check("R-07", "lifecycle", "Request, proposal, macro and controller lifecycle reconciliation", "Recorded lifecycle starts resolve to completion, cancellation or explicit rejection."),
     Check("R-08", "runtime", "Input ownership and cleanup", "Input is owned by one executor and all held inputs are released at episode end."),
+    Check("R-09", "runtime", "Action starvation", "Valid gameplay opportunities do not go unserved for prolonged intervals."),
+    Check("R-10", "lifecycle", "Lifecycle ownership", "Unresolved lifecycle ownership yields to gameplay within the configured limit."),
+    Check("R-11", "lifecycle", "Lifecycle telemetry completeness", "Lifecycle decisions record state and ownership consistently."),
+    Check("R-12", "runtime", "Action accounting", "Completed high-level action counts reconcile to executor events."),
 )
 CHECK_BY_ID = {check.check_id: check for check in CHECKS}
 OFFICIAL_GAMES = OFFICIAL_GAME_ORDER
-DEFAULT_THRESHOLDS = {"R-01": 0.5, "R-02": 2.0, "R-03": 2.0}
+DEFAULT_THRESHOLDS = {"R-01": 0.5, "R-02": 2.0, "R-03": 2.0, "R-09": 8.0, "R-10": 8.0}
 
 
 def _all_events(events: Any) -> list[dict[str, Any]]:
@@ -105,7 +111,7 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
 def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
                references: list[dict[str, Any]], malformed: list[str] | None = None,
                thresholds: dict[str, float] | None = None) -> list[dict[str, Any]]:
-    """Run the fixed 15 checks over one benchmark without model inference."""
+    """Run the registered checks over one benchmark without model inference."""
     flat = _all_events(events)
     by_episode = events if isinstance(events, dict) else {}
     thresholds = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
@@ -239,9 +245,10 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     for e in latest.values():
         state = str(_payload(e).get("state", "")).lower()
         reason = str(_payload(e).get("reason", "")).lower()
-        if state in {"failed", "error", "timeout", "parsing_failed"}:
+        if state in {"failed", "error", "timeout", "timed_out", "parsing_failed"}:
             failed_inference.append(e)
-        elif state in {"cancelled", "canceled"} and "episode" not in reason:
+        elif state in {"cancelled", "canceled"} and reason not in {
+                "request cancelled by episode lifecycle", "episode_end", "episode ended", "episode end"}:
             failed_inference.append(e)
     response_parse_errors = [e for e in flat if e.get("event_type") == "model.response" and (_payload(e).get("parse_error") or _payload(e).get("validation", {}).get("valid") is False)]
     bad_model = failed_inference + response_parse_errors
@@ -252,6 +259,8 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     requests = [e for e in flat if e.get("event_type") == "model.request.created"]
     responses = [e for e in flat if e.get("event_type") == "model.response"]
     response_ids = {str((e.get("correlations") or {}).get("request_id") or _payload(e).get("request_id")) for e in responses}
+    response_ids.update(key for key, event in latest.items() if _payload(event).get("state") in
+        {"completed", "failed", "timed_out", "parsing_failed", "cancelled", "canceled"})
     orphaned_requests = [e for e in requests if str((e.get("correlations") or {}).get("request_id") or _payload(e).get("request_id")) not in response_ids]
     proposal_rows = [e for e in flat if e.get("event_type") == "proposal.lifecycle"]
     proposals: dict[str, set[str]] = {}
@@ -259,13 +268,13 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         proposal_id = str(_payload(e).get("proposal_id") or (e.get("correlations") or {}).get("proposal_id") or "")
         if proposal_id:
             proposals.setdefault(proposal_id, set()).add(str(_payload(e).get("state", "")).lower())
-    proposal_end_states = {"accepted", "rejected", "expired", "consumed", "used", "cancelled", "completed"}
+    proposal_end_states = {"accepted", "rejected", "expired", "consumed", "used", "cancelled", "completed", "expired_or_invalid", "cross_episode_rejected"}
     orphaned_proposals = [e for e in proposal_rows if str(_payload(e).get("state", "")).lower() == "produced"
         and not proposals.get(str(_payload(e).get("proposal_id") or (e.get("correlations") or {}).get("proposal_id") or ""), set()) & proposal_end_states]
     controller_macro_rows = [e for e in flat if e.get("event_type") in {"macro.lifecycle", "controller.lifecycle"}]
     lifecycle_states: dict[tuple[str, str], set[str]] = {}
     lifecycle_start_rows = []
-    terminal_states = {"completed", "complete", "rejected", "failed", "interrupted", "cancelled", "canceled", "terminated", "expired", "stopped"}
+    terminal_states = {"completed", "complete", "rejected", "failed", "interrupted", "cancelled", "canceled", "terminated", "expired", "stopped", "validation_failed", "compilation_failed", "execution_failed", "horizon_exhausted"}
     start_states = {"generated", "compiled", "activated", "started", "running", "accepted"}
     for e in controller_macro_rows:
         p = _payload(e)
@@ -278,11 +287,22 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             lifecycle_start_rows.append((e, kind, identifier))
     orphaned_macro_controller = [e for e, kind, ident in lifecycle_start_rows
         if ident and not lifecycle_states.get((kind, ident), set()) & terminal_states]
-    orphaned = orphaned_requests + orphaned_proposals + orphaned_macro_controller
+    missing = {}
+    for rows, identity, terminal in (
+            (orphaned_requests, "request_id", "response or inference terminal"),
+            (orphaned_proposals, "proposal_id", "acceptance, rejection or expiry"),
+            (orphaned_macro_controller, "macro_id", "execution completion, interruption, rejection or failure")):
+        for event in rows:
+            payload = _payload(event)
+            identifier = payload.get(identity) or payload.get("controller_id") or (event.get("correlations") or {}).get(identity)
+            missing.setdefault((_episode_ref(event), identifier, terminal), event)
+    orphaned = list(missing.values())
     lifecycle_evidence = bool(requests or proposal_rows or controller_macro_rows)
     checks.append(_result(CHECK_BY_ID["R-07"], "WARNING" if orphaned else "PASS" if lifecycle_evidence else "INSUFFICIENT_EVIDENCE",
         "Requests or produced proposals lack a matching response or terminal state." if orphaned else "Recorded requests and proposals reconcile to response/lifecycle events." if lifecycle_evidence else "Lifecycle evidence not available.",
-        occurrences=orphaned, observed={"requests": len(requests), "responses": len(responses), "proposals": len(proposals), "unmatched": len(orphaned)}))
+        occurrences=orphaned, observed={"requests": len(requests), "responses": len(responses), "proposals": len(proposals), "unmatched": len(orphaned),
+            "missing_terminals": [{"episode_id": episode, "id": ident, "expected": terminal}
+                                  for episode, ident, terminal in missing]}))
 
     input_events = [e for e in flat if e.get("event_type") == "input.dispatched"]
     owners: dict[str, set[str]] = {}
@@ -293,18 +313,50 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         owner = str(corr.get("controller_id") or corr.get("owner") or payload.get("controller_id") or "unknown")
         execution_id = str(payload.get("execution_id") or (corr.get("execution_id") or ""))
         owners.setdefault(execution_id or _episode_ref(e), set()).add(owner)
-        key = payload.get("key")
+        key = payload.get("key") or (f"mouse:{payload.get('button')}" if payload.get("event") in {"mousedown", "mouseup"} else None)
         input_event = str(payload.get("event", "")).lower()
         bucket = held.setdefault(_episode_ref(e), set())
-        if key and input_event == "keydown":
+        if key and input_event in {"keydown", "mousedown"}:
             bucket.add(str(key))
-        elif key and input_event in {"keyup", "release"}:
+        elif key and input_event in {"keyup", "mouseup", "release"}:
             bucket.discard(str(key))
     owner_conflicts = [e for e in input_events if len(owners.get(str(_payload(e).get("execution_id") or ((e.get("correlations") or {}).get("execution_id") or _episode_ref(e))), set())) > 1]
     held_at_end = {episode: sorted(keys) for episode, keys in held.items() if keys}
-    ownership_faults = owner_conflicts
+    ownership_faults = owner_conflicts + [e for e in flat if e.get("event_type") == "runtime.input_cleanup"
+                                           and _payload(e).get("status") == "failed"]
     ownership_telemetry = any(e.get("event_type") in {"execution.ownership", "input.ownership", "runtime.input_cleanup"} for e in flat)
     checks.append(_result(CHECK_BY_ID["R-08"], "FAIL" if ownership_faults else "WARNING" if held_at_end else "PASS" if ownership_telemetry and input_events else "INSUFFICIENT_EVIDENCE",
-        "Multiple owners dispatched input for one execution." if ownership_faults else "Inputs remained held at the end of recorded trace." if held_at_end else "Ownership and cleanup evidence is internally consistent." if ownership_telemetry and input_events else "Input events exist, but explicit ownership/cleanup evidence is incomplete." if input_events else "Input ownership evidence unavailable.",
+        "Input ownership conflict or explicit executor cleanup failure." if ownership_faults else "Inputs remained held at the end of recorded trace." if held_at_end else "Ownership and cleanup evidence is internally consistent." if ownership_telemetry and input_events else "Input events exist, but explicit ownership/cleanup evidence is incomplete." if input_events else "Input ownership evidence unavailable.",
         occurrences=ownership_faults, observed={"owner_conflicts": len(ownership_faults), "held_at_end": held_at_end}))
+    evidence = {}
+    for episode, group in by_episode.items():
+        game = next((e.get("game_id") for e in group if e.get("game_id")), episode)
+        evidence[game] = episode_runtime(group, minimum_gap_s=min(thresholds["R-09"], thresholds["R-10"]))
+    for check_id in ("R-09", "R-10"):
+        gaps = [gap for row in evidence.values() for gap in row["starvation_intervals"]
+                if gap["duration_s"] >= thresholds[check_id] and
+                (check_id != "R-10" or gap["lifecycle_owned"])]
+        available = any(row["cpu_opportunities"] for row in evidence.values())
+        checks.append(_result(CHECK_BY_ID[check_id], "FAIL" if gaps else "PASS" if available else "INSUFFICIENT_EVIDENCE",
+            "Prolonged gaps with valid action proposals." if gaps else "No qualifying gaps in available decision evidence.",
+            observed=[{key: value for key, value in gap.items() if key != "event"} for gap in gaps],
+            occurrences=[gap["event"] for gap in gaps], severity="high"))
+    lifecycle_rows = [row for row in evidence.values() if row["lifecycle_samples"]]
+    complete = lifecycle_rows and len(lifecycle_rows) == len(evidence) and all(
+        row["decision_count"] == row["lifecycle_samples"] for row in lifecycle_rows)
+    checks.append(_result(CHECK_BY_ID["R-11"], "PASS" if complete else "WARNING" if lifecycle_rows else "INSUFFICIENT_EVIDENCE",
+        "Lifecycle state coverage across recorded decisions.", observed={
+            game: {key: row[key] for key in ("lifecycle_samples", "decision_count", "recovery")}
+            for game, row in evidence.items()}))
+    accounting = {game: {key: row[key] for key in ("cpu_opportunities", "selected_decisions",
+        "cpu_suppressed_by_lifecycle", "dispatched_actions", "completed_actions", "physical_inputs",
+        "completed_without_physical_dispatch")} | {"effective_actions": games.get(game, {}).get("effective_actions")}
+        for game, row in evidence.items()}
+    counted = [row for row in accounting.values() if row["completed_actions"] is not None
+               and row["effective_actions"] is not None]
+    mismatched = any(row["completed_actions"] != row["effective_actions"] for row in counted)
+    checks.append(_result(CHECK_BY_ID["R-12"], "FAIL" if mismatched else "PASS"
+        if counted and len(counted) == len(accounting) else "INSUFFICIENT_EVIDENCE",
+        "Physical inputs and high-level completions have distinct counts. Held-state updates and waits can complete without new input.",
+        observed=accounting))
     return checks

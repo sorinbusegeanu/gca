@@ -63,7 +63,7 @@ def test_lifecycle_retry_exhaustion_persists_across_twenty_unchanged_observation
     source = 0
     for step in range(1, 22):
         t += 1.1
-        obs = _dispatched_observation(step, source_step=source, t=t) if action else _observation(step, elapsed=t)
+        obs = _dispatched_observation(step, source_step=source, t=t) if action else replace(_observation(step), t=t)
         result = manager.observe(obs, features=_features("same"),
             public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"})
         action = result.action
@@ -71,7 +71,7 @@ def test_lifecycle_retry_exhaustion_persists_across_twenty_unchanged_observation
         if result.state == "recovery_exhausted":
             exhausted = result
     assert exhausted is not None and exhausted.recovery_failed
-    assert exhausted.control_required and exhausted.action is None and exhausted.escalate
+    assert not exhausted.control_required and exhausted.action is None and exhausted.escalate
     assert manager.metrics["confirmed_lifecycle_dispatches"] == manager.MAX_ATTEMPTS
     assert manager.metrics["start_attempts"] == manager.MAX_ATTEMPTS
     assert manager.metrics["recovery_exhaustions"] == 1
@@ -101,7 +101,7 @@ def test_lifecycle_recognizes_terminal_and_overlay_text():
 def test_learned_lifecycle_signature_supplies_its_public_transition_action():
     manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
     item = {"kind": "lifecycle", "label": "title", "meaning": "Start menu",
-        "signature_id": "title-1", "region": (.2,.2,.6,.4),
+        "signature_id": "title-1", "region": (.2,.2,.6,.4), "confidence": .95,
         "associated_action": {"action": "press_key", "key": "Enter"}}
     result = manager.observe(_observation(0), features=_features("title"),
         visual_matches=[item], public_instructions="Start when ready",
@@ -157,7 +157,7 @@ def test_animated_title_screen_does_not_become_gameplay_from_motion_alone():
     assert second.control_required
     uncertain = VisualLifecycleManager(enabled=True, ocr_executable=None).observe(
         _observation(0), features=_features("changing", scene_change=True))
-    assert uncertain.state == "uncertain" and uncertain.control_required and uncertain.escalate
+    assert uncertain.state == "uncertain" and not uncertain.control_required and uncertain.escalate
 
 
 def test_lifecycle_recovery_exhaustion_resets_for_new_visual_strategy():
@@ -517,7 +517,7 @@ def test_hybrid_lifecycle_action_uses_existing_proposal_and_release_authority(tm
             captured_at_monotonic_s=started + .2, remaining_s=9.8,
             action_outcome=ActionOutcome(input_events=(dispatch,))))
         assert harness.last_trace["lifecycle"]["state"] == "title"
-        assert second.release_inputs and not second.decision.plan.actions
+        assert not second.release_inputs and not second.decision.plan.actions
         third = await harness.decide(HarnessObservation(2, 1.4, screenshot_path=active_path,
             episode_id="test", observation_id="test:2",
             captured_at_monotonic_s=started + 1.4, remaining_s=8.6))
@@ -530,7 +530,8 @@ def test_hybrid_lifecycle_action_uses_existing_proposal_and_release_authority(tm
 
 def test_failed_dispatches_exhaust_and_positive_confirmation_wins():
     manager = VisualLifecycleManager()
-    options = dict(public_instructions="Press Space to start", allowed_keys={"Space"})
+    options = dict(public_instructions="Press Space to start", allowed_keys={"Space"},
+        visual_matches=[{"kind": "lifecycle", "label": "title", "confidence": .99, "signature_id": "visible"}])
     for step in range(25):
         result = manager.observe(_observation(step, elapsed=1.2), **options)
     assert result.state == "recovery_exhausted"
@@ -608,7 +609,8 @@ def test_production_strategic_recovery_dispatch_and_visual_confirmation(tmp_path
             harness._task = asyncio.create_task(harness.propose(req, obs))
             await harness._task
 
-        first = await harness.decide(observation(0, 0))
+        first_frame = replace(observation(0, 0), captured_at_monotonic_s=time.monotonic() - .5)
+        first = await harness.decide(first_frame)
         assert first.decision.plan.actions[0]["key"] == "Space"
         exhausted = observation(1, 2)
         await harness.decide(exhausted)
@@ -763,3 +765,62 @@ def test_recovery_macro_uses_terminal_event_to_begin_verification():
         action_outcome=ActionOutcome(execution_events=(terminal,))))
     assert not manager.recovery_program_running
     assert manager._awaiting_transition
+
+
+
+def test_stale_or_low_confidence_title_yields_and_watchdog_bounds_persistent_cue():
+    manager = VisualLifecycleManager()
+    cue = {"kind": "lifecycle", "label": "title", "signature_id": "title", "confidence": .95}
+    assert manager.observe(_observation(0), visual_matches=[cue]).control_required
+    weak = manager.observe(_observation(1), visual_matches=[dict(cue, confidence=.3)])
+    assert weak.state == "uncertain" and not weak.control_required
+    for step in range(2, 30):
+        current = manager.observe(_observation(step), visual_matches=[cue])
+    assert current.state == "title" and not current.control_required and current.escalate
+    assert manager.metrics["ownership_timeouts"] == 1
+    assert manager.observe(_observation(30), visual_matches=[cue],
+                           positive_gameplay_evidence=True).state == "active"
+
+
+def test_uncertain_screens_keep_dispatching_while_strategic_request_is_pending(tmp_path):
+    async def run():
+        game = GameDefinition(game_name="test", game_rules="Press q to use an ability; click to play.",
+            game_roles=[PlayerRole(name="player", controls=RoleControls(allowed_keys={"q"}),
+                context=RoleContext(role_description="player", control_notes="Press q to use an ability."))],
+            width=32, height=32)
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1-coaching", lifecycle_enabled=True)
+        await harness.activate(HarnessContext("test", game, None, ActionContract(), seed=67))
+        harness.lifecycle_manager.ocr_executable = None
+        harness._schedule = lambda observation: None
+        harness._task = asyncio.create_task(asyncio.Event().wait())
+        screenshot = tmp_path / "scene.png"
+        Image.new("RGB", (32, 32), "red").save(screenshot)
+        try:
+            for step in range(35):
+                observation = replace(_observation(step), screenshot_path=screenshot,
+                    episode_id="test", captured_at_monotonic_s=time.monotonic(), remaining_s=20)
+                result = await harness.decide(observation)
+                assert result.decision.plan.actions
+                assert harness.last_trace["execution_lifecycle_owner"] is None
+                assert harness.last_trace["inference_pending"]
+        finally:
+            await harness.close()
+
+    asyncio.run(run())
+
+
+def test_dispatch_after_capture_is_confirmed_by_the_following_frame():
+    manager = VisualLifecycleManager()
+    options = dict(public_instructions="Press Space to start", allowed_keys={"Space"})
+    first = replace(_observation(0), captured_at_monotonic_s=10.0)
+    assert manager.observe(first, **options).action
+    early = replace(_observation(1), captured_at_monotonic_s=10.2)
+    assert manager.observe(early, **options).action is None
+    assert manager.metrics["failed_lifecycle_dispatches"] == 0
+    dispatch = dict(_dispatched_observation(2, source_step=0, t=.4).action_outcome.input_events[0],
+                    input_dispatch_monotonic_s=10.201)
+    late = replace(_observation(2), captured_at_monotonic_s=10.4,
+                   action_outcome=ActionOutcome(input_events=(dispatch,)))
+    assert manager.observe(late, **options).action is None
+    assert manager.metrics["confirmed_lifecycle_dispatches"] == 1
+    assert manager.metrics["failed_lifecycle_dispatches"] == 0

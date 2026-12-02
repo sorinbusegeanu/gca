@@ -1512,6 +1512,9 @@ async def _run_game(
                 "decision_latency_s": round(inference_s, 6),
                 "screenshot_capture_latency_s": round(screenshot_latency, 6),
                 "action": action,
+                "observation_id": observation.observation_id,
+                "held_state": observation.held_state,
+                "program_left_s": observation.program_left_s,
                 "executed_actions": executed_actions,
                 "usage": decision.usage,
                 "previous_action_result": previous_result,
@@ -2008,8 +2011,11 @@ async def _run_game(
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await program
         if executor is not None and manager is not None:
-            with contextlib.suppress(Exception):
+            try:
                 await _release_inputs(executor, context=execution_context, owner=held_execution)
+                trace_writer.emit("runtime.input_cleanup", {"status": "complete"}, critical=True)
+            except Exception as exc:
+                trace_writer.emit("runtime.input_cleanup", {"status": "failed", "error": str(exc)}, critical=True)
         if manager is not None:
             try:
                 await manager.close()

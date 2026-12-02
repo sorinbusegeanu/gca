@@ -1589,7 +1589,7 @@ class HybridHarness:
         def recovery_applicable(proposal):
             request = proposal.request
             state = self.lifecycle_manager.recovery_context_state
-            if (not lifecycle_decision.control_required or
+            if (not self.lifecycle_enabled or state == "active" or
                     request.episode_id != observation.episode_id or
                     request.source_scene_id != current_scene_id or
                     request.lifecycle_state in (None, "active")):
@@ -1604,8 +1604,7 @@ class HybridHarness:
                 return request.lifecycle_state in {"unknown", "uncertain", "recovery"} and own_refinement
             return request.lifecycle_evidence_key == key or own_refinement
 
-        strategic_recovery = bool(lifecycle_decision.control_required and completed
-                                  and recovery_applicable(completed))
+        strategic_recovery = bool(completed and recovery_applicable(completed))
         immediate_used = False
         selected_plan = cpu.decision.plan
         completed_is_recovery = bool(completed and completed.request.lifecycle_state not in (None, "active"))
@@ -1734,8 +1733,8 @@ class HybridHarness:
         if pending_activation is not None and self.lifecycle_enabled:
             pending_recovery = pending_activation[2].request.lifecycle_state not in (None, "active")
             if (self._lifecycle_macro_proposal is not None
-                    or lifecycle_decision.control_required and not recovery_applicable(pending_activation[2])
-                    or not lifecycle_decision.control_required and pending_recovery):
+                    or (lifecycle_decision.control_required or pending_recovery)
+                    and not recovery_applicable(pending_activation[2])):
                 await self._discard_pending_activation("lifecycle_context_changed")
         activated_now = await self._finish_pending_activation(observation, current_scene_id)
         controller_just_activated = False
@@ -1988,6 +1987,8 @@ class HybridHarness:
             self.lifecycle_manager.finish_recovery_program(observation)
             controller_release_inputs = True
 
+        lifecycle_control = bool(lifecycle_control or continuing_macro or recovery_controller
+                                 or recovery_macro or recovery_immediate)
         if lifecycle_control and continuing_macro:
             if macro_proposal is not None:
                 self._record_macro_terminal(macro_proposal, state="rejected",
@@ -2028,7 +2029,9 @@ class HybridHarness:
             self.explorer.discard_pending_outcome()
             selected_plan = (ActionPlan([lifecycle_decision.action]) if lifecycle_decision.action
                              else ActionPlan.empty())
-            controller_release_inputs = True
+            controller_release_inputs = bool(
+                controller_release_inputs or lifecycle_decision.action is not None or
+                not self.last_trace.get("execution_lifecycle_owner"))
 
         if not lifecycle_control and (self._lifecycle_macro_proposal is not None or (
                 self._active_generated_proposal is not None and
@@ -2119,6 +2122,10 @@ class HybridHarness:
                 immediate_used=immediate_used,
                 requested_mode=completed.response_mode if completed is not None else None),
             "execution_lifecycle_owner": "lifecycle" if lifecycle_control else None,
+            "cpu_suppressed_by_lifecycle": bool(lifecycle_control and cpu.decision.plan.actions),
+            "visual_signatures_recognized": len(visual_matches),
+            "lifecycle_metrics": {key: value for key, value in self.lifecycle_manager.metrics.items()
+                if key not in {"states", "state_seconds", "recovery_latency_s"}},
             "guidance_influenced_cpu": influenced,
             "guidance_effect": dict(self.explorer.last_guidance_effect),
             "scene_changed": scene_changed,
@@ -2961,10 +2968,10 @@ class HybridHarness:
             visual_summaries = self.visual_knowledge.summaries()
             if visual_summaries:
                 facts.append(KnowledgeFact("learned_visual_signatures",
-                    json.dumps(visual_summaries, ensure_ascii=False), 1.0,
+                    json.dumps(visual_summaries[-8:], ensure_ascii=False), 1.0,
                     observation.observation_id))
-        history_image_limit = 1 if self.response_mode == "native-qwen" else (4 if self.response_mode in V7_RESPONSE_MODES else 6)
-        history_effect_limit = 4 if self.response_mode == "native-qwen" else (8 if self.response_mode in V7_RESPONSE_MODES else 12)
+        history_image_limit = 1 if self.response_mode == "native-qwen" else (2 if self.response_mode == "v8.1-coaching" else 4 if self.response_mode in V7_RESPONSE_MODES else 6)
+        history_effect_limit = 4 if self.response_mode in {"native-qwen", "v8.1-coaching"} else (8 if self.response_mode in V7_RESPONSE_MODES else 12)
         memory_context = tuple(self.temporal_memory.historical_context(
             Path(observation.screenshot_path),
             current_archive_path=observation.screenshot_archive_path,
@@ -2997,7 +3004,8 @@ class HybridHarness:
                     "expected_outcomes": trial.expected_outcomes, "status": trial.status,
                     "observations": trial.observations[-8:]} if trial else None),
                 "last_strategy_outcome": self._strategy_last_outcome,
-                "recent_execution_effects": self.temporal_memory.summary(limit=6),
+                "recent_execution_effects": (None if self.response_mode == "v8.1-coaching"
+                                             else self.temporal_memory.summary(limit=6)),
             }
             reflection_text = json.dumps(reflection, ensure_ascii=False, default=str)
             max_chars = max(4096, self.strategic_context_token_budget * 3)
@@ -3012,6 +3020,9 @@ class HybridHarness:
             text_budget = max(4096, self.strategic_context_token_budget * 2 - memory_chars)
             kept: list[KnowledgeFact] = []
             used_chars = 0
+            if self.response_mode == "v8.1-coaching":
+                facts = list({fact.key: fact for fact in facts}.values())
+                facts.sort(key=lambda fact: fact.key == "persistent_strategic_state")
             for fact in reversed(facts):
                 encoded = json.dumps({"key": fact.key, "value": fact.value},
                                      ensure_ascii=False, default=str)
@@ -3028,8 +3039,16 @@ class HybridHarness:
         self.metrics["temporal_memory_bytes"].append(sum(
             item.screenshot.stat().st_size for item in self.temporal_memory.selected(max_images=history_image_limit)
             if item.screenshot.is_file()))
+        if self.response_mode == "v8.1-coaching":
+            components = {fact.key: len(json.dumps(fact.value, ensure_ascii=False).encode("utf-8"))
+                          for fact in facts}
+            components["history_text"] = len(json.dumps(
+                [entry.text for entry in memory_context if entry.type == "text"],
+                ensure_ascii=False).encode("utf-8"))
+            self.metrics.setdefault("context_component_bytes", []).append(components)
         public_info = dict(observation.public_info or {})
-        public_info["cpu_action_candidates"] = candidates
+        if self.response_mode != "v8.1-coaching":
+            public_info["cpu_action_candidates"] = candidates
         public_info["runtime_constraints"] = {
             "scene_id": self.scene_id,
             "macro_horizon_s": self.macro_horizon_s,

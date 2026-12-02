@@ -39,10 +39,10 @@ def events(*rows):
         for i,(kind,payload) in enumerate(rows,1)]}
 
 
-def test_registry_contains_only_fifteen_stable_checks():
-    assert len(CHECKS)==15
+def test_registry_contains_nineteen_stable_checks():
+    assert len(CHECKS)==19
     assert [c.check_id for c in CHECKS]==["B-01","B-02","B-03","B-04","T-01","T-02","T-03",
-        "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08"]
+        "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08","R-09","R-10","R-11","R-12"]
 
 
 def _investigation_fixture(tmp_path, monkeypatch):
@@ -163,7 +163,7 @@ def test_codex_investigation_partial_status_records_coverage_and_limits(tmp_path
 def test_standard_configuration_and_scores_pass():
     result=standard_results()
     rows=run_checks({},config=result["config"],results=result,references=[],malformed=[])
-    assert len(rows)==15
+    assert len(rows)==19
     assert {r["check_id"]:r["status"] for r in rows}["B-01"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-02"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-03"]=="PASS"
@@ -333,3 +333,23 @@ def test_failed_benchmark_cli_reports_log_location_without_dumping_output(tmp_pa
     assert "verbose failure details" not in output.out+output.err
     assert "ABTI benchmark failed" in output.err
     assert (tmp_path/"data/experiments/V8/failed.benchmark.log").read_text()=="verbose failure details\n"
+
+
+
+def test_lifecycle_starvation_excludes_waiting_and_held_inputs():
+    from tools.abti.runtime_evidence import episode_runtime
+    events = []
+    for step in range(65):
+        events.append({"event_type": "agent.decision", "elapsed_gameplay_s": step * .2,
+            "episode_id": "example", "game_id": "example", "payload": {"step": step,
+                "hybrid": {"lifecycle": {"state": "recovery_exhausted"},
+                    "execution_lifecycle_owner": "lifecycle", "cpu_action": {"action": "press_key"}}}})
+    evidence = episode_runtime(events)
+    assert evidence["starvation_intervals"][0]["duration_s"] == 12.8
+    for event in events:
+        event["payload"]["turn_ready"] = False
+    assert not episode_runtime(events)["starvation_intervals"]
+    for event in events:
+        event["payload"]["turn_ready"] = True
+        event["payload"]["held_state"] = {"keys": ["Space"]}
+    assert not episode_runtime(events)["starvation_intervals"]
