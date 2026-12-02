@@ -69,6 +69,7 @@ class StrategicRequest:
     triggering_events: tuple[dict[str, Any], ...] = ()
     lifecycle_state: str | None = None
     lifecycle_evidence_key: tuple[Any, ...] | None = None
+    request_type: str = "minimal_coaching"
 
 
 @dataclass(frozen=True, slots=True)

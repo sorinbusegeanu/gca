@@ -41,6 +41,8 @@ class VLMConfig:
     # Every `review_every` steps the model also rewrites its notes; 0 turns it off.
     review_every: int = 0
     prompt_suffix: str = ""
+    system_prompt_override: str | None = None
+    minimal_context: bool = False
 
     def __post_init__(self) -> None:
         if self.thinking is not None:
@@ -115,13 +117,13 @@ class VLMHarness:
         self._client = create_client(
             create_client_config(
                 self._request_profile(context.seed),
-                system_prompt=build_prompt(
+                system_prompt=(self.config.system_prompt_override or build_prompt(
                     context=context,
                     profile=self.profile,
                     contract=self.action_contract,
                     memory_enabled=self.config.history_steps > 0,
                     thinking=self.config.thinking != "off",
-                ),
+                )),
                 action_contract=self.action_contract,
             )
         )
@@ -153,6 +155,28 @@ class VLMHarness:
         if screenshot is None:
             raise RuntimeError("vlm requires a screenshot observation.")
 
+        if self.config.minimal_context:
+            context_entries = list(observation.memory_context)
+            request_deadline = None
+            try:
+                actions = await asyncio.to_thread(
+                    self._client.get_actions, screenshot, context_entries, request_deadline)
+                trace = self._client.pop_logged_interaction() or {}
+                structured = trace.get("structured_response")
+                return Decision(
+                    thinking=trace.get("thinking") if isinstance(trace.get("thinking"), str) else None,
+                    model_output=str(trace.get("response_text") or ""),
+                    structured_response=dict(structured) if isinstance(structured, Mapping) else None,
+                    finish_reason=trace.get("finish_reason"),
+                    usage=trace.get("usage") if isinstance(trace.get("usage"), Mapping) else None,
+                    model_request=trace.get("raw_message_sent"), model_raw_response=trace.get("raw_response"),
+                    provider_metadata={"transport_attempts": trace.get("transport_attempts"),
+                                       "request_attempts": trace.get("request_attempts")},
+                    model_screenshot_references=trace.get("screenshot_references"),
+                )
+            finally:
+                self._steps += 1
+            
         result = getattr(observation, "previous_result", None) or {}
         feedback = "\n".join(
             "Action was not executed: " + json.dumps(error.get("action"), ensure_ascii=False)
