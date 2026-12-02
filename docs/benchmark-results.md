@@ -68,6 +68,8 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V8.0-corrected (run 20261201_1927) | hybrid CPU explorer + gpt-6-luna / medium | 640.000 / 0.111111 | 4.000 / 0.003330 | 223.000 / 0.371667 | 10.000 / 0.012804 | 0.124728 | 0.124728 | 4/4 | 68.774 / 121.518 | 0.031 / 0.043 | 0.201 / 0.210 | 3.7367 | 57 | 1950523 | 0 errors / 0 timeouts |
 | V8.1 | hybrid CPU explorer + gpt-6-luna / medium | 0.000 / 0.000000 | 1.000 / 0.000000 | 97.000 / 0.161667 | 46.000 / 0.058899 | 0.055141 | 0.055141 | 4/4 | 66.972 / 124.933 | 0.045 / 0.066 | 0.257 / 0.484 | 0.0042 | 54 | 1585432 | 0 errors / 0 timeouts |
 | V8.1 (run 20261201_2155) | hybrid CPU explorer + gpt-6-luna / medium | 300.000 / 0.052083 | 6.000 / 0.005549 | 165.000 / 0.275000 | 10.000 / 0.012804 | 0.086359 | 0.086359 | 4/4 | 68.361 / 117.901 | 0.046 / 0.066 | 0.202 / 0.215 | 3.3983 | 49 | 1108234 | 0 errors / 0 timeouts |
+| V8.1b | hybrid CPU explorer + gpt-6-luna / medium | 440.000 / 0.076389 | 2.000 / 0.001110 | 296.000 / 0.493333 | 82.000 / 0.104994 | 0.168956 | 0.168956 | 4/4 | 68.146 / 116.972 | 0.046 / 0.066 | 0.203 / 0.212 | 3.2742 | 120 | 1478255 | 0 errors / 0 timeouts |
+| V8.1c | hybrid CPU explorer + gpt-6-luna / medium | 630.000 / 0.109375 | 4.000 / 0.003330 | 147.000 / 0.245000 | 33.000 / 0.042254 | 0.099990 | 0.099990 | 4/4 | 67.504 / 113.437 | 0.046 / 0.067 | 0.202 / 0.211 | 3.5475 | 117 | 1362478 | 0 errors / 0 timeouts |
 
 Run `20261201_2155` tested the V8.1 lifecycle starvation correction. It restored
 3.3983 completed actions/s and raised the aggregate from 0.055141 to 0.086359.

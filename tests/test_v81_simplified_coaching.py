@@ -82,7 +82,8 @@ def test_v81c_schemas_are_request_specific_and_use_existing_contracts():
                                             set(), constraints)
     assert objective["required"] == ["objective_model"]
     assert lifecycle["required"] == ["state", "evidence", "visual_findings", "macro"]
-    assert controller["properties"]["controller"] == structured_response_schema(
+    assert lifecycle["properties"]["visual_findings"]["items"]["properties"]["kind"]["enum"] == ["lifecycle"]
+    assert controller["properties"]["controller"]["anyOf"][0] == structured_response_schema(
         "gca-v6", set(), constraints)["properties"]["controller"]
     assert lifecycle["properties"]["macro"]["items"]["anyOf"]
 
@@ -116,6 +117,20 @@ def test_v81c_specialized_adapters_preserve_only_supplied_updates():
     assert reassessment["objective"] == "Try jumping"
 
 
+def test_lifecycle_and_controller_responses_enforce_mode_contracts():
+    lifecycle = adapt_v81_minimal_response({"state": "title", "evidence": "Press start is visible.",
+        "visual_findings": [], "macro": [{"command": "tap", "key": "Space",
+            "count": 1, "interval_ms": 50}]}, "lifecycle_recovery", set())
+    assert lifecycle["execution_mode"] == "macro"
+    with pytest.raises(ValueError, match="lifecycle findings only"):
+        adapt_v81_minimal_response({"state": "title", "evidence": "Start visible.",
+            "visual_findings": [{"kind": "rejection"}], "macro": []},
+            "lifecycle_recovery", set())
+    with pytest.raises(ValueError, match="nonempty macro"):
+        adapt_v81_minimal_response({"execution_mode": "macro", "expected_outcome": "move",
+            "macro": [], "controller": None}, "controller_development", set())
+
+
 def test_v81_profiles_resolve_to_shared_runtime_without_changing_v81():
     from gca.benchmark import parser
     from gca.gga import OFFICIAL_GAME_ORDER
@@ -128,3 +143,88 @@ def test_v81_profiles_resolve_to_shared_runtime_without_changing_v81():
         assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
             duration_s=300, run_count=1, base_seed=67) == "V8.1"
         assert args.hybrid_response_mode == response_mode
+
+
+def test_v81b_proposal_uses_cpu_guidance_and_typed_macro_compiler(tmp_path):
+    import asyncio
+    import time
+    from PIL import Image
+    from harnesses.actions import ActionContract
+    from harnesses.base import Decision, HarnessObservation
+    from harnesses.runtime import StrategicRequest
+
+    async def run():
+        context = _context()
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching")
+        await harness.activate(context)
+        candidate_ids = tuple(candidate["id"] for candidate in harness.explorer.action_candidates())
+        response = {"situation": "The player is at the entrance.", "goal": "Move into the room.",
+            "preferred_actions": [candidate_ids[0]], "ineffective_actions": [],
+            "macro": [{"command": "wait", "duration_ms": 100}]}
+
+        class Backend:
+            action_contract = harness.vlm.action_contract
+            _client = None
+            async def step(self, _observation):
+                return Decision(structured_response=response)
+            async def close(self): pass
+
+        harness.vlm = Backend()
+        screenshot = tmp_path / "current.png"
+        Image.new("RGB", (24, 24), "black").save(screenshot)
+        now = time.monotonic()
+        observation = HarnessObservation(0, 0.0, screenshot_path=screenshot,
+            episode_id="episode-1", observation_id="episode-1:0", captured_at_monotonic_s=now)
+        request = StrategicRequest("request-b", "episode-1", "episode-1:0", now,
+            now + 90, "play", source_scene_id="episode:0", candidate_ids=candidate_ids)
+        proposal = await harness.propose(request, observation)
+        assert proposal.guidance.immediate_objective == "Move into the room."
+        assert proposal.guidance.preferred_actions == (candidate_ids[0],)
+        assert proposal.response_mode == "macro"
+        assert proposal.action_program is not None
+        assert proposal.action_program.actions
+        await harness.close()
+
+    asyncio.run(run())
+
+
+def test_v81c_objective_request_commits_only_validated_objective_shape(tmp_path):
+    import asyncio
+    import time
+    from PIL import Image
+    from harnesses.actions import ActionContract
+    from harnesses.base import Decision, HarnessObservation
+    from harnesses.runtime import StrategicRequest
+    from tests.test_v80_objectives import model
+
+    async def run():
+        context = _context()
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching")
+        await harness.activate(context)
+        objective_model = model()
+        # The screenshot evidence must cite the request observation used for validation.
+        objective_model["progress_indicators"][0]["evidence"]["observation_id"] = "episode-1:0"
+        response = {"objective_model": objective_model}
+
+        class Backend:
+            action_contract = harness.vlm.action_contract
+            _client = None
+            async def step(self, _observation):
+                return Decision(structured_response=response)
+            async def close(self): pass
+
+        harness.vlm = Backend()
+        screenshot = tmp_path / "current.png"
+        Image.new("RGB", (24, 24), "black").save(screenshot)
+        now = time.monotonic()
+        observation = HarnessObservation(0, 0.0, screenshot_path=screenshot,
+            episode_id="episode-1", observation_id="episode-1:0", captured_at_monotonic_s=now)
+        request = StrategicRequest("request-c", "episode-1", "episode-1:0", now,
+            now + 90, "understand objective", source_scene_id="episode:0",
+            request_type="objective_understanding")
+        proposal = await harness.propose(request, observation)
+        assert proposal.staged_strategic_update["objective_model"]["primary"]["text"] == "reach exit"
+        assert proposal.guidance.immediate_objective == "move right"
+        await harness.close()
+
+    asyncio.run(run())

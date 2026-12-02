@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -85,7 +86,14 @@ class VLMHarness:
         self._client = None
         self._screenshots: deque[Path] = deque()
         self._steps = 0
+        self._harness_seed: int | None = None
+        self._game_id: str | None = None
         self._notes: tuple[int, str] | None = None  # (step it was written at, text)
+        # Optional recorder installed only for an explicit dataset capture run.
+        # It is called after prompt/context assembly and before model inference.
+        self.request_capture: Callable[[dict[str, Any]], None] | None = None
+        self.capture_request_id: str | None = None
+        self.capture_request_type: str | None = None
         self.actor_metadata = {
             "kind": "vlm",
             "agent": self.agent_id,
@@ -127,6 +135,8 @@ class VLMHarness:
                 action_contract=self.action_contract,
             )
         )
+        self._harness_seed = context.seed
+        self._game_id = context.game_id
         if self.config.prompt_suffix:
             self._client.config.system_prompt = (
                 (self._client.config.system_prompt or "") + "\n\n" + self.config.prompt_suffix
@@ -159,6 +169,7 @@ class VLMHarness:
             context_entries = list(observation.memory_context)
             request_deadline = None
             try:
+                await self._capture_prepared_request(observation, screenshot, context_entries)
                 actions = await asyncio.to_thread(
                     self._client.get_actions, screenshot, context_entries, request_deadline)
                 trace = self._client.pop_logged_interaction() or {}
@@ -281,6 +292,7 @@ class VLMHarness:
                 type="text", role="user", field="review",
                 text=f"step {self._steps + 1} is a review step: also rewrite your notes in `notes`."))
         try:
+            await self._capture_prepared_request(observation, screenshot, context_entries)
             request_deadline = (observation.public_info or {}).get(
                 "inference_deadline_monotonic_s")
             actions = await asyncio.to_thread(
@@ -339,6 +351,52 @@ class VLMHarness:
             self._steps += 1
             self._screenshots.append(screenshot)
             self._trim_screenshots()
+
+    async def _capture_prepared_request(
+        self,
+        observation: HarnessObservation,
+        screenshot: Path,
+        context_entries: list[ContextEntry],
+    ) -> None:
+        """Journal the exact assembled system/user text and image references pre-call."""
+        if self.request_capture is None:
+            return
+        profile = self._request_profile(
+            self._harness_seed if hasattr(self, "_harness_seed") else None)
+        contract = self._client.config.action_contract if self._client is not None else self.action_contract
+        record = {
+            "request_id": self.capture_request_id or observation.observation_id or
+                          f"{observation.episode_id or 'episode'}:{observation.step_index}",
+            "request_type": self.capture_request_type,
+            "game_id": self._game_id,
+            "episode_id": observation.episode_id,
+            "observation_id": observation.observation_id,
+            "elapsed_s": observation.t,
+            "created_at_monotonic_s": time.monotonic(),
+            "screenshot_path": str(observation.screenshot_archive_path or screenshot),
+            "system_prompt": self._client.config.system_prompt if self._client is not None else "",
+            "context_entries": [
+                {"type": item.type, "role": item.role, "field": item.field,
+                 "text": item.text, "image_path": str(item.image_path) if item.image_path else None}
+                for item in context_entries
+            ],
+            "model_configuration": {
+                "model": profile.model,
+                "model_name": profile.model_name,
+                "backend": profile.backend,
+                "reasoning_effort": self.config.thinking,
+                "request_options": dict(profile.request_options),
+                "context_capacity": getattr(profile, "context_capacity", None),
+            },
+            "response_contract": {
+                "name": contract.structured_name,
+                "schema": contract.structured_schema,
+                "instructions": contract.instructions(),
+                "max_actions": contract.max_actions,
+                "duration_policy": contract.duration_policy,
+            },
+        }
+        await asyncio.to_thread(self.request_capture, record)
 
     def _review_due(self) -> bool:
         every = self.config.review_every

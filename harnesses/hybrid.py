@@ -487,10 +487,20 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
     if request_type == "minimal_coaching":
         source = raw
     elif request_type == "lifecycle_recovery":
+        state = raw.get("state")
+        if state not in {"title", "overlay", "loading", "active", "failure", "success", "recovery", "uncertain"}:
+            raise ValueError("state must be a recognized V8.1 lifecycle label")
+        evidence = raw.get("evidence", "")
+        if not isinstance(evidence, str) or len(evidence.split()) > 30:
+            raise ValueError("lifecycle evidence must be a string of at most 30 words")
+        findings = raw.get("visual_findings", [])
+        if not isinstance(findings, list) or any(
+                not isinstance(item, dict) or item.get("kind") != "lifecycle" for item in findings):
+            raise ValueError("lifecycle recovery visual_findings may contain lifecycle findings only")
         source = {"situation": raw.get("evidence", ""),
-                  "goal": f"Enter or resume gameplay from {raw.get('state', 'uncertain')} state",
+                  "goal": f"Enter or resume gameplay from {state} state",
                   "preferred_actions": [], "ineffective_actions": [], "macro": raw.get("macro", [])}
-        source["visual_findings"] = raw.get("visual_findings", [])
+        source["visual_findings"] = findings
     elif request_type == "objective_understanding":
         model = raw.get("objective_model")
         if not isinstance(model, dict):
@@ -503,11 +513,20 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
                   **raw}
     elif request_type == "controller_development":
         mode = raw.get("execution_mode")
+        controller_value = raw.get("controller")
+        if mode not in {"cpu", "macro", "controller"}:
+            raise ValueError("execution_mode must be cpu, macro, or controller")
+        if mode == "cpu" and (raw.get("macro") or controller_value is not None):
+            raise ValueError("cpu mode requires an empty macro and null controller")
+        if mode == "macro" and (not raw.get("macro") or controller_value is not None):
+            raise ValueError("macro mode requires a nonempty macro and null controller")
+        if mode == "controller" and (raw.get("macro") or not isinstance(controller_value, dict)):
+            raise ValueError("controller mode requires a controller and an empty macro")
         source = {"situation": "Developing an executable gameplay strategy",
                   "goal": raw.get("expected_outcome", "Advance gameplay"),
                   "preferred_actions": [], "ineffective_actions": [],
                   "execution_mode": mode, "macro": raw.get("macro", []),
-                  "controller": raw.get("controller"),
+                  "controller": controller_value,
                   "controller_decision": "replace" if mode == "controller" else "continue"}
     elif request_type == "strategy_reassessment":
         source = {"situation": "Reassessing the previous gameplay strategy", **raw,
@@ -544,7 +563,7 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
         "situation": situation, "objective": goal, "decision": decision,
         "preferred_actions": preferred, "ineffective_actions": ineffective,
         "action_combinations": [], "trial_duration_s": None,
-        "expected_outcomes": [source.get("expected_outcome")] if source.get("expected_outcome") else [],
+        "expected_outcomes": [source.get("expected_outcome", "")[:120]] if source.get("expected_outcome") else [],
         "reassessment_conditions": [], "mechanics": source.get("mechanics", []),
         "confidence": 0.7, "execution_mode": execution_mode,
         "macro": macro, "controller": source.get("controller"),
@@ -596,9 +615,11 @@ def _cached_structured_schema(
         if request_type == "lifecycle_recovery":
             full_schema = _cached_structured_schema(V81_RESPONSE_SCHEMA_VERSION, candidate_ids, macro_constraints)
             schema = {"type": "object", "additionalProperties": False}
+            findings_schema = copy.deepcopy(full_schema["properties"]["visual_findings"])
+            findings_schema["items"]["properties"]["kind"]["enum"] = ["lifecycle"]
             schema["properties"] = {"state": {"type": "string", "enum": ["title", "overlay", "loading", "active", "failure", "success", "recovery", "uncertain"]},
                 "evidence": {"type": "string", "maxLength": 300},
-                "visual_findings": full_schema["properties"]["visual_findings"], "macro": macro}
+                "visual_findings": findings_schema, "macro": macro}
             schema["required"] = ["state", "evidence", "visual_findings", "macro"]
             return schema
         if request_type == "objective_understanding":
@@ -616,7 +637,8 @@ def _cached_structured_schema(
             return {"type": "object", "additionalProperties": False,
                 "properties": {"execution_mode": {"type": "string", "enum": ["cpu", "macro", "controller"]},
                     "expected_outcome": {"type": "string", "maxLength": 300}, "macro": macro,
-                    "controller": copy.deepcopy(V6_RESPONSE_SCHEMA["properties"]["controller"])},
+                    "controller": {"anyOf": [copy.deepcopy(V6_RESPONSE_SCHEMA["properties"]["controller"]),
+                        {"type": "null"}]}},
                 "required": ["execution_mode", "expected_outcome", "macro", "controller"]}
         if request_type == "strategy_reassessment":
             return {"type": "object", "additionalProperties": False,
@@ -1609,7 +1631,10 @@ class HybridHarness:
         elif request_type == "controller_development":
             additional = {"current_goal": (self._last_minimal_coaching or {}).get("goal"),
                 "established_mechanics": (self.strategic_state.get("mechanics") or [])[:5],
-                "controller_api": "gca.controller.v1; use only screenshot, observation and documented controls"}
+                "controller_api": {"name": "gca.controller.v1", "cadence_ms": 200,
+                    "decision_budget_ms": 200, "maximum_lifetime_s": self.controller_max_lifetime_s,
+                    "available_inputs": ["current screenshot", "public controls", "action history"],
+                    "imports": ["math", "statistics", "random", "collections", "itertools", "PIL", "numpy", "cv2", "vision"]}}
         elif request_type == "strategy_reassessment":
             additional = {"current_goal": (self._last_minimal_coaching or {}).get("goal"),
                 "strategy_assessment": self._strategy_last_outcome}
@@ -3592,6 +3617,7 @@ class HybridHarness:
         self.metrics.setdefault("inference_events", []).append({
             "request_id": request.request_id, "episode_id": request.episode_id,
             "observation_id": request.observation_id, "source_scene_id": request.source_scene_id,
+            "request_type": request.request_type,
             "state": "submitted", "submitted_at_monotonic_s": request_started,
             "deadline_monotonic_s": request.deadline_monotonic_s,
         })
@@ -3607,9 +3633,17 @@ class HybridHarness:
         if structured_mode:
             self.metrics["structured_response_attempts"] += 1
         timeout_s = max(0.001, request.deadline_monotonic_s - time.monotonic())
+        previous_capture_id = self.vlm.capture_request_id
+        previous_capture_type = self.vlm.capture_request_type
+        self.vlm.capture_request_id = request.request_id
+        self.vlm.capture_request_type = request.request_type
         try:
-            async with asyncio.timeout(timeout_s):
-                decision = await self.vlm.step(observation)
+            try:
+                async with asyncio.timeout(timeout_s):
+                    decision = await self.vlm.step(observation)
+            finally:
+                self.vlm.capture_request_id = previous_capture_id
+                self.vlm.capture_request_type = previous_capture_type
         except TimeoutError:
             failed_event = {
                 "request_id": request.request_id, "observation_id": request.observation_id,
@@ -3663,6 +3697,7 @@ class HybridHarness:
         self.metrics["model_response_events"].append({
             "request_id": request.request_id,
             "observation_id": request.observation_id,
+                "request_type": request.request_type,
             "source_scene_id": request.source_scene_id,
             "latency_s": round(inference_duration, 6),
             "finish_reason": decision.finish_reason,
@@ -3694,6 +3729,7 @@ class HybridHarness:
             "provider_metadata": decision.provider_metadata,
         })
         response_record = self.metrics["model_response_events"][-1]
+        response_record["request_type"] = request.request_type
         if trace_writer is not None:
             refs = []
             source_refs = decision.model_screenshot_references or []
@@ -3711,6 +3747,7 @@ class HybridHarness:
             request_record = {
                 "request_id": request.request_id,
                 "observation_id": request.observation_id,
+                "request_type": request.request_type,
                 "created_at_monotonic_s": started,
                 "submitted_at_monotonic_s": request_started,
                 "request_payload": response_record.get("request_payload_audit"),
@@ -3722,11 +3759,14 @@ class HybridHarness:
                 "context_assembly_s": (self.metrics["context_assembly_s"][-1]
                                         if self.metrics.get("context_assembly_s") else None),
             }
-            trace_writer.append_artifact_jsonl("model_requests.jsonl", request_record)
+            # Dataset capture writes the assembled request before inference. Keep
+            # the legacy post-response request write for ordinary benchmark runs.
+            if self.vlm.request_capture is None:
+                trace_writer.append_artifact_jsonl("model_requests.jsonl", request_record)
+                trace_writer.emit("model.request", request_record, elapsed_s=observation.t,
+                    correlations={"request_id": request.request_id,
+                                  "observation_id": request.observation_id}, critical=True)
             trace_writer.append_artifact_jsonl("model_responses.jsonl", response_record)
-            trace_writer.emit("model.request", request_record, elapsed_s=observation.t,
-                correlations={"request_id": request.request_id,
-                              "observation_id": request.observation_id}, critical=True)
             trace_writer.emit("model.response", response_record, elapsed_s=observation.t,
                 correlations={"request_id": request.request_id,
                               "observation_id": request.observation_id}, critical=True)

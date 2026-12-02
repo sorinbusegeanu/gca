@@ -852,6 +852,13 @@ async def _run_game(
     trace_writer = TraceWriter(episode_dir, run_id=run_id, game_id=game.game_id,
                                episode_id=episode_id)
     setattr(harness, "trace_writer", trace_writer)
+    if os.environ.get("GCA_DATASET_CAPTURE") == "1":
+        from tools.prompt_eval.dataset_capture import EpisodeRequestJournal
+        request_journal = EpisodeRequestJournal(episode_dir, trace_writer)
+        if isinstance(harness, HybridHarness):
+            harness.vlm.request_capture = request_journal.record_prepared_request
+        elif isinstance(harness, VLMHarness):
+            harness.request_capture = request_journal.record_prepared_request
     _TRACE_WRITERS[episode_dir] = trace_writer
     trace_writer.emit("episode.started", {"seed": seed, "duration_s": duration_s}, critical=True)
     (episode_dir / "inputs.jsonl").touch()
@@ -1396,6 +1403,10 @@ async def _run_game(
                 updated=latest_observation_updated,
             ))
             call_started = time.monotonic()
+            previous_capture_request_id = None
+            if isinstance(harness, VLMHarness) and harness.request_capture is not None:
+                previous_capture_request_id = harness.capture_request_id
+                harness.capture_request_id = f"{episode_id}:{decisions}"
             decision_completed_at: float | None = None
             decision_outcome = "failure"
             if isinstance(harness, VLMHarness):
@@ -1461,7 +1472,9 @@ async def _run_game(
                 if isinstance(harness, VLMHarness):
                     client = getattr(harness, "_client", None)
                     interaction = client.pop_logged_interaction() if client is not None else None
-                    request_id = f"{episode_id}:{decisions}"
+                    request_id = (harness.capture_request_id or observation.observation_id
+                                  if harness.request_capture is not None
+                                  else f"{episode_id}:{decisions}")
                     if isinstance(interaction, dict) and interaction.get("raw_message_sent"):
                         request_payload, image_parts = redact_multimodal_request(
                             interaction["raw_message_sent"])
@@ -1473,11 +1486,12 @@ async def _run_game(
                             "request_attempts": interaction.get("request_attempts"),
                             "screenshot_references": [{"path": str(screenshot_alias.relative_to(episode_dir)),
                                 "role": "current", "captured_at_gameplay_s": obs_t}]}
-                        _write_jsonl(episode_dir / "model_requests.jsonl", request_record)
-                        trace_writer.emit("model.request", request_record, elapsed_s=obs_t,
-                            correlations={"request_id": request_id,
-                                          "observation_id": observation.observation_id}, critical=True)
-                    failure_event = {"request_id": f"{episode_id}:{decisions}",
+                        if harness.request_capture is None:
+                            _write_jsonl(episode_dir / "model_requests.jsonl", request_record)
+                            trace_writer.emit("model.request", request_record, elapsed_s=obs_t,
+                                correlations={"request_id": request_id,
+                                              "observation_id": observation.observation_id}, critical=True)
+                    failure_event = {"request_id": request_id,
                         "observation_id": observation.observation_id, "state": "failed",
                         "latency_s": failure_latency,
                         "request_attempts": (interaction.get("request_attempts")
@@ -1491,6 +1505,8 @@ async def _run_game(
                     "error": f"{type(exc).__name__}: {exc}", "decision_latency_s": failure_latency})
                 break
             finally:
+                if isinstance(harness, VLMHarness) and harness.request_capture is not None:
+                    harness.capture_request_id = previous_capture_request_id
                 capture_in_progress = False
                 stop_sampling.set()
                 await sampler
@@ -1547,11 +1563,12 @@ async def _run_game(
                     "usage": decision.usage, "provider_metadata": decision.provider_metadata,
                     "inference_latency_s": inference_s,
                 }
-                _write_jsonl(episode_dir / "model_requests.jsonl", request_record)
+                if harness.request_capture is None:
+                    _write_jsonl(episode_dir / "model_requests.jsonl", request_record)
+                    trace_writer.emit("model.request", request_record, elapsed_s=obs_t,
+                        correlations={"request_id": request_id,
+                                      "observation_id": observation.observation_id}, critical=True)
                 _write_jsonl(episode_dir / "model_responses.jsonl", response_record)
-                trace_writer.emit("model.request", request_record, elapsed_s=obs_t,
-                    correlations={"request_id": request_id,
-                                  "observation_id": observation.observation_id}, critical=True)
                 trace_writer.emit("model.response", response_record, elapsed_s=obs_t,
                     correlations={"request_id": request_id,
                                   "observation_id": observation.observation_id}, critical=True)
