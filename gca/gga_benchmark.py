@@ -1593,10 +1593,11 @@ async def _run_game(
             previous_tick = tick
             jitter = abs((capture_start - started) - tick * GGA_DECISION_INTERVAL_S)
             execution_metrics["scheduling_jitter_s"].append(jitter)
-            trace_writer.emit("runtime.scheduling", {"tick": tick,
-                "jitter_s": jitter, "decision_interval_s": GGA_DECISION_INTERVAL_S},
-                elapsed_s=capture_start - started,
-                correlations={"observation_id": f"{episode_id}:{observations}"})
+            if artifact_profile == "diagnostic":
+                trace_writer.emit("runtime.scheduling", {"tick": tick,
+                    "jitter_s": jitter, "decision_interval_s": GGA_DECISION_INTERVAL_S},
+                    elapsed_s=capture_start - started,
+                    correlations={"observation_id": f"{episode_id}:{observations}"})
             capture_result = await manager.capture_screenshot_with_metadata(f"gga_obs_{observations:06d}.png")
             latest_capture_result = capture_result
             shot = capture_result.path
@@ -1732,7 +1733,8 @@ async def _run_game(
                 "boundary_lateness_s": round(
                     capture_start - (started + tick * GGA_DECISION_INTERVAL_S), 6),
             })
-            trace_writer.emit("runtime.observation_timing", {
+            if artifact_profile == "diagnostic":
+                trace_writer.emit("runtime.observation_timing", {
                 "observation_id": observation.observation_id,
                 "decision_tick": tick,
                 "capture_phase": "startup" if observations == 1 else "steady_state",
@@ -1749,7 +1751,7 @@ async def _run_game(
                 "scheduled_boundary_monotonic_s": started + tick * GGA_DECISION_INTERVAL_S,
                 "boundary_lateness_s": round(
                     capture_start - (started + tick * GGA_DECISION_INTERVAL_S), 6),
-            }, elapsed_s=obs_t, correlations={"observation_id": observation.observation_id})
+                }, elapsed_s=obs_t, correlations={"observation_id": observation.observation_id})
 
             stop_sampling = asyncio.Event()
             sampler = asyncio.create_task(_sample_frames(
@@ -1871,14 +1873,15 @@ async def _run_game(
                 stop_sampling.set()
                 await sampler
                 completed_at = decision_completed_at or time.monotonic()
-                trace_writer.emit("runtime.decision_timing", {
+                if artifact_profile == "diagnostic":
+                    trace_writer.emit("runtime.decision_timing", {
                     "observation_id": observation.observation_id,
                     "decision_started_monotonic_s": call_started,
                     "decision_completed_monotonic_s": completed_at,
                     "decision_latency_s": round(completed_at - call_started, 6),
                     "outcome": decision_outcome,
-                }, elapsed_s=time.monotonic() - started,
-                    correlations={"observation_id": observation.observation_id})
+                    }, elapsed_s=time.monotonic() - started,
+                        correlations={"observation_id": observation.observation_id})
             macro_proposal = (
                 proposal.macro_proposal
                 if proposal is not None and isinstance(harness, HybridHarness)

@@ -337,10 +337,21 @@ def _issue_evidence_context(data, root, issue):
             for index in indices[:40]:
                 traces.append({'episode': episode.name, 'line': index + 1,
                                'event': _compact_trace_event(rows[index])})
+                event = rows[index]
+                evidence_payload = event.get('payload') or {}
+                image_ref = (evidence_payload.get('path') if
+                    event.get('event_type') == 'evidence.screenshot_retained' else
+                    evidence_payload.get('screenshot'))
+                if isinstance(image_ref, str):
+                    candidate = episode / image_ref
+                    if candidate.is_file() and candidate.suffix.lower() in {'.png', '.jpg', '.jpeg'}:
+                        screenshots.append(str(candidate.relative_to(Path(root))))
             for number in observation_numbers:
-                candidate = episode/'screenshots'/f'observation_{number:06d}.png'
-                if candidate.is_file():
-                    screenshots.append(str(candidate.relative_to(Path(root))))
+                for directory in ('screenshots', 'observations', 'evidence'):
+                    for suffix in ('.png', '.jpg', '.jpeg'):
+                        candidate = episode / directory / f'observation_{number:06d}{suffix}'
+                        if candidate.is_file():
+                            screenshots.append(str(candidate.relative_to(Path(root))))
             # Existing issue evidence may name screenshots directly.
             for number in observation_numbers:
                 candidate = episode/'observations'/f'observation_{number:06d}.png'
