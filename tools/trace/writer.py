@@ -73,11 +73,8 @@ class TraceWriter:
              critical: bool = False) -> dict[str, Any]:
         before = time.perf_counter()
         now = time.monotonic()
-        with self._condition:
-            self._sequence += 1
-            sequence = self._sequence
         event = {
-            "schema_version": 1, "sequence": sequence,
+            "schema_version": 1, "sequence": 0,
             "event_id": uuid.uuid4().hex, "event_type": str(event_type),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "timestamp_monotonic": now, "elapsed_gameplay_s": elapsed_s if elapsed_s is not None else max(0.0, now - self.started),
@@ -85,6 +82,8 @@ class TraceWriter:
             "correlations": correlations or {}, "payload": payload or {},
         }
         with self._condition:
+            self._sequence += 1
+            event["sequence"] = self._sequence
             if not self._closed:
                 if len(self._queue) >= self.capacity:
                     self._counts["saturation"] += 1
