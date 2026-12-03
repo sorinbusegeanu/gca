@@ -2447,14 +2447,14 @@ async def run_gga_benchmark(args) -> int:
         (DEFAULT_CURRENT_VERSION if not has_custom_execution and not has_custom_model else None))
     if getattr(args, "benchmark_version", None) is None and benchmark_version is not None:
         args.benchmark_version = benchmark_version
-    profile = _version_execution_profile(benchmark_version)
-    duration_s = float(args.duration_s or profile.get("duration_s_per_game") or GGA_DEFAULT_DURATION_S)
+    execution_profile = _version_execution_profile(benchmark_version)
+    duration_s = float(args.duration_s or execution_profile.get("duration_s_per_game") or GGA_DEFAULT_DURATION_S)
     run_count = int(args.runs or 1)
     base_seed = int(args.seed)
     agent_kind = getattr(args, "agent", None) or "hybrid"
-    if getattr(args, "objective_reward_mode", None) is None and profile.get("objective_reward_mode"):
-        args.objective_reward_mode = profile["objective_reward_mode"]
-    for name, enabled in profile.get("capabilities", {}).items():
+    if getattr(args, "objective_reward_mode", None) is None and execution_profile.get("objective_reward_mode"):
+        args.objective_reward_mode = execution_profile["objective_reward_mode"]
+    for name, enabled in execution_profile.get("capabilities", {}).items():
         if getattr(args, name, None) is None:
             setattr(args, name, enabled)
     hybrid_config = _resolve_version_execution_profile(args, selected_ids=selected_ids,
@@ -2554,7 +2554,7 @@ async def run_gga_benchmark(args) -> int:
             "suite": "gga-practice",
             "games": list(selected_ids),
             "duration_s_per_game": duration_s,
-            "duration_override_s": (duration_s if duration_s != float(profile.get("duration_s_per_game", duration_s)) else None),
+            "duration_override_s": (duration_s if duration_s != float(execution_profile.get("duration_s_per_game", duration_s)) else None),
             "runs": run_count,
             "seed": base_seed,
             "repeat_seed_policy": ("same base seed for every repetition" if
@@ -2650,7 +2650,7 @@ async def run_gga_benchmark(args) -> int:
         "run_id": run_id,
         "games": list(selected_ids),
         "duration_s_per_game": duration_s,
-        "duration_override_s": (duration_s if duration_s != float(profile.get("duration_s_per_game", duration_s)) else None),
+        "duration_override_s": (duration_s if duration_s != float(execution_profile.get("duration_s_per_game", duration_s)) else None),
         "runs": run_count,
         "seed": base_seed,
         "repeat_seed_policy": ("same base seed for every repetition" if
