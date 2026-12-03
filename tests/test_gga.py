@@ -70,7 +70,7 @@ def test_priority_evidence_victim_and_physical_tactical_dispatch_deduplication()
     evidence = {index: {"priority": 10 if index < 99 else 90} for index in range(100)}
     assert _evidence_victim(evidence, 110) == 0
     assert _evidence_victim(evidence, 90) == 0
-    assert _evidence_victim(evidence, 10) is None
+    assert _evidence_victim(evidence, 10) == 0
 
     class Sink:
         def __init__(self):

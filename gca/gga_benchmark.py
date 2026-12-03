@@ -76,6 +76,19 @@ DEFAULT_CURRENT_VERSION = "V8.8.2"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
+def _tactical_server_interpreter(args: Any, *, project_root: Path = PROJECT_ROOT) -> str:
+    configured = getattr(args, "tactical_server_interpreter", None)
+    if configured:
+        return str(Path(configured).expanduser().resolve())
+    configured = os.environ.get("GCA_TACTICAL_SERVER_PYTHON")
+    if configured:
+        return str(Path(configured).expanduser().resolve())
+    isolated = project_root / ".venv-sglang" / "bin" / "python"
+    if isolated.is_file() and os.access(isolated, os.X_OK):
+        return str(isolated.resolve())
+    return sys.executable
+
+
 class _RamScreenshotStore:
     """Bounded RAM frame store; files are materialized only for path consumers."""
     def __init__(self, episode_id: str, *, capacity: int = 512,
@@ -205,9 +218,9 @@ def _evidence_priority(reason: str, capture: Any, observation_id: str) -> int:
 
 
 def _evidence_victim(evidence: Mapping[int, Mapping[str, Any]], incoming_priority: int) -> int | None:
-    """Choose only lower-value retained evidence for priority replacement."""
+    """Choose the oldest lowest-value evidence for priority replacement."""
     victim = min(evidence, key=lambda ident: evidence[ident]["priority"], default=None)
-    return victim if victim is not None and evidence[victim]["priority"] < incoming_priority else None
+    return victim if victim is not None and evidence[victim]["priority"] <= incoming_priority else None
 
 
 def _record_tactical_physical_dispatch(harness: HybridHarness, dispatched: dict[str, Any],
@@ -1281,6 +1294,7 @@ async def _run_game(
                                episode_id=episode_id, artifact_profile=artifact_profile)
     setattr(harness, "trace_writer", trace_writer)
     if isinstance(harness, HybridHarness):
+        harness._lean_artifacts = artifact_profile == "lean"
         harness.tactical_worker.event_sink = lambda kind, payload: trace_writer.emit(
             kind, payload, elapsed_s=max(0.0, time.monotonic() - trace_writer.started),
             correlations={key: payload.get(key) for key in
@@ -1313,6 +1327,13 @@ async def _run_game(
         frame_id = int(capture.metadata.get("frame_id", -1))
         priority = _evidence_priority(reason, capture, observation_id)
         if frame_id < 0 or frame_id in evidence_frame_ids or frame_id in evidence_pending_ids:
+            return
+        ordinary_count = sum(1 for item in evidence_meta.values() if item["priority"] < 90)
+        if priority < 90 and ordinary_count >= 90 and frame_id not in evidence_frame_ids:
+            trace_writer.emit("evidence.screenshot_dropped", {
+                "frame_id": frame_id, "observation_id": observation_id,
+                "reason": "reserved_capacity_for_late_critical_evidence",
+                "priority": priority}, correlations={"observation_id": observation_id}, critical=True)
             return
         victim = None
         if len(evidence_frame_ids) >= 100:
@@ -1390,7 +1411,7 @@ async def _run_game(
         rank = _evidence_priority(reason, capture, observation_id)
         if len(evidence_queue) >= 16:
             worst = max(range(len(evidence_queue)), key=lambda idx: evidence_queue[idx][0])
-            if evidence_queue[worst][0] <= -rank:
+            if evidence_queue[worst][0] < -rank:
                 trace_writer.emit("evidence.screenshot_dropped", {
                     "frame_id": frame_id, "observation_id": observation_id,
                     "reason": "bounded_evidence_queue_priority", "priority": rank}, critical=True)
@@ -3299,8 +3320,7 @@ async def run_gga_benchmark(args) -> int:
         "precision": getattr(args, "tactical_precision", "bfloat16"), "thinking": "off",
         "server_ownership": "external" if tactical_endpoint_external else
             "managed_local" if tactical_enabled else "disabled",
-        "server_interpreter": (getattr(args, "tactical_server_interpreter", None)
-                                or sys.executable) if tactical_enabled else None,
+        "server_interpreter": _tactical_server_interpreter(args) if tactical_enabled else None,
         "server_log": str(output / "tactical_server.log")
                       if tactical_enabled and not tactical_endpoint_external else None,
         "startup_timeout_s": float(getattr(args, "tactical_startup_timeout_s", 600.0)),
@@ -3466,7 +3486,7 @@ async def run_gga_benchmark(args) -> int:
             endpoint=tactical_endpoint,
             precision=getattr(args, "tactical_precision", "bfloat16"),
             startup_timeout_s=float(getattr(args, "tactical_startup_timeout_s", 600.0)),
-            interpreter=getattr(args, "tactical_server_interpreter", None),
+            interpreter=_tactical_server_interpreter(args),
             log_path=output / "tactical_server.log")
         try:
             ownership = await tactical_server_manager.ensure_ready()
@@ -3559,11 +3579,11 @@ async def run_gga_benchmark(args) -> int:
             if warmup.get("status") == "failed":
                 config["tactical_vlm"]["server_error"] = warmup.get("error")
                 config["tactical_vlm"]["server_interpreter"] = (
-                    getattr(args, "tactical_server_interpreter", None) or sys.executable)
+                    _tactical_server_interpreter(args))
                 config["tactical_vlm"]["server_log"] = (
                     str(output / "tactical_server.log") if tactical_server_manager else None)
             config["tactical_vlm"].setdefault("server_interpreter",
-                getattr(args, "tactical_server_interpreter", None) or sys.executable)
+                _tactical_server_interpreter(args))
             config["tactical_vlm"].setdefault("server_command",
                 list(tactical_server_manager.command) if tactical_server_manager else None)
             config["tactical_vlm"].setdefault("server_log",

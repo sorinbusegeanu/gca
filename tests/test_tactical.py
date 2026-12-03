@@ -30,6 +30,21 @@ def test_tactical_profile_is_sglang_bf16_and_v882_is_canonical():
     assert _version_execution_profile("V8.7")["capabilities"]["tactical_vlm"] is True
 
 
+def test_tactical_server_interpreter_prefers_explicit_then_isolated_environment(tmp_path, monkeypatch):
+    from gca.gga_benchmark import _tactical_server_interpreter
+    isolated = tmp_path / ".venv-sglang" / "bin" / "python"
+    isolated.parent.mkdir(parents=True)
+    isolated.touch()
+    isolated.chmod(0o755)
+    monkeypatch.delenv("GCA_TACTICAL_SERVER_PYTHON", raising=False)
+    assert _tactical_server_interpreter(SimpleNamespace(tactical_server_interpreter=None),
+        project_root=tmp_path) == str(isolated.resolve())
+    external = tmp_path / "cuda-python"
+    external.touch()
+    assert _tactical_server_interpreter(SimpleNamespace(
+        tactical_server_interpreter=str(external)), project_root=tmp_path) == str(external.resolve())
+
+
 def test_current_profile_uses_v882_all_four_games_300s_seed67_and_lean():
     profile = _version_execution_profile("V8.8.2")
     assert profile["duration_s_per_game"] == 300 and profile["runs"] == 1
@@ -386,3 +401,33 @@ def test_vlm_history_trim_does_not_delete_capture_store_owned_images(tmp_path):
     harness._screenshots = deque([image_path, tmp_path / "newer.jpg"])
     harness._trim_screenshots()
     assert image_path.exists()
+
+
+def test_minimal_http_vlm_uses_ram_image_and_filters_missing_optional_history(tmp_path):
+    from harnesses.base import HarnessObservation
+    from harnesses.vlm.harness import VLMConfig, VLMHarness
+    from agents.types import ContextEntry
+
+    calls = []
+    class Client:
+        def get_actions(self, screenshot, context_entries, deadline, screenshot_bytes=None):
+            calls.append((screenshot, tuple(context_entries), deadline, screenshot_bytes))
+            return []
+        def pop_logged_interaction(self):
+            return {}
+
+    frame_bytes = BytesIO()
+    Image.new("RGB", (20, 12), "orange").save(frame_bytes, format="JPEG")
+    captured = preprocess_frame(CapturedFrame(10, "episode", 1.0, 1.0, frame_bytes.getvalue()))
+    absent = tmp_path / "evicted-history.jpg"
+    harness = VLMHarness(model_id="codex-player", config=VLMConfig(minimal_context=True))
+    harness.profile = SimpleNamespace(backend="http_chat")
+    harness._client = Client()
+    observation = HarnessObservation(0, .2, screenshot_path=tmp_path / "ram-only-current.jpg",
+        episode_id="episode", observation_id="episode:0", visual_frame=captured,
+        memory_context=(ContextEntry(type="image", role="user", image_path=absent),))
+    import asyncio
+    asyncio.run(harness.step(observation))
+    assert calls[0][0] == observation.screenshot_path
+    assert calls[0][3] == captured.compressed_rgb
+    assert calls[0][1] == ()

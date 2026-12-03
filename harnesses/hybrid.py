@@ -3808,6 +3808,7 @@ class HybridHarness:
                          decision=decision,
                          macro_proposal=macro_proposal)
         arbitration_completed = time.monotonic()
+        lean_artifacts = bool(getattr(self, "_lean_artifacts", False))
         self.last_trace = {
             "guidance_valid": current_guidance_valid,
             "guidance": guidance.__dict__ if guidance and hasattr(guidance, "__dict__") else (
@@ -3827,8 +3828,10 @@ class HybridHarness:
             "strategic_recovery_applicable": strategic_recovery,
             "cpu_suppressed_by_lifecycle": bool(lifecycle_control and cpu.decision.plan.actions),
             "visual_signatures_recognized": len(visual_matches),
-            "lifecycle_metrics": {key: value for key, value in self.lifecycle_manager.metrics.items()
-                if key not in {"states", "state_seconds", "recovery_latency_s"}},
+            **({} if lean_artifacts else {
+                "lifecycle_metrics": {key: value for key, value in self.lifecycle_manager.metrics.items()
+                    if key not in {"states", "state_seconds", "recovery_latency_s"}},
+            }),
             "guidance_influenced_cpu": influenced,
             "guidance_effect": dict(self.explorer.last_guidance_effect),
             "scene_changed": scene_changed,
@@ -3849,7 +3852,7 @@ class HybridHarness:
                 "applicability_conditions": (completed.applicability_conditions
                                              if completed else None),
             "inference_pending": bool(self._task and not self._task.done()),
-            "temporal_memory": self.temporal_memory.summary(),
+            **({} if lean_artifacts else {"temporal_memory": self.temporal_memory.summary()}),
             "action_effects": [asdict(effect) for effect in new_effects],
             "internal_reward_updates": list(self.explorer.last_reward_updates),
             "generated_controller_id": generated_controller_id,
@@ -3867,10 +3870,14 @@ class HybridHarness:
                 "recovery_failed": lifecycle_decision.recovery_failed,
                 "confidence": lifecycle_decision.confidence,
                 "evidence": list(lifecycle_decision.evidence)},
-            "action_rejections": copy.deepcopy(self.learned_rejections[-8:]),
+            **({} if lean_artifacts else {
+                "action_rejections": copy.deepcopy(self.learned_rejections[-8:]),
+            }),
             "recognized_visual_signatures": visual_matches,
             "objective_reward_events": [asdict(item) for item in self._last_reward_events],
-            "objective_reward_metrics": dict(self.objective_reward_engine.metrics),
+            **({} if lean_artifacts else {
+                "objective_reward_metrics": dict(self.objective_reward_engine.metrics),
+            }),
             "tactical_recommendation": ({
                 "request_id": self._tactical_recommendation_id,
                 "candidate_id": self._tactical_candidate_id,
