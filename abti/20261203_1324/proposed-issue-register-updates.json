@@ -1,0 +1,323 @@
+{
+  "benchmark": "20261203_1324",
+  "issues": [
+    {
+      "issue_id": "V81-02",
+      "title": "Missed decision boundaries",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots, Off Line",
+      "evidence": "ABTI R-04 reports 1,434 missed decision boundaries. The benchmark has zero decision timeouts and execution errors; aggregate observation-to-action p95 is 0.738 s. Prior register V81-02 includes V81-04 as an alias and records earlier boundary overruns.",
+      "source": "Run 20261203_1324, check R-04 and metrics.latency_s; docs/abti-issues.md entry V81-02.",
+      "root_cause": "Not established. The supplied evidence reports missed boundaries but does not attribute them to a specific latency or scheduling cause.",
+      "roadmap_milestone": "V8.3",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "What accounts for the missed boundaries, and do they reflect a repeatable runtime bottleneck?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI R-04 reports 1,434 missed decision boundaries. The benchmark has zero decision timeouts and execution errors; aggregate observation-to-action p95 is 0.738 s. Prior register V81-02 includes V81-04 as an alias and records earlier boundary overruns.",
+      "classification_source": "Run 20261203_1324, check R-04 and metrics.latency_s; docs/abti-issues.md entry V81-02.",
+      "classification_root_cause": "Not established. The supplied evidence reports missed boundaries but does not attribute them to a specific latency or scheduling cause.",
+      "registered_issue_evidence": "## V81-02 · Decision boundary overruns\n\nThe Cavebots event `22ce91f4f6b24054804ac1df53825c72` records five missed\nboundaries after the initial 1.099712 s capture. Cavebots missed 64 boundaries\nand Asteroid Capitalist missed one. V81-04 is an alias for the startup evidence.\nAcceptance requires a timing record or an explicit unresolved attribution for\neach skipped boundary and a demonstrated reduction before claiming a speedup.",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V81-03",
+      "title": "Score regressions against V8.1b",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots, Off Line",
+      "evidence": "Aggregate score is 0.13045 versus compatible V8.1b 0.168956 (delta -0.038506); all four games regressed, with deltas -0.039931, -0.001110, -0.040000, and -0.072983 respectively. Prior register V81-03 tracks score regressions; V8.1b is the compatible scored reference in the supplied evidence.",
+      "source": "Run 20261203_1324, references and regressions; docs/abti-issues.md entry V81-03.",
+      "root_cause": "Not established; the benchmark identifies outcome differences but does not show their cause.",
+      "roadmap_milestone": "V8.3",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which behavioral differences explain the regressions against V8.1b, and are they repeatable under controlled comparisons?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Aggregate score is 0.13045 versus compatible V8.1b 0.168956 (delta -0.038506); all four games regressed, with deltas -0.039931, -0.001110, -0.040000, and -0.072983 respectively. Prior register V81-03 tracks score regressions; V8.1b is the compatible scored reference in the supplied evidence.",
+      "classification_source": "Run 20261203_1324, references and regressions; docs/abti-issues.md entry V81-03.",
+      "classification_root_cause": "Not established; the benchmark identifies outcome differences but does not show their cause.",
+      "registered_issue_evidence": "## V81-03 · Score regressions\n\nAgainst V8.0-corrected, Asteroid Capitalist fell from 640 to 300 and Cavebots\nfrom 223 to 165. Acceptance requires matched trace intervals that explain the\nbehavioral differences and a regression test for any confirmed defect.",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V81-05",
+      "title": "Lifecycle confirmation and recovery exhaustion",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots, Off Line",
+      "evidence": "Asteroid Capitalist spent 82.77% in uncertain lifecycle state, Blarglike 99.74% uncertain, and Cavebots 100% uncertain; none recorded active gameplay time. Off Line spent 98.6% in recovery_exhausted and ABTI E-02 reports exhaustion for 295.409/299.600 seconds. The register says V81-05 remains open pending positive active evidence, bounded recovery, and CPU fallback under uncertainty.",
+      "source": "Run `data/experiments/V8.3/20261203_1324`, Off Line episode `20261203_1324_r01_off_line`: `agent_observations/observation_000000.png`, `observation_000021.png`, `model_responses.jsonl`, `inputs.jsonl`, `decisions.jsonl`, and `trace.jsonl`. In `harnesses/lifecycle.py`, `_consume_ocr` retains OCR while its perceptual-hash distance is at most 0.12 (lines 583–609); the startup-hash title fallback is in `observe` (around lines 805–838); retry exhaustion and state-dependent CPU eligibility are around lines 907–978. In `harnesses/hybrid.py`, lifecycle ownership arbitration and fallback to the CPU plan are around lines 3413–3482. The authoritative V8.1 acceptance criteria are in `docs/roadmap.md` lines 226–231; the issue remains open in `docs/abti-issues.md` lines 37–58.",
+      "root_cause": "For Off Line, the startup-state guard appears to mistake a changed gameplay frame for an unchanged startup frame: the saved screenshot changes from the title to active play, but lifecycle remains `title` and exhausts its three-attempt limit. The delayed lifecycle response reinforces the stale title classification and contains no active finding. The runtime resumes ordinary CPU actions after exhaustion; it also resumes them in uncertain state when no lifecycle action or recovery owns the slot. The trace and implementation establish this Off Line mechanism, but do not establish the specific evidence failure for every other affected game.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "high",
+      "investigation_question": "Why did positive active gameplay remain unconfirmed and Off Line recovery exhaust, and does the runtime resume ordinary CPU play when lifecycle state is uncertain?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Asteroid Capitalist spent 82.77% in uncertain lifecycle state, Blarglike 99.74% uncertain, and Cavebots 100% uncertain; none recorded active gameplay time. Off Line spent 98.6% in recovery_exhausted and ABTI E-02 reports exhaustion for 295.409/299.600 seconds. The register says V81-05 remains open pending positive active evidence, bounded recovery, and CPU fallback under uncertainty.",
+      "classification_source": "Run 20261203_1324, per_game lifecycle_state_percent/active_gameplay_s/recovery and checks E-01/E-02; docs/abti-issues.md entry V81-05.",
+      "classification_root_cause": "Lifecycle evidence did not establish active play in three games, while Off Line recovery was exhausted for nearly the full episode. The supplied evidence does not establish the implementation cause.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.\n\n\nImplementation and regression coverage were added in `harnesses/hybrid.py` and\n`harnesses/lifecycle.py`; focused tests cover saved Off Line startup/restart\nscreenshots, the Asteroid Capitalist active response, canonical lifecycle labels,\nrecovery arbitration and post-dispatch verification. The complete suite passed\n(439 passed, 1 existing Starlette deprecation warning). The authorized V8.1b run\n`20261203_0704` is not valid acceptance evidence: each episode stopped after\n0.631–1.932 seconds with an execution error and zero active-gameplay seconds.\nThe common `TypeError` was reproduced from saved decision inputs, traced to the\nnew rejection-attribution dictionary being initialized as a list, corrected,\nand replayed offline successfully. No gameplay rerun was made. ABTI's artifact\nanalysis was limited (about 284 seconds of investigation); exact usage is\nrecorded in the run's staged-investigation artifacts. This issue remains open\nuntil a successful benchmark demonstrates positive active evidence, bounded\nrecovery, and CPU fallback under uncertainty.",
+      "confirmed_evidence": "In Off Line, the saved startup screenshot shows “press space to start.” The initial lifecycle response arrived 5.76 seconds after its request and classified only the title screen, with a Space action. The trace records three dispatched Space attempts, then `recovery_exhausted` at 4.41 seconds. Observation 21 at that time visibly shows gameplay underway (score 23), while the lifecycle decision still reports “unchanged startup frame.” CPU actions are dispatched and completed from that observation onward. In Blarglike, the supplied trace likewise shows CPU resuming after lifecycle state becomes uncertain. The Off Line trace confirms three attempts, despite the supplied E-02 summary saying zero; that counter discrepancy remains unresolved.",
+      "confidence": "High for Off Line recovery exhaustion and CPU fallback; medium for the stale perceptual-hash explanation because the saved trace does not expose the hash values or OCR source used at observation 21. Incomplete for the separate active-confirmation causes in Asteroid Capitalist, Blarglike, and Cavebots.",
+      "correction": "Review the startup title guard and its perceptual-hash comparison so a changed gameplay frame cannot keep stale title evidence alive. Use frame-change or other agent-visible transition evidence to invalidate the startup classification, then allow a current active finding to promote the state. Keep lifecycle recovery bounded; once uncertain, exhausted, or no longer visibly actionable, allow ordinary CPU decisions and input dispatch. Reconcile the E-02 attempt count against the trace before updating the issue evidence.",
+      "test": "No tests or gameplay were run, as requested. Acceptance should be demonstrated in a successful standard four-game 300-second benchmark: Off Line must transition from the visible title to confirmed active state after its start input; recovery must remain within its configured bound (at most three attempts for the current retry limit); and uncertain state must permit an ordinary CPU decision to dispatch and complete. Record the state transitions, dispatches, and post-dispatch screenshots in the run artifacts.",
+      "acceptance": "Close V81-05 only when a successful benchmark records positive active evidence and active lifecycle state where play is visible, bounded recovery where instructions visibly apply, and completed ordinary CPU actions while state is uncertain. Resolve the Off Line trace/E-02 attempt-count discrepancy. The current run does not meet that acceptance.",
+      "updated_classification": {
+        "category": "CAPABILITY_GAP",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.1",
+        "target_version": "V8.1",
+        "blocks_progression": true,
+        "justification": "The V8.1 roadmap explicitly covers visual lifecycle recognition, bounded recovery, uncertainty fallback, and marks V81-05 acceptance as a progression blocker. This run confirms the blocker remains: Off Line visibly enters gameplay without active lifecycle confirmation, and evidence for all affected games is not yet resolved."
+      },
+      "uncertainties": "The Off Line trace supports a likely perceptual-hash collision or stale startup evidence, but does not log the comparison values needed to prove which guard kept `title` active. The current artifacts examined do not identify the distinct cause in Asteroid Capitalist, Blarglike, and Cavebots. The E-02 count of zero attempts conflicts with three dispatched, trace-confirmed Space presses.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-06",
+      "title": "Rejection cue attribution and penalty effect",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "Cavebots",
+      "evidence": "This run records zero action rejections across all games, and F9-04 has insufficient evidence with zero eligible samples. Prior register V81-06 remains open because the partial V8.1b run had no rejection onset; runtime validation of cue attribution, penalty application, duplicate prevention, and changed CPU selection is still pending.",
+      "source": "Inspected Cavebots trace around observations 551–569 in data/experiments/V8.3/20261203_1324/episodes/20261203_1324_r01_cavebots/trace.jsonl; viewed agent_observations/observation_000553.png; inspected dispatch collection, attribution, and penalty code in harnesses/lifecycle.py and harnesses/hybrid.py, plus CPU penalty selection in harnesses/cpu/adaptive_explorer.py. The register and roadmap identify V81-06 as an open V8.1 progression blocker.",
+      "root_cause": "Likely stale cue attribution: the delayed recognition retains the cue’s original observation ID, while the attribution path in harnesses/hybrid.py selects eligible dispatches using the current observation’s capture time. At recognition, that can associate an old cue with later actions or leave multiple eligible dispatches ambiguous. The run’s trace does not establish which dispatches the attribution path considered at cue onset, so this remains a supported hypothesis rather than a confirmed runtime cause.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "high",
+      "investigation_question": "On a fresh rejection cue onset, does the uniquely supported target receive one penalty, unrelated candidates remain unpenalized, and CPU selection change without duplicate penalties?",
+      "functions": [
+        "F2",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "This run records zero action rejections across all games, and F9-04 has insufficient evidence with zero eligible samples. Prior register V81-06 remains open because the partial V8.1b run had no rejection onset; runtime validation of cue attribution, penalty application, duplicate prevention, and changed CPU selection is still pending.",
+      "classification_source": "Run 20261203_1324, per_game action_rejections and check F9-04; docs/abti-issues.md entry V81-06.",
+      "classification_root_cause": "Not established for this run: no rejection onset occurred to exercise attribution or penalty behavior. Earlier evidence documented mismatched action identities and offline fixes, but not a fresh runtime confirmation.",
+      "registered_issue_evidence": "## V81-06 · Rejection attribution\n\nCavebots learned three invalid-dig signatures (including event\n`2fb153f41f2f4f55b5e818dff2ede419`), and 538 decision-level rejection matches\nwere logged. No penalties were recorded. Recorded action hints used `click`\nwhile the runtime adapts Cavebots clicks to `click_hold`. Those actions\nnow share an identity for attribution and penalties. Acceptance requires\nreplay of a fresh cue onset with a uniquely supported dispatch and suppression\nof that target without penalizing unrelated actions. The historical absence of\npenalties has additional possible causes and remains under investigation.\n\n\nThe implementation now collects all eligible preceding physical dispatches\nacross applicable hints and only attributes a cue when their union is unique.\nTrace records carry cue observation, physical dispatch, execution, action/target\nand penalty references. Focused regressions cover Cavebots observations\n1035–1037 and the competing-hints case (one ambiguous hint plus one singleton\nhint must remain unattributed); the full suite passed as recorded under V81-05.\nIn the partial V8.1b run `20261203_0704`, no rejection onset occurred, so the\nnormal runtime chain from cue through penalty to the next CPU selection was not\nobserved. The historical replay is offline evidence only. V81-06 remains open\nuntil a fresh runtime onset confirms one target-specific 0.8 penalty, no penalty\nfor unrelated candidates, no duplicate on a persistent cue, and changed next\neligible CPU selection.",
+      "confirmed_evidence": "Read-only inspection found a clear rejection cue in Cavebots agent observation 553: “Error: can’t dig here” above an “Unreachable block.” A click-hold at observation 552 preceded it. The cue was recognized in decisions 567–569, but each signature retained source observation 553 and had no associated action. Those decisions recorded no action rejection. Their penalty-effect records show candidate selection changes, but the penalized candidates were already present before the cue, so this does not confirm a cue-caused penalty or selection change. The current run therefore does not establish the requested end-to-end behavior.",
+      "confidence": "Medium for the stale-observation mismatch as a likely cause; high that this run does not confirm a target-specific penalty, duplicate prevention, or cue-driven CPU selection change.",
+      "correction": "Preserve the cue’s source observation and capture timestamp through recognition. Resolve causal dispatches against that source timestamp, require exactly one supported physical dispatch across all hints, then apply one target-specific 0.8 penalty keyed by cue onset/dispatch. Do not penalize on persistent observations; expose the attributed penalty and counterfactual selection in trace evidence.",
+      "test": "Use a saved or synthetic trace fixture with the observation-553 cue and its preceding dispatch, followed by later unrelated clicks before recognition. Confirm attribution selects only the source-time dispatch; repeated presentations of the same cue add no penalty; unrelated candidates remain at zero penalty; and the next eligible CPU selection differs from the unpenalized counterfactual. No tests or gameplay were run for this investigation.",
+      "acceptance": "For one fresh, uniquely supported rejection onset, trace evidence must link cue source observation and capture time to exactly one preceding physical dispatch, record exactly one 0.8 penalty for that target, show zero penalty for unrelated candidates, show no additional penalty while the cue persists, and show the next eligible CPU choice differs from its unpenalized counterfactual. Verify the full chain in a fresh runtime trace before closing V81-06.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F4",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.1",
+        "target_version": "V8.1",
+        "blocks_progression": true,
+        "justification": "The V8.1 roadmap explicitly includes cue-to-dispatch correlation and contextual penalty effects, and its acceptance requires confirmed rejection to change matching action selection. V81-06 remains an open progression blocker; this investigation does not change the persistent register."
+      },
+      "uncertainties": "No fresh cue-onset-to-penalty runtime chain is present. The trace shows delayed recognition of the screenshot-553 cue, but does not provide enough direct evidence to prove the attribution timestamp mismatch caused the missing penalty. Persistent-cue duplicate prevention and causal CPU-selection change remain unverified.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "ABTI-B03",
+      "title": "Score normalization or aggregate calculation mismatch",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots, Off Line",
+      "evidence": "ABTI B-03 fails, stating score normalization or aggregate does not match the official calculation. The run reports aggregate 0.13045 and 4/4 scored coverage, but the supplied check has no detailed evidence identifying which score or calculation is incorrect.",
+      "source": "Read-only inspection of `tools/abti/checks.py` (B-03 comparison), `gca/gga.py` (normalization and unweighted mean), `gca/gga_benchmark.py` (`_mean` and results serialization), `data/experiments/V8.3/20261203_1324/results.json`, and `docs/roadmap.md`. No gameplay, screenshots, tests, or file modifications were needed for this numerical question.",
+      "root_cause": "B-03’s tolerance is tighter than the benchmark writer’s six-decimal aggregate rounding. The mismatch is in the benchmark-level aggregate comparison; no per-game normalization or run-aggregate mismatch is indicated.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which raw-to-normalized score or aggregate calculation differs from the official formula?",
+      "functions": [
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI B-03 fails, stating score normalization or aggregate does not match the official calculation. The run reports aggregate 0.13045 and 4/4 scored coverage, but the supplied check has no detailed evidence identifying which score or calculation is incorrect.",
+      "classification_source": "Run 20261203_1324, check B-03.",
+      "classification_root_cause": "Not established; the check does not specify whether the mismatch is in per-game normalization or aggregate calculation.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In `results.json`, all four raw scores normalize to their stored per-game values using the official formula: Asteroid Capitalist 210/5760 = 0.0364583333; Blarglike (1−1)/(902−1) = 0; Cavebots 272/600 = 0.4533333333; Off Line 25/781 = 0.0320102433. Their unweighted mean is 0.1304504774861289, matching the run aggregate. The benchmark-level aggregate is 0.13045. `gga_benchmark.py` computes that value with `_mean`, which rounds to six decimal places; the resulting float omits the trailing zero. B-03 compares it to the unrounded mean with absolute and relative tolerances of 1e-7, so the 4.77e-7 rounding difference triggers the failure.",
+      "confidence": "High. The saved result values, official normalization formula, aggregate formula, writer precision, and check tolerance account for the reported mismatch.",
+      "correction": "Make B-03 account for the benchmark writer’s six-decimal rounding when comparing the top-level aggregate, or preserve the unrounded aggregate in results. Keep per-game normalization and per-run aggregate checks at their existing precision. The roadmap does not identify a milestone for this generic benchmark-check precision issue, so the association remains Unresolved.",
+      "test": "Read-only calculation confirms the four stored normalized scores and their mean match the official formulas. No tests were run, as requested.",
+      "acceptance": "For the saved case, B-03 passes with no per-game or per-run errors when the top-level value is the six-decimal representation of the mean 0.1304504774861289. Add a deterministic check covering six-decimal rounding at its maximum expected difference (0.0000005), while still failing a value that differs beyond the documented rounding allowance.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "low",
+        "functions": [
+          "F8"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The ABTI scoring check rejects a correctly rounded benchmark aggregate because its tolerance is tighter than the writer’s precision. This is a low-severity validation defect; the authoritative roadmap provides no supported milestone association for correcting this generic score-check behavior."
+      },
+      "uncertainties": "None material to identifying the mismatch. The persistent issue register was not changed.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "ABTI-R06",
+      "title": "Inference, cancellation, or response parsing failures",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Blarglike, Off Line",
+      "evidence": "ABTI R-06 warns that inference failure, unexpected cancellation, or response parsing failure occurred and supplies representative events from these three episodes. Episodes still completed with zero reported execution errors and decision timeouts; the evidence does not disambiguate failure types or show impact on scores.",
+      "source": "Run 20261203_1324, check R-06 event references.",
+      "root_cause": "Not established; the check groups inference failure, cancellation, and parsing failure without identifying which occurred for each event.",
+      "roadmap_milestone": "V8.3",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which failure class occurred in each cited event, and did it suppress useful decisions or affect gameplay outcomes?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI R-06 warns that inference failure, unexpected cancellation, or response parsing failure occurred and supplies representative events from these three episodes. Episodes still completed with zero reported execution errors and decision timeouts; the evidence does not disambiguate failure types or show impact on scores.",
+      "classification_source": "Run 20261203_1324, check R-06 event references.",
+      "classification_root_cause": "Not established; the check groups inference failure, cancellation, and parsing failure without identifying which occurred for each event.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "ABTI-E01",
+      "title": "Lifecycle uncertainty telemetry gap",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots",
+      "evidence": "ABTI E-01 warns of lifecycle uncertainty, but its supplied evidence rows have null event, timestamp, elapsed time, episode, and artifact. Per-game lifecycle summaries show substantial uncertain time and no active gameplay in these games, but do not establish the specific E-01 recovery branch described by the check.",
+      "source": "Read-only inspection of `tools/abti/checks.py` E-01/E-02 calculation, the lifecycle event emission condition in `harnesses/hybrid.py`, lifecycle records in the three named episode traces, and V8.1 roadmap text. No gameplay was run and no files were modified.",
+      "root_cause": "The established gap is attribution in ABTI’s E-01 report: it classifies aggregate state durations, discarding episode and interval/event provenance. Runtime telemetry does capture some lifecycle transitions and uncertainty evaluations, but the logger is conditional (transition, positive gameplay evidence, or visual match), so it does not provide a continuous event stream from which all uncertain-duration intervals can be reconstructed. Evidence supports prolonged uncertainty; it does not establish that a recovery branch caused E-01.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which lifecycle transitions or recovery branches caused E-01, and can their event-level evidence be persisted for attribution?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI E-01 warns of lifecycle uncertainty, but its supplied evidence rows have null event, timestamp, elapsed time, episode, and artifact. Per-game lifecycle summaries show substantial uncertain time and no active gameplay in these games, but do not establish the specific E-01 recovery branch described by the check.",
+      "classification_source": "Run 20261203_1324, check E-01 and per_game lifecycle summaries.",
+      "classification_root_cause": "Not established; event-level evidence for the reported lifecycle uncertainty branch is absent.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "E-01 warns via the duration branch: it aggregates `lifecycle_state_seconds` for `uncertain`/`unknown` and emits per-game occurrences, which explains their missing event, time, episode, and artifact fields. The relevant traces do retain some lifecycle evidence: Asteroid Capitalist has `unknown->uncertain` at 0.236s and `uncertain->active` at 248.258s; Blarglike has `unknown->title` at 0.228s, including a `press_key r` action, then `title->uncertain` at 1.013s; Cavebots has `unknown->uncertain` at 0.238s and repeated uncertain-state evidence later. The records say “no positive gameplay or lifecycle evidence”; they do not identify a recovery-exhaustion branch. The initial trace records inspected contain no screenshot artifact path.",
+      "confidence": "High that E-01 is triggered by aggregate uncertain/unknown duration and that report construction drops provenance; medium on complete runtime-event coverage because only targeted trace intervals were inspected. Exact causal recovery branches are unconfirmed.",
+      "correction": "For each E-01 occurrence, persist episode ID, game ID, lifecycle state, interval start/end elapsed time, duration, and the trace event IDs that establish its boundaries. Emit a lifecycle event when state changes and when a recovery action is attempted, dispatched, confirmed, fails, or exhausts; link observations and screenshot artifact paths when available. Derive the E-01 warning from these intervals while retaining aggregate totals, and distinguish unobserved intervals from confirmed state time.",
+      "test": "No test was run, as requested for this read-only investigation. Validate the proposed correction offline against saved traces: every E-01 warning must link to at least one episode and trace event; interval durations must reconcile with the summary state seconds within 0.1s per episode; recovery-attempt, dispatch, outcome, and exhaustion fields must be explicit or marked unavailable.",
+      "acceptance": "For every E-01 occurrence, the report provides non-null episode and interval provenance, lifecycle state, event IDs, and available observation/screenshot references. Summed attributed uncertain/unknown intervals reconcile to the existing per-game totals within 0.1 seconds. Recovery-branch attribution is claimed only when a trace event explicitly records that branch; otherwise it is reported as unresolved.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "E-01’s provenance loss is confirmed in the ABTI aggregation/report path, while lifecycle state and some transitions are already recorded at runtime. V8.1 covers lifecycle management but its authoritative scope does not specifically establish E-01 interval attribution as an acceptance item; no supported roadmap association is confirmed."
+      },
+      "uncertainties": "The event evidence confirms initial uncertain transitions for all three games and a later active transition for Asteroid Capitalist, plus a title-to-uncertain transition for Blarglike. It does not establish every interval boundary or recovery branch behind the aggregate warnings. The inspected records provide no screenshot artifact references, so visual confirmation of those transitions is unavailable. The investigation is therefore incomplete on exact per-game branch attribution.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V82-01",
+      "title": "Objective-linked indicator discovery",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots, Off Line",
+      "evidence": "ABTI V82-01 warns that valid objective-linked indicator discoveries were 0/0. The response mode disables structured objectives (F1-01 is NOT_APPLICABLE), so no eligible indicator discoveries were available to assess. The register notes V8.2 gameplay validation is pending, not that this is a confirmed defect.",
+      "source": "Run 20261203_1324, checks V82-01 and F1-01; docs/abti-issues.md V8.2 implementation status.",
+      "root_cause": "No structured objective evidence was enabled for this coaching response mode, leaving the check without eligible discoveries.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "When objective reward extraction is exercised with eligible structured objectives, are objective-linked indicators discovered and validated?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI V82-01 warns that valid objective-linked indicator discoveries were 0/0. The response mode disables structured objectives (F1-01 is NOT_APPLICABLE), so no eligible indicator discoveries were available to assess. The register notes V8.2 gameplay validation is pending, not that this is a confirmed defect.",
+      "classification_source": "Run 20261203_1324, checks V82-01 and F1-01; docs/abti-issues.md V8.2 implementation status.",
+      "classification_root_cause": "No structured objective evidence was enabled for this coaching response mode, leaving the check without eligible discoveries.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V82-02",
+      "title": "Objective reward evidence unavailable",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots, Off Line",
+      "evidence": "Checks V82-02 through V82-10 are all INSUFFICIENT_EVIDENCE; the run lists them as missing evidence. The benchmark used V8.1b-coaching and objective_reward_mode coach, while F1-01 states structured objectives are disabled for this response mode. No supplied evidence establishes measurement integrity, temporal consistency, reward semantics or attribution, learning influence, duplicate prevention, evaluator isolation, extraction latency, or reward/progress alignment.",
+      "source": "Run 20261203_1324, checks V82-02–V82-10, missing_evidence, and F1-01; docs/abti-issues.md V8.2 implementation status.",
+      "root_cause": "The run did not provide eligible objective reward pipeline evidence; the checks therefore cannot establish correctness or failure.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "What evidence does a matched V8.2 benchmark produce for each objective reward extraction and alignment check?",
+      "functions": [
+        "F1",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Checks V82-02 through V82-10 are all INSUFFICIENT_EVIDENCE; the run lists them as missing evidence. The benchmark used V8.1b-coaching and objective_reward_mode coach, while F1-01 states structured objectives are disabled for this response mode. No supplied evidence establishes measurement integrity, temporal consistency, reward semantics or attribution, learning influence, duplicate prevention, evaluator isolation, extraction latency, or reward/progress alignment.",
+      "classification_source": "Run 20261203_1324, checks V82-02–V82-10, missing_evidence, and F1-01; docs/abti-issues.md V8.2 implementation status.",
+      "classification_root_cause": "The run did not provide eligible objective reward pipeline evidence; the checks therefore cannot establish correctness or failure.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

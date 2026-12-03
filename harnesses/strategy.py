@@ -42,7 +42,9 @@ class StrategicEventDetector:
         "controller_handoff": 88,
         "scene_change": 85, "strategy_failure": 80, "visible_progress": 75,
         "strategy_success": 70, "mechanic_candidate": 60, "action_loop": 55,
-        "action_rejection": 65, "stagnation": 50, "periodic_review": 10,
+        "action_rejection": 65, "entity_discovered": 62,
+        "objective_unexplained_change": 61, "action_effect_uncertain": 58,
+        "stagnation": 50, "periodic_review": 10,
     }
 
     def __init__(self, *, cooldown_s: float = 10.0, periodic_s: float = 60.0,

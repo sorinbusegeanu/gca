@@ -1,8 +1,8 @@
-# GCA Development Roadmap — Revision 2.0
+# GCA Development Roadmap — Revision 2.2
 
-**Revision date:** 2026-12-02  
+**Revision date:** 2026-12-03
 **Status:** Authoritative development roadmap  
-**Supersedes:** Revision 1.0, preserved at [`roadmap-revision-1.0.md`](roadmap-revision-1.0.md)
+**Supersedes:** Revision 2.0 and revision 1.0; prior revisions are preserved in `roadmap-revision-1.0.md` and Git history.
 
 ## Revision history
 
@@ -10,6 +10,8 @@
 |---|---|---|
 | 1.0 | Date not recorded | Historical version sequence and recorded V0–V8.1 results; preserved verbatim. |
 | 2.0 | 2026-12-02 | Restores staged V8.2–V8.8 work, moves reusable visual modelling to V9 and the mechanics/controller library to V10, assigns measurable gates, and aligns ABTI issue classification. |
+| 2.1 | 2026-12-03 | Makes V8.3 canonical; combines contextual action learning and active mechanics discovery, consolidates V8.4/V8.5 scope, and renames V9–V11 around spatial modelling, persistent skills and policy optimization. |
+| 2.2 | 2026-12-03 | Makes V8.4 canonical and records the deterministic implementation of objective-oriented sustained execution and reactive visual behaviours; preserves V8.3 as a historical milestone. |
 
 ## Project objective
 
@@ -60,15 +62,12 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.0 | Structured objective understanding | Implemented; aggregates 0.080851, 0.150060 and corrected 0.124728, all 4/4 at 300 seconds. |
 | V8.1 | Visual lifecycle and rejection feedback | Implemented; two completed four-game runs scored 0.055141 and 0.086359. Lifecycle confirmation and rejection effectiveness remain ABTI issues. |
 | V8.2 | Objective-aligned reward extraction | Implemented with observe/learn/coach profiles and focused validation; gameplay and ABTI benchmark acceptance pending. |
-| V8.3 | Context-specific learning from ineffective actions | Planned; F4/F9, building on V8.1–V8.2. |
-| V8.4 | Sustained objective-oriented macros and controllers | Planned; F6/F7, building on V8.0, V8.2 and existing macro/controller runtimes. |
-| V8.5 | Independent evaluation of structured objectives | Planned; F1/F5, builds on V8.0. |
-| V8.6 | Active mechanics experimentation | Planned; F4/F9, builds on V8.1–V8.3. |
-| V8.7 | Adaptive strategic planning | Planned; F5/F8, builds on V8.0, V8.2 and V8.6. |
-| V8.8 | Evidence-based controller selection and fallback | Planned; F6/F8/F9, builds on V8.2–V8.4 and existing V6 execution. |
-| V9 | Reusable visual algorithms and structured world modelling | Planned; F2/F3. |
-| V10 | Reusable mechanics and controller library | Planned; F4/F6, builds on V8.4, V8.6 and V8.8. |
-| V11 | Controller optimization and cross-game skill transfer | Planned; F9, builds on validated V8–V10 capabilities. |
+| V8.3 | Contextual learning and active mechanics discovery | Implemented with deterministic unit coverage; gameplay effect awaits benchmark validation. |
+| V8.4 | Sustained execution and reactive visual control | Implemented with deterministic unit coverage; gameplay effect awaits benchmark validation. |
+| V8.5 | Adaptive strategy and controller selection | Planned; F5/F6/F8/F9, builds on validated objective, learning and execution evidence. |
+| V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
+| V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
+| V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
 
 ## Development and validation gates
 
@@ -244,41 +243,49 @@ For planned capabilities, each initiative must additionally:
 - **Follow-on implementation:** Saved-screen entity descriptions can configure shared CPU tracking and dynamic target/resource/threat actions; survival evidence contributes to contextual learning, and generated controllers have a bounded `vision.follow_path_step` helper. These reusable F2/F6/F7/F9 mechanisms support V8.2–V8.4 experiments without claiming gameplay improvement or changing their separate acceptance gates.
 - **Acceptance:** Labelled screenshot/action fixtures establish extraction precision, recall and calibration; uncertainty and scene resets are handled; attribution is supported by actual dispatch records; objective rewards measurably affect applicable CPU estimates without duplicate credit; ABTI's offline alignment uses evaluator values only after gameplay. A matched repeated benchmark demonstrates any claimed gameplay improvement. Passing code/tests alone is not gameplay validation.
 
-### V8.3 — Context-specific learning from ineffective actions (F4/F9)
+### V8.3 — Contextual learning and active mechanics discovery (F4/F8/F9)
 
-- **Scope:** Detect ineffective actions from visual cues, outcomes and V8.2 rewards; bind evidence to scene, target, objective and context; distinguish negative evidence from delay or uncertainty; learn temporary/persistent constraints; apply narrow penalties; expire/reconsider them when context changes; retain both success and failure examples to reduce repetition without ending exploration.
-- **Dependencies:** V8.1 cue recognition/dispatch attribution and V8.2 objective rewards; V5.1 contextual action-effect memory.
-- **Acceptance:** Replay fixtures suppress only a confirmed action-target/context match, retain alternatives, expire or reconsider on relevant change, and never learn from an unexecuted proposal. On held-out trace replays, repeated confirmed ineffective sequences are reduced versus the same policy without learning; report false-suppression rate and objective progress.
+- **Scope:** Use objective progress/regression, explicit rejection, confirmed mechanics, observable controllability and repeated stagnation in that evidence order. Attribute learning to executed trial, scene, objective, stable action, target and original semantic context. Learn context-bound constraints with positive/negative evidence and contradiction-aware confidence. Recognize two-to-five action sequences, reinforce objective-supported productive patterns, suppress regressive or repeatedly ineffective patterns, and expose them to coaching/macros. Form bounded mechanics hypotheses with observable predicates; select informative applicable experiments before CPU action selection, verify physical dispatch, confirm matching outcomes, and defer contradiction until the evidence window closes. Preserve alternatives and exploration.
+- **Implementation:** `harnesses/cpu/programs.py`, `harnesses/cpu/adaptive_explorer.py`, `harnesses/vlm/temporal_memory.py`, `harnesses/rewards.py`, and `harnesses/hybrid.py`. The V8.3 version profile enables all capabilities, uses objective reward mode `coach`, V8.1b minimal coaching, GPT-6-Luna medium, four official games, 300 seconds, one run, seed 67 and headless execution. V8.2 remains a historical profile.
+- **Validation status:** Contextual learning, short-sequence memory, mechanics scheduling, trial attribution and response routing have deterministic unit coverage. The complete unit-suite result is recorded in `experiments/V8.3.md`. No V8.3 gameplay benchmark was run by this initiative; learned constraints' gameplay value is not experimentally established.
+- **Dependencies:** V8.1 action-rejection and lifecycle evidence; V8.2 objective rewards; V5.1 temporal action effects; V6 CPU/controller arbitration.
+- **Acceptance:** Tests show correct-context positive/negative preference, no leakage to unrelated scenes/targets/objectives, confidence weakening under contradictory evidence, sequence-level decision changes, mechanically predicted detrimental outcomes counted as correct predictions, and no learning from proposals or duplicate observations. A matched benchmark and ABTI report must show per-game score, action-loop reduction, false-suppression rate, mechanics precision/discovery cost and 200 ms cadence before claiming gameplay improvement.
 
-### V8.4 — Sustained objective-oriented macros and controllers (F6/F7)
+### V8.4 — Sustained execution and reactive visual control (F2/F6/F7)
 
-- **Scope:** Generate programs aimed at explicit intermediate objectives, with expected outcomes and applicability conditions; sustain execution across decision intervals; observe progress and adapt horizon; continue productive programs; stop on achievement, lost applicability or ineffectiveness; preserve ownership, runtime limits and CPU fallback; measure actual use/contribution.
-- **Dependencies:** V8.0 objectives, V8.2 progress rewards, V8.3 ineffective-action evidence, V4/V7.1 typed macros and V6 sandboxed controllers.
-- **Acceptance:** Tests prove objective/program linkage, freshness, execution progress sampling, interruption and fallback with no overlapping owners or leaked inputs. Traces reconcile generated→validated→activated→completed/terminated programs. A controlled macro/controller-versus-CPU comparison reports utilization, reliability, objective progress and score under matched conditions.
+- **Status:** Implemented and unit-tested; gameplay effectiveness not experimentally validated.
+- **Implementation:** `harnesses/cpu/programs.py`, `harnesses/cpu/behaviors.py`, `harnesses/cpu/adaptive_explorer.py`, `harnesses/hybrid.py`, and `gca/gga_benchmark.py`.
+- **Scope:** Accepted program definitions carry an objective, expected progress, applicability, completion and failure predicates. Current observations drive continuation, completion, regression, stagnation and applicability decisions. Productive macros repeat only while applicable, incomplete, positively supported and within cumulative duration/repetition budgets.
+- **Reusable behaviours:** Follow-target, threat avoidance, interception, position maintenance, repeated interaction and path following are integrated into CPU candidate selection. Current entity tracks are resolved on each decision, and path/behavior state is maintained across observations. Strategic coaching receives the active behavior, objective, progress, survival and relevant entity context.
+- **Survival:** Fresh health and threat evidence prioritizes avoidance. Confirmed deterioration can interrupt generated-controller ownership and return execution to CPU control.
+- **Validation:** Deterministic tests cover program outcomes, repeat guards, completion predicates, current-track behavior actions and path updates. Full suite results are recorded in `docs/experiments/V8.4.md`. No gameplay benchmark or external inference was run, so gameplay impact remains unmeasured.
+- **Dependencies:** V8.2 reward evidence, V8.3 contextual learning/mechanics, typed V4/V7.1 macros and V6 sandboxed controllers, visual-tracking foundations.
+- **Acceptance:** Deterministic tests cover controller and macro lifecycle, reactive behavior, target/path loss, ownership, duration budgets, cancellation and CPU fallback. Trace lifecycle is reconciled. Matched tests report effective utilization, reliability, objective progress, score and decision latency.
 
-### V8.5 — Independent evaluation of structured objectives (F1/F5)
+### V8.5 — Adaptive strategy and controller selection (F5/F6/F8/F9)
 
-- **Scope:** Evaluate V8.0 objective representation independently using controlled objective-enabled/baseline configurations; measure correctness, stability, initialization latency and completion; test influence on strategy, rewards and action choice; diagnose churn, unsupported claims and ineffective intermediate objectives; retain only evidence-supported refinements.
-- **Dependencies:** V8.0 schema and lifecycle; V8.2 reward evidence; V7 strategic traces and ABTI objective checks.
-- **Acceptance:** Pre-registered paired ablations report objective accuracy against public-instruction/screenshot annotations, initialization latency, update/churn rate, downstream influence and gameplay outcomes. Evaluator state is used only offline. Changes must improve a predefined objective-quality or gameplay measure without reducing coverage/reliability.
+- **Scope:** Assess objectives and strategies independently, including objective initialization quality, stability, churn and downstream influence. Trigger strategic reasoning from meaningful progress, regression, mechanics, failure, action loops and uncertainty. Select CPU actions, macros or generated controllers using context-conditioned success, reliability, objective progress and switching cost; adapt trial durations and recover from ineffective strategies.
+- **Dependencies:** V8.0 structured objectives, V8.2 rewards, V8.3 learning/mechanics, V8.4 execution, V7 asynchronous event-driven coaching.
+- **Acceptance:** Paired ablations report objective correctness and initialization/churn metrics, strategy intervention latency and inference cost, controller selection quality, switch cost, reliability and gameplay scores. Request and proposal lifecycles are trace-reconciled; CPU cadence, single input ownership and evaluator isolation do not regress.
 
-### V8.6 — Active mechanics experimentation and hypothesis validation (F4/F9)
+### V9 — Spatial understanding and world modelling (F2/F3)
 
-- **Scope:** Form explicit control/mechanics hypotheses, design bounded informative experiments, state expected outcomes before dispatch, compare prediction with visual effect, update confidence/provenance/applicability, confirm/refine/reject hypotheses and prioritize tests by uncertainty/objective relevance; reuse confirmed knowledge.
-- **Dependencies:** V8.1 actual-input and rejection evidence, V8.2 progress reward, V8.3 action context and V5 action effects.
-- **Acceptance:** Deterministic fixtures verify experiment bounds, preregistered predictions, actual-input attribution, temporal matching and confidence updates. On a labelled mechanics test set report hypothesis confirmation precision and discovery cost (actions/inference per validated mechanic); unsupported or evaluator-derived claims cannot be confirmed.
+- **Scope:** Build game-independent image algorithms for interface/object detection, position, movement, appearance and state; track multiple entities; model spatial relationships, obstacles and navigable regions; maintain confidence/provenance-aware episode-local world state; update from screenshots and actual action effects; discover and reuse visual algorithms across games.
+- **Dependencies:** V8.1 visual signatures, V8.2 indicators, V8.3 action context and V8.4 tracking/control primitives; V6.5 trace artifacts.
+- **Acceptance:** Annotated multi-game fixtures establish detection/tracking precision, recall, ID stability, state consistency, coordinate transforms and p95 processing time within the decision budget. Demonstrate transfer to games not used for tuning; evaluator fields remain isolated.
+- **Prototype overlap:** Shared segmentation, connected components, bounded screenshot caching, resolution transforms, centroid tracking and reactive path helpers already exist. General discovery/configuration and cross-game validation remain open.
 
-### V8.7 — Adaptive strategic planning and intervention timing (F5/F8)
+### V10 — Persistent skills and cross-game reuse (F4/F6/F9)
 
-- **Scope:** Assess strategies using objective rewards and observed progress; trigger requests from meaningful events; identify failure/opportunity; adapt trial length; continue productive or replace ineffective strategies; rank requests by expected benefit; incorporate mechanics; reduce redundant context and inference cost.
-- **Dependencies:** V8.0/V8.5 objective quality, V8.2 reward evidence, V8.6 mechanics and V7 asynchronous event-driven coaching.
-- **Acceptance:** Trace tests reconcile trigger→request→proposal→accepted/rejected→outcome. Controlled evaluation reports intervention latency, duplicate/stale requests, strategy lifetime, inference cost, objective progress and benchmark score against V7-style periodic/event baseline; CPU cadence and single-owner guarantees do not regress.
+- **Scope:** Persist validated mechanics, action sequences, macros, controllers and visual skills with provenance, applicability, controls, expected outcomes, confidence and performance. Retrieve, adapt and compose relevant skills for unfamiliar games; maintain versioning, expiry and correction paths; prevent unsupported knowledge transfer.
+- **Dependencies:** V8.3 validated mechanics and contextual learning, V8.4 execution programs, V8.5 controller assessment and V9 world models.
+- **Acceptance:** Held-out evaluation reports retrieval precision, adaptation success/cost, execution reliability, objective progress, score and negative transfer against a no-library baseline. Entries remain testable, bounded and removable without affecting unrelated skills.
 
-### V8.8 — Evidence-based controller selection and fallback (F6/F8/F9)
+### V11 — Performance and policy optimization (F5/F8/F9)
 
-- **Scope:** Compare CPU exploration, macros and generated controllers on equivalent evidence; retain context-conditioned effectiveness/reliability; select for current objective and scene; detect deterioration; replace/fallback based on observed contribution; update controller records over time.
-- **Dependencies:** V6 arbitration/sandbox, V8.2 reward evidence, V8.4 program lifecycle, V8.7 strategy assessment.
-- **Acceptance:** Replay proves selection uses only compatible evidence and preserves one owner, bounded runtime and CPU fallback. On held-out contexts, compare selection quality with fixed CPU/macro/controller policies; report objective progress, score, failure rate, switch cost and negative transfer.
+- **Scope:** Optimize controller parameters, action policies, strategic intervention and exploration/exploitation using accumulated objective evidence. Transfer only demonstrated applicable skills, evaluate positive and negative transfer, refine the skill library, and measure learning efficiency and competition readiness. Model training remains outside this roadmap.
+- **Dependencies:** Validated V8.2–V10 rewards, contextual learning, strategy/controller selection, spatial models and persistent skills.
+- **Acceptance:** Paired held-out comparisons report score distributions, objective progress, transfer frequency, learning efficiency, coverage, reliability and runtime cost. Demonstrate repeatable aggregate benefit without material per-game regressions and preserve offline competition execution.
 
 ### V9 — Reusable visual algorithms and structured world modelling (F2/F3)
 
@@ -299,7 +306,7 @@ For planned capabilities, each initiative must additionally:
 - **Dependencies:** V8.2 reward signal, V8.3 learning, V8.8 selection, V9 world model and V10 validated library.
 - **Acceptance:** Predefined held-out evaluation compares transfer-enabled and no-transfer baselines with paired game/seed controls. Report positive/negative transfer frequency, learning efficiency, score and objective progress, coverage and reliability. Demonstrate repeatable aggregate benefit without a material held-out regression; preserve offline competition compatibility.
 
-## Milestone migration from revision 1.0
+## Milestone migration from revision 1.0 to revision 2.0
 
 | Previous milestone | Revision 2.0 disposition |
 |---|---|
@@ -312,7 +319,24 @@ For planned capabilities, each initiative must additionally:
 | V8.2–V8.5 staged sequence | Restored: rewards (8.2), context learning (8.3), objective programs (8.4), independent objective evaluation (8.5). |
 | New staged milestones | Added V8.6 mechanics experimentation, V8.7 adaptive strategy and V8.8 evidence-based controller selection. |
 
-Version labels in completed runs, experiment directories, benchmark rows and issue IDs are historical identities and must not be renamed. New work follows the revised milestone numbering.
+Version labels in completed runs, experiment directories, benchmark rows and issue IDs are historical identities and must not be renamed. The revision 2.0 mapping above remains the record of that plan; revision 2.1 consolidates its uncompleted capability scopes as follows.
+
+## Milestone consolidation from revision 2.0
+
+| Revision 2.0 milestone | Revision 2.1 disposition |
+|---|---|
+| V8.2 objective-aligned rewards | Preserved as completed V8.2 and the reward foundation for V8.3 onward. Historical configuration and results are unchanged. |
+| V8.3 context-specific learning | Expanded into canonical V8.3 contextual learning and active mechanics discovery. |
+| V8.4 sustained objective macros/controllers | Preserved and expanded with reactive visual control as V8.4. |
+| V8.5 independent objective evaluation | Incorporated into V8.5's objective-quality and strategy evaluation criteria. |
+| V8.6 active mechanics experimentation | Moved into canonical V8.3 to pair hypothesis testing with contextual learning. |
+| V8.7 adaptive strategic planning | Consolidated into V8.5. |
+| V8.8 evidence-based controller selection | Consolidated into V8.5. |
+| V9 reusable visual algorithms/world modelling | Renamed spatial understanding and world modelling; scope remains V9. |
+| V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
+| V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
+
+Completed run labels and experiment identities remain immutable. New canonical development uses V8.4; ABTI's default version follows the central benchmark profile constant.
 
 ## Roadmap-aware ABTI and progression
 
@@ -320,7 +344,7 @@ ABTI distinguishes **DEFECT** (incorrect existing behavior), **CAPABILITY_GAP** 
 
 Current V8.1 evidence remains in [`abti-issues.md`](abti-issues.md): V81-01 is implemented pending benchmark verification; V81-02 and V81-03 remain under investigation; V81-05 lifecycle progression and V81-06 rejection effectiveness remain progression blockers until their documented acceptance criteria are demonstrated. Their stable IDs and original evidence are preserved. ABTI may propose associations and target versions but does not edit this roadmap, change blocker status or approve scope. Project-owner review is required for roadmap changes.
 
-New ABTI classifications should associate evidence with the narrowest applicable milestone: V8.2 reward extraction; V8.3 context-specific ineffective-action learning; V8.4 macro/controller execution; V8.5 objective evaluation; V8.6 mechanics experiments; V8.7 strategic planning; V8.8 controller selection; V9 visual/world modelling; V10 reusable library; V11 optimization/transfer. If a finding is a current defect, retain the current-version correction target and record a later milestone only as a dependency or follow-on capability.
+New ABTI classifications should associate evidence with the narrowest applicable milestone: V8.2 objective reward extraction; V8.3 contextual action learning and mechanics experiments; V8.4 sustained/reactive execution; V8.5 strategy and controller selection; V9 spatial/world modelling; V10 persistent cross-game skills; V11 performance/policy optimization. If a finding is a current defect, retain the current-version correction target and record a later milestone only as a dependency or follow-on capability.
 
 ## Independent workstreams
 

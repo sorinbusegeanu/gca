@@ -77,6 +77,7 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V8.1b-control-run2 | hybrid CPU explorer + gpt-6-luna / medium | 490.000 / 0.085069 | 3.000 / 0.002220 | 274.000 / 0.456667 | 25.000 / 0.032010 | 0.143992 | 0.143992 | 4/4 | 67.702 / 115.370 | 0.046 / 0.067 | 0.203 / 0.214 | 3.1975 | 121 | 1481369 | 0 errors / 0 timeouts |
 | V8.1f-run2 | hybrid CPU explorer + gpt-6-luna / medium | 260.000 / 0.045139 | 2.000 / 0.001110 | 235.000 / 0.391667 | 25.000 / 0.032010 | 0.117481 | 0.117481 | 4/4 | 73.702 / 124.860 | 0.046 / 0.067 | 0.205 / 0.216 | 3.3742 | 120 | 1551692 | 0 errors / 0 timeouts |
 | V8.1d-run2 | hybrid CPU explorer + gpt-6-luna / medium | 160.000 / 0.027778 | 1.000 / 0.000000 | 152.000 / 0.253333 | 25.000 / 0.032010 | 0.078280 | 0.078280 | 4/4 | 68.733 / 118.259 | 0.047 / 0.069 | 0.203 / 0.217 | 3.2258 | 109 | 1287986 | 0 errors / 0 timeouts |
+| V8.3 | hybrid CPU explorer + gpt-6-luna / medium | 210.000 / 0.036458 | 1.000 / 0.000000 | 272.000 / 0.453333 | 25.000 / 0.032010 | 0.130450 | 0.130450 | 4/4 | 124.996 / 264.381 | 0.047 / 0.071 | 0.441 / 0.738 | 2.9133 | 105 | 1295322 | 0 errors / 0 timeouts |
 
 Run `20261201_2155` tested the V8.1 lifecycle starvation correction. It restored
 3.3983 completed actions/s and raised the aggregate from 0.055141 to 0.086359.
@@ -103,13 +104,13 @@ See the [control run 2 report](experiments/V8.1b-control-run2.md) and updated
 [V8.1f report](experiments/V8.1f.md). The V8.1f-run2 ABTI analysis used GPT-6-Luna
 medium; ABTI defaults are now GPT-6-Luna medium.
 
-V8.2 is the current complete-system profile and defaults to one four-game,
-300-second run at seed 67. Optional V8.2a/b/c profiles isolate objective reward
-observation, CPU learning, and reward-aware coaching. Additional repetitions are
-requested explicitly with `--runs N`. Earlier documentation described three-run
-V8.2 ablations and a three-run V8.1b reference; historical artifacts and result
-rows remain unchanged and are still accepted by ABTI. No canonical V8.2 gameplay
-run has completed, so no V8.2 score row or performance claim is present.
+V8.4 is the current complete-system profile and defaults to one four-game,
+300-second run at seed 67. It retains GPT-6-Luna medium, V8.1b coaching,
+objective-reward coach mode and all-enabled capabilities, including V8.3
+contextual learning/mechanics and V8.4 sustained execution/reactive behavior.
+Additional repetitions are requested explicitly with `--runs N`. Historical
+result rows remain unchanged. No canonical V8.4 gameplay run has completed, so
+no V8.4 score row or performance claim is present.
 
 ## Metric definitions and historical availability
 

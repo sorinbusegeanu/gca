@@ -1,6 +1,7 @@
 from PIL import Image, ImageDraw
 
-from harnesses.cpu.behaviors import FollowPathConfig, extract_path_centerline, follow_path_step
+from harnesses.cpu.behaviors import (FollowPathConfig, extract_path_centerline,
+    follow_path_step, reusable_behavior_step, validate_reusable_behavior)
 
 
 def test_follow_path_is_closed_loop_and_completes_at_endpoint():
@@ -54,3 +55,36 @@ def test_path_completion_requires_forward_progress_when_endpoint_near_start():
         lookahead_px=20, completion_radius_px=10)
     result = follow_path_step((2, 0), [(0, 0), (100, 0), (0, 1)], config)
     assert not result.complete
+
+
+def test_reusable_target_behavior_resolves_fresh_track_each_step():
+    definition = validate_reusable_behavior({
+        "behavior_type": "follow_target", "objective": "collect the resource",
+        "target_entity_type": "resource", "target_region": None,
+        "controls": {"left": "ArrowLeft", "right": "ArrowRight"},
+        "parameters": {"duration_s": .2},
+        "completion_condition": {}, "failure_condition": {},
+    }, allowed_keys={"ArrowLeft", "ArrowRight"})
+    first = reusable_behavior_step(definition, player=(100, 100),
+        entities=[{"entity_type": "resource", "centroid": (200, 100),
+                   "confidence": .9, "missed_observations": 0, "freshness_s": .1}],
+        controls={"left": "ArrowLeft", "right": "ArrowRight"},
+        allowed_keys={"ArrowLeft", "ArrowRight"})
+    moved = reusable_behavior_step(definition, player=(100, 100),
+        entities=[{"entity_type": "resource", "centroid": (20, 100),
+                   "confidence": .9, "missed_observations": 0, "freshness_s": .1}],
+        controls={"left": "ArrowLeft", "right": "ArrowRight"},
+        allowed_keys={"ArrowLeft", "ArrowRight"})
+    assert first == {"action": "press_key", "key": "ArrowRight", "duration": .2}
+    assert moved == {"action": "press_key", "key": "ArrowLeft", "duration": .2}
+
+
+def test_reusable_behavior_ignores_stale_or_missing_tracks():
+    definition = {"behavior_type": "avoid_threat", "objective": "survive",
+        "target_entity_type": "threat", "target_region": None,
+        "controls": {}, "parameters": {}, "completion_condition": {},
+        "failure_condition": {}}
+    assert reusable_behavior_step(definition, player=(20, 20),
+        entities=[{"entity_type": "threat", "centroid": (30, 30),
+                   "confidence": .8, "missed_observations": 1, "freshness_s": .1}],
+        controls={}, allowed_keys=set()) is None

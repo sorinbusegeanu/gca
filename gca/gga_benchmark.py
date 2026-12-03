@@ -14,6 +14,7 @@ import csv
 import hashlib
 import sys
 import time
+import traceback
 import uuid
 from collections import deque
 from dataclasses import replace
@@ -66,7 +67,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.2"
+DEFAULT_CURRENT_VERSION = "V8.4"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 _VERSION_EXECUTION_PROFILES = {
@@ -105,6 +106,24 @@ _VERSION_EXECUTION_PROFILES = {
         "objective_reward_mode": "disabled", "duration_s_per_game": 300.0,
         "runs": 1, "repeat_same_seed": True, "agent": "hybrid"},
     "V8.2": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True}},
+    "V8.3": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True}},
+    "V8.4": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "model_thinking": "medium",
         "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
         "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
@@ -730,12 +749,16 @@ async def _sample_frames(
             capture_started = capture_completed
             if isinstance(source_capture_time, (int, float)) and source_capture_time <= capture_completed:
                 capture_started = float(source_capture_time)
+            timestamp_uncertain = bool(capture_metadata.get("timestamp_uncertain", False))
+            if not isinstance(source_capture_time, (int, float)) or source_capture_time > capture_completed:
+                timestamp_uncertain = True
             target = output / "frames" / f"frame_{counter[0]:08d}.png"
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
             result.append(ObservationFrame(t=capture_started - started, screenshot_path=target,
                 captured_at_monotonic_s=capture_started,
-                capture_completed_monotonic_s=capture_completed))
+                capture_completed_monotonic_s=capture_completed,
+                capture_timestamp_uncertain=timestamp_uncertain))
             if updated is not None:
                 updated.set()
             counter[0] += 1
@@ -1267,7 +1290,7 @@ async def _run_game(
             reasons[reason] = int(reasons.get(reason, 0)) + 1
             previous_result = {
                 **(previous_result or {}),
-                "macro_event": {"status": "interrupted", "reason": reason,
+                "macro_event": {"status": "completed" if reason == "objective_condition_completed" else "interrupted", "reason": reason,
                                 "source": active_macro.source, "duration_s": duration,
                                 "macro_id": active_macro_proposal.macro_id
                                 if active_macro_proposal else None},
@@ -1276,22 +1299,25 @@ async def _run_game(
                 "execution_id": (active_macro_proposal.macro_id if active_macro_proposal else "macro"),
                 "controller_id": (getattr(active_macro_proposal, "controller_id", None)
                                   or getattr(harness, "controller_id", "hybrid")),
-                "state": "cancelled", "completion_status": reason,
+                "state": "completed" if reason == "objective_condition_completed" else "cancelled",
+                "completion_status": reason,
                 "duration_s": duration,
                 "completed_at_monotonic_s": now,
                 "source_observation_id": (active_macro_proposal.request.observation_id
                                           if active_macro_proposal else None),
             })
             if isinstance(harness, HybridHarness) and active_macro_proposal:
+                terminal_state = ("completed" if reason == "objective_condition_completed"
+                                  else "interrupted")
                 if harness._record_macro_terminal(
-                        active_macro_proposal, state="interrupted", reason=reason):
+                        active_macro_proposal, state=terminal_state, reason=reason):
                     harness.metrics["macro_events"][-1].update({
                         "started_at_monotonic_s": macro_executor.started_at_monotonic_s if macro_executor else None,
                         "terminated_at_monotonic_s": macro_executor.terminated_at_monotonic_s if macro_executor else now,
                         "duration_s": duration,
                     })
             _write_jsonl(macro_events_path, {
-                "status": "interrupted",
+                "status": "completed" if reason == "objective_condition_completed" else "interrupted",
                 "elapsed_s": round((now - started) if started else 0.0, 4),
                 "duration_s": round(duration, 6),
                 "started_at_monotonic_s": executor_start,
@@ -1653,6 +1679,14 @@ async def _run_game(
                     not harness._applicability_matches(active_macro_proposal, observation,
                                                       during_execution=True)):
                 await interrupt_active_macro("applicability_changed")
+            if (isinstance(harness, HybridHarness) and active_macro is not None and
+                    harness._pending_execution_interrupt_reason):
+                await interrupt_active_macro(harness._pending_execution_interrupt_reason)
+            if (isinstance(harness, HybridHarness) and active_macro is not None and
+                    harness.explorer.last_survival_signal is not None and
+                    (harness.explorer.last_survival_signal.health_loss or
+                     harness.explorer.last_survival_signal.threat_closing)):
+                await interrupt_active_macro("survival_threat")
             inference_s = time.monotonic() - call_started
             inference.append(inference_s)
             decisions += 1
@@ -2747,6 +2781,7 @@ async def run_gga_benchmark(args) -> int:
                     "title": game.title,
                     "status": "error",
                     "error": f"{type(exc).__name__}: {exc}",
+                    "traceback": traceback.format_exc(),
                     "normalized_score": None,
                     "model_calls": 0,
                     "tokens": {},
@@ -3201,7 +3236,8 @@ async def run_dataset_cpu_smoke(args) -> int:
             )
         except Exception as exc:
             result = {"game_id": game_id, "title": game.title, "status": "error",
-                      "smoke_pass": False, "error": f"{type(exc).__name__}: {exc}"}
+                      "smoke_pass": False, "error": f"{type(exc).__name__}: {exc}",
+                      "traceback": traceback.format_exc()}
         finally:
             await controller.close()
         results["games"].append(result)

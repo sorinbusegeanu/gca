@@ -138,7 +138,7 @@ def test_v51_memory_requires_dispatched_inputs_and_deduplicates_execution_events
     assert len(memory._execution_history) == 3
 
 
-def test_v51_ineffective_memory_is_contextual_and_success_resets_penalty():
+def test_v51_ineffective_memory_is_contextual_and_visual_activity_weakens_penalty():
     from harnesses.vlm.temporal_memory import ActionEffect
     harness = HybridHarness(model_id="codex-player", response_mode="v5.1-structured")
     harness._episode_id = "ep"
@@ -153,7 +153,9 @@ def test_v51_ineffective_memory_is_contextual_and_success_resets_penalty():
     assert harness._ineffective_penalties("s2") == {}
     harness.temporal_memory._effects.append(ActionEffect(**{**base, "assessment": "changed",
                                                             "execution_id": "success"}))
-    assert harness._ineffective_penalties("s1") == {}
+    # Visual change is weak controllability evidence, not proof of objective
+    # success; it should reduce the contextual penalty without erasing it.
+    assert 0 < harness._ineffective_penalties("s1")["c1"] < 0.9
 
 
 def test_v51_ineffective_memory_filters_current_visual_context():
@@ -168,8 +170,8 @@ def test_v51_ineffective_memory_filters_current_visual_context():
     harness.temporal_memory._effects.extend(
         ActionEffect(**{**base, "context_key": context, "execution_id": f"{context}-{i}"})
         for context in ("quiet:novel", "moving:familiar") for i in range(3))
-    assert harness._ineffective_penalties("s1", "quiet:novel") == {"c1": 0.25}
-    assert harness._ineffective_penalties("s1", "moving:familiar") == {"c1": 0.25}
+    assert harness._ineffective_penalties("s1", "quiet:novel")["c1"] == pytest.approx(0.9)
+    assert harness._ineffective_penalties("s1", "moving:familiar")["c1"] == pytest.approx(0.9)
     assert harness._ineffective_penalties("s1", "quiet:familiar") == {}
 
 

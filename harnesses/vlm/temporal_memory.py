@@ -49,6 +49,9 @@ class ActionEffect:
     frame_difference: float | None = None
     estimated_movement: tuple[float, float] | None = None
     objective_progress: str | None = None
+    trial_id: str | None = None
+    objective_id: str | None = None
+    target_id: str | None = None
 
 
 class TemporalVisualMemory:
@@ -223,6 +226,15 @@ class TemporalVisualMemory:
                     visual_features.changed_fraction <= 0.002 else "changed")
                 motion = ((float(visual_features.motion_x), float(visual_features.motion_y))
                           if visual_features is not None else None)
+                original_context = execution.get("context_key") or execution.get("candidate_context_key")
+                if not original_context and visual_features is not None:
+                    original_context = (("moving" if visual_features.difference > 0.03 else "quiet")
+                        + (":novel" if getattr(visual_features, "novelty", 0.0) > 0.2 else ":familiar"))
+                candidate_id = str(execution.get("candidate_id") or "")
+                target_id = execution.get("target_id")
+                if target_id is None and candidate_id.startswith("action:semantic:"):
+                    semantic_key = candidate_id.removeprefix("action:semantic:")
+                    target_id = semantic_key.split(":", 1)[1] if ":" in semantic_key else semantic_key
                 effect = ActionEffect(
                     observation_id=previous.observation_id, t=observation.t,
                     actions=tuple(execution.get("actions", outcome.actions)),
@@ -231,10 +243,7 @@ class TemporalVisualMemory:
                     program_status=state, program_reason=execution.get("completion_status"),
                     input_events=tuple(actual_events), episode_id=observation.episode_id,
                     scene_id=observation.scene_id,
-                    context_key=(
-                        ("moving" if visual_features.difference > 0.03 else "quiet")
-                        + (":novel" if getattr(visual_features, "novelty", 0.0) > 0.2 else ":familiar")
-                        if visual_features is not None else "unknown"),
+                    context_key=str(original_context or "unknown"),
                     controller_id=execution.get("controller_id"),
                     candidate_id=execution.get("candidate_id"), execution_id=execution_id,
                     actual_input=actual_input,
@@ -244,6 +253,9 @@ class TemporalVisualMemory:
                                       if visual_features is not None else None),
                     estimated_movement=motion,
                     objective_progress=None,
+                    trial_id=(str(execution.get("trial_id") or execution.get("candidate_trial_id") or "") or None),
+                    objective_id=(str(execution.get("objective_id") or "") or None),
+                    target_id=(str(target_id or "") or None),
                 )
                 self._effects.append(effect)
                 self.last_batch_effects.append(effect)
@@ -323,6 +335,9 @@ class TemporalVisualMemory:
                                          "controller_id": e.controller_id,
                                          "candidate_id": e.candidate_id,
                                          "execution_id": e.execution_id,
+                                         "trial_id": e.trial_id,
+                                         "objective_id": e.objective_id,
+                                         "target_id": e.target_id,
                                          "actual_input": e.actual_input,
                                          "changed_pixel_fraction": e.changed_pixel_fraction,
                                          "frame_difference": e.frame_difference,

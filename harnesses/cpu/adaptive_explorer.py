@@ -120,6 +120,9 @@ class AdaptiveExplorer:
         self.last_penalty_effect: dict[str, Any] = {}
         self._action_penalties: dict[str, float] = {}
         self._mechanics_preferences: dict[str, float] = {}
+        self._sequence_preferences: dict[str, float] = {}
+        self._behavior_candidate_id: str | None = None
+        self._behavior_state: dict[str, Any] = {}
         self._objective_reward_event_ids: set[str] = set()
         self.objective_reward_updates: list[dict[str, Any]] = []
 
@@ -222,6 +225,8 @@ class AdaptiveExplorer:
         self._guidance = None
         self._action_penalties.clear()
         self._mechanics_preferences.clear()
+        self._behavior_candidate_id = None
+        self._behavior_state.clear()
         self._objective_reward_event_ids.clear()
         self.objective_reward_updates.clear()
         self._guidance_signature = None
@@ -266,7 +271,9 @@ class AdaptiveExplorer:
                                  indicator_states: dict[str, Any] | None = None,
                                  timestamp_s: float | None = None,
                                  generate_candidates: bool = True,
-                                 semantic_learning: bool = True) -> None:
+                                 semantic_learning: bool = True,
+                                 reusable_behavior: dict[str, Any] | None = None,
+                                 screenshot_path: str | None = None) -> None:
         """Refresh bounded action candidates from already recognized entities.
 
         Input positions are source-viewport pixels. Entity descriptions and
@@ -298,7 +305,12 @@ class AdaptiveExplorer:
                     float(entity.get("confidence", .5)), str(entity.get("observation_id", "")),
                     float(timestamp_s or time.monotonic())))
             stable = f"{role}:{entity_type}:{track_id}"
-            rank = 0 if role in {"objective", "resource", "interactable"} else 1 if role in {"threat", "target"} else 2
+            survival_priority = bool(self.last_survival_signal and
+                (self.last_survival_signal.health_loss or self.last_survival_signal.threat_closing))
+            rank = (0 if role == "threat" and survival_priority else
+                    1 if role == "threat" else
+                    0 if role in {"objective", "resource", "interactable"} else
+                    1 if role == "target" else 2)
             distance = math.dist(player_position, (x, y)) if player_position else 0.0
             if player_position is not None:
                 dx, dy = x-player_position[0], y-player_position[1]
@@ -342,12 +354,46 @@ class AdaptiveExplorer:
             prioritized.append((0, 0.0, {"_candidate_key": "objective-region", "action": "click",
                 "x": target[0], "y": target[1], "coordinate_space": "normalized"}))
             roles.add("objective-region")
+        self._behavior_candidate_id = None
+        if reusable_behavior and generate_candidates:
+            from .behaviors import reusable_behavior_step
+            behavior_identity = (reusable_behavior.get("behavior_type"),
+                                 reusable_behavior.get("target_entity_type"),
+                                 reusable_behavior.get("target_region"))
+            if self._behavior_state.get("identity") != behavior_identity:
+                self._behavior_state.clear()
+                self._behavior_state["identity"] = behavior_identity
+            key_aliases = {"up": ("ArrowUp", "w"), "down": ("ArrowDown", "s"),
+                           "left": ("ArrowLeft", "a"), "right": ("ArrowRight", "d")}
+            controls = {}
+            for direction, aliases in key_aliases.items():
+                configured = reusable_behavior.get("controls", {}).get(direction)
+                key = configured if configured in self._allowed_keys else next(
+                    (item for item in aliases if item in self._allowed_keys), None)
+                if key:
+                    controls[direction] = key
+            params = dict(reusable_behavior.get("parameters", {}))
+            if reusable_behavior.get("behavior_type") == "follow_path" and screenshot_path:
+                from .perception import OBSERVATION_IMAGE_CACHE
+                params["image"] = OBSERVATION_IMAGE_CACHE.load(screenshot_path)
+            action = reusable_behavior_step(reusable_behavior, entities=entities,
+                player=player_position, controls=controls, allowed_keys=self._allowed_keys,
+                allow_mouse=self._allow_mouse, viewport=self.viewport, state=self._behavior_state)
+            if action is not None:
+                target_identity = reusable_behavior.get("target_entity_type") or "region"
+                behavior_key = f"behavior:{reusable_behavior['behavior_type']}:{target_identity}"
+                action = {**action, "_candidate_key": behavior_key}
+                prioritized.append((-1, 0.0, action))
         prioritized.sort(key=lambda item: (item[0], item[1], item[2]["_candidate_key"]))
         dynamic = [item[2] for item in prioritized[:max(0, min(max_dynamic, self.config.max_actions))]]
         if generate_candidates:
             self.candidates = [*self._base_candidates[:max(0, self.config.max_actions - len(dynamic))], *dynamic]
         else:
             self.candidates = list(self._base_candidates)
+        behavior_action_id = next((self._action_id(index, action)
+            for index, action in enumerate(self.candidates)
+            if str(action.get("_candidate_key", "")).startswith("behavior:")), None)
+        self._behavior_candidate_id = behavior_action_id
         self.last_survival_signal = self.survival_assessor.observe(
             episode_id=self._episode_id or "episode", timestamp_s=float(timestamp_s or time.monotonic()),
             lifecycle_state=lifecycle_state, health_value=health_value,
@@ -743,6 +789,11 @@ class AdaptiveExplorer:
             for key, value in preferences.items()
             if math.isfinite(float(value)) and float(value) > 0}
 
+    def set_sequence_preferences(self, preferences: dict[str, float]) -> None:
+        self._sequence_preferences = {str(key): max(-.35, min(.35, float(value)))
+            for key, value in preferences.items()
+            if math.isfinite(float(value)) and float(value) != 0}
+
     def action_candidates(self) -> tuple[dict[str, Any], ...]:
         return tuple({"id": self._action_id(index, action), "action": {
                          key: value for key, value in action.items() if key != "_candidate_key"}}
@@ -761,6 +812,33 @@ class AdaptiveExplorer:
     def _select(self, context: str, *, force_explore: bool) -> tuple[int, str]:
         counts = [self._trial_stat(context, self._action_id(index, action))[1]
                   for index, action in enumerate(self.candidates)]
+        survival = self.last_survival_signal
+        if survival is not None and (survival.health_loss or survival.threat_closing):
+            threats = [(index, action) for index, action in enumerate(self.candidates)
+                if str(action.get("_candidate_key", "")).startswith("avoid:") and
+                self._action_penalties.get(self._action_id(index, action), 0.0) < .75]
+            if threats:
+                index, action = threats[0]
+                candidate_id = self._action_id(index, action)
+                self._candidate_contexts[candidate_id] = context
+                return index, "survival response: fresh threat or health deterioration"
+        if self._behavior_candidate_id:
+            for index, action in enumerate(self.candidates):
+                candidate_id = self._action_id(index, action)
+                if candidate_id == self._behavior_candidate_id and self._action_penalties.get(candidate_id, 0) < .75:
+                    self._candidate_contexts[candidate_id] = context
+                    return index, "active reusable behavior"
+        mechanics_choices = [(self._mechanics_preferences.get(
+            self._action_id(index, action), 0.0), index)
+            for index, action in enumerate(self.candidates)
+            if self._action_penalties.get(self._action_id(index, action), 0.0) < .75 and
+            not (self._guidance and self._action_id(index, action) in self._guidance.ineffective_actions)]
+        mechanics_choices = [(weight, index) for weight, index in mechanics_choices if weight > 0]
+        if mechanics_choices and not force_explore:
+            weight, index = max(mechanics_choices)
+            candidate_id = self._action_id(index, self.candidates[index])
+            self._candidate_contexts[candidate_id] = context
+            return index, f"bounded mechanics experiment preference={weight:.3f}"
         if force_explore:
             eligible = [index for index in range(len(self.candidates))
                         if self._action_penalties.get(
@@ -783,6 +861,15 @@ class AdaptiveExplorer:
                              in self._guidance.preferred_actions]
                 if preferred:
                     eligible = preferred
+            mechanics_eligible = [(self._mechanics_preferences.get(
+                self._action_id(index, self.candidates[index]), 0.0), index)
+                for index in eligible]
+            mechanics_eligible = [(weight, index) for weight, index in mechanics_eligible if weight > 0]
+            if mechanics_eligible:
+                weight, index = max(mechanics_eligible)
+                candidate_id = self._action_id(index, self.candidates[index])
+                self._candidate_contexts[candidate_id] = context
+                return index, f"stagnation recovery with mechanics preference={weight:.3f}"
             index = self.rng.choice(eligible)
             self._candidate_contexts[self._action_id(index, self.candidates[index])] = context
             return index, "stagnation recovery: sampled an alternative action"
@@ -824,6 +911,8 @@ class AdaptiveExplorer:
             score = (
                 1.0 + self.config.exploration_c * math.sqrt(math.log(total + 1.0))
                 if count == 0 and self._guidance else
+                max(.25, 1.0 + self._sequence_preferences.get(action_id, 0.0))
+                if count == 0 and self._sequence_preferences else
                 math.inf if count == 0 else
                 exploitation + self.config.exploration_c * math.sqrt(math.log(total + 1.0) / count)
             )
@@ -832,7 +921,14 @@ class AdaptiveExplorer:
                     score += 0.5
                 if action_id in self._guidance.ineffective_actions:
                     score -= 0.5
-            score += self._mechanics_preferences.get(action_id, 0.0)
+            mechanics_preference = self._mechanics_preferences.get(action_id, 0.0)
+            # An explicit active mechanics experiment must be able to select an
+            # untried candidate; ordinary UCB assigns all untried actions +inf.
+            if mechanics_preference > 0 and count == 0:
+                score = 1_000_000.0 + mechanics_preference
+            else:
+                score += mechanics_preference
+            score += self._sequence_preferences.get(action_id, 0.0)
             score -= self._action_penalties.get(action_id, 0.0)
             scores.append(score)
         maximum = max(scores)

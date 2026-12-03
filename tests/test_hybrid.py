@@ -149,6 +149,164 @@ def test_productive_macro_repeat_gets_fresh_identity_and_recompilation(tmp_path,
     assert repeated.repetition_count == 1
 
 
+def test_v82_default_capabilities_route_mechanics_discovery_for_minimal_profile():
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.base import HarnessObservation
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    assert harness.capabilities == CapabilityConfig()
+    harness.lifecycle_enabled = False
+    harness._entity_discovery_attempts = 3
+    harness.objective_reward_mode = "disabled"
+    harness.strategic_state["objective_model"] = {"current_id": "goal"}
+    harness._v7_trigger_events = ({"kind": "stagnation", "event_id": "st-1"},)
+    observation = HarnessObservation(0, 0.0, episode_id="episode", observation_id="obs")
+    assert harness._select_v81c_request_type(observation) == "mechanics_discovery"
+    harness._v7_trigger_events = ()
+    harness.temporal_memory = SimpleNamespace(summary=lambda limit: {
+        "effects": [{"actions": ["same-action"]}] * 4})
+    assert harness._select_v81c_request_type(observation) == "controller_development"
+
+
+def test_v83_minimal_profile_routes_mechanics_from_its_own_action_loop_events():
+    from harnesses.vlm.temporal_memory import ActionEffect
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    harness.lifecycle_enabled = False
+    harness.objective_reward_mode = "disabled"
+    harness._entity_discovery_attempts = 3
+    harness.scene_id = "gameplay"
+    harness._episode_id = "episode"
+    for index in range(5):
+        harness.temporal_memory._effects.append(ActionEffect(
+            observation_id=f"obs-{index}", t=index, actions=("ArrowLeft",),
+            completed=True, errors=(), visual_change=False, scene_changed=False,
+            assessment="stagnant", episode_id="episode", scene_id="gameplay",
+            context_key="quiet:novel", controller_id=harness.controller_id,
+            candidate_id="same-action", execution_id=f"execution-{index}",
+            actual_input=True, trial_id=f"trial-{index}"))
+        harness.action_sequence_memory.record_trial(trial_id=f"trial-{index}",
+            candidate_id="same-action", scene_id="gameplay", context_key="quiet:novel",
+            objective_id="primary")
+    observation = HarnessObservation(5, 5.0, episode_id="episode", observation_id="obs-5")
+    harness._observe_strategic_events(observation, "gameplay", [])
+    assert any(event["kind"] == "action_loop" for event in harness._v7_trigger_events)
+    assert harness.action_sequence_memory.action_preferences(
+        scene_id="gameplay", context_key="quiet:novel", objective_id="primary")["same-action"] < 0
+    assert harness._select_v81c_request_type(observation) == "mechanics_discovery"
+
+
+def test_productive_repeat_rechecks_negative_reward_and_original_scene(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.cpu.programs import ExecutionProgressTracker
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", capabilities=CapabilityConfig(productive_persistence=True))
+    harness._game = SimpleNamespace(width=100, height=100, player=SimpleNamespace(
+        controls=SimpleNamespace(allowed_keys=("Space",), lifecycle_keys=(), allow_clicks=True)))
+    harness.lifecycle_manager.state = "active"
+    harness.scene_id = "scene-new"
+    screenshot = tmp_path / "current.png"
+    Image.new("RGB", (100, 100), "black").save(screenshot)
+    now = time.monotonic()
+    request = StrategicRequest("old", "ep", "old-obs", now-1, now,
+        "collect", source_scene_id="scene-old", source_screenshot_path=str(screenshot))
+    program = compile_action_program("tap Space", allowed_keys={"Space"}, width=100,
+        height=100, scene_dependent=True)
+    proposal = StrategicProposal(request, ActionPlan.empty(), now-1,
+        action_program=program, macro_id="old", proposal_id="old-proposal",
+        applicability_conditions={"scene_id": "scene-old"})
+    harness._productive_macro_sources["old"] = proposal
+    tracker = ExecutionProgressTracker()
+    record = tracker.start("old", execution_type="macro", objective="collect",
+        timestamp_s=now-1, max_repetitions=2, duration_budget_s=15)
+    record.positive_rewards = .8
+    record.negative_rewards = .9
+    tracker.finish("old", state="completed", reason="complete")
+    harness.execution_progress_tracker = tracker
+    harness._productive_repeat_queue = ["old"]
+    observation = HarnessObservation(1, 1, screenshot_path=screenshot,
+        episode_id="ep", observation_id="new-obs", captured_at_monotonic_s=now)
+    assert harness._build_productive_repeat(observation) is None
+
+
+def test_repeat_condition_blocks_repetition_when_objective_is_complete(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.cpu.programs import ExecutionProgressTracker
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", capabilities=CapabilityConfig(productive_persistence=True))
+    harness._game = SimpleNamespace(width=100, height=100, player=SimpleNamespace(
+        controls=SimpleNamespace(allowed_keys=("Space",), lifecycle_keys=(), allow_clicks=True)))
+    harness.lifecycle_manager.state = "active"
+    harness.scene_id = "scene"
+    screenshot = tmp_path / "complete.png"
+    Image.new("RGB", (100, 100), "black").save(screenshot)
+    now = time.monotonic()
+    request = StrategicRequest("old", "ep", "old-obs", now-1, now, "collect",
+        source_scene_id="scene", source_screenshot_path=str(screenshot))
+    program = compile_action_program("tap Space", allowed_keys={"Space"}, width=100,
+        height=100, scene_dependent=True)
+    proposal = StrategicProposal(request, ActionPlan.empty(), now-1,
+        action_program=program, macro_id="old", proposal_id="old-proposal")
+    harness._productive_macro_sources["old"] = proposal
+    tracker = ExecutionProgressTracker()
+    record = tracker.start("old", execution_type="macro", objective="collect",
+        timestamp_s=now-1, max_repetitions=2, duration_budget_s=15,
+        completion_condition={"kind": "lifecycle", "state": "active"})
+    record.positive_rewards = .8
+    tracker.finish("old", state="completed", reason="complete")
+    harness.execution_progress_tracker = tracker
+    harness._productive_repeat_queue = ["old"]
+    monkeypatch.setattr(harness, "_applicability_failures", lambda proposal, obs: [])
+    observation = HarnessObservation(1, 1, screenshot_path=screenshot,
+        episode_id="ep", observation_id="new-obs", captured_at_monotonic_s=now)
+    assert harness._build_productive_repeat(observation) is None
+
+
+def test_active_program_completion_predicate_requests_immediate_cpu_handoff():
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.cpu.programs import ExecutionProgressTracker
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", capabilities=CapabilityConfig(productive_persistence=True))
+    harness.lifecycle_manager.state = "success"
+    tracker = ExecutionProgressTracker()
+    outcome = tracker.start("macro-1", execution_type="macro", objective="finish level",
+        timestamp_s=time.monotonic(), completion_condition={"kind": "lifecycle", "state": "success"})
+    harness.execution_progress_tracker = tracker
+    harness._evaluate_active_programs(HarnessObservation(1, 1, episode_id="ep"), "scene")
+    assert outcome.decision == "complete"
+    assert harness._pending_execution_interrupt_reason == "objective_condition_completed"
+
+
+def test_visual_constraints_accumulate_by_actual_trial_and_are_contextual():
+    from harnesses.vlm.temporal_memory import ActionEffect
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    harness._episode_id = "ep"
+    candidate = "action:semantic:approach:target:bot:track-1"
+    other_context_candidate = "action:semantic:approach:target:bot:track-2"
+    for index in range(2):
+        harness.temporal_memory._effects.append(ActionEffect(
+            observation_id=f"o{index}", t=float(index), actions=(), completed=True,
+            errors=(), visual_change=False, scene_changed=False, assessment="stagnant",
+            episode_id="ep", scene_id="scene", context_key="ctx",
+            controller_id=harness.controller_id, candidate_id=candidate,
+            execution_id=f"exec-{index}", actual_input=True, trial_id=f"trial-{index}",
+            target_id="target:bot:track-1"))
+    assert harness._ineffective_penalties("scene", "ctx")[candidate] > 0
+    assert harness._ineffective_penalties("scene", "unrelated") == {}
+    # Independent visual progress weakens, rather than erases, the learned constraint.
+    harness.temporal_memory._effects.append(ActionEffect(
+        observation_id="o3", t=3.0, actions=(), completed=True, errors=(),
+        visual_change=True, scene_changed=False, assessment="changed", episode_id="ep",
+        scene_id="scene", context_key="ctx", controller_id=harness.controller_id,
+        candidate_id=candidate, execution_id="exec-3", actual_input=True, trial_id="trial-3"))
+    weakened = harness._ineffective_penalties("scene", "ctx")[candidate]
+    assert 0 < weakened < .6
+    assert other_context_candidate not in harness._ineffective_penalties("scene", "ctx")
+
+
 def test_dynamic_response_schemas_are_cached_per_contract_and_candidate_set():
     first = structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, {"a", "b"})
     second = structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, {"b", "a"})

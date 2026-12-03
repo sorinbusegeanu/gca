@@ -2,9 +2,59 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections import deque
 import math
 import time
 from typing import Any
+
+
+def validate_outcome_condition(value: Any, *, name: str = "condition") -> dict[str, Any]:
+    if not isinstance(value, dict) or not value:
+        if value in ({}, None):
+            return {}
+        raise ValueError(f"{name} must be an object")
+    kind = value.get("kind")
+    if kind == "indicator":
+        if set(value) != {"kind", "indicator_id", "operator", "value"} or not value.get("indicator_id") or value.get("operator") not in {"eq", "gte", "lte"}:
+            raise ValueError(f"{name} indicator predicate is invalid")
+    elif kind == "lifecycle":
+        if set(value) != {"kind", "state"} or value.get("state") not in {"active", "title", "loading", "overlay", "failure", "success", "recovery"}:
+            raise ValueError(f"{name} lifecycle predicate is invalid")
+    elif kind in {"entity_present", "entity_absent"}:
+        if set(value) != {"kind", "entity_type"} or not isinstance(value.get("entity_type"), str) or not value["entity_type"]:
+            raise ValueError(f"{name} entity predicate is invalid")
+    else:
+        raise ValueError(f"{name} predicate kind is unsupported")
+    return dict(value)
+
+
+def validate_program_definition(value: Any) -> dict[str, Any]:
+    required = {"objective", "expected_progress", "applicability",
+                "completion_condition", "failure_condition"}
+    if not isinstance(value, dict) or set(value) != required:
+        raise ValueError("program_definition does not match the V8.4 contract")
+    if not isinstance(value["objective"], str) or not value["objective"].strip() or len(value["objective"]) > 160:
+        raise ValueError("program_definition objective must be concise nonempty text")
+    progress = value["expected_progress"]
+    if not isinstance(progress, list) or len(progress) > 4 or any(
+            not isinstance(item, str) or not item.strip() or len(item) > 120 for item in progress):
+        raise ValueError("expected_progress must contain at most four concise outcomes")
+    applicability = value["applicability"]
+    allowed = {"scene_ids", "lifecycle_states", "entity_type", "objective_id"}
+    if not isinstance(applicability, dict) or set(applicability) - allowed:
+        raise ValueError("program applicability has unsupported fields")
+    for field_name in ("scene_ids", "lifecycle_states"):
+        items = applicability.get(field_name, [])
+        if not isinstance(items, list) or len(items) > 8 or any(not isinstance(item, str) for item in items):
+            raise ValueError(f"program applicability {field_name} must be a short string list")
+    for field_name in ("entity_type", "objective_id"):
+        item = applicability.get(field_name)
+        if item is not None and (not isinstance(item, str) or not item):
+            raise ValueError(f"program applicability {field_name} must be null or nonempty text")
+    return {"objective": value["objective"], "expected_progress": list(progress),
+        "applicability": dict(applicability),
+        "completion_condition": validate_outcome_condition(value["completion_condition"], name="completion_condition"),
+        "failure_condition": validate_outcome_condition(value["failure_condition"], name="failure_condition")}
 
 
 @dataclass(slots=True)
@@ -31,8 +81,16 @@ class ProgramOutcome:
     repetition_count: int = 0
     duration_budget_s: float = 0.0
     duration_consumed_s: float = 0.0
+    recommended_window_s: float = 1.0
     verification_until_s: float | None = None
     decision: str = "continue"
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return JSON-compatible program metrics without losing event IDs."""
+        from dataclasses import asdict
+        result = asdict(self)
+        result["reward_event_ids"] = sorted(self.reward_event_ids)
+        return result
 
 
 class ExecutionProgressTracker:
@@ -48,14 +106,15 @@ class ExecutionProgressTracker:
               expected_progress=(), applicability=None, timestamp_s: float,
               completion_condition=None, failure_condition=None,
               max_repetitions: int = 0, duration_budget_s: float = 0.0,
-              repetition_count: int = 0) -> ProgramOutcome:
+              repetition_count: int = 0, recommended_window_s: float = 1.0) -> ProgramOutcome:
         record = ProgramOutcome(execution_id, execution_type, objective,
             tuple(expected_progress), dict(applicability or {}), timestamp_s,
             completion_condition=dict(completion_condition or {}),
             failure_condition=dict(failure_condition or {}),
             max_repetitions=max(0, int(max_repetitions)),
             repetition_count=max(0, int(repetition_count)),
-            duration_budget_s=max(0.0, float(duration_budget_s)))
+            duration_budget_s=max(0.0, float(duration_budget_s)),
+            recommended_window_s=max(.2, min(5.0, float(recommended_window_s))))
         self.records[execution_id] = record
         while len(self.records) > self.max_records:
             oldest = next(iter(self.records))
@@ -79,12 +138,15 @@ class ExecutionProgressTracker:
         if value > previous + 1e-3:
             record.stagnant_windows = 0
             record.negative_progress_windows = 0
+            record.recommended_window_s = min(5.0, record.recommended_window_s * 1.2)
             return "continue"
         record.stagnant_windows += 1
         if value < previous - 1e-3:
             record.negative_progress_windows += 1
+            record.recommended_window_s = max(.2, record.recommended_window_s * .5)
             return ("interrupt" if record.negative_progress_windows >= self.max_stagnant_windows
                     else "reconsider")
+        record.recommended_window_s = max(.2, record.recommended_window_s * .8)
         return ("reconsider" if record.stagnant_windows >= self.max_stagnant_windows
                 else "continue")
 
@@ -123,9 +185,11 @@ class ExecutionProgressTracker:
         if reward > 0:
             record.positive_rewards += min(1.0, weighted_reward)
             record.decision = "continue"
+            record.recommended_window_s = min(5.0, record.recommended_window_s * 1.15)
         else:
             record.negative_rewards += min(1.0, -weighted_reward)
             record.decision = "interrupt" if record.negative_progress_windows else "reconsider"
+            record.recommended_window_s = max(.2, record.recommended_window_s * .5)
         if physical_dispatch_id and physical_dispatch_id not in record.attributed_actions:
             record.attributed_actions.append(physical_dispatch_id)
         return True
@@ -196,6 +260,97 @@ class ExecutionProgressTracker:
         return record.decision
 
 
+class ActionSequenceMemory:
+    """Bounded, episode-local outcome memory for short executed action sequences."""
+
+    def __init__(self, *, max_trials: int = 128, max_sequences: int = 256):
+        self.trials: deque[dict[str, Any]] = deque(maxlen=max_trials)
+        self.outcomes: dict[tuple[str, str, str, tuple[str, ...]], list[float]] = {}
+        self._trial_ids: set[str] = set()
+        self._seen_events: set[str] = set()
+        self.max_sequences = max_sequences
+
+    def clear(self) -> None:
+        self.trials.clear()
+        self.outcomes.clear()
+        self._trial_ids.clear()
+        self._seen_events.clear()
+
+    def record_trial(self, *, trial_id: str, candidate_id: str, scene_id: str,
+                     context_key: str, objective_id: str, target_id: str | None = None) -> bool:
+        if not trial_id or not candidate_id or trial_id in self._trial_ids:
+            return False
+        self.trials.append({"trial_id": trial_id, "candidate_id": candidate_id,
+            "scene_id": scene_id, "context_key": context_key,
+            "objective_id": objective_id, "target_id": target_id})
+        self._trial_ids.add(trial_id)
+        if len(self._trial_ids) > len(self.trials) + 64:
+            retained = {row["trial_id"] for row in self.trials}
+            self._trial_ids.intersection_update(retained)
+        return True
+
+    def observe_outcome(self, *, event_id: str, trial_ids: tuple[str, ...],
+                        reward: float) -> int:
+        if not event_id or event_id in self._seen_events or not trial_ids or reward == 0:
+            return 0
+        self._seen_events.add(event_id)
+        rows = list(self.trials)
+        attributed = set(trial_ids)
+        end = next((index for index in range(len(rows)-1, -1, -1)
+                    if rows[index]["trial_id"] in attributed), None)
+        if end is None:
+            return 0
+        anchor = rows[end]
+        updated = 0
+        for size in range(2, 6):
+            start = end - size + 1
+            if start < 0:
+                continue
+            sequence = rows[start:end+1]
+            if any((row["scene_id"], row["context_key"], row["objective_id"]) !=
+                   (anchor["scene_id"], anchor["context_key"], anchor["objective_id"])
+                   for row in sequence):
+                continue
+            key = (anchor["scene_id"], anchor["context_key"], anchor["objective_id"],
+                   tuple(row["candidate_id"] for row in sequence))
+            stats = self.outcomes.setdefault(key, [0.0, 0.0, 0.0])
+            stats[0 if reward > 0 else 1] += min(1.0, abs(float(reward)))
+            stats[2] += 1.0
+            updated += 1
+        if len(self.outcomes) > self.max_sequences:
+            for key in list(self.outcomes)[:len(self.outcomes)-self.max_sequences]:
+                del self.outcomes[key]
+        return updated
+
+    def action_preferences(self, *, context_key: str, objective_id: str,
+                           scene_id: str | None = None) -> dict[str, float]:
+        preferences: dict[str, float] = {}
+        for (scene, context, objective, sequence), (positive, negative, count) in self.outcomes.items():
+            if (context != context_key or objective != objective_id or
+                    (scene_id is not None and scene != scene_id) or count <= 0):
+                continue
+            bias = max(-.35, min(.35, .35 * (positive - negative) / max(1.0, positive + negative)))
+            if sequence:
+                preferences[sequence[0]] = max(-.35, min(.35,
+                    preferences.get(sequence[0], 0.0) + bias / max(1, len(sequence))))
+        return preferences
+
+    def summary(self, *, context_key: str, objective_id: str,
+                scene_id: str | None = None, limit: int = 4) -> dict[str, list[dict[str, Any]]]:
+        rows = []
+        for (scene, context, objective, sequence), (positive, negative, count) in self.outcomes.items():
+            if (context != context_key or objective != objective_id or
+                    (scene_id is not None and scene != scene_id)):
+                continue
+            rows.append({"scene_id": scene, "actions": list(sequence), "positive_evidence": positive,
+                "negative_evidence": negative, "observations": int(count),
+                "confidence": min(1.0, count / 3.0),
+                "score": (positive-negative) / max(1.0, positive+negative)})
+        rows.sort(key=lambda row: (row["score"], row["confidence"]), reverse=True)
+        return {"successful_sequences": [row for row in rows if row["score"] > 0][:limit],
+                "ineffective_sequences": [row for row in rows if row["score"] < 0][:limit]}
+
+
 @dataclass(slots=True)
 class MechanicsHypothesis:
     hypothesis_id: str
@@ -221,6 +376,9 @@ class MechanicsExperiment:
     baseline: dict[str, Any]
     physical_dispatch_ids: list[str] = field(default_factory=list)
     terminal: bool = False
+    trial_id: str | None = None
+    evidence_observations: int = 0
+    last_observation_id: str | None = None
 
 
 class MechanicsMemory:
@@ -244,30 +402,39 @@ class MechanicsMemory:
         rows = [item for item in self.hypotheses.values() if context is None or
                 item.context == context or item.context.startswith(f"{context}|") or
                 item.context.startswith("any|")]
-        return sorted(rows, key=lambda item: item.objective_relevance * (1 - item.confidence), reverse=True)
+        return sorted(rows, key=lambda item: (item.objective_relevance * (1 - item.confidence),
+            item.objective_relevance, -item.contradictions), reverse=True)
+
+    @staticmethod
+    def applicable(hypothesis: MechanicsHypothesis, context: str) -> bool:
+        expected_scene, _, expected_context = hypothesis.context.partition("|")
+        current_scene, _, current_context = context.partition("|")
+        if expected_scene not in {"any", current_scene}:
+            return False
+        expected_terms = {term for term in expected_context.lower().replace("_", " ")
+            .replace("|", " ").split()
+            if len(term) > 3 and term not in {"active", "scene", "gameplay"}}
+        actual_terms = {term for term in current_context.lower().replace("_", " ")
+            .replace("|", " ").split()
+            if len(term) > 3}
+        return not expected_terms or bool(expected_terms.intersection(actual_terms))
 
     def start_experiment(self, hypothesis: MechanicsHypothesis, *, candidate_id: str,
                          observation_id: str, timestamp_s: float,
                          baseline: dict[str, Any], context: str,
+                         trial_id: str | None = None,
                          window_s: float = 3.0) -> MechanicsExperiment | None:
         if hypothesis.hypothesis_id not in self.hypotheses or candidate_id not in hypothesis.action_sequence:
             return None
-        expected_scene, _, expected_context = hypothesis.context.partition("|")
-        current_scene, _, current_context = context.partition("|")
-        if expected_scene not in {"any", current_scene}:
-            return None
-        expected_terms = {term for term in expected_context.lower().replace("_", " ").split()
-                          if len(term) > 3 and term not in {"active", "scene", "gameplay"}}
-        actual_terms = {term for term in current_context.lower().replace("_", " ").split()
-                        if len(term) > 3}
-        if expected_terms and not expected_terms.intersection(actual_terms):
+        if not self.applicable(hypothesis, context):
             return None
         active = next((item for item in self.pending.values() if not item.terminal), None)
         if active:
             return None
         ident = f"experiment:{hypothesis.hypothesis_id}:{observation_id}"
         experiment = MechanicsExperiment(ident, hypothesis.hypothesis_id, candidate_id,
-            observation_id, timestamp_s, timestamp_s + max(.2, min(10.0, window_s)), dict(baseline))
+            observation_id, timestamp_s, timestamp_s + max(.2, min(10.0, window_s)),
+            dict(baseline), trial_id=trial_id)
         self.pending[ident] = experiment
         return experiment
 
@@ -285,7 +452,13 @@ class MechanicsMemory:
             experiment.physical_dispatch_ids.extend(item for item in dispatch_ids
                 if item not in experiment.physical_dispatch_ids)
         if not experiment.physical_dispatch_ids:
+            if timestamp_s >= experiment.deadline_s:
+                experiment.terminal = True
+                return "uncertain"
             return "awaiting_dispatch"
+        if observation_id == experiment.last_observation_id:
+            return "awaiting_evidence"
+        experiment.last_observation_id = observation_id
         hypothesis = self.hypotheses[experiment.hypothesis_id]
         predicate = hypothesis.expected_predicate or {}
         kind = predicate.get("kind")
@@ -331,13 +504,20 @@ class MechanicsMemory:
                 outcome = before != lifecycle_state and lifecycle_state == predicate.get("state")
         elif kind == "rejection":
             outcome = True if rejection_observed else None
-        if outcome is None and timestamp_s < experiment.deadline_s:
+        if outcome is True:
+            experiment.terminal = True
+            self.observe(hypothesis.hypothesis_id, actual_input=True,
+                outcome_matches=True, execution_id=experiment.experiment_id,
+                observation_id=observation_id, confidence=confidence)
+            return "confirmed"
+        experiment.evidence_observations += int(outcome is False)
+        if timestamp_s < experiment.deadline_s:
             return "awaiting_evidence"
         experiment.terminal = True
-        if outcome is None:
+        if outcome is None or experiment.evidence_observations < 1:
             return "uncertain"
         self.observe(hypothesis.hypothesis_id, actual_input=True,
-            outcome_matches=outcome, execution_id=experiment.experiment_id,
+            outcome_matches=False, execution_id=experiment.experiment_id,
             observation_id=observation_id, confidence=confidence)
         return "confirmed" if outcome else "contradicted"
 

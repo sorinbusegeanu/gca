@@ -153,6 +153,157 @@ def repeat_interaction(action: dict, *, allowed_keys=(), allow_mouse=True):
     return dict(action)
 
 
+BEHAVIOR_TYPES = {"follow_target", "avoid_threat", "intercept_target",
+                  "maintain_position", "repeat_interaction", "follow_path"}
+
+
+def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=True) -> dict:
+    """Validate the compact, model-produced behavior definition before activation."""
+    if not isinstance(value, dict):
+        raise ValueError("reusable_behavior must be an object")
+    required = {"behavior_type", "objective", "target_entity_type", "target_region",
+                "controls", "parameters", "completion_condition", "failure_condition"}
+    if set(value) != required:
+        raise ValueError("reusable_behavior fields do not match the V8.4 contract")
+    kind = value["behavior_type"]
+    if kind not in BEHAVIOR_TYPES:
+        raise ValueError("unsupported reusable behavior type")
+    if not isinstance(value["objective"], str) or not value["objective"].strip() or len(value["objective"]) > 160:
+        raise ValueError("behavior objective must be concise nonempty text")
+    entity = value["target_entity_type"]
+    if entity is not None and (not isinstance(entity, str) or not entity.strip() or len(entity) > 64):
+        raise ValueError("target_entity_type must be null or a short entity type")
+    region = value["target_region"]
+    if region is not None and (not isinstance(region, (list, tuple)) or len(region) != 4 or
+            any(isinstance(item, bool) or not isinstance(item, (int, float)) or
+                not math.isfinite(item) or not 0 <= item <= 1 for item in region) or
+            region[2] <= 0 or region[3] <= 0 or region[0] + region[2] > 1 or region[1] + region[3] > 1):
+        raise ValueError("target_region must be a normalized nonempty rectangle")
+    if kind in {"follow_target", "intercept_target", "avoid_threat"} and not entity:
+        raise ValueError(f"{kind} requires target_entity_type")
+    if kind == "avoid_threat" and not region and not entity:
+        raise ValueError("avoid_threat requires a threat target")
+    controls = value["controls"]
+    if not isinstance(controls, dict) or set(controls) - {"up", "down", "left", "right"}:
+        raise ValueError("behavior controls must map directions to documented keys")
+    allowed = set(allowed_keys)
+    for key in controls.values():
+        if not isinstance(key, str) or key not in allowed:
+            raise ValueError("behavior control is not in the documented allowed-key set")
+    parameters = value["parameters"]
+    if not isinstance(parameters, dict) or len(parameters) > 8:
+        raise ValueError("behavior parameters must be a bounded object")
+    for name in ("lookahead_s", "lookahead_px", "tolerance_px", "duration_s"):
+        if name in parameters and (isinstance(parameters[name], bool) or
+                not isinstance(parameters[name], (int, float)) or not math.isfinite(parameters[name])):
+            raise ValueError(f"behavior parameter {name} must be finite numeric")
+    if not .05 <= float(parameters.get("duration_s", .2)) <= .2:
+        raise ValueError("behavior duration must fit the 200 ms decision cadence")
+    if kind == "follow_path":
+        ranges = parameters.get("path_color_ranges")
+        if not isinstance(ranges, list) or not 1 <= len(ranges) <= 4:
+            raise ValueError("follow_path requires one to four path_color_ranges")
+        for color_range in ranges:
+            if not isinstance(color_range, dict) or set(color_range) != {"lower", "upper"}:
+                raise ValueError("path color range must contain lower and upper bounds")
+            lower, upper = color_range["lower"], color_range["upper"]
+            if (not isinstance(lower, list) or not isinstance(upper, list) or
+                    len(lower) != 3 or len(upper) != 3 or
+                    any(isinstance(channel, bool) or not isinstance(channel, int) or
+                        not 0 <= channel <= 255 for channel in (*lower, *upper))):
+                raise ValueError("path color bounds must contain three channels in 0..255")
+        if parameters.get("color_space", "RGB") not in {"RGB", "HSV"}:
+            raise ValueError("path color_space must be RGB or HSV")
+        if parameters.get("forward", "auto") not in {"auto", "increasing", "decreasing"}:
+            raise ValueError("path forward must be auto, increasing or decreasing")
+    for name in ("completion_condition", "failure_condition"):
+        condition = value[name]
+        if not isinstance(condition, dict) or len(condition) > 4:
+            raise ValueError(f"{name} must be a bounded predicate object")
+        if condition and condition.get("kind") not in {"indicator", "lifecycle", "entity_present", "entity_absent"}:
+            raise ValueError(f"{name} has an unsupported predicate")
+    interaction = parameters.get("interaction")
+    if interaction is not None and repeat_interaction(interaction,
+            allowed_keys=allowed, allow_mouse=allow_mouse) is None:
+        raise ValueError("behavior interaction is not a documented valid action")
+    return {**value, "target_region": list(region) if region is not None else None,
+            "controls": dict(controls), "parameters": dict(parameters),
+            "completion_condition": dict(value["completion_condition"]),
+            "failure_condition": dict(value["failure_condition"])}
+
+
+def reusable_behavior_step(definition: dict, *, entities: list[dict], player=None,
+                           controls: dict[str, str], allowed_keys=(), allow_mouse=True,
+                           viewport=(1280, 720), state: dict | None = None) -> dict | None:
+    """Execute one observation-scoped step of a validated reusable behavior."""
+    state = state if state is not None else {}
+    kind = definition["behavior_type"]
+    params = definition["parameters"]
+    entity_type = definition.get("target_entity_type")
+    candidates = [item for item in entities if item.get("entity_type") == entity_type and
+        float(item.get("confidence", 0.0)) >= .45 and
+        int(item.get("missed_observations", 0)) == 0 and
+        float(item.get("freshness_s", 0.0)) <= .6]
+    target = max(candidates, key=lambda item: float(item.get("confidence", 0.0)), default=None)
+    if kind == "avoid_threat":
+        target = min(candidates, key=lambda item: math.dist(player, item["centroid"])) if player and candidates else target
+        if target is None:
+            return None
+        return avoid_threat(player, target["centroid"], controls=controls,
+                            duration=float(params.get("duration_s", .2)))
+    if kind in {"follow_target", "intercept_target"}:
+        if target is None or player is None:
+            return None
+        if kind == "intercept_target":
+            return intercept_target(player, target["centroid"], target.get("velocity", (0, 0)),
+                controls=controls, lookahead_s=float(params.get("lookahead_s", .35)),
+                duration=float(params.get("duration_s", .2)))
+        return follow_target(player, target["centroid"], controls=controls,
+                             duration=float(params.get("duration_s", .2)))
+    if kind == "maintain_position":
+        region = definition.get("target_region")
+        if player is None or region is None:
+            return None
+        desired = ((region[0] + region[2] / 2) * viewport[0],
+                   (region[1] + region[3] / 2) * viewport[1])
+        return maintain_position(player, desired, controls=controls,
+            tolerance_px=float(params.get("tolerance_px", 12)),
+            duration=float(params.get("duration_s", .2)))
+    if kind == "repeat_interaction":
+        return repeat_interaction(params.get("interaction", {}),
+                                  allowed_keys=allowed_keys, allow_mouse=allow_mouse)
+    if kind == "follow_path":
+        image = params.get("image")
+        ranges = params.get("path_color_ranges")
+        if image is None or not ranges or player is None:
+            return None
+        image_player = (player[0] * image.width / viewport[0],
+                        player[1] * image.height / viewport[1])
+        points = extract_path_centerline(image, ranges,
+            color_space=str(params.get("color_space", "RGB")),
+            horizontal=bool(params.get("horizontal", True)), player_xy=image_player,
+            forward=str(params.get("forward", "auto")))
+        if not points:
+            return None
+        image_viewport = (image.width, image.height)
+        forward = str(params.get("forward", "auto"))
+        if forward == "auto":
+            forward = "increasing" if math.dist(image_player, points[0]) <= math.dist(image_player, points[-1]) else "decreasing"
+        step = follow_path_step(image_player, points,
+            FollowPathConfig(controls, lookahead_px=float(params.get("lookahead_px", 48))),
+            previous_progress_px=float(state.get("path_progress_px", 0.0)),
+            forward=forward)
+        state["path_progress_px"] = max(float(state.get("path_progress_px", 0.0)), step.progress_px)
+        if step.complete:
+            state["complete"] = True
+        if step.action is None:
+            return None
+        action = dict(step.action)
+        action["duration"] = float(params.get("duration_s", .2))
+        return action
+    return None
+
+
 def extract_path_centerline(image: Image.Image, color_ranges: list[dict], *,
                            color_space: str = "RGB", horizontal: bool = True,
                            samples: int = 64, min_pixels: int = 2,

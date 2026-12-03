@@ -251,6 +251,85 @@ def test_reward_remains_unattributed_when_two_physical_actions_are_eligible(tmp_
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("uncertain_step", [1, 2, 3])
+def test_uncertain_baseline_change_or_confirmation_time_keeps_reward_unattributed(
+        tmp_path, uncertain_step):
+    async def run():
+        engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)
+        paths = [tmp_path / f"uncertain-{uncertain_step}-{i}.png" for i in range(5)]
+        for path, width in zip(paths, (10, 10, 25, 25, 25)):
+            frame(path, width)
+        engine.register([ProgressIndicator.from_mapping(indicator(extraction_parameters={
+            "foreground_ranges": [{"lower": [220, 0, 0], "upper": [255, 40, 40]}],
+            "attribution_mode": "action_dependent", "expected_action_ids": ["candidate"]}),
+            observation_id="discovery", screenshot_path=str(paths[0]))])
+        original_extract = engine._extract
+        async def lower_confidence(*args, **kwargs):
+            from dataclasses import replace
+            return replace(await original_extract(*args, **kwargs), confidence=.7)
+        engine._extract = lower_confidence
+        origin = time.monotonic()
+        events = []
+        for step, path in enumerate(paths):
+            capture = origin + step * .2
+            outcome = None
+            if step == 2:
+                outcome = ActionOutcome(actions=({"action": "click"},),
+                    execution_events=({"execution_id": "exec", "candidate_id": "candidate",
+                        "trial_id": "trial", "state": "completed"},),
+                    input_events=({"execution_id": "exec", "action_index": 0,
+                        "candidate_id": "candidate", "trial_id": "trial",
+                        "input_dispatch_monotonic_s": capture - .01},))
+            obs = HarnessObservation(step, capture-origin, screenshot_path=path,
+                episode_id="ep", observation_id=f"obs-{step}", captured_at_monotonic_s=capture,
+                capture_timestamp_uncertain=step == uncertain_step, action_outcome=outcome)
+            engine.record_executions(obs, scene_id="ep:0")
+            events.extend(engine.observe(obs, scene_id="ep:0", objective_ids={"primary"},
+                lifecycle_state="active"))
+            await asyncio.sleep(.035)
+        reward = next(event for event in events if event.classification == "beneficial")
+        assert reward.source_observation_id
+        assert reward.attributed_execution_ids == ()
+        assert reward.attribution_confidence == 0
+        assert reward.learning_eligible is False
+    asyncio.run(run())
+
+
+def test_held_input_overlapping_measurement_interval_can_be_attributed(tmp_path):
+    async def run():
+        engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)
+        paths = [tmp_path / f"held-{i}.png" for i in range(5)]
+        for path, width in zip(paths, (10, 10, 25, 25, 25)):
+            frame(path, width)
+        engine.register([ProgressIndicator.from_mapping(indicator(extraction_parameters={
+            "foreground_ranges": [{"lower": [220, 0, 0], "upper": [255, 40, 40]}],
+            "attribution_mode": "held_input", "expected_action_kinds": ["set_keys"]}),
+            observation_id="discovery", screenshot_path=str(paths[0]))])
+        origin = time.monotonic()
+        events = []
+        for step, path in enumerate(paths):
+            capture = origin + step * .2
+            outcome = None
+            if step == 2:
+                outcome = ActionOutcome(actions=({"action": "set_keys"},),
+                    execution_events=({"execution_id": "held", "candidate_id": "candidate",
+                        "trial_id": "trial", "state": "running"},),
+                    input_events=({"execution_id": "held", "action_index": 0,
+                        "candidate_id": "candidate", "trial_id": "trial",
+                        "held_keys": ["Space"], "input_dispatch_monotonic_s": origin - 5},))
+            obs = HarnessObservation(step, capture-origin, screenshot_path=path,
+                episode_id="ep", observation_id=f"obs-{step}", captured_at_monotonic_s=capture,
+                action_outcome=outcome)
+            engine.record_executions(obs, scene_id="ep:0")
+            events.extend(engine.observe(obs, scene_id="ep:0", objective_ids={"primary"},
+                lifecycle_state="active"))
+            await asyncio.sleep(.035)
+        event = next(item for item in events if item.classification == "beneficial")
+        assert event.attributed_execution_ids == ("held",)
+        assert event.attributed_dispatch_ids
+    asyncio.run(run())
+
+
 def test_passive_indicator_progress_does_not_reinforce_nearby_cpu_action(tmp_path):
     async def run():
         engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)

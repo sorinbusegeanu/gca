@@ -436,7 +436,7 @@ def test_benchmark_cli_streams_game_progress_and_captures_logs(tmp_path, monkeyp
     assert (run/"abti/investigation.log").read_text().count("Codex progress line")==5
 
 
-def test_abti_default_and_explicit_v82_forward_same_single_run_profile(tmp_path, monkeypatch):
+def test_abti_default_and_explicit_v84_forward_same_single_run_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
     commands = []
     class FakeProcess:
@@ -448,7 +448,7 @@ def test_abti_default_and_explicit_v82_forward_same_single_run_profile(tmp_path,
     monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
     # Exit at the mocked gameplay failure; this test only verifies invocation.
     assert abti_cli.main(["benchmark", "--run-id", "default"]) == 1
-    assert abti_cli.main(["benchmark", "--version", "V8.2", "--runs", "1",
+    assert abti_cli.main(["benchmark", "--version", "V8.4", "--runs", "1",
                           "--run-id", "explicit"]) == 1
     def semantic_args(command):
         result = []
@@ -464,7 +464,7 @@ def test_abti_default_and_explicit_v82_forward_same_single_run_profile(tmp_path,
         return result
     assert semantic_args(commands[0]) == semantic_args(commands[1])
     for command in commands:
-        assert command[command.index("--benchmark-version") + 1] == "V8.2"
+        assert command[command.index("--benchmark-version") + 1] == "V8.4"
         assert command[command.index("--runs") + 1] == "1"
 
 

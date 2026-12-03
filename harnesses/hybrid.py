@@ -44,8 +44,9 @@ from harnesses.strategy import StrategicEventDetector, StrategyTrial, assess_tri
 from harnesses.objectives import OBJECTIVE_SCHEMA, validate_objective_model, merge_objectives
 from harnesses.rewards import (INDICATOR_SCHEMA, ObjectiveRewardEngine,
     ProgressIndicator, RewardEvent)
-from harnesses.cpu.programs import (ExecutionProgressTracker, MechanicsHypothesis,
-    MechanicsMemory)
+from harnesses.cpu.programs import (ActionSequenceMemory, ExecutionProgressTracker,
+    MechanicsHypothesis, MechanicsMemory, validate_program_definition)
+from harnesses.cpu.behaviors import validate_reusable_behavior
 from harnesses.capabilities import CapabilityConfig
 from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
 from harnesses.lifecycle import (VisualLifecycleManager, RejectionFeedback,
@@ -242,7 +243,44 @@ When a short sequence of actions would be more effective, provide a macro using 
 
 Base recommendations on the current screen and observed action outcomes.
 
+When proposing an executable program, you may include `program_definition` with its objective, expected visible progress, applicable scene/lifecycle/entity/objective and observable completion/failure predicates. When a reusable closed-loop behavior is appropriate, you may include `reusable_behavior` using one of follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction or follow_path. Name only visible tracked entity types and documented controls. Both fields are optional; omit them when unsupported by evidence.
+
 Return only the structured response. Keep the situation and goal concise."""
+
+_OUTCOME_CONDITION_SCHEMA = {"type": "object", "additionalProperties": False,
+    "properties": {"kind": {"type": "string", "enum": ["indicator", "lifecycle", "entity_present", "entity_absent"]},
+        "indicator_id": {"type": "string", "maxLength": 64},
+        "operator": {"type": "string", "enum": ["eq", "gte", "lte"]},
+        "value": {"type": ["number", "string", "boolean"]},
+        "state": {"type": "string", "enum": ["active", "title", "loading", "overlay", "failure", "success", "recovery"]},
+        "entity_type": {"type": "string", "maxLength": 64}},
+    "required": ["kind"]}
+_PROGRAM_DEFINITION_SCHEMA = {"type": "object", "additionalProperties": False,
+    "properties": {"objective": {"type": "string", "minLength": 1, "maxLength": 160},
+        "expected_progress": {"type": "array", "maxItems": 4,
+            "items": {"type": "string", "minLength": 1, "maxLength": 120}},
+        "applicability": {"type": "object", "additionalProperties": False,
+            "properties": {"scene_ids": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+                "lifecycle_states": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+                "entity_type": {"type": ["string", "null"], "maxLength": 64},
+                "objective_id": {"type": ["string", "null"], "maxLength": 64}}},
+        "completion_condition": _OUTCOME_CONDITION_SCHEMA,
+        "failure_condition": _OUTCOME_CONDITION_SCHEMA},
+    "required": ["objective", "expected_progress", "applicability", "completion_condition", "failure_condition"]}
+_REUSABLE_BEHAVIOR_SCHEMA = {"type": "object", "additionalProperties": False,
+    "properties": {"behavior_type": {"type": "string", "enum": ["follow_target", "avoid_threat", "intercept_target", "maintain_position", "repeat_interaction", "follow_path"]},
+        "objective": {"type": "string", "minLength": 1, "maxLength": 160},
+        "target_entity_type": {"type": ["string", "null"], "maxLength": 64},
+        "target_region": {"type": ["array", "null"], "minItems": 4, "maxItems": 4,
+            "items": {"type": "number", "minimum": 0, "maximum": 1}},
+        "controls": {"type": "object", "additionalProperties": False,
+            "properties": {key: {"type": "string", "maxLength": 32}
+                for key in ("up", "down", "left", "right")}},
+        "parameters": {"type": "object", "maxProperties": 8},
+        "completion_condition": _OUTCOME_CONDITION_SCHEMA,
+        "failure_condition": _OUTCOME_CONDITION_SCHEMA},
+    "required": ["behavior_type", "objective", "target_entity_type", "target_region",
+        "controls", "parameters", "completion_condition", "failure_condition"]}
 
 V81D_COACHING_PROMPT = """Maximize gameplay progress. Examine the current screen, game instructions and recent action outcomes. Identify the immediate goal and recommend effective actions or a short executable macro. Continue successful approaches and change ineffective ones. Prioritize entering or resuming gameplay when necessary."""
 
@@ -252,8 +290,8 @@ V81C_PROMPTS = {
     "objective_understanding": "Determine the game's primary objective from the public instructions and current screenshot. Identify the most important intermediate objectives, relevant resources, constraints, success conditions and observable progress indicators. Select the intermediate objective that is currently most useful. Ground objective claims in supplied public instructions or visible evidence. Preserve previously established objective identities when applicable. Return the structured objective model.",
     "indicator_discovery": "Use the accepted structured objectives, public instructions and current screenshot to identify visible indicators that show objective progress, setbacks or terminal outcomes. Return only localized visible indicators with stable IDs, objective association, category, value type, extraction method, reward direction, importance, confidence, applicability and evidence. Never use evaluator scores. Prefer indicators that can be measured repeatedly by CPU screenshot analysis.",
     "entity_discovery": "Inspect the current screenshot and public game controls. Describe at most six visually distinctive entities that are useful for objective progress, survival, or interaction. Give a stable lowercase entity_type, semantic_role, exact source_observation_id, visible evidence, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give normalized template_region in this screenshot. Do not invent entities or use evaluator state.",
-    "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable outcome predicate referencing a known progress indicator and whether it increases, decreases, or changes. Prefer informative bounded tests that advance the objective. Proposed actions are not evidence until dispatched and observed.",
-    "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. Ground the program in the current screenshot, available controls and established action effects. Use the supplied execution API and command definitions. Return the execution program and expected observable outcome.",
+    "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable predicate: indicator_change (increase/decrease/change), target_state, entity_appearance, entity_disappearance, entity_movement (minimum distance), rejection, or lifecycle_transition. State the expected outcome and bounded observation window. Proposed actions are not evidence until the candidate's physical dispatch is observed; unavailable evidence must remain uncertain.",
+    "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. When useful, also return one compact reusable_behavior configuration (follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction, or follow_path) tied to a currently recognized entity or visible region, with only documented controls and measurable completion/failure predicates. Include a program_definition with its objective, expected visible progress, applicability, and completion/failure predicates. Omit either definition when evidence is insufficient. Ground proposals in the current screenshot, available controls and established action effects. Return the execution program and expected observable outcome.",
     "strategy_reassessment": "Assess whether the previous gameplay approach is advancing the current objective. Continue an effective approach. Adjust or replace an ineffective approach using the observed screen and action outcomes. Identify the next immediate goal and recommend a concrete alternative when necessary. Return a concise coaching recommendation.",
 }
 
@@ -523,8 +561,12 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
         raise ValueError(f"{request_type} response must be an object")
     raw = dict(value)
     source: dict[str, Any] = {}
+    program_definition = None
+    reusable_behavior = None
     if request_type == "minimal_coaching":
         source = raw
+        program_definition = source.pop("program_definition", None)
+        reusable_behavior = source.pop("reusable_behavior", None)
         if contract_variant == "d":
             source = {**raw, "situation": ""}
         elif contract_variant == "f":
@@ -634,6 +676,8 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
                   "preferred_actions": [], "ineffective_actions": [],
                   "execution_mode": mode, "macro": raw.get("macro", []),
                   "controller": controller_value,
+                  "program_definition": raw.get("program_definition"),
+                  "reusable_behavior": raw.get("reusable_behavior"),
                   "controller_decision": "replace" if mode == "controller" else "continue"}
     elif request_type == "strategy_reassessment":
         source = {"situation": "Reassessing the previous gameplay strategy", **raw,
@@ -679,6 +723,10 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
     for field in ("objective_model", "addressed_objective_id", "visual_findings", "mechanics_hypotheses", "visual_entities", "lifecycle_state"):
         if field in source:
             result[field] = source[field]
+    for field, item in (("program_definition", program_definition or source.get("program_definition")),
+                        ("reusable_behavior", reusable_behavior or source.get("reusable_behavior"))):
+        if item is not None:
+            result[field] = item
     return result
 
 
@@ -714,6 +762,8 @@ def _cached_structured_schema(
         required = ["goal", "preferred_actions", "ineffective_actions", "macro"]
         if contract_version == V81B_RESPONSE_SCHEMA_VERSION:
             properties = {"situation": {"type": "string", "maxLength": 500}, **properties}
+            properties["program_definition"] = copy.deepcopy(_PROGRAM_DEFINITION_SCHEMA)
+            properties["reusable_behavior"] = copy.deepcopy(_REUSABLE_BEHAVIOR_SCHEMA)
             required.insert(0, "situation")
         if contract_version == V81F_RESPONSE_SCHEMA_VERSION:
             properties["mechanic"] = {"type": "string", "maxLength": 160}
@@ -801,6 +851,8 @@ def _cached_structured_schema(
             return {"type": "object", "additionalProperties": False,
                 "properties": {"execution_mode": {"type": "string", "enum": ["cpu", "macro", "controller"]},
                     "expected_outcome": {"type": "string", "maxLength": 300}, "macro": macro,
+                    "program_definition": copy.deepcopy(_PROGRAM_DEFINITION_SCHEMA),
+                    "reusable_behavior": copy.deepcopy(_REUSABLE_BEHAVIOR_SCHEMA),
                     "controller": {"anyOf": [copy.deepcopy(V6_RESPONSE_SCHEMA["properties"]["controller"]),
                         {"type": "null"}]}},
                 "required": ["execution_mode", "expected_outcome", "macro", "controller"]}
@@ -1616,6 +1668,7 @@ class HybridHarness:
             enabled=objective_reward_mode != "disabled", mode=objective_reward_mode)
         self.execution_progress_tracker = ExecutionProgressTracker()
         self.mechanics_memory = MechanicsMemory()
+        self._mechanics_entity_seen: set[tuple[str, str]] = set()
         self._reward_discovery_last_request_s = 0.0
         self._entity_discovery_last_request_s = 0.0
         self._entity_discovery_attempts = 0
@@ -1634,6 +1687,9 @@ class HybridHarness:
         self._last_reward_events: list[RewardEvent] = []
         self._productive_macro_sources: dict[str, StrategicProposal] = {}
         self._productive_repeat_queue: list[str] = []
+        self._active_reusable_behavior: dict[str, Any] | None = None
+        self._active_behavior_started_s: float | None = None
+        self._active_behavior_progress: dict[str, Any] = {}
         self.lifecycle_manager = VisualLifecycleManager(enabled=self.lifecycle_enabled)
         self.rejection_feedback = RejectionFeedback(enabled=self.action_rejection_enabled)
         self.visual_knowledge = VisualKnowledgeMemory()
@@ -1752,6 +1808,7 @@ class HybridHarness:
         self.scene_id = "episode:0"
         self.rejection_reasons: dict[str, int] = {}
         self.temporal_memory = TemporalVisualMemory()
+        self.action_sequence_memory = ActionSequenceMemory()
         self.strategic_state: dict[str, Any] = {}
         self._strategic_state_owner_proposal_id: str | None = None
         self.strategic_event_detector = StrategicEventDetector(
@@ -1978,19 +2035,22 @@ class HybridHarness:
                 time.monotonic() - self._entity_discovery_last_request_s >= 30.0 and
                 (not self.visual_entity_descriptions or self._visual_entity_refinement_due())):
             return "entity_discovery"
-        if self.response_mode != "v8.1c-coaching":
-            return "minimal_coaching"
-        if self._strategy_last_outcome in {"failed", "regressed", "stagnated"} and self._strategy_version > 0:
-            return "strategy_reassessment"
-        if kinds & {"action_loop", "stagnation", "mechanic_candidate", "action_rejection"}:
+        if self.capabilities.mechanics_experiments and kinds & {
+                "action_loop", "stagnation", "mechanic_candidate", "action_rejection",
+                "action_effect_uncertain", "objective_unexplained_change",
+                "entity_discovered"}:
             return "mechanics_discovery"
-        if (self._active_generated_runtime is None and self._lifecycle_macro_proposal is None and
-                self.temporal_memory.summary(limit=5).get("effects") and
+        if self.capabilities.reusable_behaviors and self._active_generated_runtime is None and (
+                self._lifecycle_macro_proposal is None and
                 len(self.temporal_memory.summary(limit=5).get("effects", [])) >= 4):
             recent = self.temporal_memory.summary(limit=5)["effects"]
             signatures = [json.dumps(item.get("actions", []), sort_keys=True) for item in recent]
             if signatures and len(set(signatures)) <= 2:
                 return "controller_development"
+        if self.response_mode != "v8.1c-coaching":
+            return "minimal_coaching"
+        if self._strategy_last_outcome in {"failed", "regressed", "stagnated"} and self._strategy_version > 0:
+            return "strategy_reassessment"
         return "minimal_coaching"
 
     def _minimal_context(self, observation: HarnessObservation, request_type: str,
@@ -2058,6 +2118,39 @@ class HybridHarness:
                     self._macro_runtime_constraints(), compact=True)))
         entries.append(ContextEntry(type="text", role="user", field="cpu_candidates",
             text="Current CPU candidate IDs and actions: " + json.dumps(candidates, ensure_ascii=False, separators=(",", ":"))))
+        current_model = self.strategic_state.get("objective_model") or {}
+        sequence_context = (self.explorer._context_key(self.explorer.assessor.last_features)
+                            if self.explorer.assessor.last_features is not None else "initial")
+        objective_id = str(current_model.get("current_id") or "primary")
+        sequence_summary = self.action_sequence_memory.summary(
+            context_key=sequence_context, objective_id=objective_id,
+            scene_id=self.scene_id)
+        behavior_context = {"active_behavior": self._active_reusable_behavior,
+            "recent_effectiveness": self._active_behavior_progress,
+            "available_types": ["follow_target", "avoid_threat", "intercept_target",
+                "maintain_position", "repeat_interaction", "follow_path"],
+            "fresh_entities": self._current_entity_evidence()[:8],
+            "survival": (asdict(self.explorer.last_survival_signal)
+                if self.explorer.last_survival_signal is not None else None)}
+        entries.append(ContextEntry(type="text", role="user", field="execution_behaviors",
+            text="Sustained execution and reactive behavior state: " +
+                json.dumps(behavior_context, ensure_ascii=False, default=str, separators=(",", ":"))))
+        mechanics_summary = [{"hypothesis_id": item.hypothesis_id,
+            "context": item.context, "actions": list(item.action_sequence),
+            "expected_outcome": item.expected_outcome, "confidence": item.confidence,
+            "confirmations": item.confirmations, "contradictions": item.contradictions}
+            for item in self.mechanics_memory.prioritize(context=self.scene_id)[:4]
+            if item.confirmations > item.contradictions]
+        if sequence_summary["successful_sequences"] or sequence_summary["ineffective_sequences"] or mechanics_summary:
+            entries.append(ContextEntry(type="text", role="user", field="learned_gameplay_knowledge",
+                text="Relevant episode learning: " + json.dumps({
+                    "objective_id": objective_id,
+                    "confirmed_mechanics": mechanics_summary,
+                    "action_sequences": sequence_summary,
+                    "effective_actions": [row["actions"][0] for row in sequence_summary["successful_sequences"]
+                        if row.get("actions")],
+                    "ineffective_actions": [row["actions"][0] for row in sequence_summary["ineffective_sequences"]
+                        if row.get("actions")]}, ensure_ascii=False, separators=(",", ":"))))
         if self._last_minimal_coaching:
             entries.append(ContextEntry(type="text", role="user", field="previous_coaching",
                 text="Previous accepted coaching recommendation: " + json.dumps(self._last_minimal_coaching, ensure_ascii=False, separators=(",", ":"))))
@@ -2132,6 +2225,10 @@ class HybridHarness:
         elif request_type == "controller_development":
             additional = {"current_goal": (self._last_minimal_coaching or {}).get("goal"),
                 "established_mechanics": (self.strategic_state.get("mechanics") or [])[:5],
+                "active_behavior": self._active_reusable_behavior,
+                "current_entities": self._current_entity_evidence()[:8],
+                "survival_signal": (asdict(self.explorer.last_survival_signal)
+                    if self.explorer.last_survival_signal is not None else None),
                 "controller_api": {"name": "gca.controller.v1", "cadence_ms": 200,
                     "decision_budget_ms": 200, "maximum_lifetime_s": self.controller_max_lifetime_s,
                     "available_inputs": ["current screenshot", "public controls", "action history"],
@@ -2199,9 +2296,11 @@ class HybridHarness:
         self.scene_id = "episode:0"
         self.rejection_reasons = {}
         self.temporal_memory.clear()
+        self.action_sequence_memory.clear()
         self.objective_reward_engine.reset()
         self.execution_progress_tracker = ExecutionProgressTracker()
         self.mechanics_memory.reset_episode()
+        self._mechanics_entity_seen.clear()
         self._reward_discovery_last_request_s = 0.0
         self._entity_discovery_last_request_s = 0.0
         self._entity_discovery_attempts = 0
@@ -2220,6 +2319,9 @@ class HybridHarness:
         self._last_reward_events = []
         self._productive_macro_sources.clear()
         self._productive_repeat_queue.clear()
+        self._active_reusable_behavior = None
+        self._active_behavior_started_s = None
+        self._active_behavior_progress.clear()
         self._stagnation_by_action: dict[str, int] = {}
         self.strategic_state = {}
         self._last_minimal_coaching = None
@@ -2295,6 +2397,7 @@ class HybridHarness:
         current_scene_id = self.scene_id
         previous_scene_id = self.scene_id
         current_visual_matches: list[dict[str, Any]] | None = None
+        self._pending_execution_interrupt_reason = None
 
         def apply_current_context(_signal, scene_id: str) -> None:
             nonlocal current_guidance_valid, current_scene_id, current_visual_matches
@@ -2306,20 +2409,52 @@ class HybridHarness:
                     self.response_mode == "v8.1-coaching" or self.response_mode in V81_MINIMAL_MODES):
                 current_visual_matches = self.visual_knowledge.recognize(
                     observation.screenshot_path, scene_id=scene_id)
+            self._evaluate_active_reusable_behavior(observation, scene_id,
+                current_visual_matches)
             # Explorer has already produced current-frame features and scene ID
             # before invoking this callback. Refresh detector tracks/candidates
             # here, before it reconciles outcomes or chooses the next action.
             self._update_visual_entity_candidates(observation, scene_id,
                 visual_matches=current_visual_matches)
+            for tracker in self.visual_entity_trackers.values():
+                for track in tracker.tracks.values():
+                    key = (scene_id, track.track_id)
+                    if (track.confidence >= .7 and track.missed_observations == 0 and
+                            key not in self._mechanics_entity_seen):
+                        self._mechanics_entity_seen.add(key)
+                        if self.capabilities.mechanics_experiments:
+                            self._emit_v81_event("entity_discovered", observation, scene_id,
+                                (f"entity_type={track.entity_type}",
+                                 f"semantic_role={track.semantic_role}",
+                                 f"track_id={track.track_id}"))
+            objective_model = self.strategic_state.get("objective_model") or {}
+            objective_id = str(objective_model.get("current_id") or "primary")
+            context_features = self.explorer.assessor.last_features
+            sequence_context = (self.explorer._context_key(context_features)
+                                if context_features is not None else "initial")
+            mechanics_context = f"{scene_id}|{sequence_context}|objective-{objective_id}"
             confirmed_mechanics = {}
             if self.capabilities.mechanics_experiments:
                 confirmed_mechanics = {candidate: min(.5, .5 * hypothesis.confidence)
                     for hypothesis in self.mechanics_memory.hypotheses.values()
                     if hypothesis.confidence >= .7 and hypothesis.confirmations > hypothesis.contradictions
-                    and (hypothesis.context.startswith(f"{scene_id}|") or
-                         hypothesis.context.startswith("any|"))
+                    and self.mechanics_memory.applicable(hypothesis, mechanics_context)
                     for candidate in hypothesis.action_sequence}
+            if self.capabilities.mechanics_experiments and not any(
+                    not item.terminal for item in self.mechanics_memory.pending.values()):
+                for hypothesis in self.mechanics_memory.prioritize(context=scene_id)[:3]:
+                    if not self.mechanics_memory.applicable(hypothesis, mechanics_context):
+                        continue
+                    for candidate_id in hypothesis.action_sequence:
+                        confirmed_mechanics[candidate_id] = max(
+                            confirmed_mechanics.get(candidate_id, 0.0),
+                            min(.5, max(.15, hypothesis.objective_relevance *
+                                (1.0 - hypothesis.confidence))))
             self.explorer.set_mechanics_preferences(confirmed_mechanics)
+            self.explorer.set_sequence_preferences(
+                self.action_sequence_memory.action_preferences(
+                    context_key=sequence_context, objective_id=objective_id,
+                    scene_id=scene_id))
             if self.objective_reward_mode != "disabled":
                 features = self.explorer.assessor.last_features
                 context_key = self.explorer._context_key(features) if features is not None else "unknown"
@@ -2354,6 +2489,7 @@ class HybridHarness:
                 reward_events = self.objective_reward_engine.observe(
                     observation, scene_id=scene_id, objective_ids=objective_ids,
                     lifecycle_state=lifecycle_state, visible_anchors=anchors)
+                self._evaluate_active_programs(observation, scene_id)
                 self._last_reward_events = reward_events
                 writer = getattr(self, "trace_writer", None)
                 for measurement in self.objective_reward_engine.last_measurements:
@@ -2365,6 +2501,24 @@ class HybridHarness:
                             correlations={"observation_id": measurement.observation_id,
                                 "indicator_id": measurement.indicator_id})
                 for event in reward_events:
+                    if (self._active_reusable_behavior is not None and
+                            event.candidate_id == self.explorer._behavior_candidate_id and
+                            event.classification in {"beneficial", "detrimental"}):
+                        reward = max(-1.0, min(1.0, float(event.reward)))
+                        key = "positive_rewards" if reward > 0 else "negative_rewards"
+                        self._active_behavior_progress[key] = float(
+                            self._active_behavior_progress.get(key, 0.0)) + abs(reward)
+                        self.metrics.setdefault("reusable_behavior_events", []).append({
+                            "state": "progress" if reward > 0 else "regression",
+                            "behavior_type": self._active_reusable_behavior.get("behavior_type"),
+                            "objective": self._active_reusable_behavior.get("objective"),
+                            "reward_event_id": event.reward_event_id,
+                            "candidate_id": event.candidate_id, "reward": reward,
+                            "confidence": event.confidence,
+                            "observation_id": event.source_observation_id})
+                        if (self._active_behavior_progress.get("negative_rewards", 0) >
+                                self._active_behavior_progress.get("positive_rewards", 0)):
+                            self._evaluate_active_reusable_behavior(observation, scene_id, [])
                     applied = False
                     if (self.objective_reward_mode in {"learn", "coach"} and
                             event.attributed_execution_ids and event.learning_eligible):
@@ -2426,7 +2580,7 @@ class HybridHarness:
                                 self.explorer.config.min_attribution_confidence),
                             physical_dispatch_id=(event.attributed_dispatch_ids[0]
                                 if event.attributed_dispatch_ids else None))):
-                        progress_record = asdict(self.execution_progress_tracker.records[event.parent_program_id])
+                        progress_record = self.execution_progress_tracker.records[event.parent_program_id].to_dict()
                         self.metrics["execution_objectives"].append({
                             "state": "reward_observed", "program": progress_record,
                             "reward_event_id": event.reward_event_id})
@@ -2486,6 +2640,11 @@ class HybridHarness:
                             event.classification in {"beneficial", "detrimental"}):
                         self._emit_v81_event("objective_progress" if event.reward > 0 else "objective_regression",
                             observation, scene_id, (event.evidence,))
+                    if (self.capabilities.mechanics_experiments and
+                            event.classification in {"beneficial", "detrimental"} and
+                            not event.attributed_trial_ids):
+                        self._emit_v81_event("objective_unexplained_change", observation,
+                            scene_id, (event.evidence, f"indicator={event.indicator_id}"))
             # Active mechanics experiments are an independent capability. They
             # may use entity, rejection, lifecycle, or indicator evidence and
             # therefore must not depend on objective reward collection being on.
@@ -2619,6 +2778,43 @@ class HybridHarness:
             visual_features=self.explorer.assessor.last_features,
             require_dispatched_input=self.response_mode in {"v5.1-structured", "v6-structured", *V7_RESPONSE_MODES})
         new_effects = list(self.temporal_memory.last_batch_effects)
+        current_objective_model = self.strategic_state.get("objective_model") or {}
+        current_objective_id = str(current_objective_model.get("current_id") or "primary")
+        for effect in new_effects:
+            if not effect.actual_input or not effect.candidate_id:
+                continue
+            self.action_sequence_memory.record_trial(
+                trial_id=effect.trial_id or effect.execution_id or "",
+                candidate_id=effect.candidate_id, scene_id=effect.scene_id or current_scene_id,
+                context_key=effect.context_key or "unknown",
+                objective_id=effect.objective_id or current_objective_id,
+                target_id=effect.target_id)
+        for event in self._last_reward_events:
+            if event.classification in {"beneficial", "detrimental"}:
+                sequence_updates = self.action_sequence_memory.observe_outcome(
+                    event_id=event.reward_event_id,
+                    trial_ids=event.attributed_trial_ids, reward=event.reward)
+                if sequence_updates:
+                    record = {"reward_event_id": event.reward_event_id,
+                        "trial_ids": list(event.attributed_trial_ids),
+                        "classification": event.classification,
+                        "sequence_updates": sequence_updates,
+                        "objective_id": event.objective_id}
+                    self.metrics.setdefault("action_sequence_learning_updates", []).append(record)
+                    writer = getattr(self, "trace_writer", None)
+                    if writer is not None:
+                        writer.emit("learning.action_sequence", record,
+                            correlations={"reward_event_id": event.reward_event_id},
+                            critical=True)
+        if self.capabilities.mechanics_experiments:
+            trial_outcomes = {trial_id for event in self._last_reward_events
+                for trial_id in event.attributed_trial_ids}
+            for effect in new_effects:
+                trial_id = effect.trial_id or effect.execution_id
+                if effect.actual_input and effect.assessment in {"changed", "stagnant"} and trial_id not in trial_outcomes:
+                    self._emit_v81_event("action_effect_uncertain", observation,
+                        current_scene_id, (f"candidate={effect.candidate_id}",
+                            f"trial={trial_id}", f"visual_effect={effect.assessment}"))
         if self.response_mode == "v8.1f-coaching":
             self.tactical_memory.observe_effects(new_effects, scene_id=current_scene_id)
             self.metrics["tactical_memory_effect_updates"] += sum(
@@ -3013,6 +3209,12 @@ class HybridHarness:
             stop_reason = None
             if age >= min(active_spec.max_lifetime_s, self.controller_max_lifetime_s):
                 stop_reason = "lifetime_limit"
+            elif (self.execution_progress_tracker.records.get(active_runtime.controller_id) is not None and
+                    self.execution_progress_tracker.records[active_runtime.controller_id].decision == "complete"):
+                stop_reason = "objective_condition_completed"
+            elif (self.execution_progress_tracker.records.get(active_runtime.controller_id) is not None and
+                    self.execution_progress_tracker.records[active_runtime.controller_id].decision in {"interrupt", "reconsider"}):
+                stop_reason = self._pending_execution_interrupt_reason or "objective_progress_reconsidered"
             elif active_spec.scene_dependent and active_runtime._context is not None and (
                     current_scene_id != getattr(self, "_active_generated_scene_id", current_scene_id)):
                 stop_reason = "scene_changed"
@@ -3020,6 +3222,10 @@ class HybridHarness:
                     self._active_generated_proposal, observation, phase="ongoing") if getattr(
                         self, "_active_generated_proposal", None) is not None else False:
                 stop_reason = "applicability_changed"
+            elif (self.explorer.last_survival_signal is not None and
+                    (self.explorer.last_survival_signal.health_loss or
+                     self.explorer.last_survival_signal.threat_closing)):
+                stop_reason = "survival_threat"
             if stop_reason:
                 await self._stop_generated_controller(stop_reason)
                 controller_release_inputs = True
@@ -3442,8 +3648,7 @@ class HybridHarness:
             "objective_reward_events": [asdict(item) for item in self._last_reward_events],
             "objective_reward_metrics": dict(self.objective_reward_engine.metrics),
         }
-        if self.response_mode in V7_RESPONSE_MODES:
-            self._observe_strategic_events(observation, current_scene_id, new_effects)
+        self._observe_strategic_events(observation, current_scene_id, new_effects)
         if self._task is None and (self.response_mode not in V7_RESPONSE_MODES or
                                    self.strategic_event_detector.can_request()):
             if self.response_mode in V7_RESPONSE_MODES:
@@ -3585,6 +3790,37 @@ class HybridHarness:
                 writer.emit("strategy.event", record, elapsed_s=observation.t,
                             correlations={"observation_id": event.observation_id},
                             critical=event.priority >= 75)
+        loop_event = next((event for event in emitted
+            if event.kind in {"action_loop", "stagnation"}), None)
+        if loop_event is not None:
+            recent_trials = [row["trial_id"] for row in list(self.action_sequence_memory.trials)[-5:]]
+            reward_trials = {trial_id for reward in self._last_reward_events
+                for trial_id in reward.attributed_trial_ids}
+            fresh_rejection = any(item.get("cue_observation_id") == observation_id
+                for item in self.rejection_feedback.events)
+            unexplained_trials = [trial_id for trial_id in recent_trials
+                if trial_id not in reward_trials]
+            if unexplained_trials and not fresh_rejection:
+                updated = self.action_sequence_memory.observe_outcome(
+                    event_id=f"stagnation:{loop_event.event_id}",
+                    trial_ids=tuple(unexplained_trials), reward=-.25)
+                if updated:
+                    record = {"event_id": loop_event.event_id,
+                        "trial_ids": unexplained_trials,
+                        "outcome": "repeated_stagnation", "sequence_updates": updated}
+                    self.metrics.setdefault("action_sequence_learning_updates", []).append(record)
+                    writer = getattr(self, "trace_writer", None)
+                    if writer is not None:
+                        writer.emit("learning.action_sequence", record,
+                            correlations={"observation_id": observation_id,
+                                "strategic_event_id": loop_event.event_id}, critical=True)
+        if emitted:
+            self._v7_trigger_events = tuple({
+                "event_id": event.event_id, "kind": event.kind,
+                "priority": event.priority, "observation_id": event.observation_id,
+                "scene_id": event.scene_id, "evidence": event.evidence,
+                "monotonic_s": event.monotonic_s,
+            } for event in emitted)
         if self._active_strategy_trial is not None:
             status = assess_trial_outcome(
                 self._active_strategy_trial,
@@ -3687,15 +3923,26 @@ class HybridHarness:
             if mode == "macro" and macro_id and macro_id not in self.execution_progress_tracker.records:
                 self._productive_macro_sources[macro_id] = proposal
                 guidance = proposal.guidance
+                definition = (proposal.staged_strategic_update or {}).get("program_definition", {})
                 outcome = self.execution_progress_tracker.start(macro_id,
                     execution_type="macro",
-                    objective=(guidance.immediate_objective if guidance else proposal.request.objective),
-                    expected_progress=(guidance.expected_outcomes if guidance else ()),
-                    applicability=proposal.applicability_conditions,
-                    timestamp_s=time.monotonic(), max_repetitions=2,
+                    objective=(definition.get("objective") or
+                        (guidance.immediate_objective if guidance else proposal.request.objective)),
+                    expected_progress=(tuple(definition.get("expected_progress", ())) or
+                        (guidance.expected_outcomes if guidance else ())),
+                    applicability={**proposal.applicability_conditions,
+                        **definition.get("applicability", {})},
+                    timestamp_s=time.monotonic(),
+                    completion_condition=(definition.get("completion_condition") or
+                        proposal.applicability_conditions.get("completion_condition", {})),
+                    failure_condition=(definition.get("failure_condition") or
+                        proposal.applicability_conditions.get("failure_condition", {})),
+                    max_repetitions=2,
                     repetition_count=proposal.repetition_count,
-                    duration_budget_s=proposal.program_budget_s)
-                self.metrics["execution_objectives"].append({"state": "started", "program": asdict(outcome)})
+                    duration_budget_s=proposal.program_budget_s,
+                    recommended_window_s=min(self.macro_horizon_s, max(.2,
+                        getattr(proposal.action_program, "duration_s", 1.0))))
+                self.metrics["execution_objectives"].append({"state": "started", "program": outcome.to_dict()})
 
     def _build_productive_repeat(self, observation: HarnessObservation) -> StrategicProposal | None:
         while self._productive_repeat_queue:
@@ -3710,13 +3957,52 @@ class HybridHarness:
             if (observation.episode_id != prior.request.episode_id or
                     not observation.screenshot_path or self.lifecycle_manager.state != "active"):
                 continue
+            # Check the original proposal's applicability before refreshing its
+            # provenance. Otherwise refreshing source_scene_id would conceal a
+            # scene change that should invalidate the learned program.
+            original_failures = self._applicability_failures(prior, observation)
+            if original_failures:
+                self.metrics.setdefault("productive_repeat_rejections", []).append({
+                    "macro_id": prior_id, "reasons": original_failures,
+                    "observation_id": observation.observation_id})
+                continue
+            program_failures = self._program_applicability_failures(
+                record.applicability, scene_id=self.scene_id,
+                lifecycle=self.lifecycle_manager.state,
+                objective_id=str((self.strategic_state.get("objective_model") or {}).get("current_id") or "primary"),
+                entities=self._current_entity_evidence())
+            if program_failures:
+                self.metrics.setdefault("productive_repeat_rejections", []).append({
+                    "macro_id": prior_id, "reasons": program_failures,
+                    "observation_id": observation.observation_id})
+                continue
+            completion = ExecutionProgressTracker.condition_met(
+                record.completion_condition,
+                indicators={item.indicator_id: item.value for item in
+                    self.objective_reward_engine.last_measurements if item.valid},
+                entities=self._current_entity_evidence(),
+                lifecycle_state=self.lifecycle_manager.state)
+            failure = ExecutionProgressTracker.condition_met(
+                record.failure_condition,
+                indicators={item.indicator_id: item.value for item in
+                    self.objective_reward_engine.last_measurements if item.valid},
+                entities=self._current_entity_evidence(),
+                lifecycle_state=self.lifecycle_manager.state)
+            if failure is True:
+                record.decision = "interrupt"
+                continue
+            if self.execution_progress_tracker.repetition_policy(prior_id,
+                    applicable=True, completion_met=completion,
+                    remaining_budget_s=remaining) != "repeat_productive":
+                continue
             try:
                 constraints = self._macro_runtime_constraints()
                 program = compile_action_program(prior.action_program.source,
                     allowed_keys=constraints.allowed_keys or None,
                     allow_mouse=constraints.allow_mouse,
                     width=constraints.viewport[0], height=constraints.viewport[1],
-                    max_horizon_s=min(self.macro_horizon_s, remaining),
+                    max_horizon_s=min(self.macro_horizon_s, remaining,
+                        record.recommended_window_s),
                     scene_dependent=prior.action_program.scene_dependent,
                     repeat_interval_ms=self.discrete_key_interval_ms)
             except (ActionProgramError, ValueError):
@@ -3810,7 +4096,15 @@ class HybridHarness:
         outcome = self.execution_progress_tracker.finish(macro_id,
             state=state, reason=reason)
         if outcome is not None:
-            self.metrics["execution_objectives"].append({"state": "terminal", "program": asdict(outcome)})
+            self.metrics["execution_objectives"].append({"state": "terminal", "program": outcome.to_dict()})
+            if state == "completed" and self.capabilities.productive_persistence:
+                remaining = outcome.duration_budget_s - outcome.duration_consumed_s
+                decision = self.execution_progress_tracker.repetition_policy(
+                    macro_id, applicable=True,
+                    completion_met=(reason == "objective_condition_completed"),
+                    remaining_budget_s=remaining)
+                if decision == "repeat_productive" and macro_id not in self._productive_repeat_queue:
+                    self._productive_repeat_queue.append(macro_id)
         counter = MACRO_TERMINAL_COUNTERS[state]
         self.metrics[counter] = int(self.metrics.get(counter, 0)) + 1
         if proposal is not None and state in {
@@ -3928,24 +4222,77 @@ class HybridHarness:
 
     def _ineffective_penalties(self, scene_id: str,
                                context_key: str | None = None) -> dict[str, float]:
-        grouped: dict[tuple[str, str, str, str, str], int] = {}
+        grouped: dict[tuple[str, str, str, str], list[Any]] = {}
+        objective_stats = self.explorer.objective_reward_stats
         for effect in self.temporal_memory._effects:
             if (effect.episode_id != self._episode_id or effect.scene_id != scene_id or
                     (context_key is not None and effect.context_key != context_key) or
                     effect.controller_id not in {self.controller_id, self.explorer.controller_id} or
                     not effect.candidate_id or not effect.execution_id or not effect.actual_input):
                 continue
-            key = (effect.episode_id, effect.scene_id, effect.context_key,
-                   effect.controller_id, effect.candidate_id)
-            if effect.assessment == "changed" and effect.actual_input:
-                grouped[key] = 0
-                continue
-            if effect.assessment == "stagnant":
-                grouped[key] = grouped.get(key, 0) + 1
+            key = (effect.scene_id or scene_id, effect.context_key,
+                   effect.candidate_id, effect.trial_id or effect.execution_id)
+            grouped.setdefault(key, []).append(effect)
         penalties: dict[str, float] = {}
-        for key, count in grouped.items():
-            if count >= 3:
-                penalties[key[-1]] = min(1.5, 0.25 * (count - 2))
+        if context_key is not None:
+            objective_model = self.strategic_state.get("objective_model") or {}
+            objective_id = str(objective_model.get("current_id") or "primary")
+            applicable_context = f"{scene_id}|{context_key}|objective-{objective_id}"
+            for hypothesis in self.mechanics_memory.hypotheses.values():
+                if (not hypothesis.evidence or
+                        not self.mechanics_memory.applicable(hypothesis, applicable_context) or
+                        hypothesis.contradictions <= hypothesis.confirmations):
+                    continue
+                penalty = min(.75, .25 * (hypothesis.contradictions - hypothesis.confirmations))
+                for candidate_id in hypothesis.action_sequence:
+                    penalties[candidate_id] = max(penalties.get(candidate_id, 0.0), penalty)
+        diagnostics = []
+        for (effect_scene, effect_context, candidate_id, trial_id), samples in grouped.items():
+            # Objective rewards, explicit rejection feedback, and mechanics
+            # hypotheses already have their own learning paths. Do not count the
+            # same trial again as a generic visual penalty.
+            if any((ctx, candidate_id) in objective_stats and
+                   objective_stats[(ctx, candidate_id)][2] > 0
+                   for ctx in self.explorer._context_chain(effect_context)):
+                continue
+            mechanic = next((item for item in self.mechanics_memory.hypotheses.values()
+                if candidate_id in item.action_sequence and item.evidence and
+                (item.context.startswith(f"{effect_scene}|") or item.context.startswith("any|"))), None)
+            if mechanic is not None:
+                continue
+            if any(item.assessment == "failed" for item in samples):
+                outcome = "ineffective"
+            elif any(item.assessment == "changed" for item in samples):
+                # Visual activity is only weak controllability evidence; it
+                # cancels a stagnation penalty but is not called objective success.
+                outcome = "productive_effect"
+            elif any(item.assessment == "stagnant" for item in samples):
+                outcome = "ineffective"
+            else:
+                outcome = "uncertain"
+            diagnostics.append((effect_scene, effect_context, candidate_id, trial_id, outcome))
+        by_constraint: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+        for effect_scene, effect_context, candidate_id, trial_id, outcome in diagnostics:
+            by_constraint.setdefault((effect_scene, effect_context, candidate_id), []).append((trial_id, outcome))
+        records = []
+        for (effect_scene, effect_context, candidate_id), outcomes in by_constraint.items():
+            unique: dict[str, str] = {}
+            for trial_id, outcome in outcomes:
+                unique[trial_id] = outcome
+            negative = sum(value == "ineffective" for value in unique.values())
+            positive = sum(value == "productive_effect" for value in unique.values())
+            independent = negative + positive
+            confidence = (negative + 1) / (independent + 2) if independent else 0.0
+            penalty = (min(.9, .3 * max(0, negative - positive))
+                       if negative >= 2 and negative > positive else 0.0)
+            if penalty and effect_scene == scene_id and (context_key is None or effect_context == context_key):
+                penalties[candidate_id] = max(penalties.get(candidate_id, 0.0), penalty)
+            records.append({"scene_id": effect_scene, "context_key": effect_context,
+                "candidate_id": candidate_id, "positive_trials": positive,
+                "negative_trials": negative, "confidence": confidence,
+                "last_outcome": next(reversed(unique.values()), "uncertain"),
+                "supporting_trial_ids": list(unique)[-8:], "penalty": penalty})
+        self.metrics["learned_action_constraints"] = records[-64:]
         return penalties
 
     def _learn_visual_findings(self, proposal: StrategicProposal) -> None:
@@ -4048,6 +4395,118 @@ class HybridHarness:
                     "reason": str(exc)[:200]})
         return descriptions
 
+    def _evaluate_active_reusable_behavior(self, observation: HarnessObservation,
+                                           scene_id: str | None,
+                                           visual_matches: list[dict[str, Any]] | None) -> None:
+        behavior = self._active_reusable_behavior
+        if behavior is None:
+            return
+        applicability = behavior.get("applicability", {})
+        objective_model = self.strategic_state.get("objective_model") or {}
+        objective_id = str(objective_model.get("current_id") or "primary")
+        entities = self._current_entity_evidence()
+        lifecycle = self.lifecycle_manager.state
+        for match in visual_matches or ():
+            if match.get("kind") == "lifecycle":
+                lifecycle = normalize_lifecycle_label(match.get("label")) or lifecycle
+        failed_reason = None
+        if applicability.get("scene_ids") and scene_id not in applicability["scene_ids"]:
+            failed_reason = "scene_not_applicable"
+        elif applicability.get("lifecycle_states") and lifecycle not in applicability["lifecycle_states"]:
+            failed_reason = "lifecycle_not_applicable"
+        elif applicability.get("entity_type") and not any(
+                row.get("entity_type") == applicability["entity_type"] for row in entities):
+            failed_reason = "required_entity_unavailable"
+        elif applicability.get("objective_id") and applicability["objective_id"] != objective_id:
+            failed_reason = "objective_changed"
+        elif (self._active_behavior_progress.get("negative_rewards", 0) >
+                self._active_behavior_progress.get("positive_rewards", 0)):
+            failed_reason = "confirmed_objective_regression"
+        indicators = {item.indicator_id: item.value for item in
+            self.objective_reward_engine.last_measurements if item.valid}
+        completion = (True if self.explorer._behavior_state.get("complete") else
+            ExecutionProgressTracker.condition_met(
+            behavior.get("completion_condition", {}), indicators=indicators,
+            entities=entities, lifecycle_state=lifecycle))
+        failure = ExecutionProgressTracker.condition_met(
+            behavior.get("failure_condition", {}), indicators=indicators,
+            entities=entities, lifecycle_state=lifecycle)
+        terminal = "failed" if failure is True else "completed" if completion is True else None
+        if failed_reason or terminal:
+            record = {"state": terminal or "interrupted", "reason": failed_reason or
+                ("failure_condition" if failure is True else "completion_condition"),
+                "behavior_type": behavior.get("behavior_type"),
+                "objective": behavior.get("objective"),
+                "observation_id": observation.observation_id,
+                "elapsed_s": max(0.0, time.monotonic() - (self._active_behavior_started_s or time.monotonic())),
+                **self._active_behavior_progress}
+            self.metrics.setdefault("reusable_behavior_events", []).append(record)
+            self._active_reusable_behavior = None
+            self._active_behavior_started_s = None
+            self._active_behavior_progress = {}
+            self.explorer._behavior_state.clear()
+
+    def _evaluate_active_programs(self, observation: HarnessObservation,
+                                  scene_id: str | None) -> None:
+        indicators = {item.indicator_id: item.value for item in
+            self.objective_reward_engine.last_measurements if item.valid}
+        entities = self._current_entity_evidence()
+        lifecycle = self.lifecycle_manager.state
+        objective_model = self.strategic_state.get("objective_model") or {}
+        current_objective = str(objective_model.get("current_id") or "primary")
+        active = [record for record in self.execution_progress_tracker.records.values()
+                  if record.terminal_state == "active"]
+        for record in active:
+            applicable = record.applicability
+            if self._program_applicability_failures(applicable, scene_id=scene_id,
+                    lifecycle=lifecycle, objective_id=current_objective, entities=entities):
+                record.decision = "interrupt"
+                self._pending_execution_interrupt_reason = "program_applicability_lost"
+                continue
+            failure = ExecutionProgressTracker.condition_met(record.failure_condition,
+                indicators=indicators, entities=entities, lifecycle_state=lifecycle)
+            completion = ExecutionProgressTracker.condition_met(record.completion_condition,
+                indicators=indicators, entities=entities, lifecycle_state=lifecycle)
+            if failure is True:
+                record.decision = "interrupt"
+                self.execution_progress_tracker.finish(record.execution_id,
+                    state="failed", reason="objective_failure_condition")
+                self._pending_execution_interrupt_reason = "objective_failure_condition"
+                continue
+            if completion is True:
+                record.decision = "complete"
+                self._pending_execution_interrupt_reason = "objective_condition_completed"
+                continue
+            condition = record.completion_condition
+            indicator_id = condition.get("indicator_id") if condition.get("kind") == "indicator" else None
+            value = indicators.get(indicator_id) if indicator_id else None
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                direction = -1.0 if condition.get("operator") == "lte" else 1.0
+                state = self.execution_progress_tracker.observe_progress(
+                    record.execution_id, direction * float(value), confidence=.9,
+                    timestamp_s=observation.captured_at_monotonic_s or observation.t)
+                if state == "interrupt":
+                    self._pending_execution_interrupt_reason = "objective_progress_regressed"
+                elif state == "reconsider" and record.stagnant_windows >= self.execution_progress_tracker.max_stagnant_windows:
+                    self._pending_execution_interrupt_reason = "objective_progress_stagnated"
+
+    @staticmethod
+    def _program_applicability_failures(applicability: dict[str, Any], *,
+            scene_id: str | None, lifecycle: str, objective_id: str,
+            entities: list[dict[str, Any]]) -> list[str]:
+        failures = []
+        if applicability.get("scene_ids") and scene_id not in applicability["scene_ids"]:
+            failures.append("scene")
+        if applicability.get("lifecycle_states") and lifecycle not in applicability["lifecycle_states"]:
+            failures.append("lifecycle")
+        if applicability.get("objective_id") and applicability["objective_id"] != objective_id:
+            failures.append("objective")
+        entity_type = applicability.get("entity_type")
+        if entity_type and not any(row.get("entity_type") == entity_type for row in entities):
+            failures.append("entity")
+        return failures
+
+
     def _update_visual_entity_candidates(self, observation: HarnessObservation,
                                          scene_id: str | None,
                                          visual_matches: list[dict[str, Any]] | None = None) -> None:
@@ -4124,7 +4583,10 @@ class HybridHarness:
                 for item in self.objective_reward_engine.last_measurements if item.valid},
             timestamp_s=observation.captured_at_monotonic_s or observation.t,
             generate_candidates=self.capabilities.dynamic_cpu_candidates,
-            semantic_learning=self.capabilities.semantic_learning)
+            semantic_learning=self.capabilities.semantic_learning,
+            reusable_behavior=(getattr(self, "_active_reusable_behavior", None)
+                if getattr(self.capabilities, "reusable_behaviors", True) else None),
+            screenshot_path=observation.screenshot_path)
 
     def _current_entity_evidence(self) -> list[dict[str, Any]]:
         return [{"entity_type": track.entity_type, "semantic_role": track.semantic_role,
@@ -4155,7 +4617,8 @@ class HybridHarness:
             experiment = self.mechanics_memory.start_experiment(hypothesis,
                 candidate_id=candidate_id, observation_id=observation.observation_id or "",
                 timestamp_s=observation.captured_at_monotonic_s or observation.t,
-                baseline=baseline, context=context)
+                baseline=baseline, context=context,
+                trial_id=self.explorer._active_trial_id)
             if experiment:
                 record = asdict(experiment)
                 self.metrics["mechanics_hypotheses"].append({"state": "experiment_started", **record})
@@ -4175,7 +4638,8 @@ class HybridHarness:
             (outcome.execution_events if outcome else ()) if row.get("execution_id")}
         for experiment_id, experiment in list(self.mechanics_memory.pending.items()):
             input_rows = [row for row in (outcome.input_events if outcome else ())
-                if row.get("candidate_id") == experiment.candidate_id]
+                if row.get("candidate_id") == experiment.candidate_id and
+                (experiment.trial_id is None or row.get("trial_id") == experiment.trial_id)]
             dispatch_ids = tuple(str(row.get("event_id") or
                 f"{row.get('execution_id')}:{row.get('action_index')}") for row in input_rows)
             dispatched = bool(input_rows and any(
@@ -4205,6 +4669,18 @@ class HybridHarness:
         update = proposal.staged_strategic_update
         if not update:
             return
+        if "reusable_behavior" in update and self.capabilities.reusable_behaviors:
+            behavior = update["reusable_behavior"]
+            self._active_reusable_behavior = copy.deepcopy(behavior) if isinstance(behavior, dict) else None
+            self._active_behavior_started_s = time.monotonic() if self._active_reusable_behavior else None
+            self._active_behavior_progress = {"positive_rewards": 0.0,
+                "negative_rewards": 0.0, "stagnant_windows": 0,
+                "objective": (self._active_reusable_behavior or {}).get("objective")}
+            self.explorer._behavior_state.clear()
+            self.metrics.setdefault("reusable_behavior_events", []).append({
+                "state": "activated" if self._active_reusable_behavior else "cleared",
+                "behavior": copy.deepcopy(self._active_reusable_behavior),
+                "source_observation_id": proposal.request.observation_id})
         for item in update.get("mechanics_hypotheses", ()):
             if not isinstance(item, dict):
                 continue
@@ -5045,6 +5521,8 @@ class HybridHarness:
         progress_indicators: list[ProgressIndicator] = []
         visual_entity_descriptions: list[VisualEntityDescription] = []
         mechanics_hypotheses: list[dict[str, Any]] = []
+        program_definition: dict[str, Any] | None = None
+        reusable_behavior: dict[str, Any] | None = None
         lifecycle_recovery_intent = False
         try:
             response_mode, response_reason = "strategic", None
@@ -5066,6 +5544,27 @@ class HybridHarness:
                             contract_variant=("d" if self.response_mode == "v8.1d-coaching" else
                                               "f" if self.response_mode == "v8.1f-coaching" else "b"))
                             if self.response_mode in V81_MINIMAL_MODES else decision.structured_response)
+                        if isinstance(raw_v7, dict):
+                            raw_v7 = dict(raw_v7)
+                            raw_definition = raw_v7.pop("program_definition", None)
+                            raw_behavior = raw_v7.pop("reusable_behavior", None)
+                            if raw_definition is not None:
+                                try:
+                                    program_definition = validate_program_definition(raw_definition)
+                                except (TypeError, ValueError) as exc:
+                                    self.metrics.setdefault("program_definition_errors", []).append({
+                                        "request_id": request.request_id, "reason": str(exc)[:200]})
+                            if raw_behavior is not None:
+                                controls = getattr(getattr(self._game, "player", None), "controls", None)
+                                allowed_behavior_keys = {normalize_key(key) for key in
+                                    (getattr(controls, "allowed_keys", ()) or ())}
+                                try:
+                                    reusable_behavior = validate_reusable_behavior(raw_behavior,
+                                        allowed_keys=allowed_behavior_keys,
+                                        allow_mouse=bool(getattr(controls, "allow_clicks", True)))
+                                except (TypeError, ValueError) as exc:
+                                    self.metrics.setdefault("reusable_behavior_errors", []).append({
+                                        "request_id": request.request_id, "reason": str(exc)[:200]})
                         if isinstance(raw_v7, dict) and request.request_type == "lifecycle_recovery":
                             raw_v7 = dict(raw_v7)
                             response_lifecycle_state = raw_v7.pop("lifecycle_state", None)
@@ -5286,6 +5785,13 @@ class HybridHarness:
                         "confidence": v7_coaching["confidence"]} if v7_coaching else None),
                     },
                 }
+                if program_definition is not None:
+                    staged_update["program_definition"] = program_definition
+                if reusable_behavior is not None:
+                    staged_update["reusable_behavior"] = reusable_behavior
+                if request.request_type == "controller_development":
+                    staged_update["program_definition"] = program_definition
+                    staged_update["reusable_behavior"] = reusable_behavior
                 if self.response_mode in V81_MINIMAL_MODES:
                     staged_update["minimal_coaching"] = {
                         "situation": v7_coaching["situation"],
@@ -5715,10 +6221,11 @@ class HybridHarness:
             "terminated_at_monotonic_s": ended,
         })
         outcome = self.execution_progress_tracker.finish(runtime.controller_id,
-            state="interrupted" if reason not in {"completed", "objective_reached"} else "completed",
+            state="interrupted" if reason not in {"completed", "objective_reached",
+                "objective_condition_completed"} else "completed",
             reason=reason)
         if outcome is not None:
-            self.metrics["execution_objectives"].append({"state": "terminal", "program": asdict(outcome)})
+            self.metrics["execution_objectives"].append({"state": "terminal", "program": outcome.to_dict()})
         if runtime._cleanup_task is not None:
             self._cleanup_tasks.add(runtime._cleanup_task)
             self._cleanup_runtimes.add(runtime)
@@ -5804,12 +6311,17 @@ class HybridHarness:
         self._active_generated_started_s = time.monotonic()
         self._active_generated_scene_id = scene_id
         self._active_generated_proposal = proposal
+        definition = (proposal.staged_strategic_update or {}).get("program_definition", {})
         self.execution_progress_tracker.start(runtime.controller_id,
-            execution_type="generated_controller", objective=spec.objective,
-            expected_progress=spec.expected_progress,
-            applicability={"conditions": spec.conditions,
-                           "ongoing_conditions": spec.ongoing_conditions,
-                           "scene_id": scene_id}, timestamp_s=self._active_generated_started_s)
+            execution_type="generated_controller",
+            objective=(definition.get("objective") or spec.objective),
+            expected_progress=(definition.get("expected_progress") or spec.expected_progress),
+            applicability={**definition.get("applicability", {}),
+                           "scene_ids": definition.get("applicability", {}).get("scene_ids", [scene_id])},
+            completion_condition=definition.get("completion_condition"),
+            failure_condition=definition.get("failure_condition"),
+            timestamp_s=self._active_generated_started_s,
+            max_repetitions=0, duration_budget_s=spec.max_lifetime_s)
         self.metrics["controllers_activated"] += 1
         self.metrics["controller_events"].append({
             "controller_id": runtime.controller_id, "proposal_id": proposal.proposal_id,

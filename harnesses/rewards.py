@@ -985,10 +985,15 @@ class ObjectiveRewardEngine:
                 "delayed_effect_window_s", indicator.max_effect_delay_s))
             transition_start = previous.captured_at_monotonic_s - delayed_window
             transition_end = first_changed.captured_at_monotonic_s
+            uncertain_transition_time = any(item.capture_timestamp_uncertain
+                for item in (previous, first_changed, measurement))
             eligible = [item for item in self.execution_history
                 if item.get("episode_id") == observation.episode_id and item.get("actual_input")
                 and item.get("scene_id") == measurement.scene_id
-                and transition_start <= float(item.get("dispatched_at", 0)) <= transition_end]
+                and (transition_start <= float(item.get("dispatched_at", 0)) <= transition_end or
+                    ((item.get("held_keys") or item.get("held_buttons")) and
+                     float(item.get("dispatched_at", 0)) <= transition_end and
+                     float(item.get("released_at", float("inf"))) >= previous.captured_at_monotonic_s))]
             attribution_mode = indicator.extraction_parameters.get("attribution_mode", "mixed")
             expected_ids = set(indicator.extraction_parameters.get("expected_action_ids", ()))
             expected_kinds = set(indicator.extraction_parameters.get("expected_action_kinds", ()))
@@ -1009,6 +1014,10 @@ class ObjectiveRewardEngine:
                 # Mixed/passive progression remains an observation unless a
                 # specific expected action explains the transition.
                 eligible = [row for row in eligible if str(row.get("candidate_id")) in expected_ids]
+            if uncertain_transition_time:
+                # Keep the observed change and its provenance, but uncertain
+                # capture timing cannot support a causal execution claim.
+                eligible = []
             trials: dict[str, list[dict[str, Any]]] = {}
             for item in eligible:
                 trial = str(item.get("trial_id") or
@@ -1022,7 +1031,7 @@ class ObjectiveRewardEngine:
             temporal_support = max(0.0, min(1.0, 1.0 - max(0.0, latency or 0.0) / max(.1, causal_window)))
             attribution_confidence = (max(.50, min(.95, .75 + .2 * temporal_support))
                                       if winner_rows and len(trials) == 1 and
-                                      not measurement.capture_timestamp_uncertain else 0.0)
+                                      not uncertain_transition_time else 0.0)
             attributed_execution_ids = tuple(dict.fromkeys(str(row["execution_id"])
                 for row in winner_rows if row.get("execution_id")))
             attributed_dispatch_ids = tuple(str(row["physical_dispatch_id"])
@@ -1040,7 +1049,7 @@ class ObjectiveRewardEngine:
                 parts, f"{indicator.label} changed {old_value!r} -> {measurement.value!r}; {classification}",
                 attributed_dispatch_ids=attributed_dispatch_ids,
                 semantic_confidence=indicator.confidence, objective_relevance=relevance,
-                learning_eligible=(original_context is not None and bool(attributed_dispatch_ids) and
+                learning_eligible=(not uncertain_transition_time and original_context is not None and bool(attributed_dispatch_ids) and
                     measurement.confidence >= self.min_extraction_confidence and
                     indicator.confidence >= self.min_semantic_confidence and
                     relevance >= self.min_objective_relevance and
