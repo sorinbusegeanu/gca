@@ -160,6 +160,7 @@ class ScreenshotConfig:
     fast_png: bool = False
     screencast_max_frames: int = 2
     capture_mode: str = "periodic"
+    persist_captures: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -547,7 +548,8 @@ class CDPScreenshotter:
             "timestamp_uncertainty_s": visual_frame.timestamp_uncertainty_s,
             "episode_id": visual_frame.episode_id,
             "source_frame_id": visual_frame.frame_id}
-        self.schedule_archive(screenshot_data, (target,))
+        if self.config.persist_captures:
+            self.schedule_archive(screenshot_data, (target,))
         capture_fps = None
         if len(self._recent_capture_timestamps) >= 2:
             elapsed = self._recent_capture_timestamps[-1] - self._recent_capture_timestamps[0]
@@ -706,6 +708,7 @@ class BrowserConfig:
     zoom_level: float = 1.0
     record_video_dir: Path | None = None
     record_video_size: tuple[int, int] | None = None
+    persist_screenshots: bool = True
     extension_dir: Path | None = None
     user_data_dir: Path | None = None
     unity_profile: dict[str, object] | None = None
@@ -749,6 +752,7 @@ class BrowserGameManager:
                 screenshot_dir=config.screenshot_dir,
                 fast_png=config.fast_png,
                 capture_mode=config.capture_mode,
+                persist_captures=config.persist_screenshots,
             )
         )
 

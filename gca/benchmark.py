@@ -530,6 +530,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--seed", type=int, default=(baseline.get("seeds") or [DEFAULT_SEED])[0])
     result.add_argument("--runs", type=int, default=1, help="number of sequential benchmark runs (GGA practice suite)")
     result.add_argument("--duration-s", type=float, help="per-game real-time duration; GGA default is ten minutes")
+    result.add_argument("--artifact-profile", choices=("lean", "diagnostic"), default="lean",
+                        help="benchmark evidence volume (default: lean)")
     result.add_argument("--action-interval-s", type=float,
                         help="delay between agent action plans; browser-dataset defaults to 0.2 seconds")
     result.add_argument("--inference-mode", choices=("realtime", "paused"),

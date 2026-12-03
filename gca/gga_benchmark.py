@@ -15,6 +15,7 @@ import csv
 import hashlib
 import sys
 import time
+import tempfile
 import traceback
 import uuid
 from collections import deque
@@ -69,8 +70,36 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.7"
+DEFAULT_CURRENT_VERSION = "V8.8"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
+
+
+class _RamScreenshotStore:
+    """Bounded tmpfs image leases for path-only consumers; never a run artifact."""
+    def __init__(self, episode_id: str, *, capacity: int = 128):
+        root = Path("/dev/shm")
+        if not root.is_dir() or not os.access(root, os.W_OK):
+            root = Path(tempfile.gettempdir())
+        self.directory = root / f"gca-v88-{os.getpid()}" / _slug(episode_id)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.capacity = max(8, capacity)
+        self.paths: deque[Path] = deque()
+
+    def store(self, frame_id: int, data: bytes, suffix: str) -> Path:
+        target = self.directory / f"frame_{int(frame_id):08d}{suffix}"
+        target.write_bytes(data)
+        if target not in self.paths:
+            self.paths.append(target)
+        while len(self.paths) > self.capacity:
+            expired = self.paths.popleft()
+            if expired != target:
+                with contextlib.suppress(OSError):
+                    expired.unlink()
+        return target
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            shutil.rmtree(self.directory)
 
 _VERSION_EXECUTION_PROFILES = {
     "V8.1b-control": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
@@ -175,6 +204,17 @@ _VERSION_EXECUTION_PROFILES = {
         "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
         "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
         "agent": "hybrid", "tactical_vlm": True,
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True,
+            "tactical_vlm": True}},
+    "V8.8": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid", "tactical_vlm": True,
+        "artifact_profile": "lean",
         "capabilities": {"entity_discovery": True, "entity_tracking": True,
             "dynamic_cpu_candidates": True, "semantic_learning": True,
             "reusable_behaviors": True, "productive_persistence": True,
