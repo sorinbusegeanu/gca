@@ -150,3 +150,26 @@ Effectiveness checks E-01 through E-04 report lifecycle uncertainty, exhausted
 recovery, rejected-cue attribution and objective initialization latency. They
 use configurable thresholds passed through the Python analysis interface or `--threshold E-01=0.5` and
 report insufficient evidence when the relevant trace records are unavailable.
+
+New runtime evidence records each learned visual signature, its source request
+and observation, subsequent current-frame match, and resulting lifecycle
+evaluation. `guidance_influence_events` separates coaching acceptance,
+applicability, candidate-score modification, and an actual action-selection
+change. Inference terminal events include a normalized failure class. Executor
+cleanup emits one release outcome per held key or mouse button; R-08 treats a
+failed release as an ownership fault. Screenshot capture records session
+acquisition, CDP RPC, decode, normalization, and persistence durations. These
+fields are additive; older traces remain analyzable with insufficient evidence
+for unavailable fields.
+
+E-02 reports the exact warning branch with game, observed numerator and
+denominator, computed fraction, and configured threshold. It distinguishes
+recovery duration/exhaustion from low recovery-program success. The V8.1d-run2
+macro audit also corrected a historical metric interpretation: its 68 macro
+proposals were rejected as stale or wrong-context before compiler execution,
+which is not evidence of compiler failure. A separate typed-compilation event
+is now recorded before later runtime admission.
+
+The implementation tracker `docs/todo.md` records offline status for the
+V8.1/V8.2 corrections and the visual/perception prototypes. These changes do
+not start gameplay benchmarks or model inference.

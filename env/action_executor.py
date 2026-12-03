@@ -567,27 +567,45 @@ class ActionExecutor:
         if press_enter:
             await type_stroke("\n")
 
-    async def release_all_keys(self) -> None:
-        """Release sticky keys and clear the executor's keyboard state."""
+    async def release_all_keys(self) -> dict[str, Any]:
+        """Release tracked keys and report each physical release result."""
+        outcomes = []
         if not self._pressed_keys:
-            return
+            return {"success": True, "released": outcomes, "remaining": []}
         for key in sorted(self._pressed_keys, reverse=True):
             try:
                 await self.page.keyboard.up(key)
-            except Exception:
+            except Exception as exc:
                 LOGGER.debug("Failed to release key %s", key, exc_info=True)
-        self._pressed_keys.clear()
+                outcome = {"input_type": "keyboard", "key": key,
+                           "success": False, "error": f"{type(exc).__name__}: {exc}"}
+            else:
+                self._pressed_keys.discard(key)
+                outcome = {"input_type": "keyboard", "key": key, "success": True}
+            outcomes.append(outcome)
+            self._report_input({"event": "input_release", **outcome})
+        return {"success": all(item["success"] for item in outcomes),
+                "released": outcomes, "remaining": sorted(self._pressed_keys)}
 
-    async def release_all_inputs(self) -> None:
-        """Release held mouse buttons and sticky keys through this executor."""
-        await self.release_all_keys()
+    async def release_all_inputs(self) -> dict[str, Any]:
+        """Release held inputs, preserving failed releases for a later retry."""
+        key_result = await self.release_all_keys()
+        outcomes = list(key_result["released"])
         for button in sorted(self._pressed_mouse_buttons):
             try:
                 await self.page.mouse.up(button=button)
-            except Exception:
+            except Exception as exc:
                 LOGGER.debug("Failed to release mouse button %s", button, exc_info=True)
+                outcome = {"input_type": "mouse", "button": button,
+                           "success": False, "error": f"{type(exc).__name__}: {exc}"}
             else:
                 self._pressed_mouse_buttons.discard(button)
+                outcome = {"input_type": "mouse", "button": button, "success": True}
+            outcomes.append(outcome)
+            self._report_input({"event": "input_release", **outcome})
+        return {"success": all(item["success"] for item in outcomes),
+                "released": outcomes, "remaining_keys": sorted(self._pressed_keys),
+                "remaining_buttons": sorted(self._pressed_mouse_buttons)}
 
     async def _transition_keys(self, target_keys: Iterable[str]) -> None:
         target = {str(key) for key in target_keys}

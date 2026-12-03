@@ -549,3 +549,13 @@ def test_v81c_objective_request_commits_only_validated_objective_shape(tmp_path)
         await harness.close()
 
     asyncio.run(run())
+
+
+def test_inference_failure_statuses_distinguish_expected_cancellation_and_failures():
+    from harnesses.hybrid import classify_inference_failure
+
+    assert classify_inference_failure(state="cancelled", reason="episode cleanup") == "expected_episode_end_cancellation"
+    assert classify_inference_failure(state="cancelled", reason="operator cancel") == "unexpected_cancellation"
+    assert classify_inference_failure(state="timed_out", reason="provider timeout") == "inference_timeout"
+    assert classify_inference_failure(state="failed", reason="HTTP error") == "provider_failure"
+    assert classify_inference_failure(state="parsing_failed", reason="invalid JSON") == "response_parsing_failure"

@@ -83,11 +83,12 @@ def test_visual_template_extraction_compares_with_discovery_screenshot(tmp_path)
     ("target", 3, 4, 5, None, "beneficial"),
     ("target_range", 1, 4, None, (3, 5), "beneficial"),
     ("state_transition", "alive", "dead", None, None, "uncertain"),
-    ("event_occurrence", False, True, None, None, "beneficial"),
+    ("event_occurrence", False, True, True, None, "beneficial"),
 ])
 def test_reward_semantics_cover_direction_target_and_uncertainty(
         direction, previous, current, target, rng, expected):
-    raw = indicator(reward_direction=direction, target_value=target, target_range=rng)
+    raw = indicator(reward_direction=direction, target_value=target, target_range=rng,
+        extraction_parameters=({"event_polarity": "beneficial"} if direction == "event_occurrence" else {}))
     definition = ProgressIndicator.from_mapping(raw, observation_id="obs", screenshot_path="screen.png")
     classification, reward, confidence, components = assess_change(
         definition, previous, current, extraction_confidence=.9, objective_relevance=1)
@@ -230,3 +231,17 @@ def test_reward_pipeline_has_no_evaluator_state_interface():
     observation_fields = set(HarnessObservation.__dataclass_fields__)
     assert "evaluator_score" not in observation_fields
     assert "score_reader" not in ObjectiveRewardEngine.__init__.__code__.co_varnames
+
+
+def test_numeric_ocr_parses_ratio_and_respects_configured_format(monkeypatch):
+    from types import SimpleNamespace
+    import harnesses.rewards as rewards
+
+    monkeypatch.setattr(rewards.shutil, "which", lambda _: "/usr/bin/tesseract")
+    row = "5\t1\t1\t1\t1\t1\t0\t0\t10\t10\t90\t3/5"
+    monkeypatch.setattr(rewards.subprocess, "run", lambda *args, **kwargs:
+        SimpleNamespace(stdout=("level\tpage\tblock\tpar\tline\tword\tleft\ttop\twidth\theight\tconf\ttext\n"+row).encode(), returncode=0))
+    value, confidence = rewards._ocr_value(Image.new("RGB", (32, 16), "white"),
+                                            {"numeric_format": "ratio"})
+    assert value == .6
+    assert confidence == .9

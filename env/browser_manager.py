@@ -13,6 +13,7 @@ import shutil
 import sys
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -153,6 +154,15 @@ class ScreenshotConfig:
     height: int
     screenshot_dir: Path
     fast_png: bool = False
+    screencast_max_frames: int = 32
+
+
+@dataclass(frozen=True, slots=True)
+class ScreencastFrame:
+    data: bytes
+    captured_at_monotonic_s: float
+    cdp_timestamp: float | None
+    frame_id: int
 
 
 class CDPScreenshotter:
@@ -161,6 +171,68 @@ class CDPScreenshotter:
     def __init__(self, config: ScreenshotConfig):
         self.config = config
         self._cdp_session: CDPSession | None = None
+        self.last_capture_timing_s: dict[str, float] = {}
+        self.screencast_frames: deque[ScreencastFrame] = deque(
+            maxlen=max(1, config.screencast_max_frames))
+        self._screencast_handler = None
+        self._screencast_id = 0
+
+    async def start_screencast(self, *, context: BrowserContext | None,
+                               page: Page | None,
+                               new_cdp_session: Callable[[], Awaitable[CDPSession]],
+                               frames_per_second: int = 20) -> None:
+        """Enable optional bounded CDP frame capture; periodic capture remains available."""
+        if not context or not page:
+            raise RuntimeError("Browser page is not initialized.")
+        if not 1 <= frames_per_second <= 60:
+            raise ValueError("frames_per_second must be between 1 and 60")
+        if self._cdp_session is None:
+            self._cdp_session = await new_cdp_session()
+        if self._screencast_handler is not None:
+            return
+
+        def on_frame(event: Mapping[str, object]) -> None:
+            try:
+                frame_data = base64.b64decode(str(event["data"]))
+                metadata = event.get("metadata", {})
+                timestamp = metadata.get("timestamp") if isinstance(metadata, Mapping) else None
+                self._screencast_id += 1
+                self.screencast_frames.append(ScreencastFrame(
+                    frame_data, time.monotonic(),
+                    float(timestamp) if isinstance(timestamp, (int, float)) else None,
+                    self._screencast_id))
+                session_id = event.get("sessionId")
+                if isinstance(session_id, int):
+                    asyncio.get_running_loop().create_task(self._cdp_session.send(
+                        "Page.screencastFrameAck", {"sessionId": session_id}))
+            except (KeyError, ValueError, RuntimeError):
+                LOGGER.debug("Invalid CDP screencast frame", exc_info=True)
+
+        self._screencast_handler = on_frame
+        self._cdp_session.on("Page.screencastFrame", on_frame)
+        await self._cdp_session.send("Page.startScreencast", {
+            "format": "jpeg", "quality": 70,
+            "maxWidth": self.config.width, "maxHeight": self.config.height,
+            "everyNthFrame": max(1, round(60 / frames_per_second)),
+        })
+
+    async def stop_screencast(self) -> None:
+        if self._cdp_session is None or self._screencast_handler is None:
+            return
+        try:
+            await self._cdp_session.send("Page.stopScreencast")
+        finally:
+            try:
+                self._cdp_session.remove_listener("Page.screencastFrame", self._screencast_handler)
+            except (AttributeError, Exception):
+                pass
+            self._screencast_handler = None
+
+    def latest_screencast_frame(self, *, max_age_s: float = .2) -> ScreencastFrame | None:
+        if not self.screencast_frames:
+            return None
+        frame = self.screencast_frames[-1]
+        return frame if time.monotonic() - frame.captured_at_monotonic_s <= max_age_s else None
 
     async def capture(
         self,
@@ -171,12 +243,16 @@ class CDPScreenshotter:
         new_cdp_session: Callable[[], Awaitable[CDPSession]],
     ) -> Path:
         target = self.config.screenshot_dir / name
+        total_started = time.perf_counter()
         if not context or not page:
             raise RuntimeError("Browser page is not initialized.")
 
+        session_started = time.perf_counter()
         if self._cdp_session is None:
             self._cdp_session = await new_cdp_session()
+        session_s = time.perf_counter() - session_started
 
+        rpc_started = time.perf_counter()
         result = await self._cdp_session.send(
             "Page.captureScreenshot",
             {
@@ -186,8 +262,22 @@ class CDPScreenshotter:
                 "fromSurface": True,
             },
         )
-        screenshot_data = self._normalize_size(base64.b64decode(result["data"]))
+        rpc_s = time.perf_counter() - rpc_started
+        decode_started = time.perf_counter()
+        decoded = base64.b64decode(result["data"])
+        decode_s = time.perf_counter() - decode_started
+        normalize_started = time.perf_counter()
+        screenshot_data = self._normalize_size(decoded)
+        normalize_s = time.perf_counter() - normalize_started
+        persist_started = time.perf_counter()
         target.write_bytes(screenshot_data)
+        persist_s = time.perf_counter() - persist_started
+        self.last_capture_timing_s = {
+            "session_acquisition_s": session_s, "screenshot_rpc_s": rpc_s,
+            "decode_s": decode_s, "normalization_s": normalize_s,
+            "persistence_s": persist_s,
+            "total_s": time.perf_counter() - total_started,
+        }
         return target
 
     def _normalize_size(self, data: bytes) -> bytes:
@@ -205,6 +295,7 @@ class CDPScreenshotter:
         if not self._cdp_session:
             return
         try:
+            await self.stop_screencast()
             # A session on a crashed page never answers the detach.
             await asyncio.wait_for(self._cdp_session.detach(), timeout=CLOSE_STEP_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001

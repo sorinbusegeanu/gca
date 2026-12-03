@@ -11,6 +11,7 @@ from PIL import Image, ImageChops, ImageStat
 
 from harnesses.base import HarnessObservation
 from harnesses.runtime import AssessmentSignal
+from harnesses.cpu.perception import OBSERVATION_IMAGE_CACHE
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,9 +47,9 @@ class VisualFeatureExtractor:
         self._hashes.clear()
 
     def _load(self, path: Path) -> Image.Image:
-        with Image.open(path) as source:
-            image = source.convert("L").resize((self.width, self.height), Image.Resampling.BILINEAR)
-            return image
+        return OBSERVATION_IMAGE_CACHE.prepare(path, max_size=(self.width, self.height),
+                                               mode="L").image.resize(
+                                                   (self.width, self.height), Image.Resampling.BILINEAR)
 
     @staticmethod
     def _hash(frame: Image.Image) -> str:

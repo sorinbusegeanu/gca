@@ -106,3 +106,18 @@ improvement. This is a capability validation status, not a new confirmed issue;
 do not mark V8.2 experimentally validated until the planned matched benchmark
 cohort and ABTI runs complete. Existing V81-05 and V81-06 remain open as
 recorded above.
+
+## Offline correction batch (2026-12-03)
+
+The implementation batch added lifecycle signature evidence-chain tracing,
+bounded shared lifecycle/rejection request routing, separate coaching influence
+states, explicit inference failure classes, per-input release outcomes, and
+screenshot capture stage timings. V8.1d-run2 was re-audited: all 68 macro
+proposals were rejected as stale/wrong-context before compilation, so the
+historical `0 compiled` field was an admission metric and not proof of compiler
+failure. Raw benchmark scores and traces were retained. Reusable CPU color,
+tracking, path-step, screenshot-cache, and optional screencast primitives were
+added. The full offline unit suite passed (477 tests after the shared cache and
+screencast changes). No live gameplay validation was started. V81-05 and V81-06
+remain open pending authorized benchmark evidence; V8.2 gameplay effectiveness
+and labelled per-game extraction accuracy remain unestablished.

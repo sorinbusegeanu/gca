@@ -550,22 +550,32 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     input_events = [e for e in flat if e.get("event_type") == "input.dispatched"]
     owners: dict[str, set[str]] = {}
     held: dict[str, set[str]] = {}
+    release_failures = []
     for e in input_events:
         payload = _payload(e)
         corr = e.get("correlations") or {}
         owner = str(corr.get("controller_id") or corr.get("owner") or payload.get("controller_id") or "unknown")
         execution_id = str(payload.get("execution_id") or (corr.get("execution_id") or ""))
         owners.setdefault(execution_id or _episode_ref(e), set()).add(owner)
-        key = payload.get("key") or (f"mouse:{payload.get('button')}" if payload.get("event") in {"mousedown", "mouseup"} else None)
         input_event = str(payload.get("event", "")).lower()
+        key = payload.get("key") or (f"mouse:{payload.get('button')}"
+            if input_event in {"mousedown", "mouseup"} else
+            f"mouse:{payload.get('button')}" if payload.get("input_type") == "mouse" else None)
         bucket = held.setdefault(_episode_ref(e), set())
         if key and input_event in {"keydown", "mousedown"}:
             bucket.add(str(key))
+        elif input_event == "input_release":
+            release_key = payload.get("key") or (f"mouse:{payload.get('button')}"
+                if payload.get("input_type") == "mouse" else None)
+            if payload.get("success") is True and release_key:
+                bucket.discard(str(release_key))
+            elif payload.get("success") is False:
+                release_failures.append(e)
         elif key and input_event in {"keyup", "mouseup", "release"}:
             bucket.discard(str(key))
     owner_conflicts = [e for e in input_events if len(owners.get(str(_payload(e).get("execution_id") or ((e.get("correlations") or {}).get("execution_id") or _episode_ref(e))), set())) > 1]
     held_at_end = {episode: sorted(keys) for episode, keys in held.items() if keys}
-    ownership_faults = owner_conflicts + [e for e in flat if e.get("event_type") == "runtime.input_cleanup"
+    ownership_faults = owner_conflicts + release_failures + [e for e in flat if e.get("event_type") == "runtime.input_cleanup"
                                            and _payload(e).get("status") == "failed"]
     ownership_telemetry = any(e.get("event_type") in {"execution.ownership", "input.ownership", "runtime.input_cleanup"} for e in flat)
     checks.append(_result(CHECK_BY_ID["R-08"], "FAIL" if ownership_faults else "WARNING" if held_at_end else "PASS" if ownership_telemetry and input_events else "INSUFFICIENT_EVIDENCE",
@@ -633,12 +643,31 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
                     observations[game]["successful_transitions"] = successes
                     if isinstance(attempts, int) and attempts > 0 and isinstance(successes, int):
                         observations[game]["success_fraction"] = successes / attempts
-        bad = [game for game, row in observations.items() if row["fraction"] > thresholds[ident] or
-               (ident == "E-02" and row.get("attempts", 0) is not None and
-                row.get("attempts", 0) >= thresholds["E-02-min-attempts"] and
-                row.get("success_fraction", 1) < thresholds["E-02-min-success"])]
+        if ident == "E-02":
+            for row in observations.values():
+                row["exhaustion_duration_warning"] = row["fraction"] > thresholds[ident]
+                attempts = row.get("attempts")
+                successes = row.get("successful_transitions")
+                row["program_success_warning"] = bool(
+                    isinstance(attempts, int) and attempts >= thresholds["E-02-min-attempts"] and
+                    isinstance(successes, int) and successes / max(1, attempts) < thresholds["E-02-min-success"])
+        bad = [game for game, row in observations.items() if
+               row.get("exhaustion_duration_warning", row["fraction"] > thresholds[ident]) or
+               row.get("program_success_warning", False)]
+        branches = []
+        for game in bad:
+            row = observations[game]
+            if row.get("exhaustion_duration_warning"):
+                branches.append(f"{game}: exhausted {row['observed_s']:.3f}/{row['lifecycle_s']:.3f}s="
+                    f"{row['fraction']:.3f} > {thresholds[ident]:.3f} (duration branch)")
+            if row.get("program_success_warning"):
+                branches.append(f"{game}: {row['successful_transitions']}/{row['attempts']} successful recovery programs < "
+                    f"{thresholds['E-02-min-success']:.3f} (success branch)")
         checks.append(_result(CHECK_BY_ID[ident], "WARNING" if bad else "PASS" if observations else "INSUFFICIENT_EVIDENCE",
-            f"Observed state duration fraction, threshold {thresholds[ident]}.", observed=observations))
+            "; ".join(branches) if branches else
+            f"No recovery exhaustion branch exceeded configured thresholds (duration <= {thresholds[ident]:.3f}; "
+            f"success >= {thresholds['E-02-min-success']:.3f} after {thresholds['E-02-min-attempts']} attempts).",
+            observed=observations, occurrences=[{"game": game, **observations[game]} for game in bad]))
     cues = [e for e in flat if e.get("event_type") == "perception.action_rejection_cue"]
     unattributed = [e for e in flat if e.get("event_type") == "learning.rejection_unattributed"]
     cue_ids = {(_episode_ref(e), _payload(e).get("observation_id")) for e in cues}

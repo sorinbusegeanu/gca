@@ -47,6 +47,10 @@ class ExplorerConfig:
     objective_reward_weight: float = .35
     exploration_reward_weight: float = .40
     controllability_reward_weight: float = .25
+    min_measurement_confidence: float = .45
+    min_indicator_confidence: float = .50
+    min_objective_relevance: float = .50
+    min_attribution_confidence: float = .70
 
     def __post_init__(self) -> None:
         if self.exploration_c < 0 or self.max_actions < 1 or self.max_keys_per_action < 1:
@@ -73,6 +77,10 @@ class AdaptiveExplorer:
         self.rng = __import__("random").Random(self.config.seed)
         self.candidates: list[dict[str, Any]] = []
         self.stats: dict[tuple[str, str], list[float]] = {}
+        self.exploration_reward_sums: dict[tuple[str, str], float] = {}
+        self.controllability_reward_sums: dict[tuple[str, str], float] = {}
+        self.objective_reward_stats: dict[tuple[str, str], list[float]] = {}
+        self._candidate_contexts: dict[str, str] = {}
         self.last_reward_updates: list[dict[str, Any]] = []
         self.duration_levels: dict[str, int] = {}
         self._pending: tuple[str, str, float] | None = None
@@ -175,6 +183,10 @@ class AdaptiveExplorer:
 
     async def activate(self, context: HarnessContext) -> None:
         self.stats.clear()
+        self.exploration_reward_sums.clear()
+        self.controllability_reward_sums.clear()
+        self.objective_reward_stats.clear()
+        self._candidate_contexts.clear()
         self.duration_levels.clear()
         self._pending = None
         self._deferred_pending.clear()
@@ -229,6 +241,9 @@ class AdaptiveExplorer:
             self.set_guidance(None)
         if features and features.scene_change:
             self.stats.clear()
+            self.exploration_reward_sums.clear()
+            self.controllability_reward_sums.clear()
+            self.objective_reward_stats.clear()
             self.duration_levels.clear()
             self._pending = None
             self._active_trial_action = None
@@ -271,6 +286,9 @@ class AdaptiveExplorer:
                 values = self.stats.setdefault((context_key, action_id), [0.0, 0.0])
                 values[0] += reward
                 values[1] += 1.0
+                key = (context_key, action_id)
+                self.exploration_reward_sums[key] = self.exploration_reward_sums.get(key, 0.0) + novelty
+                self.controllability_reward_sums[key] = self.controllability_reward_sums.get(key, 0.0) + controllability
                 self.last_reward_updates.append({
                     "candidate_id": action_id, "context_key": context_key,
                     "reward": reward, "stagnated": bool(signal.stagnated),
@@ -313,10 +331,24 @@ class AdaptiveExplorer:
 
     def apply_objective_reward(self, *, event_id: str, candidate_id: str | None,
                                context_key: str | None, reward: float,
-                               confidence: float, source_observation_id: str) -> bool:
-        """Add one attributed progress component to an existing candidate estimate."""
+                               confidence: float, source_observation_id: str,
+                               measurement_confidence: float | None = None,
+                               indicator_confidence: float | None = None,
+                               objective_relevance: float | None = None,
+                               attribution_confidence: float | None = None) -> bool:
+        """Add objective evidence independently of actual UCB action trials."""
+        dimensions = (
+            self.config.min_measurement_confidence if measurement_confidence is None else measurement_confidence,
+            self.config.min_indicator_confidence if indicator_confidence is None else indicator_confidence,
+            self.config.min_objective_relevance if objective_relevance is None else objective_relevance,
+            self.config.min_attribution_confidence if attribution_confidence is None else attribution_confidence,
+        )
+        minimums = (self.config.min_measurement_confidence, self.config.min_indicator_confidence,
+                    self.config.min_objective_relevance, self.config.min_attribution_confidence)
         if (not self.config.objective_reward_enabled or not candidate_id or
-                confidence < .65 or not math.isfinite(reward) or reward == 0 or
+                any(not math.isfinite(value) or value < minimum
+                    for value, minimum in zip(dimensions, minimums)) or
+                not math.isfinite(reward) or reward == 0 or
                 event_id in self._objective_reward_event_ids):
             return False
         candidate_exists = any(self._action_id(index, action) == candidate_id
@@ -324,22 +356,28 @@ class AdaptiveExplorer:
         if not candidate_exists:
             return False
         context = context_key or "unknown"
-        values = self.stats.setdefault((context, candidate_id), [0.0, 0.0])
-        weight = self.config.objective_reward_weight
+        key = (context, candidate_id)
+        weight = math.prod(max(0.0, min(1.0, value)) for value in dimensions)
+        values = self.objective_reward_stats.setdefault(key, [0.0, 0.0, 0.0])
         values[0] += weight * max(-1.0, min(1.0, reward))
         values[1] += weight
+        values[2] += 1.0
         self._objective_reward_event_ids.add(event_id)
         if len(self._objective_reward_event_ids) > 4096:
             self._objective_reward_event_ids = set(list(self._objective_reward_event_ids)[-2048:])
         record = {"event_id": event_id, "candidate_id": candidate_id,
             "context_key": context, "reward": reward,
-            "weighted_component": weight * reward,
+            "weighted_component": self.config.objective_reward_weight * weight * reward,
             "confidence": confidence, "source_observation_id": source_observation_id,
+            "measurement_confidence": dimensions[0], "indicator_confidence": dimensions[1],
+            "objective_relevance": dimensions[2], "attribution_confidence": dimensions[3],
             "applied_once": True}
         self.objective_reward_updates.append(record)
         self.last_reward_updates.append({**record, "reward_scope": "objective progress from attributed physical execution"})
-        self._update_duration_level(candidate_id, reward, reward < 0)
         return True
+
+    def context_for_candidate(self, candidate_id: str | None) -> str | None:
+        return self._candidate_contexts.get(candidate_id or "")
 
     def select_from_assessment(self, observation: HarnessObservation) -> ControllerProposal:
         """Select CPU fallback using the already-computed current visual assessment."""
@@ -542,17 +580,29 @@ class AdaptiveExplorer:
                 if preferred:
                     eligible = preferred
             index = self.rng.choice(eligible)
+            self._candidate_contexts[self._action_id(index, self.candidates[index])] = context
             return index, "stagnation recovery: sampled an alternative action"
         total = max(1.0, sum(counts))
         scores = []
         for index, action in enumerate(self.candidates):
             action_id = self._action_id(index, action)
             reward, count = self.stats.get((context, action_id), [0.0, 0.0])
+            key = (context, action_id)
+            if self.config.objective_reward_enabled and count > 0:
+                objective_sum, objective_weight, _ = self.objective_reward_stats.get(key, [0.0, 0.0, 0.0])
+                objective_mean = objective_sum / objective_weight if objective_weight > 0 else 0.0
+                exploration_mean = self.exploration_reward_sums.get(key, 0.0) / count
+                control_mean = self.controllability_reward_sums.get(key, 0.0) / count
+                exploitation = (self.config.objective_reward_weight * objective_mean +
+                    self.config.exploration_reward_weight * exploration_mean +
+                    self.config.controllability_reward_weight * control_mean)
+            else:
+                exploitation = reward / count if count > 0 else 0.0
             score = (
                 1.0 + self.config.exploration_c * math.sqrt(math.log(total + 1.0))
                 if count == 0 and self._guidance else
                 math.inf if count == 0 else
-                reward / count + self.config.exploration_c * math.sqrt(math.log(total + 1.0) / count)
+                exploitation + self.config.exploration_c * math.sqrt(math.log(total + 1.0) / count)
             )
             if self._guidance:
                 if action_id in self._guidance.preferred_actions:
@@ -564,6 +614,7 @@ class AdaptiveExplorer:
         maximum = max(scores)
         best = [index for index, score in enumerate(scores) if score == maximum]
         index = self.rng.choice(best)
+        self._candidate_contexts[self._action_id(index, self.candidates[index])] = context
         rationale = "exploration" if math.isinf(maximum) else f"UCB={maximum:.4f} ({'explore' if counts[index] < math.sqrt(total) else 'exploit'})"
         if self._guidance and self._action_id(index, self.candidates[index]) in self._guidance.preferred_actions:
             rationale += "; VLM-preferred"

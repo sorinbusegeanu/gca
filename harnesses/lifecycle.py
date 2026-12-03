@@ -18,6 +18,7 @@ from typing import Any
 from PIL import Image, ImageChops, ImageStat
 
 from harnesses.actions import normalize_key, validate_competition_actions
+from harnesses.cpu.perception import OBSERVATION_IMAGE_CACHE
 
 
 _START = re.compile(r"\b(title|press .{1,18} to start|click .{1,18} to start|start game|new game)\b", re.I)
@@ -173,19 +174,18 @@ class VisualKnowledgeMemory:
 
     @staticmethod
     def _templates(path: Path, region: tuple[float, float, float, float]) -> tuple[bytes, bytes, float]:
-        with Image.open(path) as source:
-            color = source.convert("RGB")
-            image = color.convert("L")
-            width, height = image.size
-            x, y, w, h = region
-            bounds = (round(x * width), round(y * height), round((x + w) * width),
-                      round((y + h) * height))
-            box = (max(0, bounds[0]), max(0, bounds[1]), min(width, bounds[2]),
-                   min(height, bounds[3]))
-            gray_crop = image.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
-            color_crop = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
-            quality = sum(ImageStat.Stat(color_crop).stddev) / 3.0
-            return gray_crop.tobytes(), color_crop.tobytes(), quality
+        color = OBSERVATION_IMAGE_CACHE.load(path)
+        image = color.convert("L")
+        width, height = image.size
+        x, y, w, h = region
+        bounds = (round(x * width), round(y * height), round((x + w) * width),
+                  round((y + h) * height))
+        box = (max(0, bounds[0]), max(0, bounds[1]), min(width, bounds[2]),
+               min(height, bounds[3]))
+        gray_crop = image.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
+        color_crop = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
+        quality = sum(ImageStat.Stat(color_crop).stddev) / 3.0
+        return gray_crop.tobytes(), color_crop.tobytes(), quality
 
     @staticmethod
     def _localized_active_region(path: Path, region: tuple[float, float, float, float]):
@@ -193,29 +193,28 @@ class VisualKnowledgeMemory:
         x, y, width, height = region
         if width * height <= 0.25:
             return region
-        with Image.open(path) as source:
-            image = source.convert("RGB")
-            bounds = (round(x * image.width), round(y * image.height),
-                      round((x + width) * image.width), round((y + height) * image.height))
-            bounds = (max(0, bounds[0]), max(0, bounds[1]),
-                      min(image.width, bounds[2]), min(image.height, bounds[3]))
-            source_width, source_height = bounds[2] - bounds[0], bounds[3] - bounds[1]
-            patch_w = max(24, min(source_width, round(image.width * 0.20)))
-            patch_h = max(24, min(source_height, round(image.height * 0.20)))
-            stride_x, stride_y = max(8, patch_w // 4), max(8, patch_h // 4)
-            candidates = []
-            last_x, last_y = max(bounds[0], bounds[2] - patch_w), max(bounds[1], bounds[3] - patch_h)
-            for py in range(bounds[1], last_y + 1, stride_y):
-                for px in range(bounds[0], last_x + 1, stride_x):
-                    box = (px, py, min(bounds[2], px + patch_w), min(bounds[3], py + patch_h))
-                    crop = image.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
-                    detail = sum(ImageStat.Stat(crop).stddev) / 3.0
-                    candidates.append((detail, box))
-            if not candidates:
-                return region
-            _, box = max(candidates, key=lambda item: item[0])
-            return (box[0] / image.width, box[1] / image.height,
-                    (box[2] - box[0]) / image.width, (box[3] - box[1]) / image.height)
+        image = OBSERVATION_IMAGE_CACHE.load(path)
+        bounds = (round(x * image.width), round(y * image.height),
+                  round((x + width) * image.width), round((y + height) * image.height))
+        bounds = (max(0, bounds[0]), max(0, bounds[1]),
+                  min(image.width, bounds[2]), min(image.height, bounds[3]))
+        source_width, source_height = bounds[2] - bounds[0], bounds[3] - bounds[1]
+        patch_w = max(24, min(source_width, round(image.width * 0.20)))
+        patch_h = max(24, min(source_height, round(image.height * 0.20)))
+        stride_x, stride_y = max(8, patch_w // 4), max(8, patch_h // 4)
+        candidates = []
+        last_x, last_y = max(bounds[0], bounds[2] - patch_w), max(bounds[1], bounds[3] - patch_h)
+        for py in range(bounds[1], last_y + 1, stride_y):
+            for px in range(bounds[0], last_x + 1, stride_x):
+                box = (px, py, min(bounds[2], px + patch_w), min(bounds[3], py + patch_h))
+                crop = image.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
+                detail = sum(ImageStat.Stat(crop).stddev) / 3.0
+                candidates.append((detail, box))
+        if not candidates:
+            return region
+        _, box = max(candidates, key=lambda item: item[0])
+        return (box[0] / image.width, box[1] / image.height,
+                (box[2] - box[0]) / image.width, (box[3] - box[1]) / image.height)
 
     def learn(self, path: Path | str, finding: dict[str, Any], *,
               observation_id: str, scene_id: str | None) -> VisualSignature | None:
@@ -258,11 +257,10 @@ class VisualKnowledgeMemory:
     def recognize(self, path: Path | str, *, scene_id: str | None = None) -> list[dict[str, Any]]:
         matches = []
         try:
-            with Image.open(path) as source:
-                color = source.convert("RGB")
-                image = color.convert("L")
-                relocated_searches = 0
-                for signature in self._items:
+            color = OBSERVATION_IMAGE_CACHE.load(path)
+            image = color.convert("L")
+            relocated_searches = 0
+            for signature in self._items:
                     if signature.confidence < self.minimum_confidence or signature.quality < 3.0:
                         continue
                     cross_scene = signature.scene_id is not None and signature.scene_id != scene_id

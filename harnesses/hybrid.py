@@ -202,6 +202,26 @@ V81_MINIMAL_MODES = frozenset({"v8.1b-coaching", "v8.1c-coaching",
                                "v8.1f-coaching"})
 V7_RESPONSE_MODES = frozenset({"v7-coaching", "v7.1-coaching", "v8.0-coaching", "v8.1-coaching", *V81_MINIMAL_MODES})
 
+
+def classify_inference_failure(*, state: str, reason: str = "") -> str:
+    """Normalize inference terminal causes for traces and offline reconciliation."""
+    text = reason.lower()
+    if state == "parsing_failed":
+        return "response_parsing_failure"
+    if state == "timed_out" or "timeout" in text or "timed out" in text:
+        return "inference_timeout"
+    if state == "failed":
+        return "provider_failure"
+    if state == "cancelled":
+        if any(token in text for token in ("episode", "shutdown", "cleanup", "lifecycle")):
+            return "expected_episode_end_cancellation"
+        return "unexpected_cancellation"
+    if "schema" in text or "validation" in text:
+        return "schema_validation_failure"
+    if "applicab" in text or "stale" in text:
+        return "applicability_rejection"
+    return "unknown"
+
 V81B_COACHING_PROMPT = """You are playing a game. Your objective is to achieve the highest possible gameplay progress.
 
 Examine the current screenshot, game instructions, available controls and recent action outcomes.
@@ -1502,6 +1522,11 @@ class HybridHarness:
         self.objective_reward_engine = ObjectiveRewardEngine(
             enabled=objective_reward_mode != "disabled", mode=objective_reward_mode)
         self._reward_discovery_last_request_s = 0.0
+        self._last_lifecycle_request_s = 0.0
+        self._lifecycle_request_count = 0
+        self._last_lifecycle_request_evidence: str | None = None
+        self._last_rejection_request_s = 0.0
+        self._rejection_request_count = 0
         self._last_reward_events: list[RewardEvent] = []
         self.lifecycle_manager = VisualLifecycleManager(enabled=self.lifecycle_enabled)
         self.rejection_feedback = RejectionFeedback(enabled=self.action_rejection_enabled)
@@ -1655,6 +1680,9 @@ class HybridHarness:
             "native_actions_proposed": 0, "native_actions_accepted": 0,
             "native_actions_rejected": 0,
             "decisions_influenced": 0, "guidance_influence_proposals": 0,
+            "guidance_accepted": 0, "guidance_applicable": 0,
+            "guidance_candidate_scores_modified": 0,
+            "guidance_action_selection_changed": 0, "guidance_effect_events": [],
             "model_calls": 0, "tokens": {},
             "inference_latency_s": [], "inference_errors": [], "rejection_reasons": {},
             "macros_generated": 0, "macros_accepted": 0, "macros_completed": 0,
@@ -1664,6 +1692,7 @@ class HybridHarness:
             "macro_parse_failures": 0, "macro_execution_failures": 0,
             "macro_validation_attempts": 0, "macro_validation_successes": 0,
             "macro_compilation_attempts": 0, "macro_compilation_successes": 0,
+            "macro_typed_compilation_successes": 0,
             "macro_acceptance_attempts": 0, "macro_acceptance_successes": 0,
             "macro_execution_attempts": 0, "macro_execution_successes": 0,
             "macro_failure_reasons": {},
@@ -1721,6 +1750,7 @@ class HybridHarness:
             "rejection_selection_changes": 0, "learned_constraints": [],
             "rejection_cue_events": [], "rejection_penalty_events": [],
             "visual_signatures_learned": 0, "visual_signatures_recognized": 0,
+            "lifecycle_evidence_chain": [],
             "visual_finding_validation_errors": 0, "visual_finding_errors": [],
             "strategic_events": {}, "strategic_event_log": [],
             "strategic_event_to_request_s": [], "strategic_event_to_intervention_s": [],
@@ -1770,22 +1800,48 @@ class HybridHarness:
             pieces.append("Typed macro command definitions:\n" + macro_command_reference(constraints))
         return "\n\n".join(pieces)
 
-    def _select_v81c_request_type(self, observation: HarnessObservation) -> str:
+    def _select_mandatory_capability_request(self, observation: HarnessObservation) -> str | None:
+        now = time.monotonic()
         state = self.lifecycle_manager.recovery_context_state
-        if self.lifecycle_enabled and state != "active":
+        evidence_key = repr(self.lifecycle_manager._evidence_key)
+        key_changed = evidence_key != self._last_lifecycle_request_evidence
+        verification_pending = bool(self.lifecycle_manager._awaiting_transition or
+                                    self.lifecycle_manager._pending_action is not None)
+        lifecycle_due = (self._lifecycle_request_count == 0 or key_changed or
+            (verification_pending and now - self._last_lifecycle_request_s >= 5.0) or
+            (state == "recovery_exhausted" and key_changed))
+        if (self.lifecycle_enabled and state != "active" and lifecycle_due and
+                self._lifecycle_request_count < 12 and
+                now - self._last_lifecycle_request_s >= (0.0 if key_changed else 5.0)):
             return "lifecycle_recovery"
         kinds = {str(event.get("kind")) for event in self._v7_trigger_events}
-        if self.rejection_feedback.enabled and "action_rejection" in kinds:
+        rejection_triggered = bool(kinds & {"action_rejection", "ineffective_action", "action_loop", "stagnation"} or
+            self._ambiguous_rejections or self.rejection_feedback.events)
+        if (self.rejection_feedback.enabled and rejection_triggered and
+                self._rejection_request_count < 12 and
+                now - self._last_rejection_request_s >= (8.0 if self._rejection_request_count else 0.0)):
             return "rejection_investigation"
-        if self.lifecycle_manager.state == "active" and not self.strategic_state.get("objective_model"):
+        return None
+
+    def _select_v81c_request_type(self, observation: HarnessObservation) -> str:
+        mandatory = self._select_mandatory_capability_request(observation)
+        if mandatory is not None:
+            return mandatory
+        kinds = {str(event.get("kind")) for event in self._v7_trigger_events}
+        if ((self.response_mode == "v8.1c-coaching" or self.objective_reward_mode != "disabled")
+                and not self.strategic_state.get("objective_model")):
             return "objective_understanding"
         if self.objective_reward_mode != "disabled":
             engine = self.objective_reward_engine
             no_measurements = engine.metrics["scheduled"] >= 4 and engine.metrics["valid_measurements"] == 0
-            missing_or_stale = not engine.indicators or no_measurements
+            unhealthy = any(len(health.get("recent", ())) >= 8 and health.get("valid_rate", 1.0) < .4
+                            for health in engine.extraction_health.values())
+            missing_or_stale = not engine.indicators or no_measurements or unhealthy
             if (missing_or_stale and
                     time.monotonic() - self._reward_discovery_last_request_s >= 30.0):
                 return "indicator_discovery"
+        if self.response_mode != "v8.1c-coaching":
+            return "minimal_coaching"
         if self._strategy_last_outcome in {"failed", "regressed", "stagnated"} and self._strategy_version > 0:
             return "strategy_reassessment"
         if kinds & {"action_loop", "stagnation", "mechanic_candidate", "action_rejection"}:
@@ -1875,8 +1931,15 @@ class HybridHarness:
                     ensure_ascii=False, separators=(",", ":"))))
         if request_type == "minimal_coaching" and self.objective_reward_mode == "coach":
             recent = [asdict(item) for item in list(self.objective_reward_engine.events)[-6:]]
-            beneficial = [item for item in recent if item["classification"] == "beneficial"][-3:]
-            detrimental = [item for item in recent if item["classification"] == "detrimental"][-3:]
+            attributed = [item for item in recent if item.get("attributed_execution_ids")
+                          and item.get("attribution_confidence", 0) >=
+                          self.objective_reward_engine.min_attribution_confidence]
+            beneficial = [item for item in attributed if item["classification"] == "beneficial"][-3:]
+            detrimental = [item for item in attributed if item["classification"] == "detrimental"][-3:]
+            passive = [item for item in recent if not item.get("attributed_execution_ids")]
+            ambiguous = [item for item in recent if item.get("attributed_execution_ids")
+                         and item.get("attribution_confidence", 0) <
+                         self.objective_reward_engine.min_attribution_confidence]
             progress = "increasing" if beneficial and len(beneficial) > len(detrimental) else (
                 "regressing" if detrimental and len(detrimental) > len(beneficial) else "uncertain")
             entries.append(ContextEntry(type="text", role="user", field="objective_reward_context",
@@ -1885,6 +1948,8 @@ class HybridHarness:
                                 (self._last_minimal_coaching or {}).get("goal"),
                         "progress": progress, "events": recent,
                         "successful_actions": beneficial, "ineffective_actions": detrimental,
+                        "passive_or_unattributed_progress": passive[-3:],
+                        "ambiguous_attribution": ambiguous[-3:],
                         "uncertainties": [item for item in recent if item["classification"] == "uncertain"][-3:]},
                         ensure_ascii=False, default=str, separators=(",", ":"))))
         if self.response_mode == "v8.1f-coaching":
@@ -1972,6 +2037,11 @@ class HybridHarness:
         self.temporal_memory.clear()
         self.objective_reward_engine.reset()
         self._reward_discovery_last_request_s = 0.0
+        self._last_lifecycle_request_s = 0.0
+        self._lifecycle_request_count = 0
+        self._last_lifecycle_request_evidence = None
+        self._last_rejection_request_s = 0.0
+        self._rejection_request_count = 0
         self._last_reward_events = []
         self._stagnation_by_action: dict[str, int] = {}
         self.strategic_state = {}
@@ -2045,25 +2115,52 @@ class HybridHarness:
         current_guidance_valid = False
         current_scene_id = self.scene_id
         previous_scene_id = self.scene_id
+        current_visual_matches: list[dict[str, Any]] | None = None
 
         def apply_current_context(_signal, scene_id: str) -> None:
-            nonlocal current_guidance_valid, current_scene_id
+            nonlocal current_guidance_valid, current_scene_id, current_visual_matches
             current_scene_id = scene_id
             self.scene_id = scene_id
             if scene_id != previous_scene_id and self.strategic_state.get("scene_state"):
                 self.strategic_state["scene_state"] = {}
+            if current_visual_matches is None and observation.screenshot_path and (
+                    self.response_mode == "v8.1-coaching" or self.response_mode in V81_MINIMAL_MODES):
+                current_visual_matches = self.visual_knowledge.recognize(
+                    observation.screenshot_path, scene_id=scene_id)
             if self.objective_reward_mode != "disabled":
                 features = self.explorer.assessor.last_features
                 context_key = self.explorer._context_key(features) if features is not None else "unknown"
                 self.objective_reward_engine.record_executions(
-                    observation, scene_id=scene_id, context_key=context_key)
+                    observation, scene_id=scene_id, context_key=context_key,
+                    context_resolver=self.explorer.context_for_candidate)
                 objective_model = self.strategic_state.get("objective_model") or {}
                 objective_ids = {"primary", str(objective_model.get("current_id") or "")}
                 objective_ids.update(str(item.get("id")) for item in objective_model.get("intermediate", ())
                                      if isinstance(item, dict))
+                lifecycle_state = self.lifecycle_manager.recovery_context_state if self.lifecycle_enabled else "active"
+                anchors: set[str] = set()
+                lifecycle_matches = []
+                for match in current_visual_matches or ():
+                    for key in ("signature_id", "label", "visual_anchor"):
+                        value = match.get(key)
+                        if isinstance(value, str) and value:
+                            anchors.add(value)
+                    if match.get("kind") == "lifecycle":
+                        label = normalize_lifecycle_label(match.get("label"))
+                        score = float(match.get("similarity", 1.0)) * float(match.get("confidence", 0.0))
+                        if label and score >= .75:
+                            lifecycle_matches.append((score, label))
+                lifecycle_matches.sort(reverse=True)
+                if lifecycle_matches:
+                    if (len(lifecycle_matches) > 1 and
+                            lifecycle_matches[0][0] - lifecycle_matches[1][0] <
+                            self.lifecycle_manager.LIFECYCLE_CONFLICT_MARGIN):
+                        lifecycle_state = "uncertain"
+                    else:
+                        lifecycle_state = lifecycle_matches[0][1]
                 reward_events = self.objective_reward_engine.observe(
                     observation, scene_id=scene_id, objective_ids=objective_ids,
-                    lifecycle_state=self.lifecycle_manager.recovery_context_state if self.lifecycle_enabled else None)
+                    lifecycle_state=lifecycle_state, visible_anchors=anchors)
                 self._last_reward_events = reward_events
                 writer = getattr(self, "trace_writer", None)
                 for measurement in self.objective_reward_engine.last_measurements:
@@ -2076,12 +2173,17 @@ class HybridHarness:
                                 "indicator_id": measurement.indicator_id})
                 for event in reward_events:
                     applied = False
-                    if self.objective_reward_mode in {"learn", "coach"} and event.attributed_execution_ids:
+                    if (self.objective_reward_mode in {"learn", "coach"} and
+                            event.attributed_execution_ids and event.learning_eligible):
                         applied = self.explorer.apply_objective_reward(
                             event_id=event.reward_event_id, candidate_id=event.candidate_id,
                             context_key=event.context_key, reward=event.reward,
-                            confidence=event.confidence * event.attribution_confidence,
-                            source_observation_id=event.source_observation_id)
+                            confidence=event.confidence,
+                            source_observation_id=event.source_observation_id,
+                            measurement_confidence=event.extraction_confidence,
+                            indicator_confidence=event.semantic_confidence,
+                            objective_relevance=event.objective_relevance,
+                            attribution_confidence=event.attribution_confidence)
                     if applied:
                         event = replace(event, applied_to_learning=True)
                         self.objective_reward_engine.events = type(self.objective_reward_engine.events)(
@@ -2270,6 +2372,19 @@ class HybridHarness:
         allow_mouse = bool(getattr(getattr(getattr(self._game, "player", None), "controls", None), "allow_clicks", True))
         viewport = (int(getattr(self._game, "width", 1280)), int(getattr(self._game, "height", 720)))
         self.metrics["visual_signatures_recognized"] += len(visual_matches)
+        writer = getattr(self, "trace_writer", None)
+        for match in visual_matches:
+            chain_event = {"phase": "signature_matched", "signature_id": match.get("signature_id"),
+                "kind": match.get("kind"), "label": match.get("label"),
+                "source_observation_id": match.get("observation_id"),
+                "observation_id": observation.observation_id,
+                "scene_id": current_scene_id, "similarity": match.get("similarity"),
+                "confidence": match.get("confidence"), "region": match.get("region")}
+            self.metrics.setdefault("lifecycle_evidence_chain", []).append(chain_event)
+            if writer is not None:
+                writer.emit("visual.signature_match", chain_event, elapsed_s=observation.t,
+                    correlations={"observation_id": observation.observation_id,
+                        "signature_id": str(match.get("signature_id") or "")})
         active_scores = [float(match.get("similarity", 1.0)) * float(match.get("confidence", 0.0))
             for match in visual_matches if match.get("kind") == "lifecycle" and
             normalize_lifecycle_label(match.get("label")) == "active"]
@@ -2278,6 +2393,7 @@ class HybridHarness:
             normalize_lifecycle_label(match.get("label")) not in {None, "active", "uncertain"}]
         positive_gameplay = bool(active_scores and (not competing_scores or
             max(active_scores) - max(competing_scores) >= self.lifecycle_manager.LIFECYCLE_CONFLICT_MARGIN))
+        lifecycle_state_before = self.lifecycle_manager.state
         lifecycle_decision = self.lifecycle_manager.observe(
             observation, features=self.explorer.assessor.last_features,
             visual_matches=visual_matches,
@@ -2285,6 +2401,20 @@ class HybridHarness:
             allowed_keys=controls, lifecycle_keys=lifecycle_keys, allow_mouse=allow_mouse,
             viewport=viewport, scene_id=current_scene_id,
             positive_gameplay_evidence=positive_gameplay)
+        if lifecycle_decision.transition or positive_gameplay or visual_matches:
+            lifecycle_event = {"phase": "lifecycle_evaluated",
+                "observation_id": observation.observation_id,
+                "scene_id": current_scene_id, "previous_state": lifecycle_state_before,
+                "state": lifecycle_decision.state, "transition": lifecycle_decision.transition,
+                "positive_gameplay_evidence": positive_gameplay,
+                "visual_signature_ids": [match.get("signature_id") for match in visual_matches],
+                "evidence": list(lifecycle_decision.evidence),
+                "action": lifecycle_decision.action,
+                "control_required": lifecycle_decision.control_required}
+            self.metrics.setdefault("lifecycle_evidence_chain", []).append(lifecycle_event)
+            if writer is not None:
+                writer.emit("lifecycle.evidence", lifecycle_event, elapsed_s=observation.t,
+                    correlations={"observation_id": observation.observation_id}, critical=True)
         self.metrics["lifecycle"] = copy.deepcopy(self.lifecycle_manager.metrics)
         rejection_signatures = [item for item in visual_matches if item.get("kind") == "rejection"]
         rejection_signature = rejection_signatures[0] if rejection_signatures else None
@@ -2889,6 +3019,27 @@ class HybridHarness:
 
         guidance = self._proposal.guidance if current_guidance_valid and self._proposal else None
         guidance_effect = dict(self.explorer.last_guidance_effect)
+        guidance_score_modified = bool(guidance and (
+            set(guidance.preferred_actions) | set(guidance.ineffective_actions)))
+        guidance_record = {
+            "observation_id": observation.observation_id,
+            "request_id": self._proposal.request.request_id if self._proposal else None,
+            "accepted": bool(self._proposal and self._proposal.guidance is not None),
+            "applicable": bool(guidance),
+            "candidate_scores_modified": guidance_score_modified,
+            "action_selection_changed": bool(guidance_effect.get("action_selection_changed")),
+            "selected_action_id": guidance_effect.get("selected_action_id"),
+            "counterfactual_action_id": guidance_effect.get("counterfactual_action_id"),
+            "trial_duration_changed": bool(guidance_effect.get("trial_duration_changed")),
+        }
+        self.metrics.setdefault("guidance_influence_events", []).append(guidance_record)
+        writer = getattr(self, "trace_writer", None)
+        if writer is not None and guidance_record["accepted"]:
+            writer.emit("strategy.guidance_influence", guidance_record,
+                elapsed_s=observation.t,
+                correlations={"observation_id": observation.observation_id,
+                    **({"request_id": guidance_record["request_id"]}
+                       if guidance_record["request_id"] else {})})
         influenced = bool(
             guidance and (
                 guidance_effect.get("action_selection_changed") or
@@ -3047,6 +3198,8 @@ class HybridHarness:
                 self.metrics["inference_events"].append({
                     "request_id": request_id, "state": "cancelled",
                     "reason": "request task was cancelled before producing a proposal",
+                    "failure_class": classify_inference_failure(state="cancelled",
+                        reason="request task was cancelled before producing a proposal"),
                     "at_monotonic_s": time.monotonic(),
                 })
             return None
@@ -3054,7 +3207,8 @@ class HybridHarness:
             self._record_rejection(f"response_parse_error:{exc}")
             self.metrics["inference_requests_completed"] += 1
             self.metrics["inference_events"].append({"request_id": request_id,
-                "state": "parsing_failed", "reason": str(exc)[:300]})
+                "state": "parsing_failed", "failure_class": classify_inference_failure(
+                    state="parsing_failed", reason=str(exc)), "reason": str(exc)[:300]})
             if self.response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES}:
                 self.metrics["structured_response_invalid"] += 1
             return None
@@ -3065,7 +3219,9 @@ class HybridHarness:
             if state == "timed_out":
                 self.metrics["inference_requests_timed_out"] += 1
             self.metrics["inference_events"].append({"request_id": request_id,
-                "state": state, "reason": f"{type(exc).__name__}: {exc}"[:300]})
+                "state": state, "failure_class": classify_inference_failure(
+                    state=state, reason=f"{type(exc).__name__}: {exc}"),
+                "reason": f"{type(exc).__name__}: {exc}"[:300]})
             return None
         self.metrics["proposals_received"] += 1
         self.metrics["inference_requests_completed"] += 1
@@ -3458,6 +3614,12 @@ class HybridHarness:
             if signature is None:
                 continue
             self.metrics["visual_signatures_learned"] += 1
+            chain_event = {"phase": "signature_learned", "signature_id": signature.signature_id,
+                "kind": signature.kind, "label": signature.label,
+                "request_id": getattr(proposal.request, "request_id", None), "proposal_id": proposal.proposal_id,
+                "source_observation_id": proposal.request.observation_id,
+                "current_frame_required": True}
+            self.metrics.setdefault("lifecycle_evidence_chain", []).append(chain_event)
             writer = getattr(self, "trace_writer", None)
             if writer is not None:
                 writer.emit("visual.signature_learned", {
@@ -3469,7 +3631,8 @@ class HybridHarness:
                     "scene_id": signature.scene_id, "confidence": signature.confidence,
                     "learned_without_guidance_commit":
                         proposal.request.request_id not in self._accepted_guidance_ids,
-                }, correlations={"proposal_id": proposal.proposal_id,
+                }, correlations={"request_id": proposal.request.request_id,
+                                 "proposal_id": proposal.proposal_id,
                                  "observation_id": proposal.request.observation_id})
 
     def _commit_strategic_update(self, proposal: StrategicProposal) -> None:
@@ -4067,6 +4230,13 @@ class HybridHarness:
         )
         if request_type == "indicator_discovery":
             self._reward_discovery_last_request_s = time.monotonic()
+        if request_type == "lifecycle_recovery":
+            self._last_lifecycle_request_s = time.monotonic()
+            self._lifecycle_request_count += 1
+            self._last_lifecycle_request_evidence = repr(self.lifecycle_manager._evidence_key)
+        elif request_type == "rejection_investigation":
+            self._last_rejection_request_s = time.monotonic()
+            self._rejection_request_count += 1
         self.metrics.setdefault("request_types", {}).setdefault(request_type, 0)
         self.metrics["request_types"][request_type] += 1
         self.metrics["context_assembly_s"].append(time.monotonic() - source_time)
@@ -4668,6 +4838,13 @@ class HybridHarness:
                                   applicability_conditions.get("screenshot_similarity_max_distance") is not None))):
                         raise ActionProgramError(
                             "coordinate-sensitive V6 macros require screenshot applicability")
+                if (action_program is not None and macro_id is not None and
+                        self.response_mode in {"v7.1-coaching", "v8.0-coaching", "v8.1-coaching", *V81_MINIMAL_MODES}):
+                    self.metrics["macro_typed_compilation_successes"] += 1
+                    self.metrics["macro_events"].append({"macro_id": macro_id,
+                        "request_id": request.request_id, "state": "typed_compiled",
+                        "duration_s": action_program.duration_s,
+                        "action_count": len(action_program.actions)})
             except (ActionProgramError, TypeError, ValueError) as exc:
                 self.metrics["macro_parse_failures"] += 1
                 macro_compile_error = str(exc)[:300]
@@ -4956,7 +5133,7 @@ class HybridHarness:
             self.metrics["controller_directives_rejected"] += 1
             self.metrics["controller_events"].append({
                 "controller_id": runtime.controller_id, "proposal_id": proposal.proposal_id,
-                "request_id": proposal.request.request_id,
+                                 "request_id": getattr(proposal.request, "request_id", None),
                 "state": "rejected", "directive": "replace", "reason": rejection,
                 "preserved_controller_id": (self._active_generated_runtime.controller_id
                     if self._active_generated_runtime else None),
@@ -5025,6 +5202,7 @@ class HybridHarness:
         self.metrics["inference_requests_cancelled"] += 1
         self.metrics["inference_events"].append({
             "request_id": request_id, "state": "cancelled", "reason": reason,
+            "failure_class": classify_inference_failure(state="cancelled", reason=reason),
             "at_monotonic_s": time.monotonic(),
         })
 

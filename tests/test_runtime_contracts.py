@@ -131,8 +131,26 @@ def test_action_executor_releases_held_keyboard_and_mouse_inputs() -> None:
     executor = ActionExecutor(SimpleNamespace(keyboard=keyboard, mouse=mouse), None)
     executor._pressed_keys = {"ArrowLeft"}
     executor._pressed_mouse_buttons = {"left"}
-    asyncio.run(executor.release_all_inputs())
+    result = asyncio.run(executor.release_all_inputs())
     assert keyboard.released == ["ArrowLeft"]
     assert mouse.released == ["left"]
     assert not executor._pressed_keys
     assert not executor._pressed_mouse_buttons
+    assert result["success"]
+    assert all(item["success"] for item in result["released"])
+
+
+def test_action_executor_preserves_and_reports_failed_input_release() -> None:
+    class Keyboard:
+        async def up(self, _key: str) -> None:
+            raise RuntimeError("synthetic release failure")
+
+    events = []
+    executor = ActionExecutor(SimpleNamespace(keyboard=Keyboard(),
+        mouse=SimpleNamespace(up=lambda **_kwargs: None)), None, on_input=events.append)
+    executor._pressed_keys = {"ArrowLeft"}
+    result = asyncio.run(executor.release_all_inputs())
+    assert not result["success"]
+    assert result["remaining_keys"] == ["ArrowLeft"]
+    assert events[0]["event"] == "input_release"
+    assert events[0]["success"] is False

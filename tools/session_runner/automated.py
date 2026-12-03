@@ -94,7 +94,8 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                     pass
 
     def _write_executed_input(self, event: dict[str, Any]) -> None:
-        if self._active_action_started_s is not None and self._first_action_input_s is None:
+        if (event.get("event") in {"keydown", "mousedown"} and
+                self._active_action_started_s is not None and self._first_action_input_s is None):
             self._first_action_input_s = asyncio.get_running_loop().time()
         super()._write_executed_input(event)
         if self._trace_writer is not None:
