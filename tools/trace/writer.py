@@ -1,10 +1,9 @@
 """Bounded, incrementally persisted benchmark event traces."""
 from __future__ import annotations
 
-import asyncio
+from collections import deque
 import json
 import os
-import queue
 import threading
 import time
 import uuid
@@ -39,54 +38,72 @@ def redact_multimodal_request(serialized: str | None) -> tuple[Any, list[dict[st
 
 
 class TraceWriter:
-    """Episode trace writer with bounded asynchronous batching and critical fallback."""
+    """Bounded asynchronous writer for the episode's authoritative event trace."""
 
     def __init__(self, episode_dir: Path, *, run_id: str, game_id: str,
-                 episode_id: str, capacity: int = 4096, batch_size: int = 64):
+                 episode_id: str, capacity: int = 4096, batch_size: int = 64,
+                 artifact_profile: str = "diagnostic"):
+        if artifact_profile not in {"lean", "diagnostic"}:
+            raise ValueError("artifact_profile must be 'lean' or 'diagnostic'")
         self.episode_dir = Path(episode_dir)
         self.episode_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.episode_dir / "trace.jsonl"
         self.run_id, self.game_id, self.episode_id = run_id, game_id, episode_id
         self.started = time.monotonic()
         self.capacity, self.batch_size = max(64, capacity), max(1, batch_size)
-        self._queue: queue.Queue[dict[str, Any] | None] = queue.Queue(self.capacity)
+        self.artifact_profile = artifact_profile
+        self._queue: deque[tuple[dict[str, Any], bool]] = deque()
+        self._condition = threading.Condition()
+        self._inflight = 0
         self._closed = False
         self._write_lock = threading.Lock()
+        self._sequence = 0
         self._thread = threading.Thread(target=self._worker, name="gca-trace-writer", daemon=True)
         self._thread.start()
-        self._counts = {"events": 0, "dropped": 0, "saturation": 0, "write_errors": 0}
+        self._counts = {"events": 0, "dropped": 0, "dropped_essential": 0,
+                        "saturation": 0, "write_errors": 0}
         self._overhead_s = 0.0
+        self._serialization_s = 0.0
+        self._writer_busy_s = 0.0
+        self._bytes_written = 0
+        self._queue_peak = 0
 
     def emit(self, event_type: str, payload: dict[str, Any] | None = None, *,
              elapsed_s: float | None = None, correlations: dict[str, Any] | None = None,
              critical: bool = False) -> dict[str, Any]:
         before = time.perf_counter()
         now = time.monotonic()
+        with self._condition:
+            self._sequence += 1
+            sequence = self._sequence
         event = {
-            "schema_version": 1, "sequence": self._counts["events"] + self._counts["dropped"] + 1,
+            "schema_version": 1, "sequence": sequence,
             "event_id": uuid.uuid4().hex, "event_type": str(event_type),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "timestamp_monotonic": now, "elapsed_gameplay_s": elapsed_s if elapsed_s is not None else max(0.0, now - self.started),
             "run_id": self.run_id, "game_id": self.game_id, "episode_id": self.episode_id,
             "correlations": correlations or {}, "payload": payload or {},
         }
-        if not self._closed:
-            try:
-                if critical:
-                    self._queue.put(event, timeout=0.01)
-                else:
-                    self._queue.put_nowait(event)
+        with self._condition:
+            if not self._closed:
+                if len(self._queue) >= self.capacity:
+                    self._counts["saturation"] += 1
+                    # Reserve bounded queue capacity for essential evidence by
+                    # replacing an older, non-critical diagnostic event.
+                    replace_index = next((i for i, (_, essential) in enumerate(self._queue)
+                                          if not essential), None) if critical else None
+                    if replace_index is not None:
+                        del self._queue[replace_index]
+                        self._counts["dropped"] += 1
+                    else:
+                        self._counts["dropped"] += 1
+                        self._counts["dropped_essential"] += int(critical)
+                        self._overhead_s += time.perf_counter() - before
+                        return event
+                self._queue.append((event, bool(critical)))
                 self._counts["events"] += 1
-            except queue.Full:
-                self._counts["saturation"] += 1
-                if critical:
-                    # Keep dispatch on the gameplay cadence. The event retains its
-                    # sequence and monotonic time if this rare synchronous fallback
-                    # reaches disk before earlier queued batches.
-                    self._write([event])
-                    self._counts["events"] += 1
-                else:
-                    self._counts["dropped"] += 1
+                self._queue_peak = max(self._queue_peak, len(self._queue))
+                self._condition.notify()
         self._overhead_s += time.perf_counter() - before
         return event
 
@@ -104,60 +121,77 @@ class TraceWriter:
         return str(target.relative_to(self.episode_dir))
 
     def append_artifact_jsonl(self, name: str, payload: dict[str, Any]) -> None:
+        if self.artifact_profile == "lean":
+            compact = {key: value for key, value in payload.items()
+                       if key not in {"serialized_request", "raw_payload", "screenshot_data",
+                                      "image_base64", "full_prompt"}}
+            self.emit(f"artifact.{Path(name).stem}", compact,
+                      correlations={key: payload[key] for key in
+                          ("request_id", "observation_id", "proposal_id", "execution_id")
+                          if payload.get(key) is not None}, critical=True)
+            return
         path = self.episode_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._write_lock, path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False) + "\n")
             stream.flush()
 
-    def _write(self, events: list[dict[str, Any]]) -> None:
-        try:
-            with self._write_lock, self.path.open("a", encoding="utf-8") as stream:
-                for event in events:
-                    stream.write(json.dumps(event, ensure_ascii=False, default=str, allow_nan=False) + "\n")
-                stream.flush()
-        except Exception:
-            self._counts["write_errors"] += 1
-
     def _worker(self) -> None:
-        while True:
-            item = self._queue.get()
-            if item is None:
-                self._queue.task_done()
-                return
-            batch = [item]
-            while len(batch) < self.batch_size:
+        stream = None
+        try:
+            while True:
+                with self._condition:
+                    while not self._queue and not self._closed:
+                        self._condition.wait(timeout=.1)
+                    if not self._queue and self._closed:
+                        return
+                    batch = [self._queue.popleft()[0]]
+                    while self._queue and len(batch) < self.batch_size:
+                        batch.append(self._queue.popleft()[0])
+                    self._inflight += len(batch)
+                busy_started = time.perf_counter()
                 try:
-                    nxt = self._queue.get_nowait()
-                except queue.Empty:
-                    break
-                if nxt is None:
-                    self._queue.task_done()
-                    self._write(batch)
-                    for _ in batch:
-                        self._queue.task_done()
-                    return
-                batch.append(nxt)
-            self._write(batch)
-            for _ in batch:
-                self._queue.task_done()
+                    if stream is None:
+                        self.path.parent.mkdir(parents=True, exist_ok=True)
+                        stream = self.path.open("a", encoding="utf-8")
+                    for event in batch:
+                        serialize_started = time.perf_counter()
+                        line = json.dumps(event, ensure_ascii=False, default=str,
+                                          allow_nan=False) + "\n"
+                        self._serialization_s += time.perf_counter() - serialize_started
+                        stream.write(line)
+                        self._bytes_written += len(line.encode("utf-8"))
+                    stream.flush()
+                except Exception:
+                    self._counts["write_errors"] += 1
+                finally:
+                    self._writer_busy_s += time.perf_counter() - busy_started
+                    with self._condition:
+                        self._inflight -= len(batch)
+                        self._condition.notify_all()
+        finally:
+            if stream is not None:
+                stream.close()
 
     def flush(self, timeout_s: float = 10.0) -> None:
         deadline = time.monotonic() + timeout_s
-        while self._queue.unfinished_tasks and time.monotonic() < deadline:
-            time.sleep(0.005)
+        with self._condition:
+            while (self._queue or self._inflight) and time.monotonic() < deadline:
+                self._condition.wait(timeout=min(.01, deadline - time.monotonic()))
 
     def close(self) -> dict[str, Any]:
         if not self._closed:
             self.flush()
-            self._closed = True
-            try:
-                self._queue.put(None, timeout=1.0)
-            except queue.Full:
-                self._counts["write_errors"] += 1
+            with self._condition:
+                self._closed = True
+                self._condition.notify_all()
             self._thread.join(timeout=2.0)
         metrics = {**self._counts, "queue_capacity": self.capacity,
                    "instrumentation_overhead_s": self._overhead_s,
+                   "serialization_s": self._serialization_s,
+                   "writer_busy_s": self._writer_busy_s,
+                   "queue_occupancy": len(self._queue), "queue_peak": self._queue_peak,
+                   "bytes_written": self._bytes_written,
                    "trace_bytes": self.path.stat().st_size if self.path.exists() else 0,
                    "writer_terminated": not self._thread.is_alive()}
         return metrics
