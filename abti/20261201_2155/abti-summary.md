@@ -1,0 +1,24 @@
+# ABTI Summary
+
+- **Run:** `V8.1` / `20261201_2155`
+- **Configuration:** valid
+- **Benchmark status:** complete
+- **Aggregate normalized score:** 0.086359
+- **Scoring coverage:** {'scored': 4, 'total': 4}
+- **Effective checklist coverage:** 19 / 19 registered checks evaluated
+- **Checklist results:** 16 pass, 3 warning, 0 fail, 0 insufficient evidence, 0 not applicable
+- **Model calls:** 49
+
+## Critical findings
+
+- **WARNING R-01:** Screenshot capture latency — 1 latency samples are invalid or exceed 0.500s.
+- **WARNING R-04:** Missed decision boundaries — 65 decision boundaries were missed.
+- **WARNING R-06:** Model inference and response parsing failures — Inference failure, unexpected cancellation or response parsing failure occurred.
+
+## Prioritized next activities
+
+1. Resolve **R-01** (WARNING): 1 latency samples are invalid or exceed 0.500s.
+1. Resolve **R-04** (WARNING): 65 decision boundaries were missed.
+1. Resolve **R-06** (WARNING): Inference failure, unexpected cancellation or response parsing failure occurred.
+
+Codex reported 4 distinct issues and 4 actionable improvements.

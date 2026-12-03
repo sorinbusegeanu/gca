@@ -10,7 +10,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .analysis import DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_REASONING, analyse_artifacts
+from .analysis import (DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_REASONING,
+                       _artifact_exists, _read_json, analyse_artifacts)
 from gca.gga_benchmark import DEFAULT_CURRENT_VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,15 +43,17 @@ def _references(version: str | None = None, exclude: Path | None = None,
             pass
     if target_duration is None:
         target_duration = 300
-    for path in (ROOT / "data" / "experiments").rglob("results.json"):
+    result_paths = {path.parent / "results.json" for path in
+        (ROOT / "data" / "experiments").rglob("results.json*")
+        if path.name == "results.json" or path.name.startswith("results.json.gz")}
+    for path in result_paths:
+        if not _artifact_exists(path):
+            continue
         if exclude is not None and path.parent.resolve() == exclude.resolve():
             continue
         if version and path.parent.parent.name == version:
             continue
-        try:
-            result = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
+        result = _read_json(path)
         config = result.get("config") or {}
         if config.get("duration_s_per_game") == target_duration:
             candidates.append((path.parent, result.get("aggregate_score"), path.stat().st_mtime))

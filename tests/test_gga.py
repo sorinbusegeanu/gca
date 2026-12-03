@@ -139,7 +139,7 @@ def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
-def test_unversioned_standard_gga_dry_run_resolves_canonical_v883(tmp_path, capsys):
+def test_unversioned_standard_gga_dry_run_resolves_canonical_v885(tmp_path, capsys):
     import asyncio
     import json
     from gca.gga_benchmark import run_gga_benchmark
@@ -147,7 +147,7 @@ def test_unversioned_standard_gga_dry_run_resolves_canonical_v883(tmp_path, caps
         "--output", str(tmp_path / "default-v88")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.8.4"
+    assert config["benchmark_version"] == "V8.8.5"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300

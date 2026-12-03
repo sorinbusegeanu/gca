@@ -76,18 +76,39 @@ def artifact_checks(events, config, episode_paths, thresholds, result):
                  {"games": stats, "deadline_comparisons": measured_deadlines,
                   "outliers": len(overruns), "threshold_s": thresholds.get("M-05")}, warning=True)
 
-    inspected = set()
-    failures = []
-    paths = episode_paths or {}
+    # Screenshot evidence is selectively retained. A retention event is not a
+    # promise that the file remains in the final artifact: a later eviction is
+    # an explicit, expected removal. Reconcile events chronologically and only
+    # validate references still retained at episode completion.
+    active_refs = {}
+    intentionally_evicted = 0
     for event in events:
         event_type = event.get("event_type")
         if event_type not in {"observation.available", "legacy.observations",
-                              "evidence.screenshot_retained"}:
+                              "evidence.screenshot_retained", "evidence.screenshot_evicted"}:
             continue
         row = payload(event)
-        reference = row.get("path") if event_type == "evidence.screenshot_retained" else row.get("screenshot")
+        frame_id = row.get("frame_id")
+        reference = (row.get("path") if event_type in {
+            "evidence.screenshot_retained", "evidence.screenshot_evicted"} else
+            row.get("screenshot"))
+        episode = event.get("episode_id")
+        if event_type == "evidence.screenshot_evicted":
+            key = (episode, frame_id) if frame_id is not None else (episode, reference)
+            if active_refs.pop(key, None) is not None:
+                intentionally_evicted += 1
+            continue
+        if not isinstance(reference, str) or not reference:
+            continue
+        key = (episode, frame_id) if frame_id is not None else (episode, reference)
+        active_refs[key] = (event, reference)
+
+    inspected = set()
+    failures = []
+    paths = episode_paths or {}
+    for event, reference in active_refs.values():
         root = paths.get(event.get("episode_id"))
-        if root is None or not isinstance(reference, str) or not reference:
+        if root is None:
             continue
         root = Path(root).resolve()
         path = (root / reference).resolve()
@@ -101,9 +122,12 @@ def artifact_checks(events, config, episode_paths, thresholds, result):
                 image.load()
         except (OSError, ValueError, Image.DecompressionBombError):
             failures.append(event)
-    yield report("F2-01", inspected, failures, "Decoded distinct observation screenshot references.",
+    yield report("F2-01", inspected, failures,
+                 "Decoded screenshot references still retained at episode completion; explicit evictions are expected.",
                  {"inspected": len(inspected), "missing_or_invalid": len(failures),
-                  "failed_references": [payload(e)["screenshot"] for e in failures[:12]]})
+                  "intentionally_evicted": intentionally_evicted,
+                  "failed_references": [payload(e).get("screenshot") or payload(e).get("path")
+                                        for e in failures[:12]]})
 
     mode = config.get("hybrid_response_mode")
     structured_objectives = (mode in {"v8.0-coaching", "v8.1-coaching"} or

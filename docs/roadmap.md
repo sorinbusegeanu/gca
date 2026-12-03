@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.12
+# GCA Development Roadmap — Revision 2.13
 
 **Revision date:** 2026-12-03
 **Status:** Authoritative development roadmap  
@@ -22,6 +22,7 @@
 | 2.10 | 2026-12-03 | Corrects tactical objective context, RAM screenshot ownership, physical dispatch accounting, inference lifecycle and prioritized evidence; makes V8.8.2 canonical. |
 | 2.11 | 2026-12-03 | Corrects objective/reward discovery starvation, lifecycle evidence freshness, rejection onset attribution and ABTI reporting; validates the local Qwen/SGLang multimodal configuration and makes V8.8.3 canonical. |
 | 2.12 | 2026-12-03 | Corrects rejection source-frame attribution, objective discovery retry/reset behavior, tactical model identity readiness, lifecycle HUD arbitration, repeated-run scoring and ABTI raw-evidence/visual-throughput reporting; makes V8.8.4 canonical. |
+| 2.13 | 2026-12-03 | Verifies lifecycle transitions against evidence capture times, adds gzip/multipart ABTI readers and value-aware credential scanning, and makes V8.8.5 canonical. The Git-tracked report mirror retains Markdown only; benchmark artifacts stay under data/experiments. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -86,6 +87,7 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.8.2 | Remaining tactical and lean-runtime corrections | Implemented with deterministic unit coverage; storage, instrumentation overhead and live model behavior await the next authorized benchmark. |
 | V8.8.3 | Gameplay capability corrections and ABTI reliability | Implemented with focused regressions; local Qwen multimodal smoke passed. Gameplay effectiveness, four-game lifecycle behavior, rejection attribution and measured Cavebots latency await benchmark evidence. |
 | V8.8.4 | Runtime and benchmark correctness | Implemented with deterministic regression tests; full gameplay behavior, visual throughput and score comparisons require a later authorized benchmark. |
+| V8.8.5 | Lifecycle correctness and ABTI evidence reliability | Implemented with deterministic lifecycle, artifact-reader, sensitive-field and publication-recovery tests; gameplay validation is unchanged and not part of this initiative. |
 | V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
 | V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
 | V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
@@ -381,8 +383,17 @@ For planned capabilities, each initiative must additionally:
 - **Objective scheduling:** Indicator discovery requires a committed objective model. Objective and indicator attempts have independent bounded retry counts; successful registration, material objective changes and scene transitions reset indicator discovery. Lifecycle intervention remains urgent while fair scheduler turns leave other capabilities reachable.
 - **Tactical readiness:** `/models` must advertise the configured tactical model for both initial and recovery readiness checks. Child PATH uses the configured interpreter's actual virtual-environment directory, including symlinked Python executables.
 - **Lifecycle arbitration:** Numeric gameplay HUD evidence cannot override fresh terminal, loading or overlay evidence. Evidence remains bound to source frames and lifecycle transitions after inputs require post-dispatch observations.
-- **Benchmark and ABTI:** Completion and coverage are checked per repetition; repeated comparisons retain every eligible episode and full precision, while historical six-decimal aggregates remain compatible. Tactical operational status requires successful gameplay inference. Reports include capture/preprocessing/worker throughput, frame age, drops and inference frequencies. Raw config/results and authoritative episode traces/metrics are published to `abti/<run-id>/` with the existing safety and size checks.
+- **Benchmark and ABTI:** Completion and coverage are checked per repetition; repeated comparisons retain every eligible episode and full precision, while historical six-decimal aggregates remain compatible. Tactical operational status requires successful gameplay inference. Reports include capture/preprocessing/worker throughput, frame age, drops and inference frequencies. The Git-tracked `abti/<run-id>/` mirror contains Markdown reports only; raw config/results and authoritative episode traces/metrics remain under `data/experiments/`.
 - **Validation:** The complete unit-suite result is recorded in `experiments/V8.8.4.md`. Performance and live-game recognition claims remain unmeasured until a separately authorized benchmark.
+
+### V8.8.5 — Lifecycle correctness and ABTI evidence reliability (F2/F7)
+
+- **Lifecycle evidence:** Lifecycle transitions use the source capture timestamp, observation, frame and episode of the evidence. Delayed OCR captured before a newer physical lifecycle action cannot confirm the transition. Current visual, OCR and positive gameplay evidence share freshness, confidence, specificity and source-identity arbitration; current terminal, loading and overlay evidence takes precedence over generic gameplay signals.
+- **Compressed artifacts:** Deterministic analysis, investigation retrieval and reference discovery support raw JSON/JSONL, gzip and ordered multipart gzip. Published manifests, when present, are verified against decompressed SHA-256; absent chunks, corrupt streams and incomplete manifests are reported explicitly.
+- **Report mirror:** The Git-tracked `abti/<run-id>/` directory stores Markdown reports only. Analysis JSON and raw traces remain in the benchmark artifact directory. Legacy report Markdown was copied from 23 retained local runs; no raw traces were retained in the mirror.
+- **Sensitive data:** The raw-artifact publication helper evaluates credential fields together with their values. Empty, null, boolean, redacted and environment-reference values are allowed; detected values are reported with field paths and categories only. Automatic raw-artifact publication is disabled.
+- **Backfill:** Retained local benchmark evidence is republished with compact gzip/multipart representations, prioritizing `20261203_1844`; individual reports record the actual backfill coverage and any withheld or missing evidence.
+- **Validation:** Deterministic tests cover delayed OCR, lifecycle evidence arbitration, gzip/multipart integrity, harmless credential fields, interrupted publication and partial-to-complete updates. The full unit-suite result is recorded in `experiments/V8.8.5.md`. No gameplay or inference validation is part of this milestone.
 
 ### V9 — Spatial understanding and world modelling (F2/F3)
 
@@ -452,7 +463,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. New canonical development uses V8.8.4; ABTI's default version follows the central benchmark profile constant.
+Completed run labels and experiment identities remain immutable. New canonical development uses V8.8.5; ABTI's default version follows the central benchmark profile constant.
 
 ## Roadmap-aware ABTI and progression
 

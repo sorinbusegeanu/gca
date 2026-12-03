@@ -396,7 +396,7 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     assert any(row["check_id"] == "F2-02" for row in structured["checks"])
 
 
-def test_report_publication_copies_raw_evidence_exactly_and_is_label_independent(tmp_path, monkeypatch):
+def test_report_publication_mirrors_markdown_only_and_keeps_raw_evidence_local(tmp_path, monkeypatch):
     monkeypatch.setattr(analysis, "ROOT", tmp_path / "repository")
     root = tmp_path / "data" / "experiments" / "V8.8.3" / "raw-run"
     root.mkdir(parents=True)
@@ -425,27 +425,21 @@ def test_report_publication_copies_raw_evidence_exactly_and_is_label_independent
     analysis._write_reports(root, report_data(), investigation, report_label="revision-a")
     published = tmp_path / "repository" / "abti" / "raw-run"
     for name, content in source_files.items():
-        assert (published / name).read_bytes() == content
+        assert (root / name).read_bytes() == content
     for episode_id, files in episode_payloads.items():
         for name, content in files.items():
-            assert (published / "episodes" / episode_id / name).read_bytes() == content
-    manifest = json.loads((published / "raw-evidence-manifest.json").read_text())
-    assert manifest["status"] == "complete"
-    assert len(manifest["files"]) == 6
-    assert all(row["sensitive_scan"] == "clean" for row in manifest["files"])
+            assert (root / "episodes" / episode_id / name).read_bytes() == content
     assert (published / "benchmark-report.md").is_file()
     assert (published / "revision-a" / "benchmark-report.md").is_file()
-
-    # Revisions may refresh reports, but published source bytes stay identical.
-    prior_hashes = {path.relative_to(published): analysis._sha256_file(path)
-        for path in published.rglob("*") if path.is_file() and path.name != "raw-evidence-manifest.json"}
-    (root / "results.json").write_bytes(b'{"score":0.999999999999}\n')
+    assert all(path.suffix == ".md" for path in published.rglob("*") if path.is_file())
+    assert not (published / "config.json").exists()
+    assert not (published / "results.json").exists()
+    assert not list(published.rglob("trace.jsonl*"))
+    (published / "old.json").write_text("stale")
     analysis._write_reports(root, report_data(), investigation, report_label="revision-b")
-    assert (published / "results.json").read_bytes() == source_files["results.json"]
-    refreshed = json.loads((published / "raw-evidence-manifest.json").read_text())
-    assert next(row for row in refreshed["files"] if row["source"] == "results.json")["status"] == "published_source_mismatch"
+    assert not (published / "old.json").exists()
+    assert all(path.suffix == ".md" for path in published.rglob("*") if path.is_file())
     assert (published / "revision-b" / "benchmark-report.md").exists()
-    assert prior_hashes[Path("results.json")] == analysis._sha256_file(published / "results.json")
 
 
 def test_raw_evidence_reports_missing_files_and_blocks_sensitive_content(tmp_path):
@@ -453,7 +447,7 @@ def test_raw_evidence_reports_missing_files_and_blocks_sensitive_content(tmp_pat
     source.write_text(json.dumps({"provider": {"api_key": "hf_" + "x" * 32}}))
     result = analysis._publish_raw_file(source, tmp_path / "published", Path("config.json"))
     assert result["status"] == "blocked_sensitive_content"
-    assert result["findings"][0]["kind"] == "sensitive_field_name"
+    assert result["findings"][0]["kind"] == "credential_field_value"
     assert "x" * 20 not in json.dumps(result)
     assert not (tmp_path / "published" / "config.json").exists()
 
@@ -466,6 +460,164 @@ def test_raw_evidence_reports_missing_files_and_blocks_sensitive_content(tmp_pat
     missing = {row["source"] for row in manifest["missing_evidence"]}
     assert "episodes/episode-1/trace.jsonl" in missing
     assert "episodes/episode-1/trace_metrics.json" in missing
+
+
+def test_sensitive_scanner_accepts_flags_and_redactions_but_finds_nested_values():
+    safe = {"api_key": "", "password": None, "access_token": False,
+        "private_key": "<redacted>", "credentials": {"token": "${MODEL_TOKEN}"}}
+    assert analysis._scan_sensitive_value(safe) == []
+    secret = "never-print-this-secret"
+    findings = analysis._scan_sensitive_value({"auth": {"credential": {"value": secret}},
+        "notes": f"Bearer {'x' * 28}; api_key={secret}"})
+    assert {row["location"] for row in findings} == {"$.auth.credential.value", "$.notes"}
+    assert {row["kind"] for row in findings} == {
+        "credential_field_value", "credential_pattern", "credential_text_assignment"}
+    assert secret not in json.dumps(findings)
+
+
+def test_artifact_reader_supports_gzip_multipart_and_reports_corruption(tmp_path):
+    import gzip
+
+    source = tmp_path / "source.jsonl"
+    payload = b'{"event_id":"a"}\n{"event_id":"b"}\n'
+    source.write_bytes(payload)
+    single_root = tmp_path / "single"
+    single = analysis._publish_raw_file(source, single_root, Path("trace.jsonl"),
+        compress_threshold_bytes=0)
+    manifest = {"status": "complete", "files": [single]}
+    (single_root / "raw-evidence-manifest.json").write_text(json.dumps(manifest))
+    rows, bad = analysis._read_jsonl(single_root / "trace.jsonl")
+    assert [row["event_id"] for row in rows] == ["a", "b"] and bad == []
+
+    multipart_root = tmp_path / "multipart"
+    multipart = analysis._publish_raw_file(source, multipart_root, Path("trace.jsonl"),
+        max_file_bytes=10, compress_threshold_bytes=0)
+    assert len(multipart["published_files"]) > 1
+    (multipart_root / "raw-evidence-manifest.json").write_text(
+        json.dumps({"status": "complete", "files": [multipart]}))
+    rows, bad = analysis._read_jsonl(multipart_root / "trace.jsonl")
+    assert [row["event_id"] for row in rows] == ["a", "b"] and bad == []
+
+    part_path = multipart_root / multipart["published_files"][0]
+    part_path.write_bytes(b"corrupt")
+    rows, bad = analysis._read_jsonl(multipart_root / "trace.jsonl")
+    assert rows == [] and bad and "corrupt" in bad[0]
+
+
+def test_compressed_evidence_is_shared_by_investigation_access_and_references(tmp_path, monkeypatch):
+    repository = tmp_path / "repo"
+    monkeypatch.setattr(analysis, "ROOT", repository)
+    for name in ("AGENTS.md", "docs/design/GCA-reference-design-v0.2.md",
+                 "docs/design/functional-mapping.md", "tools/abti/analysis.py",
+                 "gca/gga_benchmark.py", "harnesses/hybrid.py"):
+        path = repository / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture")
+    root = repository / "abti" / "compressed-run"
+    root.mkdir(parents=True)
+    files = []
+    for name, payload in (("config.json", json.dumps({"artifact_profile": "lean"}).encode()),
+                          ("results.json", b'{"aggregate_score":0.4}')):
+        source = tmp_path / name
+        source.write_bytes(payload)
+        files.append(analysis._publish_raw_file(source, root, Path(name), compress_threshold_bytes=0))
+    event_id = "compressed-event"
+    trace_source = tmp_path / "trace.jsonl"
+    trace_source.write_text(json.dumps({"event_id": event_id, "sequence": 1}) + "\n")
+    metric_source = tmp_path / "trace_metrics.json"
+    metric_source.write_text('{"ok":true}')
+    trace_refs = []
+    for game in ("asteroid_capitalist", "blarglike", "cavebots", "off_line"):
+        episode_id = f"compressed-run_r01_{game}"
+        trace_rel = Path("episodes") / episode_id / "trace.jsonl"
+        metric_rel = Path("episodes") / episode_id / "trace_metrics.json"
+        files.extend((analysis._publish_raw_file(trace_source, root, trace_rel, compress_threshold_bytes=0),
+                      analysis._publish_raw_file(metric_source, root, metric_rel, compress_threshold_bytes=0)))
+        if game == "off_line":
+            trace_refs.append({"game_id": game,
+                "artifact_path": str((root / trace_rel).resolve()), "event_id": event_id,
+                "evidence": "compressed trace fixture"})
+    (root / "raw-evidence-manifest.json").write_text(json.dumps({"status": "complete", "files": files}))
+
+    access = analysis._investigation_access(root, [], list(OFFICIAL_GAME_ORDER))
+    verified = analysis._verified_evidence_references(trace_refs, artifact_root=root,
+        reference_roots=[], games=list(OFFICIAL_GAME_ORDER))
+
+    assert access["status"] == "available"
+    assert len(verified) == 1 and verified[0]["event_id"] == event_id
+
+
+def _write_publish_run(root, *, benchmark_status="partial", trace_suffix="a"):
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.json").write_text(json.dumps({"run_id": root.name,
+        "benchmark_version": "V8.8.5", "games": ["off_line"]}))
+    (root / "results.json").write_text(json.dumps({"status": benchmark_status,
+        "config": {"run_id": root.name, "benchmark_version": "V8.8.5"}}))
+    episode = root / "episodes" / f"{root.name}_r01_off_line"
+    episode.mkdir(parents=True, exist_ok=True)
+    (episode / "trace.jsonl").write_text(json.dumps({"event_id": trace_suffix}) + "\n")
+    (episode / "trace_metrics.json").write_text(json.dumps({"flush": trace_suffix}))
+
+
+def test_publication_is_atomic_and_partial_run_can_become_complete(tmp_path, monkeypatch):
+    repository = tmp_path / "repo"
+    monkeypatch.setattr(analysis, "ROOT", repository)
+    root = repository / "data" / "experiments" / "V8.8.5" / "atomic-run"
+    destination = repository / "abti" / "atomic-run"
+    _write_publish_run(root, benchmark_status="partial", trace_suffix="before")
+    first = analysis._publish_raw_evidence(root, "atomic-run", destination)
+    assert first["status"] == "complete"
+    assert first["benchmark_completeness"] == "partial"
+    old_manifest = (destination / "raw-evidence-manifest.json").read_bytes()
+    old_result = (destination / "results.json").read_bytes()
+
+    _write_publish_run(root, benchmark_status="partial", trace_suffix="interrupted")
+    original = analysis._publish_raw_file
+    def interrupt(source, stage, relative, **kwargs):
+        if relative.name == "results.json":
+            raise OSError("simulated interruption")
+        return original(source, stage, relative, **kwargs)
+    monkeypatch.setattr(analysis, "_publish_raw_file", interrupt)
+    failed = analysis._publish_raw_evidence(root, "atomic-run", destination)
+    assert failed["status"] == "incomplete"
+    assert failed["publication_error"]
+    assert (destination / "raw-evidence-manifest.json").read_bytes() == old_manifest
+    assert (destination / "results.json").read_bytes() == old_result
+
+    monkeypatch.setattr(analysis, "_publish_raw_file", original)
+    _write_publish_run(root, benchmark_status="complete", trace_suffix="after")
+    updated = analysis._publish_raw_evidence(root, "atomic-run", destination)
+    assert updated["status"] == "complete"
+    assert updated["benchmark_completeness"] == "complete"
+    assert (destination / "episodes" / f"{root.name}_r01_off_line" / "trace.jsonl.gz").exists() is False
+    trace_path = destination / "episodes" / f"{root.name}_r01_off_line" / "trace.jsonl"
+    assert json.loads(trace_path.read_text()) == {"event_id": "after"}
+    assert any(row["sha256"] == analysis._sha256_file(root / "episodes" / f"{root.name}_r01_off_line" / "trace.jsonl")
+        for row in updated["files"] if row["source"].endswith("trace.jsonl"))
+
+
+def test_interrupted_publication_transaction_restores_previous_set(tmp_path):
+    destination = tmp_path / "abti" / "run"
+    destination.mkdir(parents=True)
+    original = b'{"score":1}\n'
+    (destination / "results.json").write_bytes(original)
+    (destination / "raw-evidence-manifest.json").write_text('{"status":"old"}\n')
+    transaction = tmp_path / "abti" / ".run.transaction-interrupted"
+    (transaction / "backup").mkdir(parents=True)
+    (transaction / "backup" / "results.json").write_bytes(original)
+    (transaction / "backup" / "raw-evidence-manifest.json").write_bytes(
+        (destination / "raw-evidence-manifest.json").read_bytes())
+    (transaction / "journal.json").write_text(json.dumps({
+        "touched_paths": ["results.json", "raw-evidence-manifest.json"],
+        "existing_paths": ["results.json", "raw-evidence-manifest.json"],
+        "new_manifest_sha256": "not-the-current-manifest"}))
+    (destination / "results.json").write_bytes(b'{"score":2}\n')
+
+    analysis._recover_publications(destination)
+
+    assert (destination / "results.json").read_bytes() == original
+    assert json.loads((destination / "raw-evidence-manifest.json").read_text()) == {"status": "old"}
+    assert not transaction.exists()
 
 
 def test_incomplete_run_publication_is_reported_and_duplicate_run_ids_are_separated(tmp_path, monkeypatch):
@@ -495,8 +647,8 @@ def test_incomplete_run_publication_is_reported_and_duplicate_run_ids_are_separa
         "per_game": {}, "references": [], "score_distributions": {}}
     analysis._write_reports(second, data, {"status": "failed", "failure_reason": "incomplete", "issues": []})
     report = (second_dir / "benchmark-report.md").read_text()
-    assert "Publication status: `incomplete`" in report
-    assert "`episodes/`" in report
+    assert "Markdown reports only" in report
+    assert all(path.suffix == ".md" for path in second_dir.rglob("*") if path.is_file())
 
 
 def test_oversized_raw_evidence_is_losslessly_compressed_or_chunked(tmp_path):
@@ -728,7 +880,7 @@ def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path,
     monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
     # Exit at the mocked gameplay failure; this test only verifies invocation.
     assert abti_cli.main(["benchmark", "--run-id", "default"]) == 1
-    assert abti_cli.main(["benchmark", "--version", "V8.8.4", "--runs", "1",
+    assert abti_cli.main(["benchmark", "--version", "V8.8.5", "--runs", "1",
                           "--run-id", "explicit"]) == 1
     def semantic_args(command):
         result = []
@@ -744,7 +896,7 @@ def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path,
         return result
     assert semantic_args(commands[0]) == semantic_args(commands[1])
     for command in commands:
-        assert command[command.index("--benchmark-version") + 1] == "V8.8.4"
+        assert command[command.index("--benchmark-version") + 1] == "V8.8.5"
         assert command[command.index("--runs") + 1] == "1"
         assert command[command.index("--duration-s") + 1] == "300"
         assert command[command.index("--artifact-profile") + 1] == "lean"
@@ -816,7 +968,7 @@ def test_abti_forwards_explicit_600_second_duration(tmp_path, monkeypatch):
     assert abti_cli.main(["benchmark", "--duration", "600", "--run-id", "long"]
         ) == 1
     assert commands[0][commands[0].index("--duration-s") + 1] == "600"
-    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.8.4"
+    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.8.5"
 
 
 def test_abti_cli_duration_requires_positive_integer():
@@ -972,6 +1124,81 @@ def test_artifact_checks(tmp_path, invalid):
         assert checks["F1-01"]["observed"]["first_recorded_s_by_episode"] == {"episode": 4}
 
 
+def test_artifact_check_reports_missing_retained_screenshot_without_crashing(tmp_path):
+    from tools.abti.checks import run_checks
+
+    retained = {"episode_id": "episode", "game_id": "off_line",
+        "event_type": "evidence.screenshot_retained", "elapsed_gameplay_s": 5,
+        "payload": {"frame_id": 12, "path": "evidence/frame_12.jpg"}}
+    checks = {row["check_id"]: row for row in run_checks(
+        {"episode": [retained]}, config=standard_config(), results=standard_results(),
+        references=[], episode_paths={"episode": tmp_path})}
+    assert checks["F2-01"]["status"] == "FAIL"
+    assert checks["F2-01"]["observed"]["failed_references"] == ["evidence/frame_12.jpg"]
+
+
+def test_artifact_check_ignores_explicitly_evicted_screenshots(tmp_path):
+    from PIL import Image
+
+    episode = tmp_path / "episode"
+    evidence = episode / "evidence"
+    evidence.mkdir(parents=True)
+    Image.new("RGB", (8, 8), "black").save(evidence / "kept.jpg")
+    trace = {"episode": [
+        {"episode_id": "episode", "event_type": "evidence.screenshot_retained",
+         "payload": {"frame_id": 1, "path": "evidence/evicted.jpg"}},
+        {"episode_id": "episode", "event_type": "evidence.screenshot_evicted",
+         "payload": {"frame_id": 1, "path": "evidence/evicted.jpg"}},
+        {"episode_id": "episode", "event_type": "evidence.screenshot_retained",
+         "payload": {"frame_id": 2, "path": "evidence/kept.jpg"}},
+    ]}
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=standard_config(), results=standard_results(), references=[],
+        episode_paths={"episode": episode})}
+    assert checks["F2-01"]["status"] == "PASS"
+    assert checks["F2-01"]["observed"]["inspected"] == 1
+    assert checks["F2-01"]["observed"]["intentionally_evicted"] == 1
+
+
+def test_cleanup_check_requires_per_input_results_for_new_complete_events():
+    trace = events(
+        ("input.dispatched", {"execution_id": "x", "controller_id": "cpu",
+            "event": "keydown", "key": "ArrowDown"}),
+        ("runtime.input_cleanup", {"status": "complete", "released": [
+            {"input_type": "keyboard", "key": "ArrowDown", "success": True}],
+            "remaining_keys": [], "remaining_buttons": []}))
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=standard_config(), results=standard_results(), references=[])}
+    assert checks["R-08"]["status"] == "PASS"
+    assert checks["R-08"]["observed"]["held_at_end"] == {}
+
+    legacy = events(("input.dispatched", {"execution_id": "x", "controller_id": "cpu",
+        "event": "keydown", "key": "ArrowDown"}),
+        ("runtime.input_cleanup", {"status": "complete"}))
+    checks = {row["check_id"]: row for row in run_checks(
+        legacy, config=standard_config(), results=standard_results(), references=[])}
+    assert checks["R-08"]["status"] == "INSUFFICIENT_EVIDENCE"
+    assert "unverified" in checks["R-08"]["explanation"]
+
+
+def test_lifecycle_uncertainty_warning_uses_its_own_threshold_description():
+    trace = {"episode": [
+        {"episode_id": "episode", "game_id": "off_line", "event_type": "agent.decision",
+         "elapsed_gameplay_s": 0.0, "payload": {"hybrid": {"lifecycle": {"state": "uncertain"}}}},
+        {"episode_id": "episode", "game_id": "off_line", "event_type": "agent.decision",
+         "elapsed_gameplay_s": 10.0, "payload": {"hybrid": {"lifecycle": {"state": "uncertain"}}}},
+        {"episode_id": "episode", "game_id": "off_line", "event_type": "agent.decision",
+         "elapsed_gameplay_s": 20.0, "payload": {"hybrid": {"lifecycle": {"state": "active"}}}},
+    ]}
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=standard_config(), results=standard_results(), references=[],
+        thresholds={"E-01": .4})}
+    assert checks["E-01"]["status"] == "WARNING"
+    assert "uncertainty branch" in checks["E-01"]["explanation"]
+    assert "off_line" in checks["E-01"]["explanation"]
+    assert "recovery exhaustion" not in checks["E-01"]["explanation"]
+
+
 @pytest.mark.parametrize(("misses", "capture_end", "expected"), [
     (0, 10.1, {}),
     (1, 10.3, {"startup_capture": 1}),
@@ -1085,8 +1312,9 @@ def test_persisted_investigations_regenerate_identical_reports(tmp_path, monkeyp
     analysis.analyse_artifacts(root, references=[], report_label='replay')
     assert report.read_bytes() == original
     assert 'V81-05' in report.read_text()
-    assert (tmp_path/'abti'/'sample-run'/'replay'/'proposed-issue-register-updates.json').exists() or \
-           (tmp_path/'abti'/'run'/'replay'/'proposed-issue-register-updates.json').exists()
+    assert (root/'abti'/'replay'/'proposed-issue-register-updates.json').exists()
+    mirror = tmp_path/'abti'/'sample-run'
+    assert all(path.suffix == '.md' for path in mirror.rglob('*') if path.is_file())
 
 
 def test_episode_runtime_reports_survival_score_and_reward_diagnostics():

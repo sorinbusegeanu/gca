@@ -100,12 +100,17 @@ class VisualKnowledgeMemory:
 
     @staticmethod
     def _similarity(signature: VisualSignature, image, color, box) -> float:
-        gray_bytes = image.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
-        color_bytes = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
-        gray_similarity = 1.0 - sum(abs(a - b) for a, b in
-            zip(signature.template_bytes, gray_bytes)) / (255 * len(gray_bytes))
-        color_similarity = 1.0 - sum(abs(a - b) for a, b in
-            zip(signature.color_template_bytes, color_bytes)) / (255 * len(color_bytes))
+        # ImageChops performs the per-pixel absolute difference in Pillow's
+        # native code. The previous Python generator walked up to 4,096
+        # channel values for every signature on every 200 ms decision.
+        gray_crop = image.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
+        color_crop = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
+        gray_template = Image.frombytes("L", (32, 32), signature.template_bytes)
+        color_template = Image.frombytes("RGB", (32, 32), signature.color_template_bytes)
+        gray_similarity = 1.0 - ImageStat.Stat(
+            ImageChops.difference(gray_template, gray_crop)).mean[0] / 255.0
+        color_difference = ImageChops.difference(color_template, color_crop)
+        color_similarity = 1.0 - sum(ImageStat.Stat(color_difference).mean) / (3.0 * 255.0)
         return 0.4 * gray_similarity + 0.6 * color_similarity
 
     @staticmethod
@@ -624,7 +629,12 @@ class VisualLifecycleManager:
         path = frame or getattr(observation, "screenshot_path", None)
         if self._text_source is not None:
             src = self._text_source
-            age = now - src.captured_at_monotonic_s if src.captured_at_monotonic_s is not None else float("inf")
+            current_capture = getattr(frame, "captured_at_monotonic_s",
+                                     getattr(observation, "captured_at_monotonic_s", None))
+            age = (current_capture - src.captured_at_monotonic_s
+                   if current_capture is not None and src.captured_at_monotonic_s is not None
+                   else now - src.captured_at_monotonic_s
+                   if src.captured_at_monotonic_s is not None else float("inf"))
             current_hash = getattr(features, "perceptual_hash", None)
             try:
                 visual_distance = ((int(src.perceptual_hash, 16) ^ int(current_hash, 16)).bit_count() / 64.0
@@ -807,23 +817,70 @@ class VisualLifecycleManager:
         controls = {self._canonical(str(key)) for key in allowed_keys}
         lifecycle = {self._canonical(str(key)) for key in lifecycle_keys}
         instructions = str(public_instructions)
-        text_state = self.classify_text(self._text)
-        ranked = [item for item in visual_matches if item.get("kind") == "lifecycle" and
-                  float(item.get("confidence", 0)) >= .75 and
-                  normalize_lifecycle_label(item.get("label")) is not None]
-        ranked = [{**item, "label": normalize_lifecycle_label(item.get("label")),
-                   "_evidence_score": float(item.get("similarity", 1.0)) *
-                                      float(item.get("confidence", 0.0))}
-                  for item in ranked]
+        ocr_source = self._text_source
+        ocr_capture = ocr_source.captured_at_monotonic_s if ocr_source else None
+        ocr_timestamp_valid = bool(ocr_source and ocr_capture is not None and
+            not ocr_source.capture_timestamp_uncertain and
+            (ocr_source.episode_id is None or ocr_source.episode_id == observation.episode_id) and
+            ocr_source.scene_id == scene_id)
+        # OCR can finish after a newer lifecycle input was dispatched. Its
+        # classification remains diagnostic, but cannot verify that dispatch.
+        ocr_after_dispatch = (self._last_dispatch_monotonic_s is None or
+            ocr_timestamp_valid and ocr_capture >= self._last_dispatch_monotonic_s)
+        text_state = self.classify_text(self._text) if ocr_after_dispatch else None
+        current_frame = getattr(getattr(observation, "visual_frame", None), "frame_id", None)
+        current_capture = observation.captured_at_monotonic_s
+        ranked = []
+        for item in visual_matches:
+            if (item.get("kind") != "lifecycle" or
+                    float(item.get("confidence", 0)) < .75 or
+                    normalize_lifecycle_label(item.get("label")) is None or
+                    item.get("source_episode_id", observation.episode_id) != observation.episode_id or
+                    item.get("source_timestamp_uncertain", observation.capture_timestamp_uncertain) is not False):
+                continue
+            source_frame = item.get("source_frame_id")
+            if current_frame is not None and source_frame is not None and source_frame != current_frame:
+                continue
+            source_capture = item.get("source_capture_s", current_capture)
+            age = (current_capture - source_capture
+                   if current_capture is not None and isinstance(source_capture, (int, float)) else 0.0)
+            if age < -0.02 or age > self.OCR_MAX_AGE_S:
+                continue
+            region = item.get("region") or (0.0, 0.0, 1.0, 1.0)
+            try:
+                area = min(1.0, max(0.0, float(region[2]) * float(region[3])))
+            except (TypeError, ValueError, IndexError):
+                area = 1.0
+            label = normalize_lifecycle_label(item.get("label"))
+            specificity = (1.0 - area) * .04
+            terminal_priority = .18 if label in {"failure", "success", "loading", "overlay"} else 0.0
+            freshness = .02 * max(0.0, 1.0 - max(0.0, age) / self.OCR_MAX_AGE_S)
+            ranked.append({**item, "label": label,
+                "_evidence_score": (float(item.get("similarity", 1.0)) *
+                    float(item.get("confidence", 0.0)) + specificity + terminal_priority + freshness)})
         ranked.sort(key=lambda item: item["_evidence_score"], reverse=True)
         active = next((item for item in ranked if item["label"] == "active"), None)
         other = next((item for item in ranked if item["label"] not in {"active", "uncertain"}), None)
         visual = ranked[0] if ranked else None
+        arbitration_reason = None
         if any(item["label"] == "uncertain" for item in ranked):
             visual = next(item for item in ranked if item["label"] == "uncertain")
         elif active is not None and other is not None:
             difference = active["_evidence_score"] - other["_evidence_score"]
-            if abs(difference) < self.LIFECYCLE_CONFLICT_MARGIN:
+            active_region = active.get("region") or (0, 0, 1, 1)
+            other_region = other.get("region") or (0, 0, 1, 1)
+            try:
+                active_area = float(active_region[2]) * float(active_region[3])
+                other_area = float(other_region[2]) * float(other_region[3])
+            except (TypeError, ValueError, IndexError):
+                active_area, other_area = 1.0, 1.0
+            specific_terminal = (other["label"] in {"failure", "success", "loading", "overlay"}
+                and active_area >= .8 and other_area <= .5)
+            if specific_terminal:
+                visual = other
+                arbitration_reason = (f"specific current {other['label']} signature outranked "
+                    "broad active signature")
+            elif abs(difference) < self.LIFECYCLE_CONFLICT_MARGIN:
                 visual = {**active, "label": "uncertain",
                     "meaning": f"Conflicting active and {other['label']} visual evidence",
                     "confidence": 0.0}
@@ -833,6 +890,21 @@ class VisualLifecycleManager:
             visual.pop("_evidence_score", None)
         state = visual.get("label") if visual else text_state
         evidence: list[str] = []
+        if arbitration_reason:
+            evidence.append(arbitration_reason)
+        state_evidence_capture = (visual.get("source_capture_s", observation.captured_at_monotonic_s)
+                                  if visual else ocr_capture if text_state else None)
+        state_evidence_uncertain = (bool(visual.get("source_timestamp_uncertain",
+                    observation.capture_timestamp_uncertain)) if visual else
+                    not ocr_timestamp_valid if text_state else
+                    bool(observation.capture_timestamp_uncertain))
+        state_evidence_id = (visual.get("source_observation_id", observation.observation_id)
+                             if visual else ocr_source.observation_id if text_state and ocr_source else
+                             observation.observation_id)
+        state_evidence_confidence = (float(visual.get("confidence", 0.0)) if visual else
+            0.92 if text_state in {"failure", "success", "loading", "overlay"} else
+            0.78 if text_state else 0.2)
+        evidence.append(f"source:{state_evidence_id}:capture={state_evidence_capture}:uncertain={state_evidence_uncertain}")
         # A fresh numeric gameplay HUD is positive evidence even when an old
         # broad title template still resembles the current frame. Explicit
         # start/terminal text prevents static menu counters being mistaken for
@@ -841,30 +913,58 @@ class VisualLifecycleManager:
         # carries a reliable terminal, pause, or loading signature. Those
         # states commonly preserve the score display in an overlay.
         visual_blocks_active = bool(visual and visual.get("label") in {
-            "title", "overlay", "loading", "failure", "success", "recovery"})
-        active_hud = bool(self._text and _ACTIVE_HUD.search(self._text) and
+            "overlay", "loading", "failure", "success", "recovery"})
+        active_hud = bool(ocr_source and ocr_timestamp_valid and self._text and _ACTIVE_HUD.search(self._text) and
                           not _START.search(self._text) and not _FAIL.search(self._text) and
                           not _SUCCESS.search(self._text) and not _LOADING.search(self._text) and
                           not _OVERLAY.search(self._text) and not visual_blocks_active)
+        # A specific terminal/loading/overlay OCR finding wins over a generic
+        # active template on the same or newer source frame. Conversely, fresh
+        # gameplay HUD text may defeat a broad title template.
+        terminal_text = text_state in {"failure", "success", "loading", "overlay"}
+        if terminal_text and visual and visual.get("label") == "active" and ocr_timestamp_valid:
+            state = text_state
+            state_evidence_capture = ocr_capture
+            state_evidence_uncertain = False
+            state_evidence_id = ocr_source.observation_id
+            state_evidence_confidence = .92
+            evidence.append(f"specific OCR state {text_state} outranked generic active signature")
         if active_hud and text_state is None:
             state = "active"
+            state_evidence_capture = ocr_capture
+            state_evidence_uncertain = not ocr_timestamp_valid
+            state_evidence_id = ocr_source.observation_id
+            state_evidence_confidence = .82
             evidence.append(f"fresh gameplay HUD text:{self._text_source.observation_id if self._text_source else 'unknown'}")
-        capture = observation.captured_at_monotonic_s
-        pending_dispatch_is_future = bool(self._pending_action and capture is not None and any(
+        capture = state_evidence_capture
+        pending_capture = capture if capture is not None else observation.captured_at_monotonic_s
+        pending_dispatch_is_future = bool(self._pending_action and pending_capture is not None and any(
             event.get("source_observation_id") == self._pending_observation_id and
             _dispatch_matches(self._pending_action, event) and
             event.get("input_dispatch_monotonic_s") is not None and
-            event["input_dispatch_monotonic_s"] > capture for event in _dispatch_events(observation)))
-        if positive_gameplay_evidence and not pending_dispatch_is_future:
+            event["input_dispatch_monotonic_s"] > pending_capture for event in _dispatch_events(observation)))
+        positive_capture = observation.captured_at_monotonic_s
+        positive_is_current = (not observation.capture_timestamp_uncertain and
+            (self._last_dispatch_monotonic_s is None or positive_capture is not None and
+             positive_capture >= self._last_dispatch_monotonic_s))
+        if positive_gameplay_evidence and not pending_dispatch_is_future and positive_is_current:
             state = "active"
+            capture = positive_capture
+            state_evidence_capture = positive_capture
+            state_evidence_uncertain = bool(observation.capture_timestamp_uncertain)
+            state_evidence_id = observation.observation_id
+            state_evidence_confidence = max(state_evidence_confidence, .95)
             evidence.append("explicit agent-visible gameplay confirmation")
+        elif positive_gameplay_evidence:
+            evidence.append("positive gameplay evidence lacks a certain post-dispatch capture timestamp")
         if text_state:
             evidence.append(f"ocr:{text_state}:{self._text_source.observation_id if self._text_source else 'unknown'}")
         if visual:
             evidence.append(f"signature:{visual.get('signature_id')}:{visual.get('meaning')}")
         if (state == "active" and self._last_dispatch_monotonic_s is not None and
-                observation.captured_at_monotonic_s is not None and
-                observation.captured_at_monotonic_s < self._last_dispatch_monotonic_s):
+                (capture is None or state_evidence_uncertain or
+                 capture < self._last_dispatch_monotonic_s)):
+            evidence.append("active evidence cannot verify the newer lifecycle dispatch")
             state = None
         if state is None and self.state == "active" and not self._awaiting_transition:
             state = "active"
@@ -977,12 +1077,12 @@ class VisualLifecycleManager:
 
         if state == "active" and (previous_state != "active" or self._awaiting_transition):
             recovery_confirmed = bool(self._last_dispatch_monotonic_s is not None and
-                observation.captured_at_monotonic_s is not None and
-                observation.captured_at_monotonic_s >= self._last_dispatch_monotonic_s)
+                capture is not None and not state_evidence_uncertain and
+                capture >= self._last_dispatch_monotonic_s)
             if self.recovery_program_running:
                 self.finish_recovery_program(observation)
             self.metrics["successful_transitions"] += int(previous_state != "active" and recovery_confirmed)
-            capture = observation.captured_at_monotonic_s
+            capture = state_evidence_capture
             dispatch = self._last_dispatch_monotonic_s
             if capture is not None and dispatch is not None and capture >= dispatch:
                 self.metrics["recovery_latency_s"].append(capture - dispatch)
@@ -1035,7 +1135,7 @@ class VisualLifecycleManager:
         escalate = (state in {"uncertain", "unknown", "recovery", "recovery_exhausted", "success"} or
                     self._ownership_timed_out or recovery_failed or (state != "active" and actionable and action is None))
         return LifecycleDecision(state, action, transition, recovery_failed,
-            float(visual.get("confidence", 0.0)) if visual else 0.75 if text_state else 0.2,
+            state_evidence_confidence,
             tuple(evidence), control_required=control_required, escalate=escalate)
 
 

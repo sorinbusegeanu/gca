@@ -72,6 +72,47 @@ def test_numeric_score_does_not_override_terminal_or_overlay_evidence(
     assert not any("gameplay HUD" in item for item in decision.evidence)
 
 
+def test_current_specific_terminal_signature_beats_stronger_generic_active_match():
+    from types import SimpleNamespace
+
+    now = time.monotonic()
+    observation = replace(_observation(1), captured_at_monotonic_s=now,
+        visual_frame=SimpleNamespace(frame_id=9, captured_at_monotonic_s=now,
+            timestamp_uncertain=False))
+    manager = VisualLifecycleManager(ocr_executable=None)
+    matches = [
+        {"kind": "lifecycle", "label": "active", "confidence": .99, "similarity": .99,
+         "signature_id": "broad-playfield", "region": [0, 0, 1, 1],
+         "source_frame_id": 9, "source_capture_s": now, "source_timestamp_uncertain": False,
+         "source_episode_id": "ep"},
+        {"kind": "lifecycle", "label": "failure", "confidence": .88, "similarity": .88,
+         "signature_id": "game-over", "region": [.3, .3, .4, .2],
+         "source_frame_id": 9, "source_capture_s": now, "source_timestamp_uncertain": False,
+         "source_episode_id": "ep"},
+    ]
+
+    decision = manager.observe(observation, visual_matches=matches, scene_id="scene")
+
+    assert decision.state == "failure"
+    assert any("source:ep:1" in row for row in decision.evidence)
+
+
+def test_visual_lifecycle_match_from_another_frame_is_ignored():
+    from types import SimpleNamespace
+
+    now = time.monotonic()
+    observation = replace(_observation(2), captured_at_monotonic_s=now,
+        visual_frame=SimpleNamespace(frame_id=12, captured_at_monotonic_s=now,
+            timestamp_uncertain=False))
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    decision = manager.observe(observation, visual_matches=[{
+        "kind": "lifecycle", "label": "active", "confidence": .99,
+        "similarity": .99, "source_frame_id": 11, "source_capture_s": now - .1,
+        "source_episode_id": "ep"}], scene_id="scene")
+    assert decision.state != "active"
+
+
 def test_retained_game_screenshots_decode_and_stale_lifecycle_evidence_is_rejected():
     from harnesses.lifecycle import _OcrResult
 
@@ -561,6 +602,29 @@ def test_delayed_ocr_is_discarded_when_capture_or_scene_is_stale():
         assert result.state == "uncertain"
         await asyncio.sleep(0)
     asyncio.run(run())
+
+
+def test_delayed_ocr_from_before_new_lifecycle_dispatch_cannot_confirm_transition():
+    from harnesses.lifecycle import _OcrResult
+
+    manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
+    manager.state = "title"
+    manager._awaiting_transition = True
+    dispatch = time.monotonic()
+    manager._last_dispatch_monotonic_s = dispatch
+    manager._last_dispatch_t = 0.2
+    manager._text = "SCORE 42"
+    manager._text_source = _OcrResult("SCORE 42", "ep:1", 1, dispatch - .1,
+        False, .2, "scene", "abcd", "ep", "frame-1.jpg")
+    current = replace(_observation(2, .2), t=.4,
+        captured_at_monotonic_s=dispatch + .05, scene_id="scene")
+
+    decision = manager.observe(current, features=_features("abcd"), scene_id="scene",
+        public_instructions="Press Space to start", allowed_keys={"Space"})
+
+    assert decision.state != "active"
+    assert manager.metrics["successful_transitions"] == 0
+    assert manager._awaiting_transition
 
 
 def test_ocr_rejection_provenance_uses_visual_frame_capture_metadata(monkeypatch):
@@ -1219,6 +1283,31 @@ def test_learning_same_rejection_in_another_scene_preserves_original_template(tm
     assert first is not None and second is not None
     assert [item["signature_id"] for item in memory.recognize(path, scene_id="a")] == [
         first.signature_id]
+
+
+def test_visual_signature_native_difference_matches_previous_pixel_score():
+    from harnesses.lifecycle import VisualSignature
+
+    color = Image.new("RGB", (48, 36), "black")
+    color.paste((210, 40, 90), (10, 8, 38, 30))
+    gray = color.convert("L")
+    box = (8, 6, 40, 32)
+    gray_bytes = gray.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+    color_bytes = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+    signature = VisualSignature("sig", "lifecycle", "active", "evidence", (0, 0, 1, 1),
+        "anchor", None, "ep:0", "scene", .9, gray_bytes, color_bytes, 10.0)
+    candidate_color = Image.new("RGB", (48, 36), "black")
+    candidate_color.paste((200, 50, 100), (10, 8, 38, 30))
+    candidate_gray = candidate_color.convert("L")
+    candidate_gray_image = candidate_color.convert("L")
+    gray_candidate = candidate_gray_image.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+    color_candidate = candidate_color.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+    expected_gray = 1 - sum(abs(a - b) for a, b in zip(gray_bytes, gray_candidate)) / (255 * len(gray_bytes))
+    expected_color = 1 - sum(abs(a - b) for a, b in zip(color_bytes, color_candidate)) / (255 * len(color_bytes))
+    expected = .4 * expected_gray + .6 * expected_color
+    actual = VisualKnowledgeMemory._similarity(signature, candidate_gray_image,
+        candidate_color, box)
+    assert actual == pytest.approx(expected, abs=1e-12)
 
 
 def test_saved_lifecycle_findings_accept_observed_aliases_and_missing_optional_action():

@@ -107,7 +107,7 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     version = str(config.get("benchmark_version") or "")
     v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
     v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
-    if version in {"V8.7", "V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4"}:
+    if version in {"V8.7", "V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4", "V8.8.5"}:
         expected.update({"agent": "hybrid", "hybrid_config": "V8.1",
             "hybrid_response_mode": "v8.1b-coaching",
             "response_contract_version": "gca-v8.1b-minimal-v1",
@@ -118,7 +118,7 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
                 "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
                 "semantic_learning", "reusable_behaviors", "productive_persistence",
                 "mechanics_experiments", "continuous_capture", "tactical_vlm")}})
-        if version in {"V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4"}:
+        if version in {"V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4", "V8.8.5"}:
             expected["artifact_profile"] = "lean"
     elif v82_base:
         expected.update({"runs": 1, "agent": "hybrid", "hybrid_config": "V8.1",
@@ -628,6 +628,7 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     owners: dict[str, set[str]] = {}
     held: dict[str, set[str]] = {}
     release_failures = []
+    legacy_cleanup_unverified = []
     for e in input_events:
         payload = _payload(e)
         corr = e.get("correlations") or {}
@@ -650,14 +651,42 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
                 release_failures.append(e)
         elif key and input_event in {"keyup", "mouseup", "release"}:
             bucket.discard(str(key))
+    for cleanup in (event for event in flat if event.get("event_type") == "runtime.input_cleanup"):
+        row = _payload(cleanup)
+        episode = _episode_ref(cleanup)
+        outcomes = row.get("released")
+        if row.get("status") == "complete" and isinstance(outcomes, list):
+            remaining = row.get("remaining_keys", []) or []
+            remaining += [f"mouse:{button}" for button in (row.get("remaining_buttons", []) or [])]
+            if (all(isinstance(item, dict) and item.get("success") is True for item in outcomes)
+                    and not remaining):
+                held.setdefault(episode, set()).clear()
+            else:
+                release_failures.append(cleanup)
+                held.setdefault(episode, set()).update(str(item) for item in remaining)
+        elif row.get("status") == "complete" and held.get(episode):
+            # Older traces marked cleanup complete even though the executor's
+            # release_all_inputs() result was discarded. Do not call the input
+            # stuck, but do not treat this legacy status as proof of release.
+            legacy_cleanup_unverified.append(cleanup)
     owner_conflicts = [e for e in input_events if len(owners.get(str(_payload(e).get("execution_id") or ((e.get("correlations") or {}).get("execution_id") or _episode_ref(e))), set())) > 1]
     held_at_end = {episode: sorted(keys) for episode, keys in held.items() if keys}
     ownership_faults = owner_conflicts + release_failures + [e for e in flat if e.get("event_type") == "runtime.input_cleanup"
                                            and _payload(e).get("status") == "failed"]
     ownership_telemetry = any(e.get("event_type") in {"execution.ownership", "input.ownership", "runtime.input_cleanup"} for e in flat)
-    checks.append(_result(CHECK_BY_ID["R-08"], "FAIL" if ownership_faults else "WARNING" if held_at_end else "PASS" if ownership_telemetry and input_events else "INSUFFICIENT_EVIDENCE",
-        "Input ownership conflict or explicit executor cleanup failure." if ownership_faults else "Inputs remained held at the end of recorded trace." if held_at_end else "Ownership and cleanup evidence is internally consistent." if ownership_telemetry and input_events else "Input events exist, but explicit ownership/cleanup evidence is incomplete." if input_events else "Input ownership evidence unavailable.",
-        occurrences=ownership_faults, observed={"owner_conflicts": len(ownership_faults), "held_at_end": held_at_end}))
+    r08_status = ("FAIL" if ownership_faults else "INSUFFICIENT_EVIDENCE" if legacy_cleanup_unverified
+        else "WARNING" if held_at_end else "PASS" if ownership_telemetry and input_events
+        else "INSUFFICIENT_EVIDENCE")
+    r08_description = ("Input ownership conflict or explicit executor cleanup failure." if ownership_faults else
+        "Legacy cleanup was marked complete without per-input release outcomes; final held-input state is unverified." if legacy_cleanup_unverified else
+        "Inputs remained held after verified cleanup." if held_at_end else
+        "Ownership and cleanup evidence is internally consistent." if ownership_telemetry and input_events else
+        "Input events exist, but explicit ownership/cleanup evidence is incomplete." if input_events else
+        "Input ownership evidence unavailable.")
+    checks.append(_result(CHECK_BY_ID["R-08"], r08_status, r08_description,
+        occurrences=ownership_faults or legacy_cleanup_unverified,
+        observed={"owner_conflicts": len(owner_conflicts), "release_failures": len(release_failures),
+            "held_at_end": held_at_end, "legacy_cleanup_unverified": len(legacy_cleanup_unverified)}))
     evidence = {}
     for episode, group in by_episode.items():
         game = next((e.get("game_id") for e in group if e.get("game_id")), episode)
@@ -735,16 +764,23 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         branches = []
         for game in bad:
             row = observations[game]
-            if row.get("exhaustion_duration_warning"):
-                branches.append(f"{game}: exhausted {row['observed_s']:.3f}/{row['lifecycle_s']:.3f}s="
-                    f"{row['fraction']:.3f} > {thresholds[ident]:.3f} (duration branch)")
-            if row.get("program_success_warning"):
-                branches.append(f"{game}: {row['successful_transitions']}/{row['attempts']} successful recovery programs < "
-                    f"{thresholds['E-02-min-success']:.3f} (success branch)")
+            if ident == "E-01":
+                branches.append(f"{game}: uncertain/unknown {row['observed_s']:.3f}/"
+                    f"{row['lifecycle_s']:.3f}s={row['fraction']:.3f} > "
+                    f"{thresholds[ident]:.3f} (uncertainty branch)")
+            else:
+                if row.get("exhaustion_duration_warning"):
+                    branches.append(f"{game}: exhausted {row['observed_s']:.3f}/{row['lifecycle_s']:.3f}s="
+                        f"{row['fraction']:.3f} > {thresholds[ident]:.3f} (duration branch)")
+                if row.get("program_success_warning"):
+                    branches.append(f"{game}: {row['successful_transitions']}/{row['attempts']} successful recovery programs < "
+                        f"{thresholds['E-02-min-success']:.3f} (success branch)")
         checks.append(_result(CHECK_BY_ID[ident], "WARNING" if bad else "PASS" if observations else "INSUFFICIENT_EVIDENCE",
             "; ".join(branches) if branches else
-            f"No recovery exhaustion branch exceeded configured thresholds (duration <= {thresholds[ident]:.3f}; "
-            f"success >= {thresholds['E-02-min-success']:.3f} after {thresholds['E-02-min-attempts']} attempts).",
+            (f"No lifecycle uncertainty branch exceeded configured threshold "
+             f"({thresholds[ident]:.3f})." if ident == "E-01" else
+             f"No recovery exhaustion branch exceeded configured thresholds (duration <= {thresholds[ident]:.3f}; "
+             f"success >= {thresholds['E-02-min-success']:.3f} after {thresholds['E-02-min-attempts']} attempts)."),
             observed=observations, occurrences=[{"game": game, **observations[game]} for game in bad]))
     cues = [e for e in flat if e.get("event_type") == "perception.action_rejection_cue"]
     unattributed = [e for e in flat if e.get("event_type") == "learning.rejection_unattributed"]

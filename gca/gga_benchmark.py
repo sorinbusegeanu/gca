@@ -72,7 +72,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.8.4"
+DEFAULT_CURRENT_VERSION = "V8.8.5"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -398,6 +398,16 @@ _VERSION_EXECUTION_PROFILES = {
             "mechanics_experiments": True, "continuous_capture": True,
             "tactical_vlm": True}},
     "V8.8.4": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid", "tactical_vlm": True, "artifact_profile": "lean",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True,
+            "tactical_vlm": True}},
+    "V8.8.5": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "model_thinking": "medium",
         "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
         "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
@@ -1145,12 +1155,12 @@ async def _sample_scores(
 
 
 async def _release_inputs(executor: ActionExecutor, *, context: dict[str, Any] | None = None,
-                          owner: dict[str, Any] | None = None) -> None:
+                          owner: dict[str, Any] | None = None) -> dict[str, Any]:
     if context is not None:
         context.clear()
         context.update({**(owner or {}), "state": "releasing"})
     try:
-        await executor.release_all_inputs()
+        return await executor.release_all_inputs()
     finally:
         if context is not None:
             context.clear()
@@ -2925,8 +2935,15 @@ async def _run_game(
                 await program
         if executor is not None and manager is not None:
             try:
-                await _release_inputs(executor, context=execution_context, owner=held_execution)
-                trace_writer.emit("runtime.input_cleanup", {"status": "complete"}, critical=True)
+                cleanup = await _release_inputs(executor, context=execution_context, owner=held_execution)
+                successful = (isinstance(cleanup, dict) and cleanup.get("success") is True and
+                    not cleanup.get("remaining_keys") and not cleanup.get("remaining_buttons"))
+                trace_writer.emit("runtime.input_cleanup", {
+                    "status": "complete" if successful else "failed",
+                    "released": cleanup.get("released", []) if isinstance(cleanup, dict) else [],
+                    "remaining_keys": cleanup.get("remaining_keys", []) if isinstance(cleanup, dict) else [],
+                    "remaining_buttons": cleanup.get("remaining_buttons", []) if isinstance(cleanup, dict) else [],
+                }, critical=True)
             except Exception as exc:
                 trace_writer.emit("runtime.input_cleanup", {"status": "failed", "error": str(exc)}, critical=True)
         if manager is not None:

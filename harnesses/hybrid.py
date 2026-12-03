@@ -332,7 +332,7 @@ V81C_PROMPTS = {
     "lifecycle_recovery": "Examine the current screenshot and recent recovery attempts. Identify the current game state and determine the action required to enter or resume active gameplay. If a previous recovery action failed, recommend an alternative supported by the visible screen and available controls. Return the lifecycle state, concise visible evidence and the recommended recovery macro.",
     "rejection_investigation": "Inspect the current screenshot and recent physically executed actions with their observed effects. Identify only explicit visible indicators that an action was rejected. For each indicator, report its localized screen region, meaning, and the associated action only when evidence supports attribution. Do not infer rejection from lack of progress alone. Return visual findings; do not recommend or execute actions.",
     "objective_understanding": "Determine the game's primary objective from the public instructions and current screenshot. Identify the most important intermediate objectives, relevant resources, constraints, success conditions and observable progress indicators. Select the intermediate objective that is currently most useful. Ground objective claims in supplied public instructions or visible evidence. Preserve previously established objective identities when applicable. Return the structured objective model.",
-    "indicator_discovery": "Use the accepted structured objectives, public instructions and current screenshot to identify visible indicators that show objective progress, setbacks or terminal outcomes. Return only localized visible indicators with stable IDs, objective association, category, value type, extraction method, reward direction, importance, confidence, applicability and evidence. Never use evaluator scores. Prefer indicators that can be measured repeatedly by CPU screenshot analysis.",
+    "indicator_discovery": "Use the accepted objectives, public instructions and current screenshot. Find visible HUD or playfield indicators whose changes show objective progress, setbacks, or terminal outcomes. Return progress_indicators using the supplied schema. Each region is [x,y,width,height] normalized to 0..1. objective_id must be 'primary' or an ID present in the accepted objective model. Use numeric_ocr for numeric/proportional/count values, color_fill for numeric/proportional bars, connected_components for counts, spatial_measurement for spatial values, visual_template for boolean/categorical/event states, and region_change only for explicitly objective-related transitions. Use a supported reward_direction for the value_type. Give concise visual evidence and current observation provenance where the schema requests it. Never use evaluator scores. Return an empty list only when no visible, measurable indicator can be identified; do not invent values or controls.",
     "entity_discovery": "Inspect the current screenshot and public game controls. Describe at most six visually distinctive entities that are useful for objective progress, survival, or interaction. Give a stable lowercase entity_type, semantic_role, exact source_observation_id, visible evidence, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give normalized template_region in this screenshot. Do not invent entities or use evaluator state.",
     "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable predicate: indicator_change (increase/decrease/change), target_state, entity_appearance, entity_disappearance, entity_movement (minimum distance), rejection, or lifecycle_transition. State the expected outcome and bounded observation window. Proposed actions are not evidence until the candidate's physical dispatch is observed; unavailable evidence must remain uncertain.",
     "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. When useful, also return one compact reusable_behavior configuration (follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction, or follow_path) tied to a currently recognized entity or visible region, with only documented controls and measurable completion/failure predicates. Include a program_definition with its objective, expected visible progress, applicability, and completion/failure predicates. Omit either definition when evidence is insufficient. Ground proposals in the current screenshot, available controls and established action effects. Return the execution program and expected observable outcome.",
@@ -3165,6 +3165,7 @@ class HybridHarness:
             match.setdefault("source_observation_id", observation.observation_id)
             match.setdefault("source_frame_id", source_frame_id)
             match.setdefault("source_capture_s", source_capture_s)
+            match.setdefault("source_episode_id", observation.episode_id)
             match.setdefault("source_timestamp_uncertain",
                              observation.capture_timestamp_uncertain)
             match.setdefault("source_screenshot", str(observation.screenshot_archive_path or
@@ -6379,6 +6380,8 @@ class HybridHarness:
                                 raw_indicators = raw_v7.pop("progress_indicators", [])
                                 if not isinstance(raw_indicators, list):
                                     raw_indicators = []
+                                validation_error_start = len(
+                                    self.metrics.get("indicator_validation_errors", ()))
                                 model = self.strategic_state.get("objective_model") or {}
                                 objective_ids = {"primary", str(model.get("current_id") or "")}
                                 objective_ids.update(str(item.get("id")) for item in model.get("intermediate", ())
@@ -6414,6 +6417,26 @@ class HybridHarness:
                                             elapsed_s=observation.t,
                                             correlations={"request_id": request.request_id,
                                                 "observation_id": request.observation_id})
+                                if trace_writer is not None:
+                                    errors = self.metrics.get("indicator_validation_errors", [])[validation_error_start:]
+                                    reason_counts: dict[str, int] = {}
+                                    for error in errors:
+                                        reason = str(error.get("reason", "unknown"))
+                                        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+                                    trace_writer.emit("capability.indicator_discovery", {
+                                        "request_id": request.request_id,
+                                        "observation_id": request.observation_id,
+                                        "proposed_count": min(len(raw_indicators), 8),
+                                        "accepted_count": len(progress_indicators),
+                                        "rejected_count": len(errors),
+                                        "rejection_reasons": reason_counts,
+                                        "accepted_objective_ids": sorted({item.objective_id
+                                            for item in progress_indicators}),
+                                        "outcome": "accepted" if progress_indicators else
+                                            "empty_or_rejected"},
+                                        elapsed_s=observation.t,
+                                        correlations={"request_id": request.request_id,
+                                            "observation_id": request.observation_id})
                             if self.response_mode == "v8.1-coaching" or (self.response_mode in V81_MINIMAL_MODES and request.request_type in {"lifecycle_recovery", "rejection_investigation"}):
                                 raw_visual_findings = raw_v7.pop("visual_findings", [])
                                 public_controls = getattr(getattr(self._game, "player", None), "controls", None)

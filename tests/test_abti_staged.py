@@ -71,6 +71,19 @@ def test_schema_validation_rejects_invalid_values():
         staged.validate(value, staged.CLASSIFICATION_SCHEMA)
 
 
+def test_roadmap_parser_and_classification_accept_three_part_versions():
+    roadmap = """## Roadmap summary
+| Version | Capability |
+|---|---|
+| V8.8.3 | Runtime reliability |
+| V8.8.4 | Benchmark correctness |
+"""
+    versions = staged.roadmap_versions(roadmap)
+    assert {'V8.8.3', 'V8.8.4'} <= versions
+    assert staged._version_in('V8.8.3 and V8.8.4', versions)
+    assert not staged._version_in('V8.8.5', versions)
+
+
 def test_revision_and_evidence_invalidation(tmp_path, monkeypatch):
     calls = []
     def fake(prompt, schema, model, reasoning, directory, timeout):

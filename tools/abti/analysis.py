@@ -12,6 +12,8 @@ import statistics
 import subprocess
 import tempfile
 import time
+import zlib
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,7 @@ DEFAULT_ANALYSIS_MODEL = "gpt-6-luna"
 DEFAULT_ANALYSIS_REASONING = "medium"
 GITHUB_FILE_LIMIT_BYTES = 100 * 1024 * 1024
 PUBLISHED_FILE_CHUNK_BYTES = 90 * 1024 * 1024
+COMPRESS_THRESHOLD_BYTES = 1024 * 1024
 _SENSITIVE_KEY = re.compile(
     r"(?:api[_-]?key|authorization|password|passwd|client[_-]?secret|"
     r"access[_-]?token|refresh[_-]?token|hf[_-]?token|github[_-]?token|"
@@ -37,16 +40,160 @@ _SENSITIVE_VALUE = re.compile(
     r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
     r"xox[baprs]-[A-Za-z0-9-]{20,})|"
     r"https?://[^/@\s:]+:[^/@\s]+@|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)")
+_SENSITIVE_ASSIGNMENT = re.compile(
+    r"(?i)\b(?:api[_-]?key|authorization|password|passwd|client[_-]?secret|"
+    r"access[_-]?token|refresh[_-]?token|hf[_-]?token|github[_-]?token|"
+    r"private[_-]?key|credential)\s*[:=]\s*(?:'([^']*)'|\"([^\"]*)\"|([^\s,;]+))")
+_SAFE_SECRET_VALUES = {"", "none", "null", "false", "true", "disabled", "unset",
+    "redacted", "<redacted>", "[redacted]", "***", "********", "n/a", "not configured",
+    "env", "environment", "from_environment"}
+_ENV_REFERENCE = re.compile(r"^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|env://[A-Za-z_][A-Za-z0-9_]*)$")
+
+
+class ArtifactReadError(ValueError):
+    """An artifact is absent, corrupt, incomplete, or fails its published hash."""
+
+
+def _published_entry(path: Path) -> tuple[Path, dict[str, Any]] | None:
+    """Return a published manifest row for a logical artifact path, if present."""
+    for directory in (path.parent, *path.parents):
+        manifest_path = directory / "raw-evidence-manifest.json"
+        if not manifest_path.is_file():
+            continue
+        manifest = _read_json(manifest_path, verify_manifest=False)
+        try:
+            relative = str(path.relative_to(directory))
+        except ValueError:
+            continue
+        row = next((item for item in manifest.get("files", [])
+                    if item.get("source") == relative), None)
+        if row is None:
+            raise ArtifactReadError(f"{relative}: absent from published evidence manifest")
+        return directory, row
+    return None
+
+
+def _artifact_candidates(path: Path) -> list[Path]:
+    if path.is_file():
+        return [path]
+    compressed = path.with_name(path.name + ".gz")
+    if compressed.is_file():
+        return [compressed]
+    parts = sorted(path.parent.glob(path.name + ".gz.part[0-9][0-9][0-9][0-9]"))
+    return parts
+
+
+def _read_artifact_bytes(path: Path) -> bytes:
+    """Read raw or losslessly gzip-published JSON/JSONL, validating its manifest hash."""
+    with _open_artifact(path) as stream:
+        blocks = []
+        while block := stream.read(1024 * 1024):
+            blocks.append(block)
+        return b"".join(blocks)
+
+
+def _artifact_exists(path: Path) -> bool:
+    return bool(_artifact_candidates(path))
+
+
+class _VerifiedArtifactStream:
+    def __init__(self, stream, expected_hash: str | None, path: Path):
+        self.stream, self.expected_hash, self.path = stream, expected_hash, path
+        self.digest = hashlib.sha256()
+        self.eof = False
+
+    def _record(self, value: bytes) -> bytes:
+        if value:
+            self.digest.update(value)
+        else:
+            self.eof = True
+        return value
+
+    def read(self, size=-1):
+        return self._record(self.stream.read(size))
+
+    def readline(self, size=-1):
+        return self._record(self.stream.readline(size))
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+
+    def verify(self):
+        if not self.eof:
+            raise ArtifactReadError(f"{self.path}: artifact stream was not read to completion")
+        if self.expected_hash and self.digest.hexdigest() != self.expected_hash:
+            raise ArtifactReadError(f"{self.path}: decompressed SHA-256 does not match published manifest")
+
+
+@contextmanager
+def _open_artifact(path: Path):
+    candidates = _artifact_candidates(path)
+    if not candidates:
+        raise ArtifactReadError(f"missing artifact: {path}")
+    published = _published_entry(path)
+    expected_hash = None
+    if published:
+        directory, row = published
+        expected = set(row.get("published_files") or [])
+        actual = {str(item.relative_to(directory)) for item in candidates}
+        if row.get("status") != "published" or not expected or actual != expected:
+            raise ArtifactReadError(f"{path}: published artifact set is incomplete")
+        expected_hash = row.get("sha256")
+    raw = joined = decoded = None
+    try:
+        compressed = len(candidates) > 1 or candidates[0] != path or path.name.endswith(".gz")
+        if len(candidates) > 1:
+            joined = tempfile.TemporaryFile()
+            for item in candidates:
+                with item.open("rb") as part:
+                    shutil.copyfileobj(part, joined, length=1024 * 1024)
+            joined.seek(0)
+            raw = joined
+        else:
+            raw = candidates[0].open("rb")
+        decoded = gzip.GzipFile(fileobj=raw, mode="rb") if compressed else raw
+        reader = _VerifiedArtifactStream(decoded, expected_hash, path)
+        yield reader
+        reader.verify()
+    except (OSError, EOFError, gzip.BadGzipFile, zlib.error) as exc:
+        raise ArtifactReadError(f"{path}: compressed artifact is corrupt or incomplete ({type(exc).__name__})") from exc
+    finally:
+        if decoded is not None and decoded is not raw:
+            decoded.close()
+        if raw is not None and raw is not joined:
+            raw.close()
+        if joined is not None:
+            joined.close()
 
 
 def _scan_sensitive_value(value: Any, *, location: str = "$") -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
+
+    def credential_subtree(item: Any, item_location: str) -> None:
+        if isinstance(item, dict):
+            for nested_key, nested_value in item.items():
+                credential_subtree(nested_value, f"{item_location}.{nested_key}")
+        elif isinstance(item, list):
+            for index, nested_value in enumerate(item):
+                credential_subtree(nested_value, f"{item_location}[{index}]")
+        elif isinstance(item, str):
+            candidate = item.strip()
+            if (candidate.casefold() not in _SAFE_SECRET_VALUES and
+                    not _ENV_REFERENCE.fullmatch(candidate)):
+                findings.append({"location": item_location, "kind": "credential_field_value"})
+
     if isinstance(value, dict):
         for key, child in value.items():
             key_text = str(key)
             child_location = f"{location}.{key_text}"
             if _SENSITIVE_KEY.search(key_text):
-                findings.append({"location": child_location, "kind": "sensitive_field_name"})
+                credential_subtree(child, child_location)
             findings.extend(_scan_sensitive_value(child, location=child_location))
     elif isinstance(value, list):
         for index, child in enumerate(value):
@@ -54,21 +201,26 @@ def _scan_sensitive_value(value: Any, *, location: str = "$") -> list[dict[str, 
     elif isinstance(value, str):
         if _SENSITIVE_VALUE.search(value):
             findings.append({"location": location, "kind": "credential_pattern"})
+        for match in _SENSITIVE_ASSIGNMENT.finditer(value):
+            candidate = next((part for part in match.groups() if part is not None), "").strip()
+            if (candidate.casefold() not in _SAFE_SECRET_VALUES and
+                    not _ENV_REFERENCE.fullmatch(candidate)):
+                findings.append({"location": location, "kind": "credential_text_assignment"})
     return findings
 
 
 def _scan_raw_file(path: Path) -> list[dict[str, Any]]:
     """Scan JSON/JSONL raw evidence without placing secret values in diagnostics."""
     findings: list[dict[str, Any]] = []
-    suffix = path.name
-    if suffix.endswith(".json"):
+    if path.name.endswith(".json"):
         try:
+            content = _read_artifact_bytes(path)
             findings.extend({"line": 1, **item} for item in
-                            _scan_sensitive_value(json.loads(path.read_text(encoding="utf-8"))))
+                _scan_sensitive_value(json.loads(content.decode("utf-8"))))
             return findings
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except (UnicodeDecodeError, json.JSONDecodeError, ArtifactReadError):
             pass
-    with path.open("rb") as stream:
+    with _open_artifact(path) as stream:
         for line_number, raw in enumerate(stream, 1):
             text = raw.decode("utf-8", errors="replace")
             try:
@@ -138,8 +290,39 @@ def _decompressed_sha256(paths: list[Path]) -> str:
         combined.unlink(missing_ok=True)
 
 
+def _recover_publications(destination: Path) -> None:
+    """Finish committed evidence sets or roll back interrupted replacements."""
+    for transaction in sorted(destination.parent.glob(f".{destination.name}.transaction-*")):
+        if not transaction.is_dir():
+            transaction.unlink(missing_ok=True)
+            continue
+        journal_path = transaction / "journal.json"
+        journal = _read_json(journal_path, verify_manifest=False) if journal_path.is_file() else {}
+        if not journal:
+            shutil.rmtree(transaction, ignore_errors=True)
+            continue
+        manifest_path = destination / "raw-evidence-manifest.json"
+        expected_manifest_hash = journal.get("new_manifest_sha256")
+        committed = bool(manifest_path.is_file() and expected_manifest_hash and
+                         _sha256_file(manifest_path) == expected_manifest_hash)
+        if not committed:
+            existed = set(journal.get("existing_paths", []))
+            touched = set(journal.get("touched_paths", []))
+            for name in touched:
+                target = destination / name
+                if name in existed:
+                    backup = transaction / "backup" / name
+                    if backup.is_file():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        _copy_atomic(backup, target)
+                else:
+                    target.unlink(missing_ok=True)
+        shutil.rmtree(transaction, ignore_errors=True)
+
+
 def _publish_raw_file(source: Path, destination_root: Path, relative: Path, *,
-                      max_file_bytes: int = GITHUB_FILE_LIMIT_BYTES) -> dict[str, Any]:
+                      max_file_bytes: int = GITHUB_FILE_LIMIT_BYTES,
+                      compress_threshold_bytes: int = COMPRESS_THRESHOLD_BYTES) -> dict[str, Any]:
     scan = _scan_raw_file(source)
     source_hash = _sha256_file(source)
     entry: dict[str, Any] = {"source": str(relative), "size_bytes": source.stat().st_size,
@@ -148,7 +331,9 @@ def _publish_raw_file(source: Path, destination_root: Path, relative: Path, *,
     if scan:
         return entry
     target = destination_root / relative
-    if source.stat().st_size <= max_file_bytes:
+    compress = (source.stat().st_size > compress_threshold_bytes or
+                source.stat().st_size > max_file_bytes)
+    if not compress:
         if target.exists():
             published_hash = _sha256_file(target)
             if published_hash != source_hash:
@@ -157,42 +342,59 @@ def _publish_raw_file(source: Path, destination_root: Path, relative: Path, *,
                 return entry
         else:
             _copy_atomic(source, target)
+        if _sha256_file(target) != source_hash:
+            target.unlink(missing_ok=True)
+            entry["status"] = "published_source_mismatch"
+            return entry
         entry["published_files"] = [str(target.relative_to(destination_root))]
     else:
         compressed_target = target.with_name(target.name + ".gz")
-        existing_parts = sorted(target.parent.glob(target.name + ".gz.part[0-9][0-9][0-9][0-9]"))
-        if compressed_target.exists():
-            published_paths = [compressed_target]
-            published_hash = _decompressed_sha256(published_paths)
-        elif existing_parts:
-            published_paths = existing_parts
-            published_hash = _decompressed_sha256(published_paths)
-        else:
-            temporary = _gzip_temp(source, target.parent)
-            try:
-                if temporary.stat().st_size <= max_file_bytes:
-                    os.replace(temporary, compressed_target)
+        staged_paths: list[Path] = []
+        temporary = _gzip_temp(source, target.parent)
+        try:
+            if temporary.stat().st_size <= max_file_bytes:
+                staged_paths = [temporary]
+            else:
+                chunk_size = min(PUBLISHED_FILE_CHUNK_BYTES, max_file_bytes)
+                with temporary.open("rb") as stream:
+                    part = 0
+                    while True:
+                        block = stream.read(chunk_size)
+                        if not block:
+                            break
+                        part += 1
+                        with tempfile.NamedTemporaryFile(dir=target.parent,
+                                prefix=".raw-part-", delete=False) as out:
+                            staged_part = Path(out.name)
+                            out.write(block); out.flush(); os.fsync(out.fileno())
+                        staged_paths.append(staged_part)
+            if _decompressed_sha256(staged_paths) != source_hash:
+                raise ValueError(f"staged compressed artifact failed source checksum: {relative}")
+            if any(item.stat().st_size > max_file_bytes for item in staged_paths):
+                raise ValueError(f"compressed raw evidence exceeds file-size limit: {relative}")
+            if len(staged_paths) == 1:
+                if compressed_target.exists():
+                    if _decompressed_sha256([compressed_target]) != source_hash:
+                        entry["status"] = "published_source_mismatch"
+                        entry["published_files"] = [str(compressed_target.relative_to(destination_root))]
+                        return entry
+                    staged_paths[0].unlink(missing_ok=True)
                     published_paths = [compressed_target]
                 else:
-                    published_paths = []
-                    chunk_size = min(PUBLISHED_FILE_CHUNK_BYTES, max_file_bytes)
-                    with temporary.open("rb") as stream:
-                        part = 0
-                        while True:
-                            block = stream.read(chunk_size)
-                            if not block:
-                                break
-                            part += 1
-                            published = target.with_name(target.name + f".gz.part{part:04d}")
-                            with tempfile.NamedTemporaryFile(dir=published.parent,
-                                    prefix=".raw-part-", delete=False) as out:
-                                staged_part = Path(out.name)
-                                out.write(block); out.flush(); os.fsync(out.fileno())
-                            os.replace(staged_part, published)
-                            published_paths.append(published)
-            finally:
-                temporary.unlink(missing_ok=True)
-            published_hash = _decompressed_sha256(published_paths)
+                    os.replace(staged_paths[0], compressed_target)
+                    published_paths = [compressed_target]
+            else:
+                published_paths = []
+                for part, staged_part in enumerate(staged_paths, 1):
+                    published = target.with_name(target.name + f".gz.part{part:04d}")
+                    os.replace(staged_part, published)
+                    published_paths.append(published)
+        finally:
+            temporary.unlink(missing_ok=True)
+            for item in staged_paths:
+                if item != temporary:
+                    item.unlink(missing_ok=True)
+        published_hash = _decompressed_sha256(published_paths)
         entry["published_files"] = [str(path.relative_to(destination_root)) for path in published_paths]
         if any(path.stat().st_size > max_file_bytes for path in published_paths):
             raise ValueError(f"published raw evidence exceeds file-size limit: {relative}")
@@ -204,6 +406,41 @@ def _publish_raw_file(source: Path, destination_root: Path, relative: Path, *,
 
 
 def _publish_raw_evidence(root: Path, run_id: str, destination: Path) -> dict[str, Any]:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    _recover_publications(destination)
+    source_directory = str(root.resolve().relative_to(ROOT.resolve())) if root.resolve().is_relative_to(ROOT.resolve()) else root.name
+    config = _read_json(root / "config.json")
+    results = _read_results(root)
+    if config.get("run_id") not in (None, run_id):
+        raise ValueError(f"benchmark run identity mismatch: expected {run_id}, found {config.get('run_id')}")
+    prior_manifest_path = destination / "raw-evidence-manifest.json"
+    prior_manifest = _read_json(prior_manifest_path, verify_manifest=False) if prior_manifest_path.exists() else {}
+    prior_source = prior_manifest.get("source_directory")
+    prior_run_id = prior_manifest.get("run_id")
+    prior_config = _read_json(destination / "config.json") if (destination / "config.json").is_file() else {}
+    if prior_manifest and (prior_run_id != run_id or prior_source not in (None, source_directory)):
+        raise ValueError("published evidence belongs to a different benchmark run or source directory")
+    if prior_config:
+        for field in ("run_id", "benchmark_version", "games", "duration_s_per_game", "runs", "seed", "source_revision"):
+            old_value, new_value = prior_config.get(field), config.get(field)
+            if old_value is not None and new_value is not None and old_value != new_value:
+                raise ValueError(f"published run {field} mismatch: {old_value!r} != {new_value!r}")
+        old_episodes = {row.get("source", "").split("/")[1] for row in prior_manifest.get("files", [])
+                        if str(row.get("source", "")).startswith("episodes/")}
+        current_root = root / "episodes"
+        current_episodes = {item.name for item in current_root.iterdir() if item.is_dir()} if current_root.is_dir() else set()
+        if old_episodes and not old_episodes.issubset(current_episodes):
+            raise ValueError("published episode identities do not match the current benchmark source")
+    referenced_old = {name for row in prior_manifest.get("files", [])
+                      for name in row.get("published_files", [])}
+    if destination.is_dir():
+        for temporary in destination.rglob(".raw-*"):
+            if temporary.is_file():
+                temporary.unlink(missing_ok=True)
+        for chunk in destination.rglob("*.gz.part[0-9][0-9][0-9][0-9]"):
+            if chunk.is_file() and str(chunk.relative_to(destination)) not in referenced_old:
+                chunk.unlink(missing_ok=True)
+
     expected: list[tuple[Path, Path]] = [(root / "config.json", Path("config.json")),
         (root / "results.json", Path("results.json"))]
     files, missing = [], []
@@ -214,30 +451,135 @@ def _publish_raw_evidence(root: Path, run_id: str, destination: Path) -> dict[st
     for episode in episode_dirs:
         expected.extend(((episode / "trace.jsonl", Path("episodes") / episode.name / "trace.jsonl"),
                          (episode / "trace_metrics.json", Path("episodes") / episode.name / "trace_metrics.json")))
-    for source, relative in expected:
-        if not source.is_file():
-            missing.append({"source": str(relative), "reason": "source file is missing"})
-            continue
+    # Remove temporary publication attempts left by a crashed prior writer.
+    for stale in destination.parent.glob(f".{destination.name}.publish-*"):
+        if stale.is_dir():
+            shutil.rmtree(stale, ignore_errors=True)
+        else:
+            stale.unlink(missing_ok=True)
+    stage_root = Path(tempfile.mkdtemp(prefix=f".{destination.name}.publish-", dir=destination.parent))
+    try:
+        staging_errors = []
+        for source, relative in expected:
+            if not _artifact_exists(source):
+                missing.append({"source": str(relative), "reason": "source file is missing"})
+                continue
+            expanded_source = None
+            try:
+                if source.is_file():
+                    expanded_source = source
+                else:
+                    with tempfile.NamedTemporaryFile(dir=stage_root, prefix=".source-",
+                            suffix=source.suffix, delete=False) as expanded:
+                        expanded_source = Path(expanded.name)
+                        with _open_artifact(source) as stream:
+                            while block := stream.read(1024 * 1024):
+                                expanded.write(block)
+                        expanded.flush()
+                        os.fsync(expanded.fileno())
+                files.append(_publish_raw_file(expanded_source, stage_root, relative))
+            except (OSError, ValueError, gzip.BadGzipFile) as exc:
+                failure = {"source": str(relative), "reason": f"publication failed: {type(exc).__name__}: {exc}"}
+                missing.append(failure)
+                staging_errors.append(failure)
+            finally:
+                if expanded_source is not None and expanded_source != source and expanded_source.parent == stage_root:
+                    expanded_source.unlink(missing_ok=True)
+        if staging_errors:
+            return {"schema_version": 1, "run_id": run_id, "source_directory": source_directory,
+                "status": "incomplete", "files": files, "missing_evidence": missing,
+                "publication_error": "staging failed; previous published set was retained"}
+        benchmark_complete = results.get("status") == "complete"
+        prior_finalized = bool(prior_manifest.get("status") == "complete" and
+            prior_manifest.get("benchmark_completeness", "unknown") in {"complete", "unknown", None})
+        replacing_partial = bool(prior_manifest and not prior_finalized)
+        new_hashes = {row.get("source"): row.get("sha256") for row in files}
+        old_hashes = {row.get("source"): row.get("sha256") for row in prior_manifest.get("files", [])}
+        finalized_conflicts = [name for name, old_hash in old_hashes.items()
+                               if old_hash and name in new_hashes and new_hashes[name] != old_hash]
+        if prior_finalized:
+            incomplete_finalized = [name for name in old_hashes
+                                    if new_hashes.get(name) != old_hashes[name]]
+            if finalized_conflicts or incomplete_finalized or missing:
+                discrepancies = sorted(set(finalized_conflicts) | set(incomplete_finalized))
+                mismatch = {**prior_manifest, "status": "finalized_source_mismatch",
+                    "missing_evidence": prior_manifest.get("missing_evidence", []) + missing + [
+                        {"source": name, "reason": "finalized benchmark evidence is immutable"}
+                        for name in discrepancies]}
+                for row in mismatch.get("files", []):
+                    if row.get("source") in discrepancies:
+                        row["status"] = "published_source_mismatch"
+                        row["current_source_sha256"] = new_hashes.get(row.get("source"))
+                staged.atomic_json(prior_manifest_path, mismatch)
+                return mismatch
+            return prior_manifest
+        if prior_manifest and not replacing_partial and not finalized_conflicts:
+            # Identical repeat publication is idempotent; do not touch the
+            # finalized evidence set or its checksums.
+            if all(new_hashes.get(name) == old_hash for name, old_hash in old_hashes.items()):
+                return prior_manifest
+        new_paths = {name for row in files for name in row.get("published_files", [])}
+        old_paths = {name for row in prior_manifest.get("files", [])
+                     for name in row.get("published_files", [])}
+        manifest = {"schema_version": 1, "run_id": run_id, "source_directory": source_directory,
+            "destination_directory": str(destination.resolve().relative_to(ROOT.resolve()))
+                if destination.resolve().is_relative_to(ROOT.resolve()) else destination.name,
+            "benchmark_status": results.get("status", "unknown"),
+            "benchmark_completeness": "complete" if benchmark_complete else results.get("status", "unknown"),
+            "episode_ids": [episode.name for episode in episode_dirs],
+            "file_limit_bytes": GITHUB_FILE_LIMIT_BYTES,
+            "lossless_gzip_threshold_bytes": COMPRESS_THRESHOLD_BYTES,
+            "files": files, "missing_evidence": missing,
+            "status": "complete" if not missing and all(row["status"] == "published" for row in files) else "incomplete"}
+        # Include every prior and replacement encoding in the transaction. A
+        # journal plus backups lets the next publication roll back a process
+        # interruption before the final manifest commit.
+        touched = old_paths | new_paths
+        for _source, relative in expected:
+            target = destination / relative
+            for candidate in (target, target.with_name(target.name + ".gz"),
+                              *target.parent.glob(target.name + ".gz.part[0-9][0-9][0-9][0-9]")):
+                if candidate.is_file():
+                    touched.add(str(candidate.relative_to(destination)))
+        touched.add("raw-evidence-manifest.json")
+        destination.mkdir(parents=True, exist_ok=True)
+        transaction = Path(tempfile.mkdtemp(prefix=f".{destination.name}.transaction-",
+                                            dir=destination.parent))
+        existing = []
         try:
-            files.append(_publish_raw_file(source, destination, relative))
-        except (OSError, ValueError, gzip.BadGzipFile) as exc:
-            missing.append({"source": str(relative), "reason": f"publication failed: {type(exc).__name__}: {exc}"})
-    try:
-        source_directory = str(root.resolve().relative_to(ROOT.resolve()))
-    except ValueError:
-        source_directory = root.name
-    try:
-        destination_directory = str(destination.resolve().relative_to(ROOT.resolve()))
-    except ValueError:
-        destination_directory = destination.name
-    manifest = {"schema_version": 1, "run_id": run_id, "source_directory": source_directory,
-        "destination_directory": destination_directory, "file_limit_bytes": GITHUB_FILE_LIMIT_BYTES,
-        "lossless_gzip_threshold_bytes": GITHUB_FILE_LIMIT_BYTES,
-        "files": files, "missing_evidence": missing,
-        "status": "complete" if not missing and all(row["status"] == "published" for row in files) else "incomplete"}
-    destination.mkdir(parents=True, exist_ok=True)
-    staged.atomic_json(destination / "raw-evidence-manifest.json", manifest)
-    return manifest
+            for name in sorted(touched):
+                current = destination / name
+                if current.is_file():
+                    existing.append(name)
+                    _copy_atomic(current, transaction / "backup" / name)
+            new_manifest_data = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            new_manifest_file = transaction / "new-manifest.json"
+            new_manifest_file.write_bytes(new_manifest_data)
+            with new_manifest_file.open("rb") as stream:
+                os.fsync(stream.fileno())
+            staged.atomic_json(transaction / "journal.json", {
+                "touched_paths": sorted(touched), "existing_paths": existing,
+                "new_manifest_sha256": hashlib.sha256(new_manifest_data).hexdigest()})
+            for row in files:
+                if row.get("status") != "published":
+                    continue
+                for relative_name in row.get("published_files", []):
+                    staged_path = stage_root / relative_name
+                    final = destination / relative_name
+                    final.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(staged_path, final)
+            for old_name in touched - new_paths - {"raw-evidence-manifest.json"}:
+                (destination / old_name).unlink(missing_ok=True)
+            staged.atomic_json(destination / "raw-evidence-manifest.json", manifest)
+        except BaseException:
+            _recover_publications(destination)
+            raise
+        finally:
+            if transaction.exists():
+                shutil.rmtree(transaction, ignore_errors=True)
+        return manifest
+    finally:
+        shutil.rmtree(stage_root, ignore_errors=True)
 
 
 def _git_run_directory(run_id: str, root: Path, config: dict[str, Any]) -> Path:
@@ -270,18 +612,39 @@ def _git_run_directory(run_id: str, root: Path, config: dict[str, Any]) -> Path:
     return candidate
 
 
-def _read_json(path: Path) -> dict[str, Any]:
+def _retain_markdown_only(directory: Path) -> None:
+    """Keep the Git report mirror limited to human-readable Markdown files."""
+    if not directory.exists():
+        return
+    for path in sorted(directory.rglob("*"), reverse=True):
+        if path.is_file() and path.suffix.casefold() != ".md":
+            path.unlink(missing_ok=True)
+    for path in sorted(directory.rglob("*"), reverse=True):
+        if path.is_dir():
+            try:
+                path.rmdir()
+            except OSError:
+                pass
+
+
+def _read_json(path: Path, *, errors: list[str] | None = None,
+               verify_manifest: bool = True) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        content = (_read_artifact_bytes(path) if verify_manifest and
+                   path.name != "raw-evidence-manifest.json" else
+                   path.read_bytes() if path.is_file() else b"")
+        value = json.loads(content.decode("utf-8"))
         return value if isinstance(value, dict) else {}
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ArtifactReadError) as exc:
+        if errors is not None:
+            errors.append(f"{path}: {type(exc).__name__}: {exc}")
         return {}
 
 
-def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
+def _read_jsonl(path: Path, *, errors: list[str] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     rows, bad = [], []
-    if path.is_file():
-        with path.open(encoding="utf-8", errors="replace") as stream:
+    try:
+        with _open_artifact(path) as stream:
             for number, line in enumerate(stream, 1):
                 try:
                     value = json.loads(line)
@@ -289,19 +652,24 @@ def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
                     else: bad.append(f"{path.name}:{number}")
                 except json.JSONDecodeError:
                     bad.append(f"{path.name}:{number}")
+    except ArtifactReadError as exc:
+        bad.append(f"{path.name}: {exc}")
+        if errors is not None:
+            errors.append(str(exc))
     return rows, bad
 
 
 def _episodes(root: Path) -> list[Path]:
     if (root / "episodes").is_dir():
         return sorted(p for p in (root / "episodes").iterdir() if p.is_dir())
-    if (root / "trace.jsonl").is_file(): return [root]
-    return sorted({p.parent for p in root.rglob("trace.jsonl")})
+    if _artifact_exists(root / "trace.jsonl"): return [root]
+    return sorted({p.parent for p in root.rglob("*")
+                   if p.name == "trace.jsonl" or p.name.startswith("trace.jsonl.gz.part")})
 
 
-def _load_episode(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
-    events, malformed = _read_jsonl(path / "trace.jsonl")
-    metrics = _read_json(path / "trace_metrics.json")
+def _load_episode(path: Path, *, errors: list[str] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    events, malformed = _read_jsonl(path / "trace.jsonl", errors=errors)
+    metrics = _read_json(path / "trace_metrics.json", errors=errors)
     if not events:
         # Legacy V3–V7 episodes only contain compatibility sidecars.
         for name in ("observations", "decisions", "actions", "inputs", "states", "macros", "model_requests", "model_responses"):
@@ -321,9 +689,9 @@ def _load_episode(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
     return events, malformed
 
 
-def _read_results(root: Path) -> dict[str, Any]:
-    result = _read_json(root / "results.json")
-    return result or {"status": "missing", "config": _read_json(root / "config.json"), "runs": [], "aggregate_score": None}
+def _read_results(root: Path, *, errors: list[str] | None = None) -> dict[str, Any]:
+    result = _read_json(root / "results.json", errors=errors)
+    return result or {"status": "missing", "config": _read_json(root / "config.json", errors=errors), "runs": [], "aggregate_score": None}
 
 
 def _result_games(results: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -382,14 +750,15 @@ def _metrics(results: dict[str, Any]) -> dict[str, Any]:
         "episodes": len(rows), "duration_s": sum(float(r.get("duration_s", 0) or 0) for r in rows)}
 
 
-def _reference_info(results: dict[str, Any], config: dict[str, Any], references: list[Path]) -> list[dict[str, Any]]:
+def _reference_info(results: dict[str, Any], config: dict[str, Any], references: list[Path],
+                    *, errors: list[str] | None = None) -> list[dict[str, Any]]:
     current_protocol = (config.get("duration_s_per_game"), tuple(config.get("games") or []), config.get("runs"), config.get("seed"))
     current_invalid = bool(_profile_mismatches(config))
     current_games = _result_games(results)
     current_rows = _result_game_rows(results)
     output = []
     for path in references:
-        old = _read_results(path)
+        old = _read_results(path, errors=errors)
         old_config = old.get("config") or _read_json(path / "config.json")
         old_protocol = (old_config.get("duration_s_per_game"), tuple(old_config.get("games") or []), old_config.get("runs"), old_config.get("seed"))
         protocol_same = current_protocol == old_protocol
@@ -639,10 +1008,17 @@ def _deterministic_report(checks: list[dict[str, Any]]) -> str:
 
 def _path_readable(path: Path) -> bool:
     try:
-        with path.open("rb") as stream:
-            stream.read(1)
+        if (path.name.endswith((".json", ".jsonl")) or
+                path.name.endswith((".json.gz", ".jsonl.gz")) or
+                _artifact_candidates(path) != [path]):
+            with _open_artifact(path) as stream:
+                while stream.read(1024 * 1024):
+                    pass
+        else:
+            with path.open("rb") as stream:
+                stream.read(1)
         return True
-    except OSError:
+    except (OSError, ArtifactReadError):
         return False
 
 
@@ -661,7 +1037,9 @@ def _investigation_access(root: Path, references: list[Path], games: list[str]) 
 
     def require(path: Path, *, current: bool) -> bool:
         resolved = path.resolve()
-        if resolved.is_file() and _path_readable(resolved):
+        candidates = _artifact_candidates(resolved)
+        readable = bool(candidates) and _path_readable(resolved)
+        if readable:
             return True
         missing.append(str(resolved))
         if current:
@@ -670,10 +1048,7 @@ def _investigation_access(root: Path, references: list[Path], games: list[str]) 
 
     for name in ("config.json", "results.json"):
         require(root / name, current=True)
-    try:
-        run_config = json.loads((root / "config.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        run_config = {}
+    run_config = _read_json(root / "config.json")
     artifact_profile = run_config.get("artifact_profile", "diagnostic")
     episode_dirs = [path.resolve() for path in (root / "episodes").iterdir()
                     if path.is_dir()] if (root / "episodes").is_dir() else []
@@ -708,8 +1083,10 @@ def _investigation_access(root: Path, references: list[Path], games: list[str]) 
     for reference in references:
         reference = reference.expanduser().resolve()
         ref_missing = [str((reference / name).resolve()) for name in ("config.json", "results.json")
-                       if not (reference / name).is_file() or not _path_readable(reference / name)]
-        traces = list((reference / "episodes").glob("*/trace.jsonl")) if (reference / "episodes").is_dir() else []
+                       if not _artifact_candidates(reference / name) or
+                       not _path_readable((reference / name).resolve())]
+        traces = [episode / "trace.jsonl" for episode in (reference / "episodes").iterdir()
+                  if episode.is_dir() and _artifact_exists(episode / "trace.jsonl")]
         if not traces:
             ref_missing.append(str((reference / "episodes").resolve()))
         reference_inventory.append({"directory": str(reference),
@@ -748,7 +1125,7 @@ def _verified_evidence_references(
         if not path.is_absolute():
             path = artifact_root / path
         path = path.resolve()
-        if not path.is_file() or not _path_readable(path):
+        if not _artifact_exists(path) or not _path_readable(path):
             continue
         if not any(path.is_relative_to(base) for base in allowed_roots):
             continue
@@ -758,20 +1135,9 @@ def _verified_evidence_references(
         if event_id is not None:
             if not isinstance(event_id, str) or not event_id:
                 continue
-            if path.suffix == ".jsonl":
-                found = False
-                try:
-                    with path.open(encoding="utf-8", errors="replace") as stream:
-                        for line in stream:
-                            try:
-                                if json.loads(line).get("event_id") == event_id:
-                                    found = True
-                                    break
-                            except (json.JSONDecodeError, AttributeError):
-                                continue
-                except OSError:
-                    continue
-                if not found:
+            if path.name.endswith((".jsonl", ".jsonl.gz")):
+                rows, malformed = _read_jsonl(path)
+                if malformed or not any(row.get("event_id") == event_id for row in rows):
                     continue
         verified.append({**item, "artifact_path": str(path)})
     return verified
@@ -1059,22 +1425,9 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
         out = out / report_label
         mirrors = (out, git_run_directory, git_run_directory / report_label)
     for directory in mirrors: _archive_prior_reports(directory)
-    raw_manifest = _publish_raw_evidence(root, run_id, git_run_directory)
     benchmark=_benchmark_report(data)
-    missing_evidence = raw_manifest.get("missing_evidence", [])
-    blocked_files = [row for row in raw_manifest.get("files", [])
-                     if row.get("status") != "published"]
-    benchmark += "\n## Published raw evidence\n\n"
-    benchmark += (f"- Publication status: `{raw_manifest.get('status')}`; "
-        f"files: `{sum(row.get('status') == 'published' for row in raw_manifest.get('files', []))}`; "
-        f"missing/failed: `{len(missing_evidence) + len(blocked_files)}`.\n")
-    if missing_evidence or blocked_files:
-        benchmark += "\nRaw evidence requiring attention:\n\n"
-        for row in missing_evidence:
-            benchmark += f"- `{row.get('source')}` — {row.get('reason')}\n"
-        for row in blocked_files:
-            kinds = ", ".join(sorted({item.get('kind', 'sensitive') for item in row.get('findings', [])}))
-            benchmark += f"- `{row.get('source')}` — {row.get('status')}; findings: {kinds or 'publication issue'}\n"
+    benchmark += "\nRaw traces and machine-readable artifacts remain in the benchmark directory; "
+    benchmark += "the Git-tracked `abti/<run-id>/` mirror contains Markdown reports only.\n"
     summary=_summary_report(data)
     trace=_deterministic_report(data["checks"])
     coverage = data.get("original_checklist_coverage", [])
@@ -1115,6 +1468,8 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
             investigation.get("failure_reason") or "Investigation could not proceed.") + "\n"
     improvements = _improvements_report(investigation)
     for directory in mirrors:
+        if directory == git_run_directory or directory.is_relative_to(git_run_directory):
+            _retain_markdown_only(directory)
         directory.mkdir(parents=True,exist_ok=True)
         (directory/"abti-summary.md").write_text(summary,encoding="utf-8")
         (directory/"benchmark-report.md").write_text(benchmark,encoding="utf-8")
@@ -1129,10 +1484,9 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     }
     (out/"analysis.json").write_text(json.dumps(data,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     for directory in mirrors:
-        staged.atomic_json(directory/"proposed-issue-register-updates.json",
-                           data["proposed_issue_register_updates"])
-    staged.atomic_json(git_run_directory / "proposed-issue-register-updates.json",
-                       data["proposed_issue_register_updates"])
+        if directory == out:
+            staged.atomic_json(directory/"proposed-issue-register-updates.json",
+                               data["proposed_issue_register_updates"])
     # Retire only superseded ABTI analysis products for this reanalysed run.
     for name in ("evidence-index.json","evidence-packages.json","investigation-queue.json","improvements.json","investigation.json"):
         (out/name).unlink(missing_ok=True)
@@ -1147,16 +1501,27 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
                       refresh_classification: bool = False, rerun_issues: tuple[str, ...] = ()) -> dict[str,Any]:
     root=root.expanduser().resolve()
     references=[path.expanduser().resolve() for path in (references or [])]
-    results=_read_results(root)
+    artifact_read_errors: list[str] = []
+    results=_read_results(root, errors=artifact_read_errors)
+    published_manifest = root / "raw-evidence-manifest.json"
+    if published_manifest.is_file():
+        manifest = _read_json(published_manifest, errors=artifact_read_errors, verify_manifest=False)
+        if manifest.get("status") != "complete":
+            artifact_read_errors.append(
+                f"{published_manifest}: publication status is {manifest.get('status', 'unknown')}")
+        artifact_read_errors.extend(
+            f"{row.get('source')}: {row.get('reason', 'missing or incomplete evidence')}"
+            for row in manifest.get("missing_evidence", []))
     config=results.get("config") or _read_json(root/"config.json")
     events_by_episode: dict[str,list[dict[str,Any]]]={}
     malformed=[]
     episode_paths = {episode.name: episode for episode in _episodes(root)}
     for episode in episode_paths.values():
-        events,bad=_load_episode(episode)
+        events,bad=_load_episode(episode, errors=artifact_read_errors)
         events_by_episode[episode.name]=events
         malformed.extend(f"{episode.name}/{item}" for item in bad)
-    refs=_reference_info(results,config,references or [])
+    refs=_reference_info(results,config,references or [], errors=artifact_read_errors)
+    malformed.extend(f"artifact read: {error}" for error in artifact_read_errors)
     checks=run_checks(events_by_episode,config=config,results=results,references=refs,malformed=malformed,thresholds=thresholds,episode_paths=episode_paths)
     trace_summary, per_game = _summarize_trace(events_by_episode, malformed)
     games=_result_games(results)

@@ -11,6 +11,7 @@ from harnesses.hybrid import (
     V81D_RESPONSE_SCHEMA_VERSION,
     V81F_RESPONSE_SCHEMA_VERSION,
     V81D_COACHING_PROMPT,
+    V81C_PROMPTS,
     _TacticalMemory,
     adapt_v81_minimal_response,
     structured_response_schema,
@@ -252,6 +253,9 @@ def test_v82_indicator_discovery_is_a_bounded_focused_request_and_schemas_valida
     assert schema["properties"]["progress_indicators"]["items"] == INDICATOR_SCHEMA
     response = {"progress_indicators": []}
     assert adapt_v81_minimal_response(response, "indicator_discovery", {"move"})["objective"]
+    prompt = V81C_PROMPTS["indicator_discovery"]
+    assert "normalized to 0..1" in prompt
+    assert "Return an empty list only when no visible, measurable indicator" in prompt
 
 
 def test_indicator_discovery_schema_is_codex_strict_compatible():
@@ -378,16 +382,16 @@ def test_v82_ablation_profiles_accept_single_default_and_explicit_repetitions(ve
             duration_s=300, run_count=1, base_seed=73)
 
 
-def test_canonical_v884_is_default_complete_profile_and_abti_matches():
+def test_canonical_v885_is_default_complete_profile_and_abti_matches():
     from gca.benchmark import parser
     from gca.gga import OFFICIAL_GAME_ORDER
     from gca.gga_benchmark import (DEFAULT_CURRENT_VERSION,
         _VERSION_EXECUTION_PROFILES, _resolve_version_execution_profile)
     from tools.abti.cli import _parser as abti_parser
-    assert DEFAULT_CURRENT_VERSION == "V8.8.4"
+    assert DEFAULT_CURRENT_VERSION == "V8.8.5"
     assert abti_parser().parse_args(["benchmark"]).version == DEFAULT_CURRENT_VERSION
     assert abti_parser().parse_args(["benchmark"]).runs == 1
-    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.4"])
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.5"])
     assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
     profile = _VERSION_EXECUTION_PROFILES[DEFAULT_CURRENT_VERSION]
@@ -397,13 +401,13 @@ def test_canonical_v884_is_default_complete_profile_and_abti_matches():
     assert args.hybrid_response_mode == "v8.1b-coaching"
     assert args.objective_reward_mode == "coach"
     assert all(getattr(args, name) for name in profile["capabilities"])
-    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.4",
+    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.5",
         "--no-continuous-capture", "--objective-reward-mode", "learn"])
     assert _resolve_version_execution_profile(ablated, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
     assert not ablated.continuous_capture and ablated.objective_reward_mode == "learn"
     # Direct benchmark and ABTI both resolve through this exact shared profile.
-    assert abti_parser().parse_args(["benchmark", "--version", "V8.8.4"]).version == DEFAULT_CURRENT_VERSION
+    assert abti_parser().parse_args(["benchmark", "--version", "V8.8.5"]).version == DEFAULT_CURRENT_VERSION
 
 
 def test_abti_references_are_selected_for_matching_duration(tmp_path, monkeypatch):
@@ -695,6 +699,62 @@ def test_objective_and_indicator_retries_include_actionable_validation_feedback(
             payload = json.loads(text.split(": ", 1)[1])
             assert reason in json.dumps(payload)
             assert "Correct" in json.dumps(payload)
+        await harness.close()
+
+    asyncio.run(run())
+
+
+def test_indicator_discovery_emits_compact_validation_diagnostics(tmp_path):
+    import asyncio
+    import time
+    from PIL import Image
+    from harnesses.base import Decision, HarnessObservation
+    from harnesses.runtime import StrategicRequest
+    from harnesses.objectives import validate_objective_model
+    from tests.test_v80_objectives import model
+
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
+            objective_reward_mode="coach")
+        await harness.activate(_context())
+        harness.strategic_state["objective_model"] = validate_objective_model(model())
+
+        class Writer:
+            artifact_profile = "lean"
+            def __init__(self): self.events = []
+            def emit(self, kind, payload, **kwargs): self.events.append((kind, payload))
+            def append_artifact_jsonl(self, *args, **kwargs): pass
+
+        writer = Writer()
+        harness.trace_writer = writer
+
+        class Backend:
+            action_contract = harness.vlm.action_contract
+            _client = None
+            capture_request_id = None
+            capture_request_type = None
+            request_capture = None
+            async def step(self, _observation):
+                return Decision(structured_response={"progress_indicators": []})
+            async def close(self): pass
+
+        harness.vlm = Backend()
+        screenshot = tmp_path / "indicator.png"
+        Image.new("RGB", (24, 24), "black").save(screenshot)
+        now = time.monotonic()
+        observation = HarnessObservation(0, 0.0, screenshot_path=screenshot,
+            episode_id="indicator-episode", observation_id="indicator-episode:0",
+            captured_at_monotonic_s=now)
+        request = StrategicRequest("indicator-request", "indicator-episode",
+            "indicator-episode:0", now, now + 60, "discover indicators",
+            request_type="indicator_discovery", source_scene_id="indicator-episode:0")
+        await harness.propose(request, observation)
+        record = next(payload for kind, payload in writer.events
+            if kind == "capability.indicator_discovery")
+        assert record["proposed_count"] == 0
+        assert record["accepted_count"] == 0
+        assert record["outcome"] == "empty_or_rejected"
+        assert "indicator discovery returned no valid visible indicators" in record["rejection_reasons"]
         await harness.close()
 
     asyncio.run(run())

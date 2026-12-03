@@ -163,7 +163,7 @@ def roadmap_versions(text=None):
     summary = text.split('## Historical milestones:', 1)[0]
     versions = set()
     for line in summary.splitlines():
-        match = re.match(r'^\|\s*(V\d+(?:\.\d+)?)(?:\s|/|\|)', line)
+        match = re.match(r'^\|\s*(V\d+(?:\.\d+)*)(?:\s|/|\|)', line)
         if match:
             versions.add(match.group(1))
     return versions
@@ -172,7 +172,7 @@ def roadmap_versions(text=None):
 def _version_in(value, versions):
     if value == 'Unresolved':
         return True
-    found = re.findall(r'(?<![A-Za-z0-9])V\d+(?:\.\d+)?(?![A-Za-z0-9])', value or '')
+    found = re.findall(r'(?<![A-Za-z0-9])V\d+(?:\.\d+)*(?![A-Za-z0-9])', value or '')
     return bool(found) and all(version in versions for version in found)
 
 
@@ -189,7 +189,7 @@ def validate_classification(value, versions):
                 raise ValueError(f"{issue['issue_id']}: candidate roadmap association {candidate!r} is invalid")
         row = re.search(rf'^\|\s*{re.escape(issue["issue_id"])}\s*·[^\n]*$', register, re.MULTILINE)
         if row:
-            registered = re.search(r'\|\s*(V\d+(?:\.\d+)?)\s*/\s*(V\d+(?:\.\d+)?|Unresolved)\s*\|', row.group(0))
+            registered = re.search(r'\|\s*(V\d+(?:\.\d+)*)\s*/\s*(V\d+(?:\.\d+)*|Unresolved)\s*\|', row.group(0))
             if registered and registered.group(1) not in versions:
                 raise ValueError(f"{issue['issue_id']}: registered milestone {registered.group(1)!r} is absent from the authoritative roadmap")
             if registered and registered.group(2) not in versions | {'Unresolved'}:
@@ -312,11 +312,15 @@ def _issue_evidence_context(data, root, issue):
                                   normalize(episode.name) in game for game in wanted):
                 continue
             path = episode/'trace.jsonl'
-            if not path.is_file():
-                continue
             try:
-                rows = [json.loads(line) for line in path.read_text(encoding='utf-8', errors='replace').splitlines()]
-            except (OSError, json.JSONDecodeError):
+                # Use the same gzip, multipart and manifest-integrity reader as
+                # deterministic analysis. Import lazily to avoid the module
+                # initialization cycle (analysis owns this staged workflow).
+                from .analysis import _read_jsonl
+                rows, read_errors = _read_jsonl(path)
+                if read_errors:
+                    traces.append({'episode': episode.name, 'artifact_errors': read_errors[:8]})
+            except (OSError, ValueError, json.JSONDecodeError):
                 continue
             matched = []
             for index, row in enumerate(rows):
