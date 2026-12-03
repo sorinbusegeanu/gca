@@ -95,6 +95,7 @@ class TraceWriter:
                     if replace_index is not None:
                         del self._queue[replace_index]
                         self._counts["dropped"] += 1
+                        self._counts["events"] -= 1
                     else:
                         self._counts["dropped"] += 1
                         self._counts["dropped_essential"] += int(critical)

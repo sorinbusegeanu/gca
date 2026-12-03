@@ -142,8 +142,10 @@ def render_episode(episode: Path, *, run_root: Path | None = None) -> tuple[Path
 
 def render_tree(root: Path) -> list[tuple[Path, Path]]:
     root = Path(root)
-    episodes = [p for p in root.rglob("*") if p.is_dir() and any(
-        (p / f"{n}.jsonl").exists() for n in ("observations", "inputs", "decisions", "model_responses"))]
+    episodes = [p for p in root.rglob("*") if p.is_dir() and (
+        (p / "trace.jsonl").exists() or any(
+            (p / f"{n}.jsonl").exists()
+            for n in ("observations", "inputs", "decisions", "model_responses")))]
     outputs = [render_episode(p, run_root=root) for p in episodes]
     merged: list[dict[str, Any]] = []
     reports: list[str] = []
@@ -215,7 +217,7 @@ async function main(){
   const starts=new Map(rows.filter(e=>e.event_type==='model.request.created').map(e=>[e.correlations?.request_id,e]));
   for(const e of rows.filter(e=>e.event_type==='model.response')){let s=starts.get(e.correlations?.request_id);if(s){let x=document.createElementNS(ns,'rect');x.setAttribute('x',xpos(s));x.setAttribute('y','40');x.setAttribute('width',String(Math.max(1,xpos(e)-xpos(s))));x.setAttribute('height','8');x.setAttribute('fill','#777');svg.append(x)}}
   let root=document.querySelector('#events');root.replaceChildren();for(const e of rows.slice(0,limit)){let d=document.createElement('article');d.className='event'+(/error|fail|timeout/i.test(e.event_type)?' error':'');let title=document.createElement('strong');title.textContent=`${e.elapsed_gameplay_s??'?'}s · ${e.event_type} · ${e.event_id}`;d.append(title);
-   let refs=e.payload?.screenshot_references||[];if(e.payload?.screenshot)refs=[{path:e.payload.screenshot}];for(const ref of refs){if(ref.path){let im=document.createElement('img');im.src=ref.path;im.alt=ref.role||'screenshot';d.append(im)}}
+   let refs=e.payload?.screenshot_references||[];if(e.payload?.screenshot)refs=[{path:e.payload.screenshot}];if(e.event_type==='evidence.screenshot_retained'&&e.payload?.path)refs=[{path:e.payload.path,role:e.payload.reason||'retained evidence'}];for(const ref of refs){if(ref.path){let im=document.createElement('img');im.src=ref.path;im.alt=ref.role||'screenshot';d.append(im)}}
    for(const [k,v] of Object.entries(e.correlations||{}).filter(([k])=>/request|proposal|controller|macro|execution/i.test(k))){let a=document.createElement('a');a.href='#';a.textContent=`${k}=${v} `;a.onclick=()=>{request.value=/request/i.test(k)?String(v):'';document.querySelector('#query').value=/request/i.test(k)?'':String(v);draw()};d.append(a)}
    let pre=document.createElement('pre');pre.textContent=JSON.stringify({correlations:e.correlations,payload:e.payload,reconstructed:e.reconstructed||false},null,2);d.append(pre);root.append(d)}
  }

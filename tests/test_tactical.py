@@ -22,7 +22,7 @@ def test_tactical_profile_is_sglang_bf16_and_v87_is_canonical():
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V8.7"
+    assert DEFAULT_CURRENT_VERSION == "V8.8"
     assert _version_execution_profile("V8.7")["capabilities"]["tactical_vlm"] is True
 
 
