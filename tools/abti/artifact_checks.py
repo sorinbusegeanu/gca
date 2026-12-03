@@ -106,7 +106,9 @@ def artifact_checks(events, config, episode_paths, thresholds, result):
                   "failed_references": [payload(e)["screenshot"] for e in failures[:12]]})
 
     mode = config.get("hybrid_response_mode")
-    if mode and mode not in {"v8.0-coaching", "v8.1-coaching"}:
+    structured_objectives = (mode in {"v8.0-coaching", "v8.1-coaching"} or
+        config.get("objective_reward_mode") in {"observe", "learn", "coach"})
+    if mode and not structured_objectives:
         yield result("F1-01", "NOT_APPLICABLE", "Structured objectives are disabled for this response mode.")
         return
     episodes = {}

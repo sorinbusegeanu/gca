@@ -10,10 +10,12 @@ import asyncio
 import atexit
 import base64
 import contextlib
+import json
 from collections import deque
 from dataclasses import dataclass, replace
 from io import BytesIO
 import re
+import os
 import time
 import uuid
 from types import MappingProxyType
@@ -175,7 +177,13 @@ class TacticalHTTPClient:
         try:
             response = self._session.get(self.config.endpoint.rstrip("/") + "/models",
                                          timeout=timeout_s)
-            return 200 <= int(response.status_code) < 300
+            if not 200 <= int(response.status_code) < 300:
+                return False
+            data = response.json()
+            rows = data.get("data", []) if isinstance(data, dict) else []
+            served = {str(row.get("id", "")) for row in rows if isinstance(row, dict)}
+            expected = self.config.model.casefold().rstrip("/")
+            return any(model.casefold().rstrip("/") == expected for model in served)
         except Exception:
             return False
 
@@ -219,6 +227,8 @@ class TacticalServerManager:
             return bool(self._probe_override(endpoint))
         try:
             with urlopen(endpoint + "/models", timeout=1.0) as response:
+                if not 200 <= int(response.status) < 300:
+                    return False
                 return 200 <= int(response.status) < 300
         except Exception:
             return False
@@ -238,6 +248,13 @@ class TacticalServerManager:
         spawn = self._spawn_override or asyncio.create_subprocess_exec
         kwargs = {"stdout": self.log_handle or asyncio.subprocess.DEVNULL,
                   "stderr": self.log_handle or asyncio.subprocess.STDOUT}
+        # SGLang and JIT helpers (notably ninja) are installed beside the
+        # selected isolated interpreter.  Keep them discoverable even when the
+        # benchmark itself runs from a different Python environment.
+        env = dict(os.environ)
+        interpreter_bin = str(Path(self.interpreter).resolve().parent)
+        env["PATH"] = interpreter_bin + os.pathsep + env.get("PATH", "")
+        kwargs["env"] = env
         self.process = await spawn(self.interpreter, *command, **kwargs)
         self.ownership = "managed_local"
         deadline = time.monotonic() + self.startup_timeout_s

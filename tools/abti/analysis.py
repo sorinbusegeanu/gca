@@ -105,13 +105,39 @@ def _reference_info(results: dict[str, Any], config: dict[str, Any], references:
         old_config = old.get("config") or _read_json(path / "config.json")
         old_protocol = (old_config.get("duration_s_per_game"), tuple(old_config.get("games") or []), old_config.get("runs"), old_config.get("seed"))
         protocol_same = current_protocol == old_protocol
-        expected = protocol_same and not current_invalid and not _profile_mismatches(old_config)
+        old_complete = old.get("status") == "complete" and all(
+            old_games_row.get("status") == "complete" and
+            isinstance(old_games_row.get("normalized_score"), (int, float))
+            for old_games_row in _result_games(old).values()) and len(_result_games(old)) >= len(OFFICIAL_GAME_ORDER)
+        current_complete = results.get("status") == "complete"
+        old_metrics = old.get("hybrid_metrics") or {}
+        current_metrics = results.get("hybrid_metrics") or {}
+        def tactical_operational(cfg, hybrid):
+            tactical_cfg = cfg.get("tactical_vlm") or {}
+            tactical_metrics = hybrid.get("tactical_vlm") or {}
+            warmup = tactical_cfg.get("warmup") or {}
+            return bool(tactical_cfg.get("enabled") and
+                (warmup.get("status") in {"ready", "complete", "success"} or
+                 tactical_metrics.get("requests", 0) > 0 and tactical_metrics.get("errors", 0) == 0))
+        capability_compatible = (
+            (config.get("capabilities") or {}) == (old_config.get("capabilities") or {}) and
+            tactical_operational(config, current_metrics) == tactical_operational(old_config, old_metrics))
+        expected = (protocol_same and current_complete and old_complete and capability_compatible and
+                    not current_invalid and not _profile_mismatches(old_config))
         old_games = _result_games(old)
         output.append({"path": str(path), "reference_label": old_config.get("benchmark_version") or path.parent.name,
             "current_duration_s_per_game": config.get("duration_s_per_game"),
             "reference_duration_s_per_game": old_config.get("duration_s_per_game"),
             "compatible": expected, "expected_compatible": expected,
-            "classification": "controlled_comparison" if expected else "invalid_current_configuration" if current_invalid else "historical_context",
+            "reference_status": old.get("status", "unknown"),
+            "reference_complete": old_complete, "current_complete": current_complete,
+            "capability_compatible": capability_compatible,
+            "current_tactical_operational": tactical_operational(config, current_metrics),
+            "reference_tactical_operational": tactical_operational(old_config, old_metrics),
+            "classification": "controlled_comparison" if expected else
+                "invalid_current_configuration" if current_invalid else
+                "incomplete_reference" if not old_complete else
+                "incomplete_current_run" if not current_complete else "historical_context",
             "aggregate_score": old.get("aggregate_score"),
             "aggregate_delta": results.get("aggregate_score") - old["aggregate_score"] if isinstance(results.get("aggregate_score"),(int,float)) and isinstance(old.get("aggregate_score"),(int,float)) else None,
             "games": {game: {"current": current_games.get(game, {}).get("normalized_score"), "reference": old_games.get(game, {}).get("normalized_score")} for game in OFFICIAL_GAME_ORDER}})
@@ -140,6 +166,17 @@ def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malform
                 if isinstance(action.get("duration"),(int,float)): durations.append(float(action["duration"]))
             elif kind == "model.inference_lifecycle":
                 inference.append({"state":p.get("state"),"latency_s":p.get("latency_s")})
+        request_types = {}
+        request_outcomes = {}
+        for event in events:
+            p = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+            if event.get("event_type") == "model.request":
+                key = str(p.get("request_type") or "unknown")
+                request_types[key] = request_types.get(key, 0) + 1
+            elif event.get("event_type") == "model.response":
+                key = str(p.get("request_type") or "unknown")
+                state = str(p.get("state") or "unknown")
+                request_outcomes.setdefault(key, {})[state] = request_outcomes.setdefault(key, {}).get(state, 0) + 1
         runtime = episode_runtime(events)
         runtime.pop("starvation_intervals")
         requests = [event.get("payload") or {} for event in events if event.get("event_type") == "model.request"]
@@ -156,7 +193,8 @@ def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malform
                                                        for key, values in component_sizes.items()}
         games[game] = {"episode_id": episode, "events": len(events), "score_progression": scores,
             "action_distribution": actions, "action_duration_mean_s": statistics.fmean(durations) if durations else None,
-            "inference_lifecycle": inference, **runtime}
+            "inference_lifecycle": inference, "strategic_request_types": request_types,
+            "strategic_request_outcomes": request_outcomes, **runtime}
     return {"episodes": len(events_by_episode), "events": total, "malformed_lines": malformed}, games
 
 

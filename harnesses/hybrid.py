@@ -1643,6 +1643,29 @@ class _TacticalMemory:
                 "established_mechanics": copy.deepcopy(mechanics[:3])}
 
 
+def _bind_unreferenced_objective_screenshots(model: dict[str, Any], observation_id: str) -> dict[str, Any]:
+    """Bind screenshot claims lacking provenance to the focused request frame.
+
+    The objective request supplies one current screenshot. Explicitly wrong or
+    stale IDs remain invalid; only omitted IDs are repaired.
+    """
+    result = copy.deepcopy(model)
+    claims = [result.get("primary")]
+    for key in ("success_conditions", "failure_conditions", "constraints",
+                "progress_indicators", "unknowns"):
+        claims.extend(result.get(key) or [])
+    claims.extend(item.get("claim") for item in result.get("resources") or [] if isinstance(item, dict))
+    claims.extend(item.get("claim") for item in result.get("intermediate") or [] if isinstance(item, dict))
+    for claim in claims:
+        if not isinstance(claim, dict):
+            continue
+        evidence = claim.get("evidence")
+        if (isinstance(evidence, dict) and evidence.get("kind") == "screenshot" and
+                not evidence.get("observation_id")):
+            evidence["observation_id"] = observation_id
+    return result
+
+
 class HybridHarness:
     """GameplayController that never waits for VLM inference on the CPU decision path."""
 
@@ -2035,6 +2058,10 @@ class HybridHarness:
         else:
             version = V81C_RESPONSE_SCHEMA_VERSION + ":" + request_type
             prompt = V81C_PROMPTS[request_type]
+        if request_type == "objective_understanding":
+            prompt += (" For every screenshot-backed claim, set evidence.observation_id to the exact current "
+                       "observation ID supplied in context. Public-instruction claims must cite public_instruction "
+                       "and must not include an observation_id.")
         schema = structured_response_schema(version, candidate_ids or set(), constraints)
         pieces = [prompt, "Response schema: " + json.dumps(schema, ensure_ascii=False, separators=(",", ":"))]
         if request_type in {"minimal_coaching", "lifecycle_recovery", "mechanics_discovery",
@@ -2089,7 +2116,13 @@ class HybridHarness:
 
     def _select_v81c_request_type(self, observation: HarnessObservation) -> str:
         mandatory = self._select_mandatory_capability_request(observation)
-        if mandatory is not None:
+        state = self.lifecycle_manager.recovery_context_state
+        urgent_lifecycle = (mandatory == "lifecycle_recovery" and (
+            state in {"title", "loading", "failure", "success", "recovery"} or
+            self.lifecycle_manager.recovery_program_running or
+            self.lifecycle_manager._pending_action is not None or
+            self.lifecycle_manager._awaiting_transition))
+        if urgent_lifecycle:
             return mandatory
         kinds = {str(event.get("kind")) for event in self._v7_trigger_events}
         if ((self.response_mode == "v8.1c-coaching" or self.objective_reward_mode != "disabled")
@@ -2103,9 +2136,13 @@ class HybridHarness:
             no_measurements = engine.metrics["scheduled"] >= 4 and engine.metrics["valid_measurements"] == 0
             unhealthy = bool(engine.rediscovery_diagnostics())
             missing_or_stale = not engine.indicators or no_measurements or unhealthy
-            if (missing_or_stale and
+            if (missing_or_stale and self._reward_discovery_attempts < 5 and
                     time.monotonic() - self._reward_discovery_last_request_s >= 30.0):
                 return "indicator_discovery"
+        # Lifecycle and rejection investigations remain available, but cannot
+        # repeatedly starve objective initialization and indicator discovery.
+        if mandatory is not None:
+            return mandatory
         if (self.capabilities.entity_discovery and
                 self._entity_discovery_attempts < 3 and
                 time.monotonic() - self._entity_discovery_last_request_s >= 30.0 and
@@ -6213,6 +6250,9 @@ class HybridHarness:
                             requested_objective_id = raw_v7.pop("addressed_objective_id", None)
                             if raw_objective is not None:
                                 try:
+                                    if request.request_type == "objective_understanding" and isinstance(raw_objective, dict):
+                                        raw_objective = _bind_unreferenced_objective_screenshots(
+                                            raw_objective, request.observation_id)
                                     objective_model = validate_objective_model(
                                         raw_objective, observation_ids={request.observation_id})
                                     valid_objectives = {item["id"] for item in objective_model["intermediate"]}

@@ -107,7 +107,7 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     version = str(config.get("benchmark_version") or "")
     v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
     v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
-    if version in {"V8.7", "V8.8", "V8.8.1"}:
+    if version in {"V8.7", "V8.8", "V8.8.1", "V8.8.2", "V8.8.3"}:
         expected.update({"agent": "hybrid", "hybrid_config": "V8.1",
             "hybrid_response_mode": "v8.1b-coaching",
             "response_contract_version": "gca-v8.1b-minimal-v1",
@@ -118,7 +118,7 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
                 "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
                 "semantic_learning", "reusable_behaviors", "productive_persistence",
                 "mechanics_experiments", "continuous_capture", "tactical_vlm")}})
-        if version in {"V8.8", "V8.8.1"}:
+        if version in {"V8.8", "V8.8.1", "V8.8.2", "V8.8.3"}:
             expected["artifact_profile"] = "lean"
     elif v82_base:
         expected.update({"runs": 1, "agent": "hybrid", "hybrid_config": "V8.1",
@@ -429,7 +429,10 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             score_errors.append({"run_id": run_id, "issue": f"aggregate invalid: {exc}"})
     aggregate = results.get("aggregate_score")
     expected_aggregate = statistics.fmean(validated_aggregates) if validated_aggregates else None
-    if aggregate is None or expected_aggregate is None or not math.isclose(float(aggregate), expected_aggregate, rel_tol=1e-7, abs_tol=1e-7):
+    # Historical results round aggregates to six decimal places. Allow only
+    # that presentation rounding; new machine-readable values retain precision.
+    if aggregate is None or expected_aggregate is None or not math.isclose(
+            float(aggregate), expected_aggregate, rel_tol=0.0, abs_tol=5.00001e-7):
         score_errors.append({"aggregate": aggregate, "expected_aggregate": expected_aggregate, "issue": "benchmark aggregate mismatch"})
     checks.append(_result(CHECK_BY_ID["B-03"], "FAIL" if score_errors else "PASS",
         "Score normalization or aggregate does not match official calculation." if score_errors else "Scores and official unweighted aggregate are consistent.",
@@ -663,10 +666,11 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         samples = evidence_by_check.get(check.check_id, [])
         bad = [event for event, valid in samples if valid is False]
         verified = sum(valid is not None for _, valid in samples)
-        status = ("FAIL" if bad else "PASS" if verified and verified == len(samples)
-                  else "INSUFFICIENT_EVIDENCE")
+        status = ("NOT_APPLICABLE" if not samples else "FAIL" if bad else
+                  "PASS" if verified == len(samples) else "INSUFFICIENT_EVIDENCE")
         checks.append(_result(check, status,
-            f"Verified {verified} of {len(samples)} eligible samples. {len(bad)} violated the rule.",
+            ("No qualifying failure opportunities were observed." if not samples else
+             f"Verified {verified} of {len(samples)} eligible samples. {len(bad)} violated the rule."),
             occurrences=bad, observed={"verified": verified, "eligible": len(samples)}))
     checks.extend(artifact_checks(flat, config, episode_paths, thresholds,
                                   lambda ident, *args, **kwargs: _result(CHECK_BY_ID[ident], *args, **kwargs)))

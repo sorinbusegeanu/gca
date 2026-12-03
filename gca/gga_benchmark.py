@@ -72,7 +72,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.8.2"
+DEFAULT_CURRENT_VERSION = "V8.8.3"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -378,6 +378,16 @@ _VERSION_EXECUTION_PROFILES = {
             "mechanics_experiments": True, "continuous_capture": True,
             "tactical_vlm": True}},
     "V8.8.2": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid", "tactical_vlm": True, "artifact_profile": "lean",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True,
+            "tactical_vlm": True}},
+    "V8.8.3": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "model_thinking": "medium",
         "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
         "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
@@ -3667,7 +3677,10 @@ async def run_gga_benchmark(args) -> int:
         ) else "partial",
         "config": config,
         "runs": all_runs,
-        "aggregate_score": _mean([run["aggregate_score"] for run in all_runs if run["aggregate_score"] is not None]),
+        "aggregate_score": (sum(run["aggregate_score"] for run in all_runs
+                                 if run["aggregate_score"] is not None) /
+                            sum(run["aggregate_score"] is not None for run in all_runs)
+                            if any(run["aggregate_score"] is not None for run in all_runs) else None),
         "metrics": aggregate_gga_metrics(all_runs),
     }
     storage_rows = [row for run in all_runs for row in run["games"]]
