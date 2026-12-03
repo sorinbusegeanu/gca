@@ -26,6 +26,7 @@ _FAIL = re.compile(r"\b(game over|you died|dead|try again|failed|failure|restart
 _SUCCESS = re.compile(r"\b(level complete|level completed|you win|victory|mission complete|success)\b", re.I)
 _OVERLAY = re.compile(r"\b(pause|paused|resume|continue|settings|confirm|cancel|dialog)\b", re.I)
 _LOADING = re.compile(r"\b(loading|please wait|connecting|starting|preparing)\b", re.I)
+_ACTIVE_HUD = re.compile(r"\b(?:score|health|lives?|battery|energy|floor|level)\s*[:#]?\s*\d+", re.I)
 _REJECTION = re.compile(r"\b(can't|cannot|invalid|not allowed|can't use|cannot use|blocked|no space|can't dig|cannot dig|failed interaction)\b", re.I)
 _PRESS_KEY = re.compile(r"\bpress\s+(space(?:bar)?|enter|return|escape|esc|[a-z])\b", re.I)
 _KEY_START = re.compile(_PRESS_KEY.pattern + r"\s+to\s+(?:start|begin|play)\b", re.I)
@@ -809,6 +810,16 @@ class VisualLifecycleManager:
             visual.pop("_evidence_score", None)
         state = visual.get("label") if visual else text_state
         evidence: list[str] = []
+        # A fresh numeric gameplay HUD is positive evidence even when an old
+        # broad title template still resembles the current frame. Explicit
+        # start/terminal text prevents static menu counters being mistaken for
+        # active play. OCR source identity is retained in the evidence record.
+        active_hud = bool(self._text and _ACTIVE_HUD.search(self._text) and
+                          not _START.search(self._text) and not _FAIL.search(self._text) and
+                          not _SUCCESS.search(self._text) and not _LOADING.search(self._text))
+        if active_hud and text_state is None:
+            state = "active"
+            evidence.append(f"fresh gameplay HUD text:{self._text_source.observation_id if self._text_source else 'unknown'}")
         capture = observation.captured_at_monotonic_s
         pending_dispatch_is_future = bool(self._pending_action and capture is not None and any(
             event.get("source_observation_id") == self._pending_observation_id and
@@ -1068,7 +1079,10 @@ class RejectionFeedback:
         if (not self.enabled or cue_id is None or not onset or not confirmed_dispatch or
                 not action or certainty < 0.75):
             return None
-        attribution_id = (execution_id or "", cue_id, observation_id)
+        # A persistent cue seen on consecutive screenshots must not re-credit
+        # the same physical input. New physical presses remain independently
+        # eligible even when a game repeats the same rejection text.
+        attribution_id = (physical_dispatch_id or execution_id or "", cue_id)
         if execution_id and attribution_id in self._seen_attributions:
             return None
         if execution_id:

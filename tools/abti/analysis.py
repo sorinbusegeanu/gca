@@ -261,9 +261,14 @@ def _benchmark_report(data: dict[str, Any]) -> str:
         "## Performance and inference", "", "| Metric | Value |", "|---|---|"]
     for key in ("latency_s","effective_actions","effective_actions_per_s","model_calls","tokens","execution_errors","decision_timeouts","episodes","duration_s"):
         if key in metrics: lines.append(f"| {key} | `{json.dumps(metrics[key],sort_keys=True) if isinstance(metrics[key],(dict,list)) else metrics[key]}` |")
+    for game, row in data.get("per_game", {}).items():
+        if row.get("strategic_request_types") or row.get("strategic_request_outcomes"):
+            lines.append(f"| {game} strategic request types | `{json.dumps(row.get('strategic_request_types', {}), sort_keys=True)}` |")
+            lines.append(f"| {game} strategic request outcomes | `{json.dumps(row.get('strategic_request_outcomes', {}), sort_keys=True)}` |")
     tactical = (benchmark.get("hybrid_metrics") or {}).get("tactical_vlm")
     if tactical:
         lines += ["", "## Tactical VLM", "",
+            f"Server `{(config.get('tactical_vlm') or {}).get('server_ownership', 'unknown')}`; warm-up `{((config.get('tactical_vlm') or {}).get('warmup') or {}).get('status', 'not recorded')}`; model `{(config.get('tactical_vlm') or {}).get('model', 'N/A')}`; startup error `{(config.get('tactical_vlm') or {}).get('server_error', 'none')}`.",
             f"Requests `{tactical.get('requests')}`; valid / invalid / expired / abstained `{tactical.get('valid')}` / `{tactical.get('invalid')}` / `{tactical.get('expired')}` / `{tactical.get('abstained')}`; errors `{tactical.get('errors')}`.",
             f"Latency mean / p95 / p99 `{(tactical.get('latency_s') or {}).get('mean')}` / `{(tactical.get('latency_s') or {}).get('p95')}` / `{(tactical.get('latency_s') or {}).get('p99')}` seconds; recommendation age mean / p95 `{(tactical.get('recommendation_age_s') or {}).get('mean')}` / `{(tactical.get('recommendation_age_s') or {}).get('p95')}` seconds.",
             f"CPU agreement `{tactical.get('cpu_agreement')}`; accepted / selected / dispatched `{tactical.get('accepted')}` / `{tactical.get('selected')}` / `{tactical.get('dispatched')}`; text / image / output tokens `{tactical.get('text_input_tokens')}` / `{tactical.get('image_tokens')}` / `{tactical.get('output_tokens')}`.",
@@ -272,7 +277,7 @@ def _benchmark_report(data: dict[str, Any]) -> str:
     lines += ["", "## Artifact and instrumentation footprint", "",
         f"- Total: `{storage.get('total_mib', 'N/A')} MiB` ({storage.get('total_bytes', 'N/A')} bytes)",
         f"- Bytes by category: `{json.dumps(storage.get('bytes_by_category', {}), sort_keys=True)}`",
-        f"- Instrumentation enqueue overhead mean: `{storage.get('instrumentation_overhead_mean_ms_per_decision', 'N/A')} ms/decision`",
+        f"- Instrumentation total / mean per decision: `{storage.get('instrumentation_overhead_s', 'N/A')} s` / `{storage.get('instrumentation_overhead_mean_ms_per_decision', 'N/A')} ms/decision`",
         f"- Essential trace events dropped: `{sum(int((row.get('trace_metrics') or {}).get('dropped_essential', 0)) for row in benchmark.get('games', {}).values()) if isinstance(benchmark.get('games'), dict) else 'see episode metrics'}`"]
     lines += ["", "## Historical comparisons", "", "| Reference | Current duration (s) | Reference duration (s) | Classification | Compatible | Aggregate | Delta |", "|---|---:|---:|---|---:|---:|---:|"]
     for ref in data["references"]:
@@ -812,7 +817,9 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
         summary["benchmark_metrics"]={k:row.get(k) for k in ("latency_s","model_calls","effective_actions","effective_actions_per_s","execution_errors","decision_timeouts")}
     metrics=_metrics(results)
     benchmark={"status":results.get("status"),"aggregate_score":results.get("aggregate_score"),"scoring_coverage":results.get("scoring_coverage") or metrics.get("scoring_coverage"),
-        "config":config,"games":games,"metrics":metrics}
+        "config":config,"games":games,"metrics":metrics,
+        "artifact_storage":results.get("artifact_storage"),
+        "hybrid_metrics":results.get("hybrid_metrics")}
     data={"schema_version":2,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"artifact_directory":str(root),
         "source_revision":config.get("source_revision"),"benchmark":benchmark,"configuration_validity":"invalid" if checks[0]["status"]=="FAIL" else "valid",
         "checks":checks,"original_checklist_coverage":original_coverage(checks),"references":refs,"trace_summary":trace_summary,"per_game":per_game}

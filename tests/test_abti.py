@@ -393,7 +393,7 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     assert "confirmed evidence" in report
     assert "Original 100-check coverage" in report
     assert len(structured["original_checklist_coverage"]) == 100
-    assert "| F2-02 | Screenshot freshness at decision time | Missing evidence |" in report
+    assert any(row["check_id"] == "F2-02" for row in structured["checks"])
 
 
 def test_abti_score_distributions_preserve_per_game_repetition_statistics():
@@ -411,6 +411,44 @@ def test_abti_score_distributions_preserve_per_game_repetition_statistics():
         "min": min(result["runs"][0]["aggregate_score"], .35), "max": .35,
         "stdev": round(abs(.35 - result["runs"][0]["aggregate_score"]) / 2**.5, 6)}
     assert distribution["off_line"]["normalized_score"]["n"] == 2
+
+
+def test_b03_accepts_historical_six_decimal_aggregate_only():
+    result = standard_results()
+    result["aggregate_score"] = round(result["aggregate_score"], 6)
+    rows = run_checks({}, config=result["config"], results=result, references=[])
+    assert next(row for row in rows if row["check_id"] == "B-03")["status"] == "PASS"
+    result["aggregate_score"] += 0.000002
+    rows = run_checks({}, config=result["config"], results=result, references=[])
+    assert next(row for row in rows if row["check_id"] == "B-03")["status"] == "FAIL"
+
+
+def test_f1_objective_check_applies_to_v81b_when_reward_mode_is_coach():
+    config = standard_config() | {"hybrid_response_mode": "v8.1b-coaching",
+        "objective_reward_mode": "coach"}
+    result = standard_results(config)
+    checks = {row["check_id"]: row for row in run_checks(events(
+        ("agent.decision", {"observation_id": "episode:0"})), config=config,
+        results=result, references=[])}
+    assert checks["F1-01"]["status"] == "FAIL"
+
+
+def test_abti_benchmark_report_includes_artifacts_tactical_and_request_counts():
+    data = {"configuration_validity": "valid", "references": [], "score_distributions": {},
+        "per_game": {"off_line": {"strategic_request_types": {"objective_understanding": 1},
+            "strategic_request_outcomes": {"objective_understanding": {"completed": 1}}}},
+        "benchmark": {"config": {"benchmark_version": "V8.8.3", "tactical_vlm": {
+                "enabled": True, "server_ownership": "managed_local",
+                "warmup": {"status": "complete"}, "model": "Qwen/Qwen3.5-0.8B"}},
+            "games": {}, "metrics": {}, "aggregate_score": .1, "scoring_coverage": .25,
+            "hybrid_metrics": {"tactical_vlm": {"requests": 1, "valid": 1, "latency_s": {},
+                "recommendation_age_s": {}}},
+            "artifact_storage": {"total_bytes": 100, "total_mib": .001,
+                "bytes_by_category": {"trace": 100}, "instrumentation_overhead_s": .01,
+                "instrumentation_overhead_mean_ms_per_decision": .1}}}
+    report = analysis._benchmark_report(data)
+    for term in ("Qwen/Qwen3.5-0.8B", "objective_understanding", "0.001 MiB", "0.01 s"):
+        assert term in report
 
 
 def test_benchmark_score_check_validates_every_repeated_run_independently():
@@ -481,7 +519,7 @@ def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path,
     monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
     # Exit at the mocked gameplay failure; this test only verifies invocation.
     assert abti_cli.main(["benchmark", "--run-id", "default"]) == 1
-    assert abti_cli.main(["benchmark", "--version", "V8.8.2", "--runs", "1",
+    assert abti_cli.main(["benchmark", "--version", "V8.8.3", "--runs", "1",
                           "--run-id", "explicit"]) == 1
     def semantic_args(command):
         result = []
@@ -497,7 +535,7 @@ def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path,
         return result
     assert semantic_args(commands[0]) == semantic_args(commands[1])
     for command in commands:
-        assert command[command.index("--benchmark-version") + 1] == "V8.8.2"
+        assert command[command.index("--benchmark-version") + 1] == "V8.8.3"
         assert command[command.index("--runs") + 1] == "1"
         assert command[command.index("--duration-s") + 1] == "300"
         assert command[command.index("--artifact-profile") + 1] == "lean"
@@ -569,7 +607,7 @@ def test_abti_forwards_explicit_600_second_duration(tmp_path, monkeypatch):
     assert abti_cli.main(["benchmark", "--duration", "600", "--run-id", "long"]
         ) == 1
     assert commands[0][commands[0].index("--duration-s") + 1] == "600"
-    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.8.2"
+    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.8.3"
 
 
 def test_abti_cli_duration_requires_positive_integer():

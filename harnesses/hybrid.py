@@ -1757,6 +1757,7 @@ class HybridHarness:
         self.mechanics_memory = MechanicsMemory()
         self._mechanics_entity_seen: set[tuple[str, str]] = set()
         self._reward_discovery_last_request_s = 0.0
+        self._reward_discovery_attempts = 0
         self._entity_discovery_last_request_s = 0.0
         self._entity_discovery_attempts = 0
         self._last_lifecycle_request_s = 0.0
@@ -2450,6 +2451,7 @@ class HybridHarness:
         self.mechanics_memory.reset_episode()
         self._mechanics_entity_seen.clear()
         self._reward_discovery_last_request_s = 0.0
+        self._reward_discovery_attempts = 0
         self._entity_discovery_last_request_s = 0.0
         self._entity_discovery_attempts = 0
         self._last_lifecycle_request_s = 0.0
@@ -2987,6 +2989,7 @@ class HybridHarness:
                     self._selected_execution_mechanism = "tactical_vlm"
         cpu_completed = time.monotonic()
         cpu_decision_latency_s = cpu_completed - cpu_started
+        action_effect_processing_started = cpu_completed
         penalty_effect = dict(self.explorer.last_penalty_effect)
         if penalty_effect.get("selection_changed"):
             self.metrics["penalty_selection_changes"] += 1
@@ -3064,6 +3067,7 @@ class HybridHarness:
                           if (self.response_mode == "v8.1-coaching" or self.response_mode in V81_MINIMAL_MODES)
                           and (observation.visual_frame is not None or observation.screenshot_path) else [])
         recognition_completed = time.monotonic()
+        action_effect_processing_completed = recognition_started
         controls = getattr(getattr(getattr(self._game, "player", None), "controls", None), "allowed_keys", ())
         lifecycle_keys = getattr(getattr(getattr(self._game, "player", None), "controls", None), "lifecycle_keys", ())
         allow_mouse = bool(getattr(getattr(getattr(self._game, "player", None), "controls", None), "allow_clicks", True))
@@ -3119,6 +3123,10 @@ class HybridHarness:
             text=self.lifecycle_manager._text, visual_rejection=rejection_signature)
         if cue_id and cue_onset:
             cue_record = {"cue_id": cue_id, "observation_id": observation.observation_id,
+                "frame_id": observation.frame_id,
+                "captured_at_monotonic_s": observation.captured_at_monotonic_s,
+                "capture_timestamp_uncertain": observation.capture_timestamp_uncertain,
+                "screenshot": str(observation.screenshot_archive_path or observation.screenshot_path),
                 "scene_id": current_scene_id,
                 "visual_signature_id": (rejection_signature or {}).get("signature_id"),
                 "meaning": (rejection_signature or {}).get("meaning") or self.lifecycle_manager._text,
@@ -3128,7 +3136,8 @@ class HybridHarness:
             if writer is not None:
                 writer.emit("perception.action_rejection_cue", cue_record,
                     elapsed_s=observation.t,
-                    correlations={"observation_id": observation.observation_id})
+                    correlations={"observation_id": observation.observation_id,
+                        "frame_id": str(observation.frame_id) if observation.frame_id is not None else ""})
         input_actions = causal_dispatched_actions(observation, viewport=viewport)
         capture = observation.captured_at_monotonic_s
         if self.rejection_feedback.enabled and capture is not None:
@@ -3230,6 +3239,9 @@ class HybridHarness:
                         current_scene_id,
                         self.explorer._context_key(self.explorer.assessor.last_features))):
                     self.metrics["repeated_ineffective_action_effects"] += 1
+
+        lifecycle_rejection_completed = time.monotonic()
+        arbitration_started = lifecycle_rejection_completed
 
         def recovery_applicable(proposal):
             request = proposal.request
@@ -3937,10 +3949,20 @@ class HybridHarness:
         self.last_trace["decision_phase_monotonic_s"] = {
             "cpu": [cpu_started, cpu_completed],
             "recognition": [recognition_started, recognition_completed],
+            "action_effect_processing": [action_effect_processing_started,
+                action_effect_processing_completed],
+            "lifecycle_rejection": [recognition_completed, lifecycle_rejection_completed],
+            "arbitration": [arbitration_started, arbitration_completed],
             "hybrid_arbitration": [recognition_completed, arbitration_completed],
         }
         self.last_trace["decision_phase_latency_s"] = {
             "cpu_assessment_and_selection": round(cpu_decision_latency_s, 6),
+            "action_effect_processing": round(action_effect_processing_completed -
+                action_effect_processing_started, 6),
+            "visual_signature_recognition": round(recognition_completed - recognition_started, 6),
+            "lifecycle_and_rejection": round(lifecycle_rejection_completed -
+                recognition_completed, 6),
+            "arbitration": round(arbitration_completed - arbitration_started, 6),
             "generated_controller_call": round(generated_decision_latency_s, 6),
             "hybrid_total": round(time.monotonic() - decision_started, 6),
         }
@@ -5872,6 +5894,7 @@ class HybridHarness:
         )
         if request_type == "indicator_discovery":
             self._reward_discovery_last_request_s = time.monotonic()
+            self._reward_discovery_attempts += 1
         if request_type == "objective_understanding":
             self._objective_init_last_request_s = time.monotonic()
             self._objective_init_attempts += 1

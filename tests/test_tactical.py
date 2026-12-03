@@ -17,14 +17,14 @@ from harnesses.tactical import (
 )
 
 
-def test_tactical_profile_is_sglang_bf16_and_v882_is_canonical():
+def test_tactical_profile_is_sglang_bf16_and_v883_is_canonical():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V8.8.2"
-    profile_config = _version_execution_profile("V8.8.2")
+    assert DEFAULT_CURRENT_VERSION == "V8.8.3"
+    profile_config = _version_execution_profile("V8.8.3")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True
     assert _version_execution_profile("V8.7")["capabilities"]["tactical_vlm"] is True
@@ -45,8 +45,8 @@ def test_tactical_server_interpreter_prefers_explicit_then_isolated_environment(
         tactical_server_interpreter=str(external)), project_root=tmp_path) == str(external.resolve())
 
 
-def test_current_profile_uses_v882_all_four_games_300s_seed67_and_lean():
-    profile = _version_execution_profile("V8.8.2")
+def test_current_profile_uses_v883_all_four_games_300s_seed67_and_lean():
+    profile = _version_execution_profile("V8.8.3")
     assert profile["duration_s_per_game"] == 300 and profile["runs"] == 1
     assert profile["repeat_same_seed"] is True
     assert profile["artifact_profile"] == "lean" and profile["tactical_vlm"] is True
@@ -132,6 +132,20 @@ def test_compact_prompt_and_multimodal_http_payload_are_bounded():
     assert payload["regex"] == "^(?:0|1|2)$"
     assert sum(part["type"] == "image_url" for part in payload["messages"][1]["content"]) == 1
     assert payload["messages"][0]["content"] == TACTICAL_SYSTEM_PROMPT
+
+
+def test_tactical_health_check_requires_the_configured_served_model():
+    class Response:
+        status_code = 200
+        def __init__(self, model_id): self.model_id = model_id
+        def json(self): return {"data": [{"id": self.model_id}]}
+
+    client = TacticalHTTPClient(TacticalConfig(enabled=True, model="Qwen/Qwen3.5-0.8B"))
+    client._session.get = lambda *args, **kwargs: Response("other/model")
+    assert not client.health_check()
+    client._session.get = lambda *args, **kwargs: Response("Qwen/Qwen3.5-0.8B")
+    assert client.health_check()
+    client.close()
 
 
 @pytest.mark.parametrize("text, count, expected", [
@@ -375,6 +389,7 @@ def test_server_manager_starts_and_stops_owned_local_server():
         assert "qwen3.5-0.8b-tactical" in captured["args"]
         assert captured["args"][0] == "/opt/gca-torch/bin/python"
         assert captured["args"][captured["args"].index("--port") + 1] == "30001"
+        assert captured["kwargs"]["env"]["PATH"].startswith("/opt/gca-torch/bin:")
         await manager.close()
         assert process.terminated
         assert manager.process is None

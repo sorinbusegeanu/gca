@@ -221,13 +221,17 @@ def test_lifecycle_and_controller_responses_enforce_mode_contracts():
 ])
 def test_all_v81_minimal_profiles_route_unconfirmed_lifecycle_and_rejection(mode):
     harness = HybridHarness(model_id="codex-player", response_mode=mode,
-                            lifecycle_enabled=True, action_rejection_enabled=True)
+                            lifecycle_enabled=True, action_rejection_enabled=True,
+                            objective_reward_mode="disabled")
     for state in ("unknown", "uncertain", "title", "recovery_exhausted"):
         harness.lifecycle_manager.state = state
         if state == "recovery_exhausted":
             harness.lifecycle_manager._unresolved_state = "uncertain"
-        assert harness._select_v81c_request_type(None) == "lifecycle_recovery"
+        selected = harness._select_v81c_request_type(None)
+        assert selected == ("lifecycle_recovery" if state == "title" else
+            "objective_understanding" if mode == "v8.1c-coaching" else "lifecycle_recovery")
     harness.lifecycle_manager.state = "active"
+    harness.strategic_state["objective_model"] = {"primary": {"text": "goal"}}
     # Fresh focused investigations require a stable trigger key so repeated
     # historical event kinds cannot bypass scheduler deduplication.
     harness._v7_trigger_events = ({"kind": "action_rejection", "event_id": "cue-1"},)
@@ -374,16 +378,16 @@ def test_v82_ablation_profiles_accept_single_default_and_explicit_repetitions(ve
             duration_s=300, run_count=1, base_seed=73)
 
 
-def test_canonical_v882_is_default_complete_profile_and_abti_matches():
+def test_canonical_v883_is_default_complete_profile_and_abti_matches():
     from gca.benchmark import parser
     from gca.gga import OFFICIAL_GAME_ORDER
     from gca.gga_benchmark import (DEFAULT_CURRENT_VERSION,
         _VERSION_EXECUTION_PROFILES, _resolve_version_execution_profile)
     from tools.abti.cli import _parser as abti_parser
-    assert DEFAULT_CURRENT_VERSION == "V8.8.2"
+    assert DEFAULT_CURRENT_VERSION == "V8.8.3"
     assert abti_parser().parse_args(["benchmark"]).version == DEFAULT_CURRENT_VERSION
     assert abti_parser().parse_args(["benchmark"]).runs == 1
-    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.2"])
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.3"])
     assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
     profile = _VERSION_EXECUTION_PROFILES[DEFAULT_CURRENT_VERSION]
@@ -393,13 +397,13 @@ def test_canonical_v882_is_default_complete_profile_and_abti_matches():
     assert args.hybrid_response_mode == "v8.1b-coaching"
     assert args.objective_reward_mode == "coach"
     assert all(getattr(args, name) for name in profile["capabilities"])
-    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.2",
+    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.3",
         "--no-continuous-capture", "--objective-reward-mode", "learn"])
     assert _resolve_version_execution_profile(ablated, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
     assert not ablated.continuous_capture and ablated.objective_reward_mode == "learn"
     # Direct benchmark and ABTI both resolve through this exact shared profile.
-    assert abti_parser().parse_args(["benchmark", "--version", "V8.8.2"]).version == DEFAULT_CURRENT_VERSION
+    assert abti_parser().parse_args(["benchmark", "--version", "V8.8.3"]).version == DEFAULT_CURRENT_VERSION
 
 
 def test_abti_references_are_selected_for_matching_duration(tmp_path, monkeypatch):
@@ -618,8 +622,9 @@ def test_v81c_objective_request_commits_only_validated_objective_shape(tmp_path)
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching")
         await harness.activate(context)
         objective_model = model()
-        # The screenshot evidence must cite the request observation used for validation.
-        objective_model["progress_indicators"][0]["evidence"]["observation_id"] = "episode-1:0"
+        # Some providers omit this field despite returning screenshot evidence;
+        # the focused request's current frame is the only authorized source.
+        objective_model["progress_indicators"][0]["evidence"].pop("observation_id")
         response = {"objective_model": objective_model}
 
         class Backend:
@@ -642,10 +647,24 @@ def test_v81c_objective_request_commits_only_validated_objective_shape(tmp_path)
             request_type="objective_understanding")
         proposal = await harness.propose(request, observation)
         assert proposal.staged_strategic_update["objective_model"]["primary"]["text"] == "reach exit"
+        assert proposal.staged_strategic_update["objective_model"]["progress_indicators"][0]["evidence"]["observation_id"] == "episode-1:0"
         assert proposal.guidance.immediate_objective == "move right"
         await harness.close()
 
     asyncio.run(run())
+
+
+def test_uncertain_lifecycle_does_not_starve_objective_and_indicator_discovery():
+    from tests.test_v80_objectives import model
+    from harnesses.objectives import validate_objective_model
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
+        lifecycle_enabled=True, objective_reward_mode="coach",
+        capabilities={"entity_discovery": False})
+    harness.lifecycle_manager.state = "uncertain"
+    assert harness._select_v81c_request_type(None) == "objective_understanding"
+    harness.strategic_state["objective_model"] = validate_objective_model(model())
+    assert harness._select_v81c_request_type(None) == "indicator_discovery"
 
 
 def test_tactical_prompt_uses_validated_objective_claims_and_relevant_mechanics():

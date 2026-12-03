@@ -28,6 +28,25 @@ def _observation(step: int, elapsed: float = 0.2):
     return HarnessObservation(step, elapsed * step, episode_id="ep", observation_id=f"ep:{step}")
 
 
+def test_fresh_numeric_gameplay_hud_recovers_from_exhausted_lifecycle(tmp_path):
+    from harnesses.lifecycle import _OcrResult
+
+    screenshot = tmp_path / "synthetic_offline_active_hud.jpg"
+    Image.new("RGB", (480, 270), "#28415c").save(screenshot, quality=90)
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "recovery_exhausted"
+    manager._unresolved_state = "uncertain"
+    manager._text = "SCORE 2"
+    manager._text_source = _OcrResult("SCORE 2", "ep:17", now, "scene-1", "abcd")
+    observation = HarnessObservation(17, 3.4, screenshot_path=screenshot,
+        episode_id="ep", observation_id="ep:17", captured_at_monotonic_s=now)
+    decision = manager.observe(observation, features=_features("abcd"),
+        public_instructions="Press Space to start; arrows steer.", scene_id="scene-1")
+    assert decision.state == "active"
+    assert any("gameplay HUD" in row for row in decision.evidence)
+
+
 def _dispatched_observation(step: int, *, source_step: int, t: float, key="Space"):
     event = {"event": "keydown", "action": "press_key", "key": key,
         "source_observation_id": f"ep:{source_step}", "execution_id": f"exec:{source_step}",
@@ -699,6 +718,9 @@ def test_hybrid_lifecycle_action_uses_existing_proposal_and_release_authority(tm
             episode_id="test", observation_id="test:2",
             captured_at_monotonic_s=started + 1.4, remaining_s=8.6))
         assert harness.last_trace["lifecycle"]["state"] == "active"
+        assert {"action_effect_processing", "visual_signature_recognition",
+                "lifecycle_and_rejection", "arbitration"} <= set(
+                    harness.last_trace["decision_phase_latency_s"])
         assert abs(harness.lifecycle_manager.metrics["recovery_latency_s"][0] - 1.35) < 1e-6
         assert all(action.get("key") != "Space" for action in third.decision.plan.actions)
         await harness.close()
