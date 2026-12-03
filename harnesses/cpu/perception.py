@@ -31,6 +31,8 @@ class VisualComponent:
     area: int
     bbox: tuple[int, int, int, int]
     centroid: tuple[float, float]
+    confidence: float = 1.0
+    seed: tuple[int, int] | None = None
 
 
 class ObservationImageCache:
@@ -162,10 +164,13 @@ def subtract_background(mask: Image.Image, background_ranges: Iterable[dict], *,
         255 if a and not b else 0 for a, b in zip(foreground.tobytes(), background.tobytes())))
 
 
-def connected_components(mask: Image.Image, *, min_area: int = 1) -> list[VisualComponent]:
+def connected_components(mask: Image.Image, *, min_area: int = 1,
+                         max_components: int = 256) -> list[VisualComponent]:
     """Extract 4-connected foreground components from a binary mask."""
     if min_area < 1:
         raise ValueError("min_area must be positive")
+    if max_components < 1:
+        raise ValueError("max_components must be positive")
     width, height = mask.size
     pixels = mask.convert("L").tobytes()
     seen = bytearray(width * height)
@@ -192,8 +197,36 @@ def connected_components(mask: Image.Image, *, min_area: int = 1) -> list[Visual
                         queue.append(neighbor)
         if area >= min_area:
             components.append(VisualComponent(area, (min_x, min_y, max_x + 1, max_y + 1),
-                (sx / area, sy / area)))
+                (sx / area, sy / area), 1.0, (index % width, index // width)))
+            if len(components) >= max_components:
+                break
     return components
+
+
+def connected_component_mask(mask: Image.Image, seed: tuple[int, int]) -> Image.Image:
+    """Return the bounded 4-connected foreground region containing seed."""
+    source = mask.convert("L")
+    width, height = source.size
+    sx, sy = int(seed[0]), int(seed[1])
+    if not (0 <= sx < width and 0 <= sy < height):
+        return Image.new("L", source.size, 0)
+    pixels = source.tobytes()
+    start = sy * width + sx
+    if pixels[start] == 0:
+        return Image.new("L", source.size, 0)
+    selected = bytearray(width * height)
+    selected[start] = 255
+    queue = [start]
+    while queue:
+        index = queue.pop()
+        x, y = index % width, index // width
+        for nx, ny in ((x-1,y),(x+1,y),(x,y-1),(x,y+1)):
+            if 0 <= nx < width and 0 <= ny < height:
+                neighbor = ny*width+nx
+                if pixels[neighbor] and not selected[neighbor]:
+                    selected[neighbor] = 255
+                    queue.append(neighbor)
+    return Image.frombytes("L", source.size, bytes(selected))
 
 
 def foreground_occupancy(mask: Image.Image) -> float:

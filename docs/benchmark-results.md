@@ -103,12 +103,13 @@ See the [control run 2 report](experiments/V8.1b-control-run2.md) and updated
 [V8.1f report](experiments/V8.1f.md). The V8.1f-run2 ABTI analysis used GPT-6-Luna
 medium; ABTI defaults are now GPT-6-Luna medium.
 
-V8.2a (observe-only), V8.2b (CPU objective learning), and V8.2c
-(reward-aware coaching) are implemented experiment profiles using three repeated
-seed-67 runs. `V8.1b-repeat` is the matched three-run reference; additional
-shared-seed cohorts use seed-qualified version labels. No V8.2 gameplay run has
-completed, so no V8.2 score row or performance claim is present. Historical rows
-above remain unchanged.
+V8.2 is the current complete-system profile and defaults to one four-game,
+300-second run at seed 67. Optional V8.2a/b/c profiles isolate objective reward
+observation, CPU learning, and reward-aware coaching. Additional repetitions are
+requested explicitly with `--runs N`. Earlier documentation described three-run
+V8.2 ablations and a three-run V8.1b reference; historical artifacts and result
+rows remain unchanged and are still accepted by ABTI. No canonical V8.2 gameplay
+run has completed, so no V8.2 score row or performance claim is present.
 
 ## Metric definitions and historical availability
 

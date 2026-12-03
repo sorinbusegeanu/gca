@@ -59,6 +59,38 @@ def test_version_profile_resolves_v71_and_rejects_inconsistent_protocol() -> Non
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
+def test_unversioned_standard_gga_dry_run_resolves_canonical_v82(tmp_path, capsys):
+    import asyncio
+    import json
+    from gca.gga_benchmark import run_gga_benchmark
+    args = parser().parse_args(["--suite", "gga-practice", "--dry-run",
+        "--output", str(tmp_path / "default-v82")])
+    assert asyncio.run(run_gga_benchmark(args)) == 0
+    config = json.loads(capsys.readouterr().out)
+    assert config["benchmark_version"] == "V8.2"
+    assert config["games"] == list(OFFICIAL_GAME_ORDER)
+    assert config["duration_s_per_game"] == 300
+    assert config["runs"] == 1 and config["seed"] == 67 and config["headless"]
+    assert config["agent"] == "hybrid" and config["hybrid_config"] == "V8.1"
+    assert config["model"] == "gpt-6-luna" and config["reasoning_effort"] == "medium"
+    assert config["hybrid_response_mode"] == "v8.1b-coaching"
+    assert config["objective_reward_mode"] == "coach"
+    assert all(config["capabilities"].values())
+
+
+def test_explicit_hybrid_profile_remains_available_without_version(tmp_path, capsys):
+    import asyncio
+    import json
+    from gca.gga_benchmark import run_gga_benchmark
+    args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+        "--hybrid-config", "V6", "--games", "off_line", "--duration-s", "1",
+        "--dry-run", "--output", str(tmp_path / "custom-profile")])
+    assert asyncio.run(run_gga_benchmark(args)) == 0
+    config = json.loads(capsys.readouterr().out)
+    assert config["benchmark_version"] is None
+    assert config["hybrid_config"] == "V6"
+
+
 @pytest.mark.parametrize(("elapsed_s", "previous_tick", "expected_tick", "expected_missed"), [
     (0.4, 1, 2, 0),
     (0.6, 1, 3, 1),

@@ -155,6 +155,13 @@ class ProgressIndicator:
             raise ValueError("extraction_parameters and applicability_conditions must be objects")
         parameters = dict(parameters)
         conditions = dict(conditions)
+        attribution_mode = parameters.get("attribution_mode", "mixed")
+        if attribution_mode not in {"action_dependent", "passive", "mixed", "delayed_action", "held_input"}:
+            raise ValueError("attribution_mode must be action_dependent, passive, mixed, delayed_action, or held_input")
+        for key in ("expected_action_ids", "expected_action_kinds"):
+            values = parameters.get(key, [])
+            if not isinstance(values, list) or any(not isinstance(value, str) or not value for value in values):
+                raise ValueError(f"{key} must be a list of nonempty strings")
         if method == "numeric_ocr" and parameters.get("numeric_format", "auto") not in {
                 "auto", "integer", "decimal", "percentage", "ratio"}:
             raise ValueError("numeric_ocr numeric_format must be auto, integer, decimal, percentage, or ratio")
@@ -325,6 +332,7 @@ class IndicatorMeasurement:
     visible_anchors: tuple[str, ...] = ()
     applicable_objective_ids: tuple[str, ...] | None = None
     lifecycle_epoch: int = 0
+    capture_timestamp_uncertain: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -737,6 +745,7 @@ class ObjectiveRewardEngine:
             self.metrics[key] = [] if key == "processing_latency_s" else 0
 
     def register(self, definitions: list[ProgressIndicator]) -> list[str]:
+        self.retire_obsolete()
         accepted = []
         for item in definitions:
             old = self.indicators.get(item.indicator_id)
@@ -823,6 +832,7 @@ class ObjectiveRewardEngine:
                 "action": events[0].get("action"), "dispatched_at": min(timestamps),
                 "episode_id": observation.episode_id, "scene_id": row.get("scene_id") or scene_id,
                 "context_key": original_context, "actual_input": True,
+                "dispatch_context_key": events[0].get("dispatch_context_key"),
                 "trial_id": row.get("trial_id") or row.get("candidate_trial_id"),
                 "held_keys": list(events[0].get("held_keys") or ()),
                 "held_buttons": list(events[0].get("held_buttons") or ())})
@@ -942,7 +952,13 @@ class ObjectiveRewardEngine:
             if unchanged:
                 self._pending_values.pop(indicator.indicator_id, None)
                 self._first_changed_measurements.pop(indicator.indicator_id, None)
-                self._confirmed_measurements[indicator.indicator_id] = measurement
+                # Keep the original confirmed numeric anchor when values are
+                # merely within tolerance; otherwise gradual increments never
+                # accumulate into an observable transition.
+                if not (isinstance(old_value, (int, float)) and
+                        isinstance(measurement.value, (int, float)) and
+                        tolerance > 0 and float(old_value) != float(measurement.value)):
+                    self._confirmed_measurements[indicator.indicator_id] = measurement
                 continue
             pending = self._pending_values.get(indicator.indicator_id)
             count = pending[1] + 1 if pending and pending[0] == measurement.value else 1
@@ -973,6 +989,26 @@ class ObjectiveRewardEngine:
                 if item.get("episode_id") == observation.episode_id and item.get("actual_input")
                 and item.get("scene_id") == measurement.scene_id
                 and transition_start <= float(item.get("dispatched_at", 0)) <= transition_end]
+            attribution_mode = indicator.extraction_parameters.get("attribution_mode", "mixed")
+            expected_ids = set(indicator.extraction_parameters.get("expected_action_ids", ()))
+            expected_kinds = set(indicator.extraction_parameters.get("expected_action_kinds", ()))
+            if attribution_mode == "passive":
+                eligible = []
+            elif attribution_mode == "held_input":
+                eligible = [row for row in eligible if row.get("held_keys") or row.get("held_buttons")]
+            elif attribution_mode in {"action_dependent", "delayed_action"}:
+                # Temporal proximity alone is insufficient: the indicator must
+                # declare action semantics that can explain this transition.
+                def explains(row):
+                    action = row.get("action")
+                    action_kind = action.get("action") if isinstance(action, dict) else action
+                    return (str(row.get("candidate_id")) in expected_ids or
+                            str(action_kind) in expected_kinds)
+                eligible = [row for row in eligible if explains(row)]
+            else:
+                # Mixed/passive progression remains an observation unless a
+                # specific expected action explains the transition.
+                eligible = [row for row in eligible if str(row.get("candidate_id")) in expected_ids]
             trials: dict[str, list[dict[str, Any]]] = {}
             for item in eligible:
                 trial = str(item.get("trial_id") or
@@ -984,8 +1020,9 @@ class ObjectiveRewardEngine:
             interval = max(.1, first_changed.captured_at_monotonic_s - previous.captured_at_monotonic_s)
             causal_window = interval + delayed_window
             temporal_support = max(0.0, min(1.0, 1.0 - max(0.0, latency or 0.0) / max(.1, causal_window)))
-            attribution_confidence = (max(.50, min(.95, .55 + .4 * temporal_support))
-                                      if winner_rows and len(trials) == 1 else 0.0)
+            attribution_confidence = (max(.50, min(.95, .75 + .2 * temporal_support))
+                                      if winner_rows and len(trials) == 1 and
+                                      not measurement.capture_timestamp_uncertain else 0.0)
             attributed_execution_ids = tuple(dict.fromkeys(str(row["execution_id"])
                 for row in winner_rows if row.get("execution_id")))
             attributed_dispatch_ids = tuple(str(row["physical_dispatch_id"])
@@ -1003,7 +1040,8 @@ class ObjectiveRewardEngine:
                 parts, f"{indicator.label} changed {old_value!r} -> {measurement.value!r}; {classification}",
                 attributed_dispatch_ids=attributed_dispatch_ids,
                 semantic_confidence=indicator.confidence, objective_relevance=relevance,
-                learning_eligible=(measurement.confidence >= self.min_extraction_confidence and
+                learning_eligible=(original_context is not None and bool(attributed_dispatch_ids) and
+                    measurement.confidence >= self.min_extraction_confidence and
                     indicator.confidence >= self.min_semantic_confidence and
                     relevance >= self.min_objective_relevance and
                     attribution_confidence >= self.min_attribution_confidence and candidate_id is not None))
@@ -1026,9 +1064,13 @@ class ObjectiveRewardEngine:
                         lifecycle_state=lifecycle_state, objective_ids=objective_ids,
                         visible_anchors=visible_anchors, has_screenshot=True):
                     self.extraction_health[ident]["last_applicable"] = False
+                    self.extraction_health[ident].setdefault("last_inapplicable_at", now)
                     continue
                 self.extraction_health[ident]["last_applicable"] = True
+                self.extraction_health[ident]["last_inapplicable_at"] = None
                 health = self.extraction_health[ident]
+                health["last_applicable_observation_id"] = observation.observation_id
+                health["last_applicable_at"] = float(observation.captured_at_monotonic_s or now)
                 if len(health["recent"]) >= 8 and health["valid_rate"] < .4:
                     self.metrics["rediscovery_requests"] += 1
                 if any(key.startswith(ident + "|") for key in self._pending):
@@ -1040,10 +1082,47 @@ class ObjectiveRewardEngine:
                     self._previous_screenshot, observation.episode_id, scene_id, lifecycle_state,
                     tuple(sorted(visible_anchors)),
                     tuple(sorted(objective_ids)) if objective_ids is not None else None,
-                    self._lifecycle_epoch))
+                    self._lifecycle_epoch,
+                    bool(getattr(observation, "capture_timestamp_uncertain", False))))
                 self._pending[key] = task; self.metrics["scheduled"] += 1
         self._previous_screenshot = screenshot
         return emitted
+
+    def rediscovery_diagnostics(self, *, now: float | None = None) -> list[dict[str, Any]]:
+        now = time.monotonic() if now is None else now
+        result = []
+        for ident, item in self.extraction_health.items():
+            applicable_at = item.get("last_applicable_at")
+            inapplicable_at = item.get("last_inapplicable_at")
+            unavailable = bool(applicable_at is not None and now - applicable_at > 10.0
+                and item.get("last_successful_at") is None)
+            obsolete = bool(inapplicable_at is not None and now - inapplicable_at > 90.0)
+            unhealthy = len(item.get("recent", ())) >= 4 and item.get("valid_rate", 1.0) < .5
+            if unavailable or obsolete or unhealthy:
+                result.append({"indicator_id": ident,
+                    "reason": "obsolete_inapplicability" if obsolete else
+                        "expected_but_unavailable" if unavailable else "low_recent_validity",
+                    "last_applicable_at": applicable_at,
+                    "last_successful_at": item.get("last_successful_at"),
+                    "consecutive_failures": item.get("consecutive_failures", 0),
+                    "valid_rate": item.get("valid_rate")})
+        return result
+
+    def retire_obsolete(self, *, now: float | None = None, age_s: float = 90.0) -> list[str]:
+        now = time.monotonic() if now is None else now
+        retired = []
+        for ident, health in list(self.extraction_health.items()):
+            since = health.get("last_inapplicable_at")
+            if health.get("last_applicable") is not False or since is None or now - since < age_s:
+                continue
+            for key, task in list(self._pending.items()):
+                if key.startswith(ident + "|"):
+                    task.cancel(); self._pending.pop(key, None)
+            self.indicators.pop(ident, None); self.measurements.pop(ident, None)
+            self._confirmed_measurements.pop(ident, None); self.extraction_health.pop(ident, None)
+            retired.append(ident)
+        self.metrics["discovered"] = len(self.indicators)
+        return retired
 
     async def _extract(self, indicator: ProgressIndicator, screenshot: str,
                        observation_id: str, captured: float,
@@ -1051,15 +1130,16 @@ class ObjectiveRewardEngine:
                        scene_id: str | None, lifecycle_state: str | None,
                        visible_anchors: tuple[str, ...],
                        applicable_objective_ids: tuple[str, ...] | None,
-                       lifecycle_epoch: int) -> IndicatorMeasurement:
+                       lifecycle_epoch: int, capture_timestamp_uncertain: bool = False) -> IndicatorMeasurement:
         async with self._workers:
-            return await asyncio.to_thread(extract_indicator, indicator, screenshot,
+            measurement = await asyncio.to_thread(extract_indicator, indicator, screenshot,
                 observation_id=observation_id, captured_at_monotonic_s=captured,
                 previous_screenshot=previous_screenshot, episode_id=episode_id,
                 scene_id=scene_id, lifecycle_state=lifecycle_state,
                 visible_anchors=visible_anchors,
                 applicable_objective_ids=applicable_objective_ids,
                 lifecycle_epoch=lifecycle_epoch)
+            return replace(measurement, capture_timestamp_uncertain=capture_timestamp_uncertain)
 
     def _applicable(self, indicator: ProgressIndicator, *, scene_id: str | None,
                     lifecycle_state: str | None, objective_ids: set[str] | None,

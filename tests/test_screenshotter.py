@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import time
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +30,32 @@ def test_capture_reports_individual_timing_stages(tmp_path):
         assert all(value >= 0 for value in screenshotter.last_capture_timing_s.values())
 
     asyncio.run(run())
+
+
+def test_periodic_capture_timestamp_is_rpc_start_and_keeps_rpc_completion(tmp_path):
+    image = Image.new("RGB", (8, 8), "white")
+    buffer = BytesIO(); image.save(buffer, format="PNG")
+    class Session:
+        async def send(self, method, params):
+            assert method == "Page.captureScreenshot"
+            await asyncio.sleep(.01)
+            return {"data": base64.b64encode(buffer.getvalue()).decode()}
+    async def run():
+        capture = await CDPScreenshotter(ScreenshotConfig(8, 8, tmp_path)).capture_with_metadata(
+            context=object(), page=object(), name="periodic.png",
+            new_cdp_session=lambda: asyncio.sleep(0, result=Session()))
+        assert capture.metadata["captured_at_monotonic_s"] < capture.metadata["rpc_completed_monotonic_s"]
+        assert capture.metadata["timestamp_uncertain"] is False
+        assert capture.metadata["persistence_latency_s"] >= 0
+    asyncio.run(run())
+
+
+def test_harness_observation_accepts_capture_timestamp_uncertainty():
+    from harnesses.base import HarnessObservation
+    observation = HarnessObservation(step_index=1, t=0.2,
+        captured_at_monotonic_s=12.0, capture_completed_monotonic_s=12.01,
+        capture_timestamp_uncertain=True)
+    assert observation.capture_timestamp_uncertain
 
 
 def test_optional_screencast_keeps_bounded_fresh_frames_and_acks(tmp_path):
@@ -83,12 +110,18 @@ def test_screencast_capture_persists_png_and_records_source_timestamp(tmp_path):
         session.handlers["Page.screencastFrame"]({"data": base64.b64encode(buffer.getvalue()).decode(),
             "sessionId": 1, "metadata": {"timestamp": 2.0}})
         await asyncio.sleep(0)
-        path = await screenshotter.capture(context=object(), page=object(), name="stream.png",
+        result = await screenshotter.capture_with_metadata(context=object(), page=object(), name="stream.png",
             new_cdp_session=lambda: asyncio.sleep(0, result=session))
+        path = result.path
         with Image.open(path) as persisted:
             assert persisted.format == "PNG" and persisted.size == (8, 8)
-        assert screenshotter.last_frame_metadata["source"] == "cdp_screencast"
-        assert screenshotter.last_frame_metadata["cdp_timestamp"] == 2.0
+        assert result.metadata["source"] == "cdp_screencast"
+        assert result.metadata["cdp_timestamp"] == 2.0
+        assert result.metadata["timestamp_uncertain"] is True
+        prior_frame = screenshotter.latest_screencast_frame()
+        screenshotter.begin_episode(time.monotonic() + .001)
+        assert screenshotter.latest_screencast_frame() is None
+        assert prior_frame is not None and len(screenshotter.screencast_frames) == 0
         await screenshotter.stop_screencast()
 
     asyncio.run(run())

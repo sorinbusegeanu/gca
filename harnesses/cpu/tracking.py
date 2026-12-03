@@ -154,7 +154,7 @@ class ObjectTracker:
             mask = color_mask(image, description.color_ranges, color_space=description.color_space)
         else:
             return list(self.tracks.values())
-        components = connected_components(mask, min_area=description.min_area)
+        components = connected_components(mask, min_area=description.min_area, max_components=128)
         components = [component for component in components
             if (description.max_area is None or component.area <= description.max_area)
             and self._shape_matches(component, description.shape)]
@@ -191,26 +191,53 @@ class ObjectTracker:
             int((tx+tw)*template_image.width), int((ty+th)*template_image.height))).convert("L")
         if not template.width or not template.height:
             return []
-        template = template.resize((24, 24), Image.Resampling.BILINEAR)
         roi = image.convert("L")
         width, height = roi.width, roi.height
-        if width < 24 or height < 24:
+        if width < 8 or height < 8:
             return []
-        step_x, step_y = max(1, roi.width // 32), max(1, roi.height // 32)
-        best = (float("inf"), 0, 0, 24, 24)
-        for y in range(0, max(1, height - 24 + 1), step_y):
-            for x in range(0, max(1, width - 24 + 1), step_x):
-                patch = roi.crop((x, y, min(width, x+24), min(height, y+24))).resize((24, 24))
-                error = ImageStat.Stat(ImageChops.difference(patch, template)).mean[0] / 255.0
-                if error < best[0]:
-                    best = (error, x, y, min(width, x+24), min(height, y+24))
-        similarity = 1.0 - best[0]
-        if similarity < description.template_threshold:
-            return []
-        _, x0, y0, x1, y1 = best
-        return [VisualComponent((x1-x0)*(y1-y0),
-            (x0+offset_x, y0+offset_y, x1+offset_x, y1+offset_y),
-            ((x0+x1)/2+offset_x, (y0+y1)/2+offset_y))]
+        detections = []
+        # Preserve source dimensions and search a bounded scale pyramid.
+        for scale in (.65, .8, 1.0, 1.25, 1.5, 2.0):
+            tw, th = max(8, round(template.width*scale)), max(8, round(template.height*scale))
+            if tw > width or th > height:
+                continue
+            candidate = template.resize((tw, th), Image.Resampling.BILINEAR)
+            step_x, step_y = max(1, tw//3), max(1, th//3)
+            positions = 0
+            for y in range(0, height-th+1, step_y):
+                for x in range(0, width-tw+1, step_x):
+                    positions += 1
+                    if positions > 256:
+                        break
+                    patch = roi.crop((x, y, x+tw, y+th))
+                    similarity = 1.0 - ImageStat.Stat(
+                        ImageChops.difference(patch, candidate)).mean[0] / 255.0
+                    area = tw*th
+                    component = VisualComponent(area, (x, y, x+tw, y+th),
+                        (x+tw/2, y+th/2), similarity, (x, y))
+                    if (similarity >= description.template_threshold and
+                            description.min_area <= area <= (description.max_area or width*height) and
+                            ObjectTracker._shape_matches(component, description.shape)):
+                        detections.append(VisualComponent(area,
+                            (x+offset_x, y+offset_y, x+tw+offset_x, y+th+offset_y),
+                            (x+tw/2+offset_x, y+th/2+offset_y), similarity,
+                            (x+offset_x, y+offset_y)))
+                if positions > 256:
+                    break
+        kept = []
+        for item in sorted(detections, key=lambda row: row.confidence, reverse=True):
+            x0,y0,x1,y1 = item.bbox
+            overlaps = False
+            for prior in kept:
+                a0,b0,a1,b1 = prior.bbox
+                intersection = max(0,min(x1,a1)-max(x0,a0))*max(0,min(y1,b1)-max(y0,b0))
+                if intersection / max(1, min(item.area, prior.area)) > .5:
+                    overlaps = True; break
+            if not overlaps:
+                kept.append(item)
+            if len(kept) >= 16:
+                break
+        return kept
 
     def _associate(self, components: list[VisualComponent], description: VisualEntityDescription,
                    observation_id: str, timestamp_s: float,
@@ -228,12 +255,13 @@ class ObjectTracker:
             if prior:
                 dt = max(1e-3, timestamp_s - prior.last_timestamp_s)
                 velocity = ((cx - prior.centroid[0]) / dt, (cy - prior.centroid[1]) / dt)
-                confidence = max(.25, min(1.0, prior.confidence * .85 + .15 * (1 - distance / self.max_distance)))
+                confidence = max(.25, min(1.0, prior.confidence * .65 +
+                    .2 * (1 - distance / self.max_distance) + .15 * component.confidence))
                 remaining.discard(track_id)
             else:
                 track_id = f"entity:{description.entity_type}:{self._next_id}"
                 self._next_id += 1
-                velocity, confidence = (0.0, 0.0), .5
+                velocity, confidence = (0.0, 0.0), max(.25, min(1.0, .35 + .65 * component.confidence))
             updated[track_id] = VisualTrack(track_id, description.entity_type,
                 description.semantic_role, bbox, (cx, cy),
                 velocity, confidence, observation_id, timestamp_s)
@@ -259,6 +287,8 @@ class SurvivalSignal:
     current_survival_s: float = 0.0
     longest_survival_s: float = 0.0
     death_count: int = 0
+    recovery_count: int = 0
+    restart_count: int = 0
 
 
 class SurvivalAssessor:
@@ -277,6 +307,10 @@ class SurvivalAssessor:
         self._death_count = 0
         self._was_terminal = False
         self._health_identity: tuple[str | None, int | None] = (None, None)
+        self._previous_health_timestamp: float | None = None
+        self._last_lifecycle_state: str | None = None
+        self._recovery_count = 0
+        self._restart_count = 0
 
     def observe(self, *, episode_id: str, timestamp_s: float, lifecycle_state: str,
                 health_value: float | None = None,
@@ -292,6 +326,9 @@ class SurvivalAssessor:
         if health_value is not None and self._health_identity != (None, None) and health_identity != self._health_identity:
             self._previous_health = None
             evidence.append("health indicator identity or revision changed; baseline reset")
+        if health_value is not None and self._previous_health_timestamp is not None and timestamp_s < self._previous_health_timestamp:
+            health_value = None
+            evidence.append("obsolete health measurement ignored")
         if health_value is not None:
             self._health_identity = health_identity
         if lifecycle_state == "active":
@@ -310,7 +347,9 @@ class SurvivalAssessor:
         closest = None
         closest_id = None
         if player_position is not None and threats:
-            eligible = [track for track in threats if track.confidence >= .25]
+            eligible = [track for track in threats if track.confidence >= .35 and
+                        track.missed_observations == 0 and
+                        0 <= timestamp_s - track.last_timestamp_s <= 1.0]
             if eligible:
                 nearest = min(eligible, key=lambda track: math.dist(player_position, track.centroid))
                 closest = math.dist(player_position, nearest.centroid)
@@ -322,16 +361,33 @@ class SurvivalAssessor:
         if closing:
             evidence.append("nearest threat is approaching")
         terminal = lifecycle_state in {"failure", "recovery", "recovery_exhausted"}
+        death_event = lifecycle_state == "failure" and self._last_lifecycle_state != "failure"
+        restart_event = lifecycle_state == "active" and self._last_lifecycle_state in {
+            "failure", "recovery", "recovery_exhausted", "title"}
+        if death_event:
+            self._death_count += 1
+            evidence.append("confirmed failure/death transition")
+        if lifecycle_state == "recovery" and self._last_lifecycle_state != "recovery":
+            self._recovery_count += 1
+        if restart_event:
+            self._restart_count += 1
+            self._previous_health = None
+            self._previous_health_timestamp = None
+            evidence.append("active gameplay restarted")
         if terminal and not self._was_terminal:
-            self._death_count += int(lifecycle_state in {"failure", "recovery", "recovery_exhausted"})
             evidence.append(f"lifecycle={lifecycle_state}")
         self._was_terminal = terminal
         if terminal:
             self._previous_health = None
-        if lifecycle_state in {"active", "failure", "success"}:
-            self._previous_health = health_value if health_value is not None else self._previous_health
+            self._previous_health_timestamp = None
+        elif lifecycle_state == "active" and health_value is not None:
+            self._previous_health = health_value
+            self._previous_health_timestamp = timestamp_s
         self._previous_threat_distance = closest
         self._previous_threat_id = closest_id
-        return SurvivalSignal(health_delta, health_loss, closest, closing, terminal,
+        self._last_lifecycle_state = lifecycle_state
+        return SurvivalSignal(health_delta, health_loss, closest, closing,
+            bool(death_event or restart_event),
             self._longest_survival_s, tuple(evidence), self._current_survival_s,
-            self._longest_survival_s, self._death_count)
+            self._longest_survival_s, self._death_count, self._recovery_count,
+            self._restart_count)

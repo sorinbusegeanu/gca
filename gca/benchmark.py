@@ -454,7 +454,7 @@ def parser() -> argparse.ArgumentParser:
     harness = baseline.get("harness", {})
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset", "cpu-smoke"), default="v0", help="benchmark suite; V0 remains the default")
-    result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid"), default="vlm",
+    result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid"), default=None,
                         help="GGA agent implementation (only applies to --suite gga-practice)")
     result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B", "V6.3-4B-Native", "V6.4-4B-Native", "V6.4-4B-Structured", "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7", "V7.1", "V8.0", "V8.1"),
                         help="named hybrid experiment profile; V6.3-4B-Native uses the native Qwen action format")
@@ -490,7 +490,7 @@ def parser() -> argparse.ArgumentParser:
                        "semantic-learning", "reusable-behaviors", "productive-persistence",
                        "mechanics-experiments", "continuous-capture"):
         result.add_argument(f"--{capability}", action=argparse.BooleanOptionalAction,
-                            default=False, help=f"enable experimental {capability.replace('-', ' ')} capability")
+                            default=True, help=f"enable or disable {capability.replace('-', ' ')} capability")
     result.add_argument("--controller-decision-budget-ms", type=float, default=150.0,
                         help="generated-controller compute deadline per 200 ms decision grid (maximum 200)")
     result.add_argument("--controller-max-lifetime-s", type=float, default=120.0,

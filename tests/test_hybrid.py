@@ -110,6 +110,45 @@ def test_native_qwen_decoder_converts_normalized_tool_coordinates_to_viewport_pi
     assert actions == [{"action": "click", "x": 320, "y": 120}]
 
 
+def test_productive_macro_repeat_gets_fresh_identity_and_recompilation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.cpu.programs import ExecutionProgressTracker
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", capabilities=CapabilityConfig(productive_persistence=True))
+    harness._game = SimpleNamespace(width=100, height=100, player=SimpleNamespace(
+        controls=SimpleNamespace(allowed_keys=("Space",), lifecycle_keys=(), allow_clicks=True)))
+    harness.lifecycle_manager.state = "active"
+    harness.scene_id = "scene-1"
+    harness.metrics = {"response_mode_events": []}
+    screenshot = tmp_path / "current.png"
+    Image.new("RGB", (100, 100), "black").save(screenshot)
+    now = time.monotonic()
+    request = StrategicRequest("old-request", "ep", "old-observation", now-1,
+        now, "collect", source_scene_id="scene-1", source_screenshot_path=str(screenshot))
+    program = compile_action_program("tap Space", allowed_keys={"Space"}, width=100,
+        height=100, scene_dependent=True)
+    source = StrategicProposal(request, ActionPlan.empty(), now-1, response_mode="macro",
+        action_program=program, macro_id="macro-old", proposal_id="proposal-old")
+    harness._productive_macro_sources["macro-old"] = source
+    tracker = ExecutionProgressTracker()
+    record = tracker.start("macro-old", execution_type="macro", objective="collect",
+        timestamp_s=now-1, max_repetitions=2, duration_budget_s=15)
+    record.positive_rewards = .8
+    tracker.finish("macro-old", state="completed", reason="end of bounded sequence")
+    harness.execution_progress_tracker = tracker
+    harness._productive_repeat_queue = ["macro-old"]
+    monkeypatch.setattr(harness, "_applicability_failures", lambda proposal, obs: [])
+    observation = HarnessObservation(1, 1, screenshot_path=screenshot,
+        episode_id="ep", observation_id="fresh", captured_at_monotonic_s=now)
+    repeated = harness._build_productive_repeat(observation)
+    assert repeated is not None
+    assert repeated.macro_id != "macro-old" and repeated.proposal_id != "proposal-old"
+    assert repeated.request.observation_id == "fresh"
+    assert repeated.action_program.source == "tap Space"
+    assert repeated.repetition_count == 1
+
+
 def test_dynamic_response_schemas_are_cached_per_contract_and_candidate_set():
     first = structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, {"a", "b"})
     second = structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, {"b", "a"})

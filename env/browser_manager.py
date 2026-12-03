@@ -164,6 +164,15 @@ class ScreencastFrame:
     captured_at_monotonic_s: float
     cdp_timestamp: float | None
     frame_id: int
+    timestamp_uncertainty_s: float | None = None
+    receipt_monotonic_s: float | None = None
+    timestamp_uncertain: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class ScreenshotCapture:
+    path: Path
+    metadata: Mapping[str, object]
 
 
 class CDPScreenshotter:
@@ -177,7 +186,10 @@ class CDPScreenshotter:
             maxlen=max(1, config.screencast_max_frames))
         self._screencast_handler = None
         self._screencast_id = 0
-        self.last_frame_metadata: dict[str, object] = {}
+        self._episode_boundary_monotonic_s = time.monotonic()
+        self._cdp_clock_offsets: deque[float] = deque(maxlen=8)
+        self._episode_cdp_timestamp_floor: float | None = None
+        self._last_cdp_timestamp: float | None = None
 
     async def start_screencast(self, *, context: BrowserContext | None,
                                page: Page | None,
@@ -192,21 +204,46 @@ class CDPScreenshotter:
             self._cdp_session = await new_cdp_session()
         if self._screencast_handler is not None:
             return
+        self.screencast_frames.clear()
+        self._cdp_clock_offsets.clear()
+        self._last_cdp_timestamp = None
 
         def on_frame(event: Mapping[str, object]) -> None:
             try:
                 frame_data = base64.b64decode(str(event["data"]))
                 metadata = event.get("metadata", {})
                 timestamp = metadata.get("timestamp") if isinstance(metadata, Mapping) else None
+                cdp_timestamp = float(timestamp) if isinstance(timestamp, (int, float)) else None
+                if (cdp_timestamp is not None and self._episode_cdp_timestamp_floor is not None
+                        and cdp_timestamp <= self._episode_cdp_timestamp_floor):
+                    session_id = event.get("sessionId")
+                    if isinstance(session_id, int):
+                        asyncio.get_running_loop().create_task(self._cdp_session.send(
+                            "Page.screencastFrameAck", {"sessionId": session_id}))
+                    return
+                if (cdp_timestamp is not None and self._last_cdp_timestamp is not None
+                        and cdp_timestamp < self._last_cdp_timestamp):
+                    session_id = event.get("sessionId")
+                    if isinstance(session_id, int):
+                        asyncio.get_running_loop().create_task(self._cdp_session.send(
+                            "Page.screencastFrameAck", {"sessionId": session_id}))
+                    return
                 self._screencast_id += 1
+                received = time.monotonic()
+                if cdp_timestamp is not None:
+                    self._cdp_clock_offsets.append(received - cdp_timestamp)
+                    self._last_cdp_timestamp = cdp_timestamp
+                offsets = sorted(self._cdp_clock_offsets)
+                stable_mapping = (len(offsets) >= 3 and offsets[-1] - offsets[0] <= .03)
+                offset = offsets[(len(offsets)-1)//2] if offsets else 0.0
+                mapped = (cdp_timestamp + offset if cdp_timestamp is not None else received)
+                # Earliest observed offset is the conservative causal boundary.
+                if stable_mapping and cdp_timestamp is not None:
+                    mapped = cdp_timestamp + offsets[0]
+                uncertainty = (max(.01, offsets[-1] - offsets[0]) if stable_mapping else None)
                 self.screencast_frames.append(ScreencastFrame(
-                    frame_data, time.monotonic(),
-                    float(timestamp) if isinstance(timestamp, (int, float)) else None,
-                    self._screencast_id))
-                self.last_frame_metadata = {"frame_id": self._screencast_id,
-                    "captured_at_monotonic_s": self.screencast_frames[-1].captured_at_monotonic_s,
-                    "cdp_timestamp": self.screencast_frames[-1].cdp_timestamp,
-                    "source": "cdp_screencast"}
+                    frame_data, mapped, cdp_timestamp, self._screencast_id,
+                    uncertainty, received, not stable_mapping))
                 session_id = event.get("sessionId")
                 if isinstance(session_id, int):
                     asyncio.get_running_loop().create_task(self._cdp_session.send(
@@ -234,11 +271,25 @@ class CDPScreenshotter:
                 pass
             self._screencast_handler = None
 
+    def begin_episode(self, boundary_monotonic_s: float | None = None) -> None:
+        """Start a new observation epoch and discard frames from prior episodes."""
+        prior_timestamps = [frame.cdp_timestamp for frame in self.screencast_frames
+                            if frame.cdp_timestamp is not None]
+        self._episode_cdp_timestamp_floor = max(prior_timestamps) if prior_timestamps else None
+        self.screencast_frames.clear()
+        self._cdp_clock_offsets.clear()
+        self._last_cdp_timestamp = self._episode_cdp_timestamp_floor
+        self._episode_boundary_monotonic_s = (time.monotonic() if boundary_monotonic_s is None
+                                              else float(boundary_monotonic_s))
+
     def latest_screencast_frame(self, *, max_age_s: float = .2) -> ScreencastFrame | None:
         if not self.screencast_frames:
             return None
         frame = self.screencast_frames[-1]
-        return frame if time.monotonic() - frame.captured_at_monotonic_s <= max_age_s else None
+        now = time.monotonic()
+        return (frame if frame.captured_at_monotonic_s >= self._episode_boundary_monotonic_s
+                and frame.captured_at_monotonic_s <= now + .05
+                and now - frame.captured_at_monotonic_s <= max_age_s else None)
 
     async def capture(
         self,
@@ -248,6 +299,13 @@ class CDPScreenshotter:
         name: str,
         new_cdp_session: Callable[[], Awaitable[CDPSession]],
     ) -> Path:
+        return (await self.capture_with_metadata(context=context, page=page, name=name,
+            new_cdp_session=new_cdp_session)).path
+
+    async def capture_with_metadata(
+        self, *, context: BrowserContext | None, page: Page | None, name: str,
+        new_cdp_session: Callable[[], Awaitable[CDPSession]],
+    ) -> ScreenshotCapture:
         target = self.config.screenshot_dir / name
         total_started = time.perf_counter()
         if not context or not page:
@@ -262,18 +320,25 @@ class CDPScreenshotter:
         if frame is not None:
             decoded = frame.data
             rpc_s = 0.0
-            self.last_frame_metadata = {"frame_id": frame.frame_id,
-                "captured_at_monotonic_s": frame.captured_at_monotonic_s,
-                "cdp_timestamp": frame.cdp_timestamp, "source": "cdp_screencast"}
+            capture_started_monotonic_s = frame.captured_at_monotonic_s
+            metadata = {"frame_id": frame.frame_id,
+                "captured_at_monotonic_s": capture_started_monotonic_s,
+                "cdp_timestamp": frame.cdp_timestamp,
+                "receipt_monotonic_s": frame.receipt_monotonic_s,
+                "timestamp_uncertainty_s": frame.timestamp_uncertainty_s,
+                "timestamp_uncertain": frame.timestamp_uncertain, "source": "cdp_screencast"}
         else:
+            capture_started_monotonic_s = time.monotonic()
             result = await self._cdp_session.send(
                 "Page.captureScreenshot",
                 {"format": "png", "optimizeForSpeed": self.config.fast_png,
                  "captureBeyondViewport": False, "fromSurface": True})
             rpc_s = time.perf_counter() - rpc_started
+            rpc_completed_monotonic_s = time.monotonic()
             decoded = base64.b64decode(result["data"])
-            self.last_frame_metadata = {"captured_at_monotonic_s": time.monotonic(),
-                                        "source": "periodic_cdp_screenshot"}
+            metadata = {"captured_at_monotonic_s": capture_started_monotonic_s,
+                "rpc_completed_monotonic_s": rpc_completed_monotonic_s,
+                "timestamp_uncertain": False, "source": "periodic_cdp_screenshot"}
         decode_started = time.perf_counter()
         with Image.open(BytesIO(decoded)) as opened:
             original_format = opened.format
@@ -299,7 +364,10 @@ class CDPScreenshotter:
             "persistence_s": persist_s,
             "total_s": time.perf_counter() - total_started,
         }
-        return target
+        metadata = {**metadata, "frame_age_s": max(0.0, time.monotonic() - capture_started_monotonic_s),
+                    "persistence_latency_s": persist_s, "capture_duration_s": rpc_s,
+                    "timing_s": dict(self.last_capture_timing_s)}
+        return ScreenshotCapture(target, metadata)
 
     def _normalize_size(self, data: bytes) -> bytes:
         target_size = (self.config.width, self.config.height)
@@ -716,6 +784,11 @@ class BrowserGameManager:
             name=name,
             new_cdp_session=self._new_cdp_session,
         )
+
+    async def capture_screenshot_with_metadata(self, name: str) -> ScreenshotCapture:
+        return await self._screenshotter.capture_with_metadata(
+            context=self.context, page=self.page, name=name,
+            new_cdp_session=self._new_cdp_session)
 
     async def get_game_state(self) -> Optional[dict]:
         if not self.page:

@@ -109,6 +109,7 @@ class AdaptiveExplorer:
         self._active_trial_candidate_id: str | None = None
         self._active_trial_remaining = 0
         self._active_trial_id: str | None = None
+        self._active_trial_context_key: str | None = None
         self.last_trial_horizon_s = 0.2
         self._guidance: StrategicGuidance | None = None
         self._guidance_signature: tuple[Any, ...] | None = None
@@ -118,6 +119,7 @@ class AdaptiveExplorer:
         self.last_guidance_effect: dict[str, Any] = {}
         self.last_penalty_effect: dict[str, Any] = {}
         self._action_penalties: dict[str, float] = {}
+        self._mechanics_preferences: dict[str, float] = {}
         self._objective_reward_event_ids: set[str] = set()
         self.objective_reward_updates: list[dict[str, Any]] = []
 
@@ -216,8 +218,10 @@ class AdaptiveExplorer:
         self._active_trial_candidate_id = None
         self._active_trial_remaining = 0
         self._active_trial_id = None
+        self._active_trial_context_key = None
         self._guidance = None
         self._action_penalties.clear()
+        self._mechanics_preferences.clear()
         self._objective_reward_event_ids.clear()
         self.objective_reward_updates.clear()
         self._guidance_signature = None
@@ -399,6 +403,7 @@ class AdaptiveExplorer:
             self._active_trial_candidate_id = None
             self._active_trial_remaining = 0
             self._active_trial_id = None
+            self._active_trial_context_key = None
         has_outcome = observation.action_outcome is not None
         pending_items = [(None, self._pending), *self._deferred_pending.items()]
         for deferred_id, pending in pending_items:
@@ -495,7 +500,9 @@ class AdaptiveExplorer:
                                measurement_confidence: float | None = None,
                                indicator_confidence: float | None = None,
                                objective_relevance: float | None = None,
-                               attribution_confidence: float | None = None) -> bool:
+                               attribution_confidence: float | None = None,
+                               trial_ids: tuple[str, ...] = (),
+                               physical_dispatch_ids: tuple[str, ...] = ()) -> bool:
         """Add objective evidence independently of actual UCB action trials."""
         dimensions = (
             self.config.min_measurement_confidence if measurement_confidence is None else measurement_confidence,
@@ -505,7 +512,8 @@ class AdaptiveExplorer:
         )
         minimums = (self.config.min_measurement_confidence, self.config.min_indicator_confidence,
                     self.config.min_objective_relevance, self.config.min_attribution_confidence)
-        if (not self.config.objective_reward_enabled or not candidate_id or
+        if (not self.config.objective_reward_enabled or not candidate_id or not context_key or
+                not trial_ids or not physical_dispatch_ids or
                 any(not math.isfinite(value) or value < minimum
                     for value, minimum in zip(dimensions, minimums)) or
                 not math.isfinite(reward) or reward == 0 or
@@ -513,9 +521,7 @@ class AdaptiveExplorer:
             return False
         # The candidate may have disappeared after dispatch; provenance, not the
         # current candidate list, determines whether delayed evidence is eligible.
-        if candidate_id not in self._candidate_contexts and context_key is None:
-            return False
-        context = context_key or "unknown"
+        context = context_key
         weight = math.prod(max(0.0, min(1.0, value)) for value in dimensions)
         for stat_context in self._context_chain(context):
             key = (stat_context, candidate_id)
@@ -575,6 +581,7 @@ class AdaptiveExplorer:
                 self._active_trial_action = None
                 self._active_trial_remaining = 0
                 self._active_trial_id = None
+                self._active_trial_context_key = None
             guided_rng_state = self.rng.getstate()
             guided_value = self._guidance
             action_index, rationale = self._select(context_key, force_explore=recovering)
@@ -594,6 +601,7 @@ class AdaptiveExplorer:
             self._active_trial_action = action_index
             self._active_trial_candidate_id = self._action_id(action_index, self.candidates[action_index])
             self._active_trial_id = uuid.uuid4().hex
+            self._active_trial_context_key = context_key
             self.last_penalty_effect = {"selection_changed": False,
                 "selected_action_id": self._action_id(action_index, self.candidates[action_index]),
                 "counterfactual_action_id": None,
@@ -665,7 +673,8 @@ class AdaptiveExplorer:
         # Candidate identity is derived from its canonical action before viewport
         # coordinates are expanded for execution.
         action_id = self._action_id(action_index, self.candidates[action_index])
-        self._pending = (action_id, context_key, features.difference if features else 0.0)
+        trial_context = self._active_trial_context_key or context_key
+        self._pending = (action_id, trial_context, features.difference if features else 0.0)
         duration = max(0.2, observation.remaining_s or 0.2)
         decision = Decision(
             plan=ActionPlan([action]),
@@ -687,7 +696,7 @@ class AdaptiveExplorer:
             max_observation_age_s=1.0,
             candidate_id=action_id,
             candidate_trial_id=self._active_trial_id,
-            candidate_context_key=context_key,
+            candidate_context_key=trial_context,
             candidate_scene_id=self.scene_id,
         )
         self._last_observation = observation
@@ -709,6 +718,7 @@ class AdaptiveExplorer:
             self._active_trial_candidate_id = None
             self._active_trial_remaining = 0
             self._active_trial_id = None
+            self._active_trial_context_key = None
         self._guidance = guidance
         self._guidance_signature = signature
 
@@ -726,6 +736,12 @@ class AdaptiveExplorer:
                 self._active_trial_candidate_id = None
                 self._active_trial_remaining = 0
                 self._active_trial_id = None
+                self._active_trial_context_key = None
+
+    def set_mechanics_preferences(self, preferences: dict[str, float]) -> None:
+        self._mechanics_preferences = {str(key): min(.5, max(0.0, float(value)))
+            for key, value in preferences.items()
+            if math.isfinite(float(value)) and float(value) > 0}
 
     def action_candidates(self) -> tuple[dict[str, Any], ...]:
         return tuple({"id": self._action_id(index, action), "action": {
@@ -816,6 +832,7 @@ class AdaptiveExplorer:
                     score += 0.5
                 if action_id in self._guidance.ineffective_actions:
                     score -= 0.5
+            score += self._mechanics_preferences.get(action_id, 0.0)
             score -= self._action_penalties.get(action_id, 0.0)
             scores.append(score)
         maximum = max(scores)
@@ -825,6 +842,8 @@ class AdaptiveExplorer:
         rationale = "exploration" if math.isinf(maximum) else f"UCB={maximum:.4f} ({'explore' if counts[index] < math.sqrt(total) else 'exploit'})"
         if self._guidance and self._action_id(index, self.candidates[index]) in self._guidance.preferred_actions:
             rationale += "; VLM-preferred"
+        if self._action_id(index, self.candidates[index]) in self._mechanics_preferences:
+            rationale += "; confirmed-mechanics"
         return index, rationale
 
     def _update_duration_level(self, action_id: str, reward: float, stagnated: bool) -> None:

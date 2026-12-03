@@ -66,6 +66,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CURRENT_VERSION = "V8.2"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 _VERSION_EXECUTION_PROFILES = {
@@ -102,19 +103,28 @@ _VERSION_EXECUTION_PROFILES = {
     "V8.1b-repeat": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.1b-coaching",
         "objective_reward_mode": "disabled", "duration_s_per_game": 300.0,
-        "runs": 3, "repeat_same_seed": True, "agent": "hybrid"},
+        "runs": 1, "repeat_same_seed": True, "agent": "hybrid"},
+    "V8.2": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True}},
     "V8.2a": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.1b-coaching",
         "objective_reward_mode": "observe", "duration_s_per_game": 300.0,
-        "runs": 3, "repeat_same_seed": True, "agent": "hybrid"},
+        "runs": 1, "repeat_same_seed": True, "agent": "hybrid"},
     "V8.2b": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.1b-coaching",
         "objective_reward_mode": "learn", "duration_s_per_game": 300.0,
-        "runs": 3, "repeat_same_seed": True, "agent": "hybrid"},
+        "runs": 1, "repeat_same_seed": True, "agent": "hybrid"},
     "V8.2c": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.1b-coaching",
         "objective_reward_mode": "coach", "duration_s_per_game": 300.0,
-        "runs": 3, "repeat_same_seed": True, "agent": "hybrid"},
+        "runs": 1, "repeat_same_seed": True, "agent": "hybrid"},
     "V8.0-corrected": {"hybrid_config": "V8.0", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.0-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},
@@ -155,8 +165,10 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
         profile = _VERSION_EXECUTION_PROFILES.get(base_label) if base_label else None
     if profile is None:
         return getattr(args, "hybrid_config", None)
-    if getattr(args, "agent", "vlm") != profile["agent"]:
-        raise SystemExit(f"{version} requires agent={profile['agent']}; got {getattr(args, 'agent', None)!r}")
+    actual_agent = getattr(args, "agent", None) or "hybrid"
+    if actual_agent != profile["agent"]:
+        raise SystemExit(f"{version} requires agent={profile['agent']}; got {actual_agent!r}")
+    args.agent = actual_agent
     configured = getattr(args, "hybrid_config", None)
     if configured not in (None, profile["hybrid_config"]):
         raise SystemExit(f"{version} requires hybrid_config={profile['hybrid_config']}; got {configured!r}")
@@ -177,23 +189,21 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
     args.hybrid_response_mode = profile["response_mode"]
     configured_reward_mode = getattr(args, "objective_reward_mode", None)
     expected_reward_mode = profile.get("objective_reward_mode")
-    if expected_reward_mode and configured_reward_mode not in (None, expected_reward_mode):
+    if (expected_reward_mode and version != DEFAULT_CURRENT_VERSION and
+            configured_reward_mode not in (None, expected_reward_mode)):
         raise SystemExit(f"{version} requires objective_reward_mode={expected_reward_mode}; got {configured_reward_mode!r}")
     args.objective_reward_mode = configured_reward_mode or expected_reward_mode or "disabled"
     expected_runs = int(profile.get("runs", 1))
-    v82_profile = str(version).startswith(("V8.2a", "V8.2b", "V8.2c"))
-    runs_valid = run_count >= expected_runs if v82_profile else run_count == expected_runs
-    seed_valid = base_seed >= 0 if v82_profile else base_seed == 67
+    # Profile runs define the standard default; explicit --runs may add
+    # repetitions for any version without changing the profile's base setup.
+    runs_valid = run_count >= expected_runs
+    seed_valid = base_seed == int(v82_seed_label.group(2)) if v82_seed_label else base_seed == 67
     if (duration_s != profile["duration_s_per_game"] or selected_ids != OFFICIAL_GAME_ORDER
             or not runs_valid or not seed_valid or getattr(args, "headless", True) is not True):
-        repetition_rule = f"at least {expected_runs}" if v82_profile else str(expected_runs)
-        seed_rule = "a non-negative shared seed" if v82_profile else "seed 67"
+        repetition_rule = f"at least {expected_runs}"
+        seed_rule = (f"seed {v82_seed_label.group(2)}" if v82_seed_label else "seed 67")
         raise SystemExit(f"{version} requires four official games, 300 seconds per game, {repetition_rule} run(s), {seed_rule}, headless")
     features = _v51_features(args)
-    missing = [name for name in ("temporal_memory", "strategic_context",
-        "action_effect_adaptation", "strategic_guidance", "macro_execution") if not features[name]]
-    if missing:
-        raise SystemExit(f"{version} requires enabled capabilities: {', '.join(missing)}")
     if getattr(args, "v6_controller_generation_probe", False):
         raise SystemExit(f"{version} requires controller generation disabled")
     return profile["hybrid_config"]
@@ -712,11 +722,12 @@ async def _sample_frames(
         if stop.is_set() or manager.page is None:
             break
         try:
-            capture_started = time.monotonic()
-            path = await manager.capture_screenshot(f"gga_frame_{counter[0]:08d}.png")
+            capture_result = await manager.capture_screenshot_with_metadata(f"gga_frame_{counter[0]:08d}.png")
+            path = capture_result.path
             capture_completed = time.monotonic()
-            capture_metadata = manager._screenshotter.last_frame_metadata
+            capture_metadata = capture_result.metadata
             source_capture_time = capture_metadata.get("captured_at_monotonic_s")
+            capture_started = capture_completed
             if isinstance(source_capture_time, (int, float)) and source_capture_time <= capture_completed:
                 capture_started = float(source_capture_time)
             target = output / "frames" / f"frame_{counter[0]:08d}.png"
@@ -1036,6 +1047,7 @@ async def _run_game(
         cpu_controller = isinstance(harness, (AdaptiveExplorer, HybridHarness))
         await manager.page.evaluate("() => { try { window.focus(); document.body.focus(); } catch (_) {} }")
         started = time.monotonic()
+        manager._screenshotter.begin_episode(started)
         stop_score_sampling = asyncio.Event()
         score_sampler = asyncio.create_task(_sample_scores(
             manager,
@@ -1060,6 +1072,12 @@ async def _run_game(
                 candidate_id = execution_context.get("candidate_id")
                 if execution_id and candidate_id:
                     explorer.defer_pending_outcome(execution_id, candidate_id)
+            dispatch_context = None
+            if cpu_controller:
+                active_explorer = harness.explorer if isinstance(harness, HybridHarness) else harness
+                features = active_explorer.assessor.last_features
+                if features is not None:
+                    dispatch_context = active_explorer._context_key(features)
             parent_id = execution_context.get("parent_execution_id")
             attribution = response_dispatches.pop(parent_id, None)
             if attribution is not None and isinstance(harness, HybridHarness):
@@ -1071,6 +1089,7 @@ async def _run_game(
                                              active_macro_id, execution_context)
             dispatched = {"event_id": uuid.uuid4().hex,
                           **(execution_context if execution_context else {}), **dict(event),
+                          "dispatch_context_key": dispatch_context,
                           "input_dispatch_monotonic_s": time.monotonic()}
             if "client_x" in dispatched:
                 dispatched["coordinate_space"] = "pixels"
@@ -1370,10 +1389,12 @@ async def _run_game(
                 "jitter_s": jitter, "decision_interval_s": GGA_DECISION_INTERVAL_S},
                 elapsed_s=capture_start - started,
                 correlations={"observation_id": f"{episode_id}:{observations}"})
-            shot = await manager.capture_screenshot(f"gga_obs_{observations:06d}.png")
+            capture_result = await manager.capture_screenshot_with_metadata(f"gga_obs_{observations:06d}.png")
+            shot = capture_result.path
             capture_completed = time.monotonic()
-            capture_metadata = dict(manager._screenshotter.last_frame_metadata)
+            capture_metadata = dict(capture_result.metadata)
             source_capture_time = capture_metadata.get("captured_at_monotonic_s")
+            capture_start = capture_completed
             if isinstance(source_capture_time, (int, float)) and source_capture_time <= capture_completed:
                 capture_start = float(source_capture_time)
             saved_shot = episode_dir / "observations" / f"observation_{observations:06d}.png"
@@ -1425,6 +1446,7 @@ async def _run_game(
                 observation_id=f"{episode_id}:{observations}",
                 captured_at_monotonic_s=capture_start,
                 capture_completed_monotonic_s=capture_completed,
+                capture_timestamp_uncertain=bool(capture_metadata.get("timestamp_uncertain", False)),
                 action_outcome=ActionOutcome.from_result(observation_result),
                 frame_history=tuple((frame.t, frame.screenshot_path) for frame in frames if frame.screenshot_path != saved_shot),
                 recent_observations=tuple(
@@ -1486,6 +1508,7 @@ async def _run_game(
                 "capture_started_monotonic_s": capture_start,
                 "capture_completed_monotonic_s": capture_completed,
                 "persistence_completed_monotonic_s": persistence_completed_at,
+                "capture_provenance": capture_metadata,
                 "screenshot_capture_latency_s": round(persistence_completed_at - capture_start, 6),
                 "scheduled_boundary_monotonic_s": started + tick * GGA_DECISION_INTERVAL_S,
                 "boundary_lateness_s": round(
@@ -2316,11 +2339,23 @@ async def run_gga_benchmark(args) -> int:
     if unknown:
         raise SystemExit(f"Unknown GGA practice games: {', '.join(sorted(unknown))}")
     selected_ids = tuple(game_id for game_id in OFFICIAL_GAME_ORDER if game_id in selected_ids)
-    duration_s = float(args.duration_s or GGA_DEFAULT_DURATION_S)
+    has_custom_execution = any(getattr(args, name, None) is not None for name in
+        ("hybrid_config", "games", "duration_s", "hybrid_response_mode", "model_endpoint"))
+    has_custom_model = getattr(args, "model", "gpt-6-luna") != "gpt-6-luna"
+    benchmark_version = (getattr(args, "benchmark_version", None) or
+        (DEFAULT_CURRENT_VERSION if not has_custom_execution and not has_custom_model else None))
+    if getattr(args, "benchmark_version", None) is None and benchmark_version is not None:
+        args.benchmark_version = benchmark_version
+    profile = _version_execution_profile(benchmark_version)
+    duration_s = float(args.duration_s or profile.get("duration_s_per_game") or GGA_DEFAULT_DURATION_S)
     run_count = int(args.runs or 1)
     base_seed = int(args.seed)
-    benchmark_version = getattr(args, "benchmark_version", None)
-    agent_kind = getattr(args, "agent", "vlm")
+    agent_kind = getattr(args, "agent", None) or "hybrid"
+    if getattr(args, "objective_reward_mode", None) is None and profile.get("objective_reward_mode"):
+        args.objective_reward_mode = profile["objective_reward_mode"]
+    for name, enabled in profile.get("capabilities", {}).items():
+        if getattr(args, name, None) is None:
+            setattr(args, name, enabled)
     hybrid_config = _resolve_version_execution_profile(args, selected_ids=selected_ids,
         duration_s=duration_s, run_count=run_count, base_seed=base_seed)
     if agent_kind == "hybrid" and hybrid_config:
@@ -2396,13 +2431,14 @@ async def run_gga_benchmark(args) -> int:
                              if dry_profile.serve and dry_profile.serve.engine == "sglang"
                              else None))
     protocol = "300s" if duration_s == 300 else "600s" if duration_s == GGA_DEFAULT_DURATION_S else None
+    seed_label = re.fullmatch(r"V8\.2[abc]-seed(\d+)", benchmark_version,
+        re.IGNORECASE) if benchmark_version else None
+    required_seed = int(seed_label.group(1)) if seed_label else 67
     if benchmark_version and (
         selected_ids != OFFICIAL_GAME_ORDER
         or protocol is None
-        or (run_count != int(_version_execution_profile(benchmark_version).get("runs", 1))
-            if not _version_execution_profile(benchmark_version).get("repeat_same_seed") else
-            run_count < int(_version_execution_profile(benchmark_version).get("runs", 1)))
-        or (base_seed != 67 if not _version_execution_profile(benchmark_version).get("repeat_same_seed") else base_seed < 0)
+        or run_count < int(_version_execution_profile(benchmark_version).get("runs", 1))
+        or base_seed != required_seed
     ):
         expected_runs = int(_version_execution_profile(benchmark_version).get("runs", 1))
         raise SystemExit(
@@ -2484,6 +2520,12 @@ async def run_gga_benchmark(args) -> int:
             "discrete_key_interval_ms": getattr(args, "discrete_key_interval_ms", 200),
             "agent": agent_kind,
             "benchmark_version": benchmark_version,
+            "headless": True,
+            "capabilities": {name.replace("-", "_"): bool(getattr(args,
+                name.replace("-", "_"), False)) for name in (
+                    "entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
+                    "semantic-learning", "reusable-behaviors", "productive-persistence",
+                    "mechanics-experiments", "continuous-capture")},
             "output": str(output),
         }, indent=2))
         return 0

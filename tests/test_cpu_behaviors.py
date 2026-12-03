@@ -35,3 +35,22 @@ def test_path_centerline_extraction_from_screenshot():
         [{"lower": [230, 0, 0], "upper": [255, 30, 30]}], samples=16)
     assert len(points) >= 14
     assert all(abs(y - 15) <= 1 for _, y in points)
+
+
+def test_path_centerline_uses_connected_path_near_player_not_parallel_component():
+    image = Image.new("RGB", (100, 100), "black")
+    draw = ImageDraw.Draw(image)
+    draw.line((5, 20, 95, 20), fill=(255, 0, 0), width=5)
+    draw.line((5, 75, 95, 75), fill=(255, 0, 0), width=5)
+    points = extract_path_centerline(image,
+        [{"lower": [230, 0, 0], "upper": [255, 30, 30]}],
+        player_xy=(10, 20), samples=20)
+    assert points
+    assert all(abs(y-20) <= 1 for _, y in points)
+
+
+def test_path_completion_requires_forward_progress_when_endpoint_near_start():
+    config = FollowPathConfig({"right": "ArrowRight", "left": "ArrowLeft"},
+        lookahead_px=20, completion_radius_px=10)
+    result = follow_path_step((2, 0), [(0, 0), (100, 0), (0, 1)], config)
+    assert not result.complete

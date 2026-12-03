@@ -11,9 +11,18 @@ import contextlib
 from typing import Any
 from PIL import Image
 try:
-    from harnesses.cpu.behaviors import FollowPathConfig, extract_path_centerline, follow_path_step
+    from harnesses.cpu.behaviors import (FollowPathConfig, extract_path_centerline,
+        follow_path_step, follow_target, avoid_threat, intercept_target,
+        maintain_position, repeat_interaction)
 except ModuleNotFoundError:  # isolated runtime mounts only the approved pure helper
     import importlib.util
+    _perception_spec = importlib.util.spec_from_file_location(
+        "gca_controller_perception", "/opt/gca/perception.py")
+    if _perception_spec is None or _perception_spec.loader is None:
+        raise RuntimeError("approved controller perception helpers are unavailable")
+    _perception_module = importlib.util.module_from_spec(_perception_spec)
+    sys.modules[_perception_spec.name] = _perception_module
+    _perception_spec.loader.exec_module(_perception_module)
     _spec = importlib.util.spec_from_file_location("gca_controller_behaviors", "/opt/gca/behaviors.py")
     if _spec is None or _spec.loader is None:
         raise RuntimeError("approved controller behavior helpers are unavailable")
@@ -23,6 +32,11 @@ except ModuleNotFoundError:  # isolated runtime mounts only the approved pure he
     FollowPathConfig = _module.FollowPathConfig
     follow_path_step = _module.follow_path_step
     extract_path_centerline = _module.extract_path_centerline
+    follow_target = _module.follow_target
+    avoid_threat = _module.avoid_threat
+    intercept_target = _module.intercept_target
+    maintain_position = _module.maintain_position
+    repeat_interaction = _module.repeat_interaction
 
 
 ALLOWED_IMPORTS = {"math", "statistics", "random", "collections", "itertools", "PIL", "vision", "numpy", "cv2"}
@@ -80,12 +94,22 @@ class _Vision:
 
     follow_path_step = staticmethod(_follow_path_step)
     extract_path_centerline = staticmethod(_extract_path_centerline)
+    follow_target = staticmethod(follow_target)
+    avoid_threat = staticmethod(avoid_threat)
+    intercept_target = staticmethod(intercept_target)
+    maintain_position = staticmethod(maintain_position)
+    repeat_interaction = staticmethod(repeat_interaction)
 
 
 class _VisionAPI:
     open_png = staticmethod(_Vision.open_png)
     follow_path_step = staticmethod(_follow_path_step)
     extract_path_centerline = staticmethod(_extract_path_centerline)
+    follow_target = staticmethod(follow_target)
+    avoid_threat = staticmethod(avoid_threat)
+    intercept_target = staticmethod(intercept_target)
+    maintain_position = staticmethod(maintain_position)
+    repeat_interaction = staticmethod(repeat_interaction)
 
 
 def reply(payload: dict[str, Any]) -> None:

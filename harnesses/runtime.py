@@ -102,6 +102,8 @@ class StrategicProposal:
     generated_runtime: Any | None = None
     controller_id: str | None = None
     controller_decision: str = "continue"
+    repetition_count: int = 0
+    program_budget_s: float = 15.0
 
     def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
         if now_monotonic_s > self.request.deadline_monotonic_s:

@@ -161,8 +161,10 @@ def test_temporal_tracking_attributes_one_change_to_physical_dispatch_and_dedupl
         path2, path3 = tmp_path / "f2.png", tmp_path / "f3.png"
         for path, width in ((path0, 10), (path1, 10), (path2, 25), (path3, 25)):
             frame(path, width)
-        definition = ProgressIndicator.from_mapping(indicator(), observation_id="discovery",
-                                                     screenshot_path=str(path0))
+        definition = ProgressIndicator.from_mapping(indicator(extraction_parameters={
+            "foreground_ranges": [{"lower": [220, 0, 0], "upper": [255, 40, 40]}],
+            "attribution_mode": "action_dependent", "expected_action_ids": ["candidate-1"]}),
+            observation_id="discovery", screenshot_path=str(path0))
         engine.register([definition])
         origin = time.monotonic()
 
@@ -214,8 +216,11 @@ def test_reward_remains_unattributed_when_two_physical_actions_are_eligible(tmp_
         paths = [tmp_path / f"ambiguous-{index}.png" for index in range(5)]
         for path, width in zip(paths, (10, 10, 25, 25, 25)):
             frame(path, width)
-        definition = ProgressIndicator.from_mapping(indicator(), observation_id="discovery",
-            screenshot_path=str(paths[0]))
+        definition = ProgressIndicator.from_mapping(indicator(extraction_parameters={
+            "foreground_ranges": [{"lower": [220, 0, 0], "upper": [255, 40, 40]}],
+            "attribution_mode": "action_dependent",
+            "expected_action_ids": ["click-candidate", "key-candidate"]}),
+            observation_id="discovery", screenshot_path=str(paths[0]))
         engine.register([definition])
         origin = time.monotonic()
         def obs(step, capture, outcome=None):
@@ -243,6 +248,64 @@ def test_reward_remains_unattributed_when_two_physical_actions_are_eligible(tmp_
         assert emitted[0].attributed_execution_ids == ()
         assert emitted[0].candidate_id is None
         assert emitted[0].attribution_confidence == 0
+    asyncio.run(run())
+
+
+def test_passive_indicator_progress_does_not_reinforce_nearby_cpu_action(tmp_path):
+    async def run():
+        engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)
+        paths = [tmp_path / f"passive-{i}.png" for i in range(5)]
+        for path, width in zip(paths, (10, 10, 25, 25, 25)):
+            frame(path, width)
+        definition = ProgressIndicator.from_mapping(indicator(extraction_parameters={
+            "foreground_ranges": [{"lower": [220, 0, 0], "upper": [255, 40, 40]}],
+            "attribution_mode": "passive"}), observation_id="discovery",
+            screenshot_path=str(paths[0]))
+        engine.register([definition])
+        origin = time.monotonic()
+        result = []
+        for step, path in enumerate(paths):
+            outcome = None
+            if step == 2:
+                outcome = ActionOutcome(actions=({"action": "press_key", "key": "Space"},),
+                    execution_events=({"execution_id": "exec", "candidate_id": "space",
+                        "trial_id": "trial", "context_key": "scene|quiet", "state": "completed"},),
+                    input_events=({"execution_id": "exec", "candidate_id": "space",
+                        "source_observation_id": "o2", "input_dispatch_monotonic_s": origin+.31},))
+            obs = HarnessObservation(step, step*.2, screenshot_path=path,
+                episode_id="ep", observation_id=f"o{step}",
+                captured_at_monotonic_s=origin+step*.2, action_outcome=outcome)
+            engine.record_executions(obs, scene_id="ep:0")
+            result.extend(engine.observe(obs, scene_id="ep:0", objective_ids={"primary"},
+                lifecycle_state="active"))
+            await asyncio.sleep(.04)
+        assert result and result[0].classification == "beneficial"
+        assert not result[0].attributed_execution_ids
+        assert not result[0].learning_eligible
+    asyncio.run(run())
+
+
+def test_gradual_numeric_progress_accumulates_against_confirmed_baseline(tmp_path):
+    async def run():
+        engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)
+        widths = (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 20, 20)
+        paths = [tmp_path / f"gradual-{i}.png" for i in range(len(widths))]
+        for path, width in zip(paths, widths): frame(path, width)
+        definition = ProgressIndicator.from_mapping(indicator(extraction_parameters={
+            "foreground_ranges": [{"lower": [220, 0, 0], "upper": [255, 40, 40]}],
+            "value_tolerance": .025, "attribution_mode": "passive"}),
+            observation_id="discovery", screenshot_path=str(paths[0]))
+        engine.register([definition])
+        origin = time.monotonic(); events = []
+        for step, path in enumerate(paths):
+            obs = HarnessObservation(step, step*.2, screenshot_path=path,
+                episode_id="ep", observation_id=f"g{step}",
+                captured_at_monotonic_s=origin+step*.2)
+            events.extend(engine.observe(obs, scene_id="scene", objective_ids={"primary"},
+                lifecycle_state="active"))
+            await asyncio.sleep(.04)
+        assert len(events) == 1
+        assert events[0].previous_value < events[0].current_value
     asyncio.run(run())
 
 
@@ -279,9 +342,11 @@ def test_cpu_learning_applies_objective_component_once_and_changes_preferences()
     baseline, _ = explorer._select("scene", force_explore=False)
     baseline_id = explorer._action_id(baseline, explorer.candidates[baseline])
     assert explorer.apply_objective_reward(event_id="reward-1", candidate_id=baseline_id,
-        context_key="scene", reward=-1, confidence=.9, source_observation_id="obs-2")
+        context_key="scene", reward=-1, confidence=.9, source_observation_id="obs-2",
+        trial_ids=("trial-1",), physical_dispatch_ids=("dispatch-1",))
     assert not explorer.apply_objective_reward(event_id="reward-1", candidate_id=baseline_id,
-        context_key="scene", reward=-1, confidence=.9, source_observation_id="obs-2")
+        context_key="scene", reward=-1, confidence=.9, source_observation_id="obs-2",
+        trial_ids=("trial-1",), physical_dispatch_ids=("dispatch-1",))
     explorer.rng.seed(1)
     selected, _ = explorer._select("scene", force_explore=False)
     assert selected != baseline

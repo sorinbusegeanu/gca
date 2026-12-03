@@ -24,6 +24,7 @@ class ObservationFrame:
     captured_at_monotonic_s: float | None = None
     frame_number: int | None = None
     capture_completed_monotonic_s: float | None = None
+    capture_timestamp_uncertain: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +119,7 @@ class HarnessObservation:
     observation_id: str | None = None
     captured_at_monotonic_s: float | None = None
     capture_completed_monotonic_s: float | None = None
+    capture_timestamp_uncertain: bool = False
     recent_observations: tuple[ObservationFrame, ...] = ()
     action_outcome: ActionOutcome | None = None
     game_knowledge: GameKnowledge | None = None

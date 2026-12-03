@@ -31,6 +31,27 @@ def test_object_tracker_crop_offsets_and_edge_detection():
     assert 38 <= tracks[0].centroid[0] <= 53
 
 
+def test_template_tracker_preserves_source_size_and_finds_multiple_instances(tmp_path):
+    # A non-repeating patch avoids broad background matches. It is 20x12 in
+    # discovery and appears twice at native size in a larger current frame.
+    template = Image.new("RGB", (20, 12), "black")
+    draw = ImageDraw.Draw(template)
+    draw.rectangle((2, 2, 7, 8), fill="white")
+    draw.line((12, 1, 18, 10), fill="white", width=2)
+    path = tmp_path / "template.png"
+    template.save(path)
+    frame = Image.new("RGB", (100, 40), "black")
+    frame.paste(template, (12, 8))
+    frame.paste(template, (60, 8))
+    description = VisualEntityDescription("target", "target", min_area=100,
+        max_area=400, recognition_method="template", template_screenshot=str(path),
+        template_region=(0, 0, 1, 1), template_threshold=.99)
+    matches = ObjectTracker._template_matches(frame, description, 0, 0)
+    assert len(matches) == 2
+    assert {tuple(round(v) for v in match.centroid) for match in matches} == {
+        (22, 14), (70, 14)}
+
+
 def test_visual_entity_discovery_contract_validates_evidence_and_applicability(tmp_path):
     path = tmp_path / "frame.png"
     Image.new("RGB", (20, 20), "black").save(path)
@@ -84,6 +105,41 @@ def test_survival_health_revision_resets_and_threat_identity_is_not_cross_compar
         player_position=(0, 0), threats=[second])
     assert not changed.threat_closing
     assert changed.longest_survival_s >= changed.current_survival_s
+
+
+def test_startup_recovery_is_not_counted_as_death_and_restart_resets_health():
+    from harnesses.cpu.tracking import SurvivalAssessor
+    assessor = SurvivalAssessor()
+    startup = assessor.observe(episode_id="ep", timestamp_s=1,
+        lifecycle_state="recovery", health_value=0)
+    assert startup.death_count == 0 and not startup.death_or_restart
+    active = assessor.observe(episode_id="ep", timestamp_s=2,
+        lifecycle_state="active", health_value=.9, health_indicator_id="hp",
+        health_indicator_revision=1)
+    assert active.death_count == 0 and active.restart_count == 1
+    failure = assessor.observe(episode_id="ep", timestamp_s=3,
+        lifecycle_state="failure", health_value=0)
+    repeated = assessor.observe(episode_id="ep", timestamp_s=3.2,
+        lifecycle_state="failure", health_value=0)
+    assert failure.death_count == 1 and repeated.death_count == 1
+    recovered = assessor.observe(episode_id="ep", timestamp_s=4,
+        lifecycle_state="active", health_value=.8, health_indicator_id="hp",
+        health_indicator_revision=1)
+    assert recovered.restart_count == 2 and recovered.health_delta is None
+    assert recovered.health_loss is False
+
+
+def test_obsolete_health_measurement_is_ignored_and_recovery_exhaustion_is_not_death():
+    from harnesses.cpu.tracking import SurvivalAssessor
+    assessor = SurvivalAssessor()
+    assessor.observe(episode_id="ep", timestamp_s=10, lifecycle_state="active",
+        health_value=.8, health_indicator_id="hp", health_indicator_revision=1)
+    stale = assessor.observe(episode_id="ep", timestamp_s=9, lifecycle_state="active",
+        health_value=.1, health_indicator_id="hp", health_indicator_revision=1)
+    assert stale.health_delta is None and stale.death_count == 0
+    exhausted = assessor.observe(episode_id="ep", timestamp_s=11,
+        lifecycle_state="recovery_exhausted")
+    assert exhausted.death_count == 0 and not exhausted.death_or_restart
 
 
 def test_hybrid_configured_perception_feeds_cpu_candidates(tmp_path):

@@ -105,16 +105,22 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     expected: dict[str, Any] = {"games": list(OFFICIAL_GAMES), "duration_s_per_game": 300,
         "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna"}
     version = str(config.get("benchmark_version") or "")
-    v82_modes = {"V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
+    v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
     v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
     if v82_base:
-        expected.update({"runs": 3, "agent": "hybrid", "hybrid_config": "V8.1",
+        expected.update({"runs": 1, "agent": "hybrid", "hybrid_config": "V8.1",
             "hybrid_response_mode": "v8.1b-coaching",
             "response_contract_version": "gca-v8.1b-minimal-v1",
             "objective_reward_mode": v82_modes[v82_base],
             "repeat_seed_policy": "same base seed for every repetition"})
+        if v82_base == "V8.2":
+            expected["capabilities"] = {
+                "entity_discovery": True, "entity_tracking": True,
+                "dynamic_cpu_candidates": True, "semantic_learning": True,
+                "reusable_behaviors": True, "productive_persistence": True,
+                "mechanics_experiments": True, "continuous_capture": True}
     elif version == "V8.1b-repeat":
-        expected.update({"runs": 3, "agent": "hybrid", "hybrid_config": "V8.1",
+        expected.update({"runs": 1, "agent": "hybrid", "hybrid_config": "V8.1",
             "hybrid_response_mode": "v8.1b-coaching",
             "response_contract_version": "gca-v8.1b-minimal-v1",
             "objective_reward_mode": "disabled", "repeat_seed_policy": "same base seed for every repetition"})
@@ -139,10 +145,16 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             same = sorted(actual or []) == sorted(value)
         elif key == "duration_s_per_game":
             same = isinstance(actual, (int, float)) and actual == value
-        elif key == "enabled_capabilities" and isinstance(actual, dict):
+        elif key == "capabilities" and isinstance(actual, dict):
             same = all(actual.get(name) == item for name, item in value.items())
         elif key == "runs" and v82_base:
-            same = isinstance(actual, int) and actual >= 3
+            # Older V8.2 ablation artifacts used three repetitions. Accept them
+            # unchanged while allowing the current one-run standard protocol.
+            same = isinstance(actual, int) and actual >= 1
+        elif key == "runs" and version == "V8.1b-repeat":
+            # Preserve prior repeated-control artifacts while the standard
+            # profile now defaults to one run.
+            same = isinstance(actual, int) and actual >= 1
         elif key == "seed" and v82_base:
             same = isinstance(actual, int) and actual >= 0
         else:

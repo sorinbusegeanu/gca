@@ -279,6 +279,7 @@ class IsolatedControllerRuntime:
         self._viewport = (int(getattr(game, "width", 1280)), int(getattr(game, "height", 720)))
         worker = Path(__file__).with_name("generated_controller_worker.py").resolve()
         behaviors = Path(__file__).parent / "cpu" / "behaviors.py"
+        perception = Path(__file__).parent / "cpu" / "perception.py"
         self.container_name = f"gca-controller-{uuid.uuid4().hex[:12]}"
         args = ["docker", "run", "-i", "--rm", "--name", self.container_name,
                 "--network", "none", "--read-only", "--user", "65534:65534",
@@ -287,6 +288,7 @@ class IsolatedControllerRuntime:
                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m",
                 "--mount", f"type=bind,src={worker},dst=/opt/gca/worker.py,readonly",
                 "--mount", f"type=bind,src={behaviors.resolve()},dst=/opt/gca/behaviors.py,readonly",
+                "--mount", f"type=bind,src={perception.resolve()},dst=/opt/gca/perception.py,readonly",
                 self.image, "python", "-u", "/opt/gca/worker.py"]
         try:
             self.process = await asyncio.wait_for(asyncio.create_subprocess_exec(

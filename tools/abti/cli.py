@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .analysis import DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_REASONING, analyse_artifacts
+from gca.gga_benchmark import DEFAULT_CURRENT_VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,7 +45,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="abti", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     benchmark = sub.add_parser("benchmark", help="run four official GGA games and analyse the saved artifacts")
-    benchmark.add_argument("--version", required=True, help="development benchmark version")
+    benchmark.add_argument("--version", default=DEFAULT_CURRENT_VERSION,
+                           help=f"development benchmark version (default: {DEFAULT_CURRENT_VERSION})")
+    benchmark.add_argument("--runs", type=int, default=1,
+                           help="number of benchmark repetitions (default: 1)")
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
     benchmark.add_argument("--output", type=Path, help="explicit artifact directory")
     benchmark.add_argument("--hybrid-config", help="execution profile override, if supported by the runner")
@@ -91,11 +95,13 @@ def main(argv: list[str] | None = None) -> int:
                    refresh_classification=args.refresh_classification, rerun_issues=tuple(args.rerun_issue),
                    report_label=args.report_label)
     if args.command == "benchmark":
+        if args.runs <= 0:
+            raise ValueError("--runs must be positive")
         run_id = args.run_id or _default_run_id()
         output = (args.output or ROOT / "data" / "experiments" / args.version / run_id).resolve()
         reasoning_effort = "low" if args.version == "V8.1e" else "medium"
         command = [sys.executable, "-m", "gca.benchmark", "--suite", "gga-practice", "--agent", "hybrid",
-            "--model", "gpt-6-luna", "--reasoning-effort", reasoning_effort, "--seed", "67", "--runs", "1",
+            "--model", "gpt-6-luna", "--reasoning-effort", reasoning_effort, "--seed", "67", "--runs", str(args.runs),
             "--duration-s", "300", "--benchmark-version", args.version, "--output", str(output),
             "--run-id", run_id]
         if args.hybrid_config:

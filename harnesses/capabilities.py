@@ -1,4 +1,4 @@
-"""Independent opt-in switches for experimental gameplay capabilities."""
+"""Independent switches for implemented gameplay capabilities."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -6,15 +6,18 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class CapabilityConfig:
-    entity_discovery: bool = False
-    entity_tracking: bool = False
-    dynamic_cpu_candidates: bool = False
-    semantic_learning: bool = False
-    reusable_behaviors: bool = False
-    productive_persistence: bool = False
-    mechanics_experiments: bool = False
-    continuous_capture: bool = False
+    entity_discovery: bool = True
+    entity_tracking: bool = True
+    dynamic_cpu_candidates: bool = True
+    semantic_learning: bool = True
+    reusable_behaviors: bool = True
+    productive_persistence: bool = True
+    mechanics_experiments: bool = True
+    continuous_capture: bool = True
 
+    def __post_init__(self):
+        if any(not isinstance(getattr(self, name), bool) for name in self.__dataclass_fields__):
+            raise ValueError("capability switches must be booleans")
     @classmethod
     def from_mapping(cls, value):
         if value is None:
@@ -25,4 +28,5 @@ class CapabilityConfig:
             raise ValueError("capabilities must contain only known boolean switches")
         if any(not isinstance(item, bool) for item in value.values()):
             raise ValueError("capability switches must be booleans")
-        return cls(**value)
+        config = cls(**value)
+        return config

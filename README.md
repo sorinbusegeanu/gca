@@ -40,7 +40,7 @@ measured results from the previous baseline.
 | V7.1 | Typed macro contract and deterministic compilation (F6, F7) | Implemented and regression validated; GPT macro smoke passed 2/2; local 4B did not propose a macro; standard benchmark was stopped at owner request. See [`docs/experiments/V7.1.md`](docs/experiments/V7.1.md) |
 | V8.0 | Structured objective understanding (F1) | Benchmarked; corrected four-game aggregate 0.124728. See [`docs/experiments/V8.0.md`](docs/experiments/V8.0.md). |
 | V8.1 | Visual lifecycle management and action rejection feedback (F2, F4, F7–F9) | Two four-game benchmarks completed: 0.055141 and 0.086359. Remaining issues are tracked in [`docs/abti-issues.md`](docs/abti-issues.md). See [`docs/experiments/V8.1.md`](docs/experiments/V8.1.md). |
-| V8.2 | Objective-aligned reward extraction (F8, F9) | Planned; see authoritative [`docs/roadmap.md`](docs/roadmap.md). |
+| V8.2 | Complete system with objective-aligned rewards and current visual capabilities (F2–F9) | Implemented and unit-tested; gameplay validation remains pending. Canonical benchmark profile enables all implemented capabilities. See [`docs/experiments/V8.2.md`](docs/experiments/V8.2.md). |
 | V8.3 | Context-specific learning from ineffective actions (F4, F9) | Planned |
 | V8.4 | Sustained objective-oriented macros and controllers (F6, F7) | Planned |
 | V8.5 | Independent evaluation of structured objectives (F1, F5) | Planned |
@@ -290,16 +290,20 @@ V7 event cooldown, periodic review and approximate context budget are configurab
 `--strategic-context-token-budget`. See [`docs/experiments/V7.md`](docs/experiments/V7.md)
 for validation evidence, results and remaining limitations.
 
-V8.2 adds objective-linked visual progress indicators with three isolated
-benchmark profiles: `V8.2a` records indicator evidence only, `V8.2b` adds CPU
-learning, and `V8.2c` also supplies compact reward context to coaching. Each
-profile uses the corrected V8.1b runtime and GPT-6-Luna medium, four official
-games, three 300-second repetitions at seed 67. The matched baseline is
-`V8.1b-repeat`. Run profiles separately with
-`--benchmark-version V8.2a`, `V8.2b`, or `V8.2c`; seed-qualified labels such as
-`V8.2b-seed73` define additional shared-seed cohorts. ABTI's V82 checks inspect
-the reward lifecycle and compare reward direction with evaluator progress only
-offline. No V8.2 gameplay result has been recorded yet. See
+V8.2 is the canonical complete-system profile: all implemented entity discovery,
+tracking, dynamic CPU candidates, semantic learning, reusable behaviours,
+productive persistence, mechanics experiments, continuous capture and objective
+reward/coaching capabilities are enabled. It uses the corrected V8.1b coaching
+contract, GPT-6-Luna medium, four official games, one 300-second run per game,
+seed 67, and headless execution. Both
+`.venv/bin/python -m tools.abti.cli benchmark` and
+`.venv/bin/python -m tools.abti.cli benchmark --version V8.2` select this same
+profile. Use `--runs N` for explicit repetitions. V8.2a/b/c remain optional
+reward ablations (observe, learn, coach); individual capability switches can
+also be disabled for targeted ablations. ABTI's V82 checks inspect the reward
+lifecycle and compare reward direction with evaluator progress only offline. No
+V8.2 gameplay result has been recorded yet. See
+[`docs/experiments/V8.2.md`](docs/experiments/V8.2.md) and the linked per-profile
 [`docs/experiments/V8.2.md`](docs/experiments/V8.2.md) and the linked per-profile
 experiment records.
 

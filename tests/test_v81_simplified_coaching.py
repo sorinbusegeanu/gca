@@ -111,7 +111,8 @@ def test_v81d_includes_previous_screenshot_only_when_temporally_relevant(tmp_pat
 
 def test_v81c_routes_requests_in_declared_priority_order():
     harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
-                            lifecycle_enabled=True)
+                            lifecycle_enabled=True, objective_reward_mode="disabled",
+                            capabilities={"entity_discovery": False})
     harness.lifecycle_manager.state = "title"
     assert harness._select_v81c_request_type(None) == "lifecycle_recovery"
     harness.lifecycle_manager.state = "active"
@@ -200,7 +201,9 @@ def test_all_v81_minimal_profiles_route_unconfirmed_lifecycle_and_rejection(mode
             harness.lifecycle_manager._unresolved_state = "uncertain"
         assert harness._select_v81c_request_type(None) == "lifecycle_recovery"
     harness.lifecycle_manager.state = "active"
-    harness._v7_trigger_events = ({"kind": "action_rejection"},)
+    # Fresh focused investigations require a stable trigger key so repeated
+    # historical event kinds cannot bypass scheduler deduplication.
+    harness._v7_trigger_events = ({"kind": "action_rejection", "event_id": "cue-1"},)
     assert harness._select_v81c_request_type(None) == "rejection_investigation"
 
 
@@ -304,19 +307,49 @@ def test_v81_profiles_resolve_to_shared_runtime_without_changing_v81():
 
 @pytest.mark.parametrize(("version", "mode"), [("V8.2a", "observe"),
     ("V8.2b", "learn"), ("V8.2c", "coach")])
-def test_v82_profiles_isolate_reward_modes_and_require_three_repetitions(version, mode):
+def test_v82_ablation_profiles_accept_single_default_and_explicit_repetitions(version, mode):
     from gca.benchmark import parser
     from gca.gga import OFFICIAL_GAME_ORDER
     from gca.gga_benchmark import _resolve_version_execution_profile
     args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
         "--benchmark-version", version, "--model", "gpt-6-luna", "--reasoning-effort", "medium"])
     assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
-        duration_s=300, run_count=3, base_seed=67) == "V8.1"
+        duration_s=300, run_count=1, base_seed=67) == "V8.1"
     assert args.objective_reward_mode == mode
     assert args.hybrid_response_mode == "v8.1b-coaching"
-    with pytest.raises(SystemExit, match=r"3 run\(s\)"):
+    assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=4, base_seed=67) == "V8.1"
+    with pytest.raises(SystemExit, match="seed 67"):
         _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
-            duration_s=300, run_count=1, base_seed=67)
+            duration_s=300, run_count=1, base_seed=73)
+
+
+def test_canonical_v82_is_default_complete_profile_and_abti_matches():
+    from gca.benchmark import parser
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_benchmark import (DEFAULT_CURRENT_VERSION,
+        _VERSION_EXECUTION_PROFILES, _resolve_version_execution_profile)
+    from tools.abti.cli import _parser as abti_parser
+    assert DEFAULT_CURRENT_VERSION == "V8.2"
+    assert abti_parser().parse_args(["benchmark"]).version == DEFAULT_CURRENT_VERSION
+    assert abti_parser().parse_args(["benchmark"]).runs == 1
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.2"])
+    assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=1, base_seed=67) == "V8.1"
+    profile = _VERSION_EXECUTION_PROFILES[DEFAULT_CURRENT_VERSION]
+    assert args.agent == profile["agent"] == "hybrid"
+    assert args.model == profile["model"] == "gpt-6-luna"
+    assert args.reasoning_effort == "medium"
+    assert args.hybrid_response_mode == "v8.1b-coaching"
+    assert args.objective_reward_mode == "coach"
+    assert all(getattr(args, name) for name in profile["capabilities"])
+    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.2",
+        "--no-continuous-capture", "--objective-reward-mode", "learn"])
+    assert _resolve_version_execution_profile(ablated, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=1, base_seed=67) == "V8.1"
+    assert not ablated.continuous_capture and ablated.objective_reward_mode == "learn"
+    # Direct benchmark and ABTI both resolve through this exact shared profile.
+    assert abti_parser().parse_args(["benchmark", "--version", "V8.2"]).version == DEFAULT_CURRENT_VERSION
 
 
 def test_v82_shared_seed_validation_profile_is_explicit_and_reproducible():
