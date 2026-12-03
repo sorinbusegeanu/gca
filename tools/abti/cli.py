@@ -93,8 +93,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "benchmark":
         run_id = args.run_id or _default_run_id()
         output = (args.output or ROOT / "data" / "experiments" / args.version / run_id).resolve()
+        reasoning_effort = "low" if args.version == "V8.1e" else "medium"
         command = [sys.executable, "-m", "gca.benchmark", "--suite", "gga-practice", "--agent", "hybrid",
-            "--model", "gpt-6-luna", "--reasoning-effort", "medium", "--seed", "67", "--runs", "1",
+            "--model", "gpt-6-luna", "--reasoning-effort", reasoning_effort, "--seed", "67", "--runs", "1",
             "--duration-s", "300", "--benchmark-version", args.version, "--output", str(output),
             "--run-id", run_id]
         if args.hybrid_config:

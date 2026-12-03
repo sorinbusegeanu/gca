@@ -8,10 +8,14 @@ from harnesses.hybrid import (
     HybridHarness,
     V81B_RESPONSE_SCHEMA_VERSION,
     V81C_RESPONSE_SCHEMA_VERSION,
+    V81D_RESPONSE_SCHEMA_VERSION,
+    V81F_RESPONSE_SCHEMA_VERSION,
+    V81D_COACHING_PROMPT,
+    _TacticalMemory,
     adapt_v81_minimal_response,
     structured_response_schema,
 )
-from harnesses.macros import MacroRuntimeConstraints
+from harnesses.macros import MacroRuntimeConstraints, macro_command_reference
 from tests.test_generated_controller import _context
 
 
@@ -33,6 +37,29 @@ def test_v81b_and_v81c_minimal_prompts_and_schemas_are_identical():
         "situation", "goal", "preferred_actions", "ineffective_actions", "macro"]
 
 
+def test_v81d_prompt_and_contract_are_ultra_minimal_and_schema_is_not_in_prompt():
+    d = HybridHarness(model_id="codex-player", response_mode="v8.1d-coaching")
+    assert d.vlm.config.system_prompt_override == V81D_COACHING_PROMPT
+    assert "Response schema" not in d.vlm.config.system_prompt_override
+    schema = structured_response_schema(V81D_RESPONSE_SCHEMA_VERSION, {"move"})
+    assert schema["required"] == ["goal", "preferred_actions", "ineffective_actions", "macro"]
+    assert "situation" not in schema["properties"]
+    assert "mechanic" not in schema["properties"]
+    reference = macro_command_reference(MacroRuntimeConstraints(
+        allowed_keys=frozenset({"ArrowRight"})), compact=True)
+    for required_semantic in ("tap(", "hold(", "click(", "move(", "drag(", "wait(",
+                              "between key-downs", "5000 ms"):
+        assert required_semantic in reference
+
+
+def test_v81f_schema_has_optional_mechanic_and_keeps_b_coaching_prompt():
+    f = HybridHarness(model_id="codex-player", response_mode="v8.1f-coaching")
+    schema = structured_response_schema(V81F_RESPONSE_SCHEMA_VERSION, {"move"})
+    assert "mechanic" in schema["properties"]
+    assert "mechanic" not in schema["required"]
+    assert f.vlm.config.system_prompt_override.startswith("You are playing a game.")
+
+
 def test_minimal_context_contains_only_allowed_gameplay_categories(tmp_path):
     harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching")
     context = _context()
@@ -52,6 +79,31 @@ def test_minimal_context_contains_only_allowed_gameplay_categories(tmp_path):
     assert "cpu_candidates" in fields
     assert not {"timing", "runtime_constraints", "held_state", "persistent_strategic_state",
                 "visual_knowledge", "strategy_reflection"} & set(fields)
+
+
+def test_v81d_includes_previous_screenshot_only_when_temporally_relevant(tmp_path):
+    from PIL import Image
+    from harnesses.base import HarnessObservation
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1d-coaching")
+    previous = tmp_path / "previous.png"
+    current_same = tmp_path / "same.png"
+    current_changed = tmp_path / "changed.png"
+    Image.new("RGB", (16, 16), "black").save(previous)
+    Image.new("RGB", (16, 16), "black").save(current_same)
+    Image.new("RGB", (16, 16), "white").save(current_changed)
+    harness.temporal_memory.observe(HarnessObservation(0, 0, screenshot_path=previous,
+        episode_id="episode", observation_id="old"))
+    candidates = ({"id": "move", "action": {"key": "ArrowRight"},
+                  "duration_s": .2},)
+    same = harness._minimal_context(HarnessObservation(1, 1, screenshot_path=current_same,
+        episode_id="episode", observation_id="same"), "minimal_coaching", candidates)
+    changed = harness._minimal_context(HarnessObservation(2, 2, screenshot_path=current_changed,
+        episode_id="episode", observation_id="changed"), "minimal_coaching", candidates)
+    assert not any(item.field == "previous_frame_label" for item in same)
+    assert any(item.field == "previous_frame_label" for item in changed)
+    candidate_entry = next(item for item in changed if item.field == "cpu_candidates")
+    assert '"duration_s":0.2' in candidate_entry.text
 
 
 def test_v81c_routes_requests_in_declared_priority_order():
@@ -137,12 +189,22 @@ def test_v81_profiles_resolve_to_shared_runtime_without_changing_v81():
     from gca.gga_benchmark import _resolve_version_execution_profile
     for version, response_mode in (("V8.1b", "v8.1b-coaching"),
                                    ("V8.1c", "v8.1c-coaching"),
+                                   ("V8.1b-control", "v8.1b-coaching"),
+                                   ("V8.1d", "v8.1d-coaching"),
+                                   ("V8.1f", "v8.1f-coaching"),
                                    ("V8.1", "v8.1-coaching")):
         args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
             "--benchmark-version", version, "--model", "gpt-6-luna", "--reasoning-effort", "medium"])
         assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
             duration_s=300, run_count=1, base_seed=67) == "V8.1"
         assert args.hybrid_response_mode == response_mode
+
+    args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+        "--benchmark-version", "V8.1e", "--model", "gpt-6-luna", "--reasoning-effort", "low"])
+    assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=1, base_seed=67) == "V8.1"
+    assert args.hybrid_response_mode == "v8.1b-coaching"
+    assert args.model_thinking == "low"
 
 
 def test_v81b_proposal_uses_cpu_guidance_and_typed_macro_compiler(tmp_path):
@@ -165,6 +227,8 @@ def test_v81b_proposal_uses_cpu_guidance_and_typed_macro_compiler(tmp_path):
         class Backend:
             action_contract = harness.vlm.action_contract
             _client = None
+            capture_request_id = None
+            capture_request_type = None
             async def step(self, _observation):
                 return Decision(structured_response=response)
             async def close(self): pass
@@ -183,6 +247,116 @@ def test_v81b_proposal_uses_cpu_guidance_and_typed_macro_compiler(tmp_path):
         assert proposal.response_mode == "macro"
         assert proposal.action_program is not None
         assert proposal.action_program.actions
+        await harness.close()
+
+    asyncio.run(run())
+
+
+def test_v81d_adapter_translates_goal_and_candidates_without_situation():
+    raw = {"goal": "Reach the open doorway.", "preferred_actions": ["right", "right"],
+        "ineffective_actions": ["left"], "macro": []}
+    result = adapt_v81_minimal_response(raw, "minimal_coaching", {"right", "left"},
+                                        contract_variant="d")
+    assert result["objective"] == raw["goal"]
+    assert result["situation"] == ""
+    assert result["preferred_actions"] == ["right"]
+    assert result["ineffective_actions"] == ["left"]
+
+
+def test_v81f_mechanic_is_validated_and_becomes_supported_knowledge():
+    raw = {"situation": "A wall blocks the path.", "goal": "Find an opening.",
+        "preferred_actions": [], "ineffective_actions": [], "macro": [],
+        "mechanic": "Projectiles stop at solid walls."}
+    result = adapt_v81_minimal_response(raw, "minimal_coaching", set(), contract_variant="f")
+    assert result["mechanics"] == [{"claim": raw["mechanic"], "confidence": 0.7,
+        "provenance": "observed gameplay evidence"}]
+    with pytest.raises(ValueError, match="mechanic"):
+        adapt_v81_minimal_response(raw | {"mechanic": " " * 161}, "minimal_coaching",
+                                   set(), contract_variant="f")
+
+
+def test_v81f_tactical_memory_uses_only_dispatched_effects_and_stays_bounded():
+    from types import SimpleNamespace
+
+    memory = _TacticalMemory()
+    memory.goal = "Reach the exit"
+    memory.observe_effects([SimpleNamespace(actual_input=False, actions=({"key": "A"},),
+        assessment="changed", t=1, observation_id="proposed-only")], scene_id="scene-a")
+    assert not memory.patterns
+    for index in range(5):
+        memory.observe_effects([SimpleNamespace(actual_input=True,
+            actions=({"key": f"K{index}"},), assessment="changed" if index % 2 else "stagnant",
+            t=index + 2, observation_id=f"obs-{index}", context_key="moving")], scene_id="scene-a")
+    summary = memory.summary(scene_id="scene-a", context_key="moving")
+    assert len(summary["successful_action_patterns"]) <= 3
+    assert len(summary["ineffective_action_patterns"]) <= 3
+    assert len(memory.patterns) <= 6
+    assert all(item["attempts"] == 1 for item in memory.patterns.values())
+    memory.add_mechanic("Shots stop at walls!", observation_id="obs-1",
+        evidence_ids=("effect-1",), scene_id="scene-a", confidence=.8, recency=1)
+    memory.add_mechanic("shots stop at walls", observation_id="obs-2",
+        evidence_ids=("effect-2",), scene_id="scene-a", confidence=.8, recency=2)
+    summary = memory.summary(scene_id="scene-a", context_key="moving")
+    assert len(summary["established_mechanics"]) == 1
+    assert summary["established_mechanics"][0]["supporting_observations"] == ["obs-1", "obs-2"]
+    assert summary["current_goal"] == "Reach the exit"
+    memory.clear()
+    assert memory.summary(scene_id="scene-a")["current_goal"] is None
+
+
+def test_v81f_tactical_memory_is_episode_scoped():
+    import asyncio
+
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1f-coaching")
+        harness.tactical_memory.goal = "old episode goal"
+        harness.tactical_memory.add_mechanic("old episode mechanic", observation_id="old-observation")
+        await harness.activate(_context())
+        assert harness.tactical_memory.summary(scene_id=harness.scene_id)["current_goal"] is None
+        assert not harness.tactical_memory.mechanics
+        await harness.close()
+
+    asyncio.run(run())
+
+
+def test_v81f_accepted_mechanic_is_committed_to_tactical_memory(tmp_path):
+    import asyncio
+    import time
+    from PIL import Image
+    from harnesses.base import Decision, HarnessObservation
+    from harnesses.runtime import StrategicRequest
+
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1f-coaching")
+        await harness.activate(_context())
+        candidates = tuple(item["id"] for item in harness.explorer.action_candidates())
+        response = {"situation": "Shots stop at the wall.", "goal": "Move around the wall.",
+            "preferred_actions": [], "ineffective_actions": [], "macro": [],
+            "mechanic": "Projectiles stop at solid walls."}
+
+        class Backend:
+            action_contract = harness.vlm.action_contract
+            _client = None
+            capture_request_id = None
+            capture_request_type = None
+            async def step(self, _observation): return Decision(structured_response=response)
+            async def close(self): pass
+
+        harness.vlm = Backend()
+        screenshot = tmp_path / "current.png"
+        Image.new("RGB", (24, 24), "black").save(screenshot)
+        now = time.monotonic()
+        observation = HarnessObservation(0, 0.0, screenshot_path=screenshot,
+            episode_id="episode-f", observation_id="episode-f:0", captured_at_monotonic_s=now)
+        request = StrategicRequest("request-f", "episode-f", "episode-f:0", now,
+            now + 90, "play", source_scene_id="episode:0", candidate_ids=candidates)
+        proposal = await harness.propose(request, observation)
+        harness._episode_id = "episode-f"
+        harness._commit_strategic_update(proposal)
+        memory = harness.tactical_memory.summary(scene_id="episode:0")
+        assert memory["current_goal"] == "Move around the wall."
+        assert memory["established_mechanics"][0]["claim"] == response["mechanic"]
+        assert memory["established_mechanics"][0]["supporting_observations"] == ["episode-f:0"]
         await harness.close()
 
     asyncio.run(run())
@@ -209,6 +383,8 @@ def test_v81c_objective_request_commits_only_validated_objective_shape(tmp_path)
         class Backend:
             action_contract = harness.vlm.action_contract
             _client = None
+            capture_request_id = None
+            capture_request_type = None
             async def step(self, _observation):
                 return Decision(structured_response=response)
             async def close(self): pass

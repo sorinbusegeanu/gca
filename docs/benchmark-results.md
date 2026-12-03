@@ -70,11 +70,25 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V8.1 (run 20261201_2155) | hybrid CPU explorer + gpt-6-luna / medium | 300.000 / 0.052083 | 6.000 / 0.005549 | 165.000 / 0.275000 | 10.000 / 0.012804 | 0.086359 | 0.086359 | 4/4 | 68.361 / 117.901 | 0.046 / 0.066 | 0.202 / 0.215 | 3.3983 | 49 | 1108234 | 0 errors / 0 timeouts |
 | V8.1b | hybrid CPU explorer + gpt-6-luna / medium | 440.000 / 0.076389 | 2.000 / 0.001110 | 296.000 / 0.493333 | 82.000 / 0.104994 | 0.168956 | 0.168956 | 4/4 | 68.146 / 116.972 | 0.046 / 0.066 | 0.203 / 0.212 | 3.2742 | 120 | 1478255 | 0 errors / 0 timeouts |
 | V8.1c | hybrid CPU explorer + gpt-6-luna / medium | 630.000 / 0.109375 | 4.000 / 0.003330 | 147.000 / 0.245000 | 33.000 / 0.042254 | 0.099990 | 0.099990 | 4/4 | 67.504 / 113.437 | 0.046 / 0.067 | 0.202 / 0.211 | 3.5475 | 117 | 1362478 | 0 errors / 0 timeouts |
+| V8.1b-control | hybrid CPU explorer + gpt-6-luna / medium | 340.000 / 0.059028 | 2.000 / 0.001110 | 189.000 / 0.315000 | 31.000 / 0.039693 | 0.103708 | 0.103708 | 4/4 | 68.507 / 118.150 | 0.046 / 0.067 | 0.204 / 0.214 | 3.2467 | 121 | 1560281 | 0 errors / 0 timeouts |
+| V8.1d | hybrid CPU explorer + gpt-6-luna / medium | 440.000 / 0.076389 | 4.000 / 0.003330 | 211.000 / 0.351667 | 71.000 / 0.090909 | 0.130574 | 0.130574 | 4/4 | 66.066 / 117.557 | 0.045 / 0.067 | 0.204 / 0.216 | 3.3958 | 121 | 1294650 | 0 errors / 0 timeouts |
+| V8.1e | hybrid CPU explorer + gpt-6-luna / low | 340.000 / 0.059028 | 6.000 / 0.005549 | 156.000 / 0.260000 | 40.000 / 0.051216 | 0.093948 | 0.093948 | 4/4 | 69.590 / 122.762 | 0.046 / 0.067 | 0.203 / 0.211 | 3.1383 | 121 | 1558988 | 0 errors / 0 timeouts |
+| V8.1f | hybrid CPU explorer + gpt-6-luna / medium | 240.000 / 0.041667 | 3.000 / 0.002220 | 185.000 / 0.308333 | 25.000 / 0.032010 | 0.096057 | 0.096057 | 4/4 | 69.105 / 119.430 | 0.046 / 0.067 | 0.204 / 0.216 | 3.2817 | 121 | 1565231 | 0 errors / 0 timeouts |
 
 Run `20261201_2155` tested the V8.1 lifecycle starvation correction. It restored
 3.3983 completed actions/s and raised the aggregate from 0.055141 to 0.086359.
 The [V8.1 experiment report](experiments/V8.1.md) documents the score shortfall,
 lifecycle evidence and the dispatch confirmation fix validated after launch.
+
+V8.1d/e/f were run once each against the same-revision V8.1b control
+(`20261202_1817`). V8.1d had the highest matched aggregate (0.130574) and used 17.0%
+fewer tokens than control; V8.1e reduced mean/p95 model latency to 4.729/6.469 s but
+scored 0.093948; V8.1f scored 0.096057 while recording 5,831 tactical-memory effect
+updates and 154 mechanic updates. These are single-seed exploratory results. V8.1d
+is the best candidate for additional shared-seed validation, not yet a validated
+replacement. Full comparisons and ABTI limitations are in the
+[V8.1d](experiments/V8.1d.md), [V8.1e](experiments/V8.1e.md), and
+[V8.1f](experiments/V8.1f.md) experiment records.
 
 ## Metric definitions and historical availability
 

@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import difflib
 import json
 import math
 import re
 import time
 import uuid
+from PIL import Image, ImageChops, ImageStat
 from agents.types import ContextEntry
 from functools import lru_cache
 from dataclasses import asdict, replace
@@ -190,7 +192,11 @@ V80_RESPONSE_SCHEMA_VERSION = "gca-v8.0-objectives-v2"
 V81_RESPONSE_SCHEMA_VERSION = "gca-v8.1-objectives-visual-v3"
 V81B_RESPONSE_SCHEMA_VERSION = "gca-v8.1b-minimal-v1"
 V81C_RESPONSE_SCHEMA_VERSION = "gca-v8.1c-request-v1"
-V81_MINIMAL_MODES = frozenset({"v8.1b-coaching", "v8.1c-coaching"})
+V81D_RESPONSE_SCHEMA_VERSION = "gca-v8.1d-ultra-minimal-v1"
+V81F_RESPONSE_SCHEMA_VERSION = "gca-v8.1f-tactical-memory-v1"
+V81_MINIMAL_MODES = frozenset({"v8.1b-coaching", "v8.1c-coaching",
+                               "v8.1d-coaching", "v8.1e-coaching",
+                               "v8.1f-coaching"})
 V7_RESPONSE_MODES = frozenset({"v7-coaching", "v7.1-coaching", "v8.0-coaching", "v8.1-coaching", *V81_MINIMAL_MODES})
 
 V81B_COACHING_PROMPT = """You are playing a game. Your objective is to achieve the highest possible gameplay progress.
@@ -210,6 +216,8 @@ When a short sequence of actions would be more effective, provide a macro using 
 Base recommendations on the current screen and observed action outcomes.
 
 Return only the structured response. Keep the situation and goal concise."""
+
+V81D_COACHING_PROMPT = """Maximize gameplay progress. Examine the current screen, game instructions and recent action outcomes. Identify the immediate goal and recommend effective actions or a short executable macro. Continue successful approaches and change ineffective ones. Prioritize entering or resuming gameplay when necessary."""
 
 V81C_PROMPTS = {
     "lifecycle_recovery": "Examine the current screenshot and recent recovery attempts. Identify the current game state and determine the action required to enter or resume active gameplay. If a previous recovery action failed, recommend an alternative supported by the visible screen and available controls. Return the lifecycle state, concise visible evidence and the recommended recovery macro.",
@@ -478,7 +486,8 @@ def prepare_v81_strategy_response(value: Any) -> dict[str, Any]:
 
 
 def adapt_v81_minimal_response(value: Any, request_type: str,
-                              candidate_ids: set[str]) -> dict[str, Any]:
+                              candidate_ids: set[str], *,
+                              contract_variant: str = "b") -> dict[str, Any]:
     """Translate a focused V8.1b/c response into the existing V7.1 coach contract."""
     if not isinstance(value, dict):
         raise ValueError(f"{request_type} response must be an object")
@@ -486,6 +495,17 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
     source: dict[str, Any] = {}
     if request_type == "minimal_coaching":
         source = raw
+        if contract_variant == "d":
+            source = {**raw, "situation": ""}
+        elif contract_variant == "f":
+            mechanic = raw.get("mechanic")
+            source = dict(raw)
+            source.pop("mechanic", None)
+            if mechanic is not None:
+                if not isinstance(mechanic, str) or not mechanic.strip() or len(mechanic) > 160:
+                    raise ValueError("mechanic must be absent or a concise nonempty string of at most 160 characters")
+                source["mechanics"] = [{"claim": mechanic.strip(),
+                    "confidence": 0.7, "provenance": "observed gameplay evidence"}]
     elif request_type == "lifecycle_recovery":
         state = raw.get("state")
         if state not in {"title", "overlay", "loading", "active", "failure", "success", "recovery", "uncertain"}:
@@ -591,12 +611,11 @@ def _cached_structured_schema(
             schema["properties"][name]["items"]["enum"] = candidates
         schema["properties"]["action_combinations"]["items"]["items"]["enum"] = candidates
         return schema
-    if contract_version == V81B_RESPONSE_SCHEMA_VERSION:
+    if contract_version in {V81B_RESPONSE_SCHEMA_VERSION, V81D_RESPONSE_SCHEMA_VERSION,
+                            V81F_RESPONSE_SCHEMA_VERSION}:
         constraints = macro_constraints or MacroRuntimeConstraints()
         ids = list(candidate_ids) or [""]
-        return {"type": "object", "additionalProperties": False,
-            "properties": {
-                "situation": {"type": "string", "maxLength": 500},
+        properties = {
                 "goal": {"type": "string", "maxLength": 250},
                 "preferred_actions": {"type": "array", "minItems": 0, "maxItems": 3,
                     "items": {"type": "string", "enum": ids}},
@@ -604,7 +623,15 @@ def _cached_structured_schema(
                     "items": {"type": "string", "enum": ids}},
                 "macro": {"type": "array", "maxItems": constraints.max_commands,
                     "items": macro_command_schema(constraints)},
-            }, "required": ["situation", "goal", "preferred_actions", "ineffective_actions", "macro"]}
+            }
+        required = ["goal", "preferred_actions", "ineffective_actions", "macro"]
+        if contract_version == V81B_RESPONSE_SCHEMA_VERSION:
+            properties = {"situation": {"type": "string", "maxLength": 500}, **properties}
+            required.insert(0, "situation")
+        if contract_version == V81F_RESPONSE_SCHEMA_VERSION:
+            properties["mechanic"] = {"type": "string", "maxLength": 160}
+        return {"type": "object", "additionalProperties": False,
+                "properties": properties, "required": required}
     if contract_version.startswith(V81C_RESPONSE_SCHEMA_VERSION + ":"):
         request_type = contract_version.split(":", 1)[1]
         macro = {"type": "array", "maxItems": (macro_constraints or MacroRuntimeConstraints()).max_commands,
@@ -1260,6 +1287,123 @@ def validate_v5_response(value: Any, *, candidate_ids: set[str] | None = None,
     return value
 
 
+class _TacticalMemory:
+    """Small episode-local memory updated only from accepted coaching and actual effects."""
+
+    def __init__(self) -> None:
+        self.goal: str | None = None
+        self.patterns: dict[str, dict[str, Any]] = {}
+        self.mechanics: dict[str, dict[str, Any]] = {}
+
+    def clear(self) -> None:
+        self.goal = None
+        self.patterns.clear()
+        self.mechanics.clear()
+
+    @staticmethod
+    def _rank(entry: dict[str, Any], *, scene_id: str | None,
+              context_key: str | None = None) -> tuple[int, int, float, float]:
+        return (int(bool(scene_id and entry.get("scene_id") == scene_id)),
+                int(bool(context_key and entry.get("context_key") == context_key)),
+                float(entry.get("confidence", 0.0)) * int(entry.get("attempts", 0)),
+                float(entry.get("last_seen", 0.0)))
+
+    @staticmethod
+    def _trim(entries: dict[str, dict[str, Any]], *, scene_id: str | None,
+              context_key: str | None = None, capacity: int = 3) -> None:
+        keep = sorted(entries, key=lambda key: _TacticalMemory._rank(
+            entries[key], scene_id=scene_id, context_key=context_key), reverse=True)[:capacity]
+        for key in tuple(entries):
+            if key not in keep:
+                entries.pop(key, None)
+
+    def observe_effects(self, effects: list[Any], *, scene_id: str | None) -> None:
+        for effect in effects:
+            if not getattr(effect, "actual_input", False) or not getattr(effect, "actions", ()):
+                continue
+            context = str(getattr(effect, "context_key", "unknown"))
+            outcome = ("successful" if getattr(effect, "assessment", "") == "changed" or
+                       getattr(effect, "objective_progress", None) else
+                       "ineffective" if getattr(effect, "assessment", "") in {"stagnant", "failed"}
+                       else "uncertain")
+            if outcome == "uncertain":
+                continue
+            for action in effect.actions:
+                if not isinstance(action, dict):
+                    action = {"action": str(action)}
+                action_key = json.dumps(action, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                key = f"{scene_id or 'any'}|{context}|{action_key}"
+                entry = self.patterns.setdefault(key, {"action": action, "scene_id": scene_id,
+                    "context_key": context, "attempts": 0, "outcomes": {"successful": 0,
+                    "ineffective": 0}, "observations": [], "last_seen": 0.0})
+                entry["attempts"] += 1
+                entry["outcomes"][outcome] = int(entry["outcomes"].get(outcome, 0)) + 1
+                entry["last_seen"] = float(getattr(effect, "t", 0.0))
+                entry["scene_id"] = scene_id or entry.get("scene_id")
+                entry["context_key"] = context
+                observation_id = str(getattr(effect, "observation_id", "") or "")
+                if observation_id and observation_id not in entry["observations"]:
+                    entry["observations"].append(observation_id)
+                    entry["observations"] = entry["observations"][-8:]
+                total = sum(entry["outcomes"].values())
+                entry["confidence"] = max(entry["outcomes"].values()) / max(1, total)
+            self._trim(self.patterns, scene_id=scene_id, context_key=context, capacity=6)
+
+    def add_mechanic(self, claim: str, *, observation_id: str,
+                     evidence_ids: tuple[str, ...] = (), confidence: float = 0.7,
+                     recency: float = 0.0, scene_id: str | None = None,
+                     context_key: str | None = None) -> None:
+        normalized = " ".join("".join(char.lower() if char.isalnum() else " "
+                                     for char in claim).split())
+        if not normalized:
+            return
+        key = next((old for old in self.mechanics if old == normalized or
+            difflib.SequenceMatcher(None, old, normalized).ratio() >= 0.88), normalized)
+        item = self.mechanics.setdefault(key, {"claim": claim.strip(),
+            "confidence": confidence, "supporting_observations": [], "supporting_effects": [],
+            "attempts": 0, "last_seen": recency, "scene_id": scene_id,
+            "context_key": context_key})
+        item["attempts"] += 1
+        if float(confidence) > float(item["confidence"]):
+            item["claim"] = claim.strip()
+        item["confidence"] = max(float(item["confidence"]), float(confidence))
+        item["last_seen"] = max(float(item["last_seen"]), recency)
+        item["scene_id"] = scene_id or item.get("scene_id")
+        item["context_key"] = context_key or item.get("context_key")
+        for value, key in ((observation_id, "supporting_observations"),
+                           *((value, "supporting_effects") for value in evidence_ids)):
+            if value and value not in item[key]:
+                item[key].append(value)
+                item[key] = item[key][-8:]
+        ranked = sorted(self.mechanics, key=lambda key: self._rank(
+            {**self.mechanics[key], "attempts": len(self.mechanics[key]["supporting_observations"])
+                + len(self.mechanics[key]["supporting_effects"])},
+            scene_id=scene_id, context_key=context_key), reverse=True)[:3]
+        self.mechanics = {key: self.mechanics[key] for key in ranked}
+
+    def summary(self, *, scene_id: str | None,
+                context_key: str | None = None) -> dict[str, Any]:
+        def ranked(outcome: str) -> list[dict[str, Any]]:
+            entries = []
+            for value in self.patterns.values():
+                count = int(value.get("outcomes", {}).get(outcome, 0))
+                total = int(value.get("attempts", 0))
+                rate = count / max(1, total)
+                if count and (rate > 0.5 if outcome == "successful" else rate <= 0.5):
+                    entries.append(value)
+            entries.sort(key=lambda item: (*self._rank(item, scene_id=scene_id,
+                context_key=context_key), int(item.get("outcomes", {}).get(outcome, 0))), reverse=True)
+            return copy.deepcopy(entries[:3])
+        mechanics = sorted(self.mechanics.values(), key=lambda item: (
+            int(bool(scene_id and item.get("scene_id") == scene_id)),
+            int(bool(context_key and item.get("context_key") == context_key)),
+            int(bool(item.get("supporting_observations") or item.get("supporting_effects"))),
+            float(item.get("confidence", 0.0)), float(item.get("last_seen", 0.0))), reverse=True)
+        return {"current_goal": self.goal, "successful_action_patterns": ranked("successful"),
+                "ineffective_action_patterns": ranked("ineffective"),
+                "established_mechanics": copy.deepcopy(mechanics[:3])}
+
+
 class HybridHarness:
     """GameplayController that never waits for VLM inference on the CPU decision path."""
 
@@ -1385,13 +1529,17 @@ class HybridHarness:
                 self.vlm.action_contract, structured_schema=(
                     V6_RESPONSE_SCHEMA if response_mode == "v6-structured" else
                     structured_response_schema(V81_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "v8.1-coaching" else
-                    structured_response_schema(V81B_RESPONSE_SCHEMA_VERSION, ()) if response_mode in V81_MINIMAL_MODES else
+                    structured_response_schema((V81D_RESPONSE_SCHEMA_VERSION if response_mode == "v8.1d-coaching" else
+                        V81F_RESPONSE_SCHEMA_VERSION if response_mode == "v8.1f-coaching" else
+                        V81B_RESPONSE_SCHEMA_VERSION), ()) if response_mode in V81_MINIMAL_MODES else
                     structured_response_schema(V80_RESPONSE_SCHEMA_VERSION, ()) if response_mode in {"v8.0-coaching", "v8.1-coaching"} else
                     structured_response_schema(V71_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "v7.1-coaching" else
                     structured_response_schema(V7_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "v7-coaching" else
                     structured_response_schema(COMPACT_RESPONSE_SCHEMA_VERSION, ()) if response_mode == "compact-structured" else
                     V51_RESPONSE_SCHEMA if response_mode == "v5.1-structured" else V5_RESPONSE_SCHEMA),
                 structured_name=("v8_1_visual_objective_coaching" if response_mode == "v8.1-coaching" else
+                                 "v8_1d_ultra_minimal_coaching" if response_mode == "v8.1d-coaching" else
+                                 "v8_1f_tactical_memory_coaching" if response_mode == "v8.1f-coaching" else
                                  "v8_1b_minimal_coaching" if response_mode == "v8.1b-coaching" else
                                  "v8_1c_coaching" if response_mode == "v8.1c-coaching" else
                                  "v8_0_objective_coaching" if response_mode in {"v8.0-coaching", "v8.1-coaching"} else
@@ -1409,6 +1557,7 @@ class HybridHarness:
         self._task_request_id: str | None = None
         self._proposal: StrategicProposal | None = None
         self._last_minimal_coaching: dict[str, Any] | None = None
+        self.tactical_memory = _TacticalMemory()
         self._accepted_guidance_ids: set[str] = set()
         self._episode_id: str | None = None
         self._game: Any | None = None
@@ -1449,6 +1598,8 @@ class HybridHarness:
             "proposals_received": 0, "proposals_accepted": 0, "proposals_rejected": 0,
             "proposal_expirations": 0, "proposal_scene_invalidations": 0,
             "proposal_parsing_failures": 0, "proposal_execution_failures": 0,
+            "tactical_memory_effect_updates": 0, "tactical_memory_mechanic_updates": 0,
+            "tactical_memory_summary": {},
             "immediate_overrides": 0, "immediate_rejections": 0,
             "native_actions_proposed": 0, "native_actions_accepted": 0,
             "native_actions_rejected": 0,
@@ -1547,8 +1698,12 @@ class HybridHarness:
                                candidate_ids: set[str] | None = None) -> str:
         constraints = constraints or MacroRuntimeConstraints()
         mode = self.response_mode
+        if mode == "v8.1d-coaching":
+            return V81D_COACHING_PROMPT
         if request_type == "minimal_coaching":
-            version = V81B_RESPONSE_SCHEMA_VERSION
+            version = (V81D_RESPONSE_SCHEMA_VERSION if mode == "v8.1d-coaching" else
+                       V81F_RESPONSE_SCHEMA_VERSION if mode == "v8.1f-coaching" else
+                       V81B_RESPONSE_SCHEMA_VERSION)
             prompt = V81B_COACHING_PROMPT
         else:
             version = V81C_RESPONSE_SCHEMA_VERSION + ":" + request_type
@@ -1599,24 +1754,64 @@ class HybridHarness:
             current_archive_path=observation.screenshot_archive_path, max_images=1, max_effects=0)
         previous_image = next((entry for entry in reversed(history)
                                if entry.type == "image" and entry.image_path != observation.screenshot_path), None)
-        if previous_image is not None:
+        previous_is_relevant = previous_image is not None
+        if previous_image is not None and self.response_mode == "v8.1d-coaching":
+            current_hash = self.temporal_memory._fingerprint(Path(observation.screenshot_path))
+            previous_hash = self.temporal_memory._fingerprint(Path(previous_image.image_path))
+            pixel_distance = 0.0
+            try:
+                with Image.open(previous_image.image_path) as older, Image.open(observation.screenshot_path) as newer:
+                    older_small = older.convert("L").resize((16, 16))
+                    newer_small = newer.convert("L").resize((16, 16))
+                    pixel_distance = sum(ImageStat.Stat(ImageChops.difference(
+                        older_small, newer_small)).mean) / 255.0
+            except (OSError, ValueError):
+                pass
+            previous_is_relevant = (
+                self.temporal_memory.hash_distance(current_hash, previous_hash) >= 0.08 or
+                pixel_distance >= 0.05 or
+                any(effect.scene_changed for effect in list(self.temporal_memory._effects)[-2:]))
+        if previous_is_relevant and previous_image is not None:
             entries.append(ContextEntry(type="text", role="user", field="previous_frame_label",
                                         text="Immediately preceding distinct screenshot:"))
             entries.append(previous_image)
-        effects = self.temporal_memory.summary(limit=5).get("effects", [])
-        action_rows = []
-        for effect in effects[-5:]:
-            action_rows.append({"actions": effect.get("actions", []),
-                "observed_effect": effect.get("assessment"), "visual_change": effect.get("visual_change"),
-                "execution_status": effect.get("program_status"),
-                "execution_feedback": effect.get("program_reason")})
+        effects = self.temporal_memory.summary(limit=20).get("effects", [])
+        action_rows = [{"actions": effect.get("actions", []),
+            "observed_effect": effect.get("assessment"), "visual_change": effect.get("visual_change"),
+            "execution_status": effect.get("program_status"),
+            "execution_feedback": effect.get("program_reason"),
+            "observation_id": effect.get("observation_id")} for effect in effects[-5:]]
+        if self.response_mode == "v8.1d-coaching":
+            grouped: dict[str, dict[str, Any]] = {}
+            for row in action_rows:
+                identity = json.dumps(row["actions"], sort_keys=True, ensure_ascii=False,
+                                      separators=(",", ":"))
+                item = grouped.setdefault(identity, {"actions": row["actions"], "count": 0,
+                    "observed_effects": [], "execution_feedback": []})
+                item["count"] += 1
+                item["observed_effects"].append(row["observed_effect"])
+                if row["execution_feedback"]:
+                    item["execution_feedback"].append(row["execution_feedback"])
+            action_rows = list(grouped.values())
         entries.append(ContextEntry(type="text", role="user", field="recent_actions",
             text="Last executed actions and observed effects: " + json.dumps(action_rows, ensure_ascii=False, separators=(",", ":"))))
+        if self.response_mode == "v8.1d-coaching":
+            entries.append(ContextEntry(type="text", role="user", field="macro_command_reference",
+                text="Macro commands and runtime bounds: " + macro_command_reference(
+                    self._macro_runtime_constraints(), compact=True)))
         entries.append(ContextEntry(type="text", role="user", field="cpu_candidates",
             text="Current CPU candidate IDs and actions: " + json.dumps(candidates, ensure_ascii=False, separators=(",", ":"))))
         if self._last_minimal_coaching:
             entries.append(ContextEntry(type="text", role="user", field="previous_coaching",
                 text="Previous accepted coaching recommendation: " + json.dumps(self._last_minimal_coaching, ensure_ascii=False, separators=(",", ":"))))
+        if self.response_mode == "v8.1f-coaching":
+            features = self.explorer.assessor.last_features
+            tactical_context = (self.explorer._context_key(features) if features is not None else None)
+            entries.append(ContextEntry(type="text", role="user", field="tactical_memory",
+                text="Episode tactical memory: " + json.dumps(
+                    self.tactical_memory.summary(scene_id=self.scene_id,
+                                                 context_key=tactical_context),
+                    ensure_ascii=False, separators=(",", ":"))))
         additional: dict[str, Any] = {}
         if request_type == "lifecycle_recovery":
             additional = {"lifecycle_state": self.lifecycle_manager.state,
@@ -1683,6 +1878,7 @@ class HybridHarness:
         self._stagnation_by_action: dict[str, int] = {}
         self.strategic_state = {}
         self._last_minimal_coaching = None
+        self.tactical_memory.clear()
         self._strategic_state_owner_proposal_id = None
         self.strategic_event_detector.reset()
         self._active_strategy_trial = None
@@ -1866,6 +2062,10 @@ class HybridHarness:
             visual_features=self.explorer.assessor.last_features,
             require_dispatched_input=self.response_mode in {"v5.1-structured", "v6-structured", *V7_RESPONSE_MODES})
         new_effects = list(self.temporal_memory.last_batch_effects)
+        if self.response_mode == "v8.1f-coaching":
+            self.tactical_memory.observe_effects(new_effects, scene_id=current_scene_id)
+            self.metrics["tactical_memory_effect_updates"] += sum(
+                bool(effect.actual_input) for effect in new_effects)
         self.rejection_feedback.scene_changed(current_scene_id)
         recognition_started = time.monotonic()
         visual_matches = (self.visual_knowledge.recognize(observation.screenshot_path,
@@ -3048,6 +3248,8 @@ class HybridHarness:
             return
         if self.response_mode in V81_MINIMAL_MODES and isinstance(update.get("minimal_coaching"), dict):
             self._last_minimal_coaching = copy.deepcopy(update["minimal_coaching"])
+            if self.response_mode == "v8.1f-coaching":
+                self.tactical_memory.goal = str(update["minimal_coaching"].get("goal") or "") or None
         persistent = dict(self.strategic_state.get("persistent_knowledge", {}))
         incoming = dict(update.get("persistent_knowledge", {}))
         facts = dict(persistent.get("facts", {}))
@@ -3120,6 +3322,19 @@ class HybridHarness:
                 "mechanic_candidate", observation_id=source_observation,
                 scene_id=proposal.request.source_scene_id or self.scene_id,
                 evidence=(str(item.get("claim", "mechanic update")),))
+            if self.response_mode == "v8.1f-coaching":
+                evidence_effects = tuple(effect.observation_id for effect in
+                    list(self.temporal_memory._effects)[-5:]
+                    if effect.actual_input and effect.assessment in {"changed", "stagnant"})
+                self.tactical_memory.add_mechanic(
+                    str(item.get("claim", "")), observation_id=source_observation,
+                    evidence_ids=evidence_effects,
+                    confidence=float(item.get("confidence", confidence)),
+                    recency=time.monotonic(),
+                    scene_id=proposal.request.source_scene_id or self.scene_id,
+                    context_key=(self.explorer._context_key(self.explorer.assessor.last_features)
+                                 if self.explorer.assessor.last_features is not None else None))
+                self.metrics["tactical_memory_mechanic_updates"] += 1
         strategy = scene_state.get("strategy")
         if self.response_mode in V7_RESPONSE_MODES and isinstance(strategy, dict):
             lifecycle_start = len(self.metrics["strategy_lifecycles"])
@@ -3558,11 +3773,15 @@ class HybridHarness:
         source_time = observation.captured_at_monotonic_s or time.monotonic()
         constraints = self._macro_runtime_constraints()
         candidate_ids = {str(candidate["id"]) for candidate in candidates}
-        version = (V81B_RESPONSE_SCHEMA_VERSION if request_type == "minimal_coaching" else
+        version = ((V81D_RESPONSE_SCHEMA_VERSION if self.response_mode == "v8.1d-coaching" else
+                    V81F_RESPONSE_SCHEMA_VERSION if self.response_mode == "v8.1f-coaching" else
+                    V81B_RESPONSE_SCHEMA_VERSION) if request_type == "minimal_coaching" else
                    V81C_RESPONSE_SCHEMA_VERSION + ":" + request_type)
         schema = structured_response_schema(version, candidate_ids, constraints)
         action_contract = replace(self.vlm.action_contract, structured_schema=schema,
-            structured_name="v81b_minimal_coaching" if request_type == "minimal_coaching"
+            structured_name=("v81d_ultra_minimal_coaching" if self.response_mode == "v8.1d-coaching" else
+                "v81f_tactical_memory_coaching" if self.response_mode == "v8.1f-coaching" else
+                "v81b_minimal_coaching") if request_type == "minimal_coaching"
             else "v81c_" + request_type)
         self.vlm.action_contract = action_contract
         if self.vlm._client is not None:
@@ -3633,8 +3852,8 @@ class HybridHarness:
         if structured_mode:
             self.metrics["structured_response_attempts"] += 1
         timeout_s = max(0.001, request.deadline_monotonic_s - time.monotonic())
-        previous_capture_id = self.vlm.capture_request_id
-        previous_capture_type = self.vlm.capture_request_type
+        previous_capture_id = getattr(self.vlm, "capture_request_id", None)
+        previous_capture_type = getattr(self.vlm, "capture_request_type", None)
         self.vlm.capture_request_id = request.request_id
         self.vlm.capture_request_type = request.request_type
         try:
@@ -3795,7 +4014,9 @@ class HybridHarness:
                 if self.response_mode in V7_RESPONSE_MODES:
                     if self.response_mode in {"v7.1-coaching", "v8.0-coaching", "v8.1-coaching", *V81_MINIMAL_MODES}:
                         raw_v7 = (adapt_v81_minimal_response(decision.structured_response,
-                            request.request_type, set(request.candidate_ids))
+                            request.request_type, set(request.candidate_ids),
+                            contract_variant=("d" if self.response_mode == "v8.1d-coaching" else
+                                              "f" if self.response_mode == "v8.1f-coaching" else "b"))
                             if self.response_mode in V81_MINIMAL_MODES else decision.structured_response)
                         objective_model = None
                         addressed_objective_id = ""
@@ -3983,6 +4204,10 @@ class HybridHarness:
                         "preferred_actions": list(v7_coaching["preferred_actions"]),
                         "ineffective_actions": list(v7_coaching["ineffective_actions"]),
                     }
+                if self.response_mode == "v8.1f-coaching" and v7_coaching["mechanics"]:
+                    staged_update["persistent_knowledge"]["mechanic_updates"] = [
+                        *staged_update["persistent_knowledge"].get("mechanic_updates", []),
+                        *v7_coaching["mechanics"]]
                 if self.response_mode in {"v8.0-coaching", "v8.1-coaching", *V81_MINIMAL_MODES} and objective_model is not None:
                     staged_update["objective_model"] = objective_model
                     staged_update["scene_state"]["addressed_objective_id"] = addressed_objective_id or "primary"

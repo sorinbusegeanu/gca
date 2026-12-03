@@ -1,0 +1,222 @@
+{
+  "benchmark": "20261202_2001",
+  "issues": [
+    {
+      "issue_id": "V81-01",
+      "title": "Coaching duration omission",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "Asteroid Capitalist, Blarglike, Off Line",
+      "evidence": "Previously observed in run 20261201_2155. Seven coaching responses omitted trial_duration_s. The register marks the correction implemented. The supplied V8.1f evidence does not show a recurrence or record the saved-payload acceptance results.",
+      "source": "docs/abti-issues.md, V81-01. V8.1f run 20261202_2001, R-06.",
+      "root_cause": "The historical coaching contract lacked a default for an omitted trial_duration_s. The implemented contract defaults the field to null and uses the explorer's configured trial duration.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "",
+      "investigation_question": "",
+      "functions": [
+        "F5",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": false,
+      "classification_evidence": "Previously observed in run 20261201_2155. Seven coaching responses omitted trial_duration_s. The register marks the correction implemented. The supplied V8.1f evidence does not show a recurrence or record the saved-payload acceptance results.",
+      "classification_source": "docs/abti-issues.md, V81-01. V8.1f run 20261202_2001, R-06.",
+      "classification_root_cause": "The historical coaching contract lacked a default for an omitted trial_duration_s. The implemented contract defaults the field to null and uses the explorer's configured trial duration.",
+      "registered_issue_evidence": "## V81-01 · Coaching duration omission\n\nSeven responses lacked `trial_duration_s`. The current V8.1 contract defaults\nomission to null and uses the explorer's configured action trial duration.\nAcceptance requires all seven saved payloads to retain coaching and malformed\nvalues to fail with field diagnostics. A separate Off Line request timed out.",
+      "investigation_status": "not_required"
+    },
+    {
+      "issue_id": "V81-02",
+      "title": "Decision boundary overruns and startup capture latency",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Cavebots, Asteroid Capitalist",
+      "evidence": "V8.1f recorded 85 missed decision boundaries across the suite. Supplied R-04 examples identify Cavebots and Asteroid Capitalist. R-01 flagged one invalid or over-500 ms Cavebots capture at 1.3135 s, followed by a missed boundary at about 1.4003 s. Run 20261201_2155 previously recorded 64 Cavebots misses and one Asteroid Capitalist miss, including five Cavebots misses after its initial 1.099712 s capture. The register consolidates startup capture evidence under V81-02 and treats V81-04 as an alias.",
+      "source": "V8.1f run 20261202_2001 [Cavebots trace](/home/zodrak/gca/data/experiments/V8.1f/20261202_2001/episodes/20261202_2001_r01_cavebots/trace.jsonl:6), [Cavebots unresolved interval](/home/zodrak/gca/data/experiments/V8.1f/20261202_2001/episodes/20261202_2001_r01_cavebots/trace.jsonl:8866), [Asteroid Capitalist handoff interval](/home/zodrak/gca/data/experiments/V8.1f/20261202_2001/episodes/20261202_2001_r01_asteroid_capitalist/trace.jsonl:4239), and [first Cavebots screenshot](/home/zodrak/gca/data/experiments/V8.1f/20261202_2001/episodes/20261202_2001_r01_cavebots/screenshots/observation_000000.png). Run source revision 3023191cbd4bbeb1637799582b2bf2b328707d20, especially gca/gga_benchmark.py at the capture loop and post-decision action wait. See also [R-04 attribution](/home/zodrak/gca/tools/abti/scheduling.py:59), [grid calculation](/home/zodrak/gca/gca/gga.py:117), [V81-02 register](/home/zodrak/gca/docs/abti-issues.md:23), and [roadmap](/home/zodrak/gca/docs/roadmap.md:316).",
+      "root_cause": "The CPU/hybrid loop serializes capture, decision work, post-decision bookkeeping and action handoff before it starts the next observation. A long first Cavebots capture occupied five deadlines directly. During steady state, the measured decision phase or post-decision work could consume the last part of a 200 ms slot. The action wait chooses the strictly next grid boundary when it is called, so crossing the current boundary can postpone the next observation by a full slot. Three misses have additional evidence of lifecycle input handoff on that path.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "medium",
+      "investigation_question": "Which skipped boundaries can be attributed to capture, scheduling, decision work, or another measured interval, and which remain unaccounted for?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "V8.1f recorded 85 missed decision boundaries across the suite. Supplied R-04 examples identify Cavebots and Asteroid Capitalist. R-01 flagged one invalid or over-500 ms Cavebots capture at 1.3135 s, followed by a missed boundary at about 1.4003 s. Run 20261201_2155 previously recorded 64 Cavebots misses and one Asteroid Capitalist miss, including five Cavebots misses after its initial 1.099712 s capture. The register consolidates startup capture evidence under V81-02 and treats V81-04 as an alias.",
+      "classification_source": "V8.1f run 20261202_2001, R-01 and R-04. docs/abti-issues.md, V81-02.",
+      "classification_root_cause": "The historical trace ties the initial Cavebots misses to a slow capture. The current startup events are close in time. Attribution for the current misses remains unresolved.",
+      "registered_issue_evidence": "## V81-02 · Decision boundary overruns\n\nThe Cavebots event `22ce91f4f6b24054804ac1df53825c72` records five missed\nboundaries after the initial 1.099712 s capture. Cavebots missed 64 boundaries\nand Asteroid Capitalist missed one. V81-04 is an alias for the startup evidence.\nAcceptance requires a timing record or an explicit unresolved attribution for\neach skipped boundary and a demonstrated reduction before claiming a speedup.",
+      "confirmed_evidence": "V8.1f run 20261202_2001 recorded 85 skipped 200 ms boundaries in 81 events. Cavebots accounted for 80 and Asteroid Capitalist for 5. The IDs below are observation suffixes on the miss events.\n\n- Startup capture, 5. Cavebots :1 reported five skips at 1.400297 s. The first capture ran from 0.200501 to 1.313070 s and covered all five skipped deadlines, 0.4 through 1.2 s. The R-01 sample was a valid 1.112973 s capture-through-persistence measurement. Archive persistence added about 0.4 ms, and the saved frame shows the Cavebots menu. The same five startup deadlines fell inside capture in the V8.1e and V8.1b references. Run 20261201_2155 also recorded five startup skips after a 1.099712 s first capture.\n- Decision work, 68. Cavebots had 49 deadlines inside recognition, 11 inside hybrid arbitration (:73, :137, :222, :959, :1050, :1061, :1107, :1125, :1156, :1216, :1372), and 5 inside the enclosing decision interval between named phases (:223, :1113, :1141, :1157, :1172). Asteroid Capitalist had 3 inside hybrid arbitration (:206, :484, :605). No steady-state capture or archive-persistence span crossed a skipped deadline.\n- Post-decision scheduling, 8. For Cavebots :546, :963, :1062, :1115, :1117, :1133, :1142 and :1177, the decision returned 0.32–0.61 ms before the deadline, but synchronous decision recording was still underway at the deadline. The subsequent strict-next-boundary wait explains why capture resumed one grid period later, 200.41–201.33 ms after the missed deadline.\n- Lifecycle macro handoff, 3. Cavebots :435 and Asteroid Capitalist :534 and :650 show a lifecycle macro selection followed by prior-input release or cancellation after the skipped deadline. The macro started 236–247 ms after the missed deadline, immediately before the next capture. The handoff and grid wait explain the sequence. The trace lacks start and end timestamps for the individual handoff operations and the wait.\n- Unresolved, 1. Cavebots :1011 missed 209.6 s. Decision recording emitted 0.005 ms before the deadline, prior-owner key releases occurred about 206–207 ms after it, and capture started 207.29 ms after it. The timestamps fit a wait that selected the following slot, but the record also permits a late wake or another unmeasured delay. The selected wait target is unavailable.",
+      "confidence": "High for the five startup capture overlaps, the 68 decision-phase overlaps, and the eight post-decision recording crossings. Moderate for the handoff-plus-wait attribution on the three lifecycle macro cases because the component intervals were inferred from event order and the run's source. The cause of Cavebots :1011 and the component responsible for the slow first capture remain unresolved.",
+      "correction": "Record the action wait's entry, selected absolute deadline and wake time on the same monotonic clock as each skipped tick. Add start and end times for decision recording, sampler shutdown, input cancellation and release, and macro start preparation. Split initial capture timing into CDP session setup, screenshot request, image processing and writes. Keep observation scheduling independent of post-decision recording and the successor action's grid wait, while preserving grid-aligned input and exclusive ownership. Use the component timings to target the startup capture and decision work that remain on the critical path.",
+      "test": "Use a fake monotonic clock with stub capture and input execution to cover startup capture crossing five deadlines, recognition and arbitration crossings, post-decision recording straddling a deadline, lifecycle release before macro dispatch, and delayed scheduler wake. Replay saved trace intervals through the attribution check, preserving an explicit unresolved result when required timestamps are absent. This investigation used saved artifacts and source only.",
+      "acceptance": "Reconcile all 85 saved skips to a measured interval, a stated inference, or an explicit unresolved entry. In deterministic tests, require exact skipped-deadline timestamps and expected attribution, with no double-counting or out-of-grid or overlapping successor input. Before claiming a speedup, use an authorized matched 300 s, seed 67, headless comparison under the same protocol and show fewer than 85 total skips and fewer than five Cavebots startup skips. Report the first capture-through-persistence time against the 500 ms R-01 threshold.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F7"
+        ],
+        "roadmap_milestone": "V8.1",
+        "target_version": "V8.1",
+        "blocks_progression": false,
+        "justification": "The authoritative roadmap explicitly tracks V81-02 under V8.1. The evidence narrows the timing causes, with one deadline and the startup capture's internal cause still unresolved. V8.1 progression gates remain assigned to V81-05 and V81-06. This classification is a proposal."
+      },
+      "uncertainties": "The saved trace has no action-wait target or wake timestamp, detailed handoff spans, or breakdown inside the first browser capture. A phase overlapping a deadline identifies work on the control path at that instant. It does not quantify how many skips optimizing that phase would prevent. The historical comparison was limited to the startup pattern.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-03",
+      "title": "Score regressions against compatible references",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots, Off Line",
+      "evidence": "V8.1f scored 0.096057 with 4/4 coverage. Against V8.1e, aggregate rose by 0.002109 as Cavebots improved by 0.048333 and the other three games declined. Against V8.1b, aggregate fell by 0.072899, with declines in Cavebots of 0.185000, Off Line of 0.072983, and Asteroid Capitalist of 0.034722. Blarglike improved in that comparison. Run 20261201_2155 previously recorded Asteroid Capitalist and Cavebots declines against V8.0-corrected.",
+      "source": "V8.1f run 20261202_2001, compatible reference comparisons and regressions. docs/abti-issues.md, V81-03.",
+      "root_cause": "Unresolved. The supplied comparisons measure outcomes from individual runs and do not establish which behavior or change produced the score differences.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "medium",
+      "investigation_question": "Which matched trace intervals explain the per-game differences, and which behavioral explanations hold up across controlled runs?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "V8.1f scored 0.096057 with 4/4 coverage. Against V8.1e, aggregate rose by 0.002109 as Cavebots improved by 0.048333 and the other three games declined. Against V8.1b, aggregate fell by 0.072899, with declines in Cavebots of 0.185000, Off Line of 0.072983, and Asteroid Capitalist of 0.034722. Blarglike improved in that comparison. Run 20261201_2155 previously recorded Asteroid Capitalist and Cavebots declines against V8.0-corrected.",
+      "classification_source": "V8.1f run 20261202_2001, compatible reference comparisons and regressions. docs/abti-issues.md, V81-03.",
+      "classification_root_cause": "Unresolved. The supplied comparisons measure outcomes from individual runs and do not establish which behavior or change produced the score differences.",
+      "registered_issue_evidence": "## V81-03 · Score regressions\n\nAgainst V8.0-corrected, Asteroid Capitalist fell from 640 to 300 and Cavebots\nfrom 223 to 165. Acceptance requires matched trace intervals that explain the\nbehavioral differences and a regression test for any confirmed defect.",
+      "investigation_status": "failed"
+    },
+    {
+      "issue_id": "V81-05",
+      "title": "Missing positive lifecycle confirmation and exhausted recovery",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "All four games, especially Off Line",
+      "evidence": "V8.1f recorded zero confirmed active gameplay time, zero recognized signatures, and zero successful lifecycle transitions in all four games despite 4/4 scoring. Lifecycle state was uncertain for 94.66% to 100% of each episode. Off Line recorded one recovery exhaustion, with 3.14% of sampled time in that state, compared with 97.46% in historical run 20261201_2155. Both E-01 and E-02 warned.",
+      "source": "Off Line [trace](/home/zodrak/gca/data/experiments/V8.1f/20261202_2001/episodes/20261202_2001_r01_off_line/trace.jsonl:24), [exhaustion](/home/zodrak/gca/data/experiments/V8.1f/20261202_2001/episodes/20261202_2001_r01_off_line/trace.jsonl:133), [wait macro](/home/zodrak/gca/data/experiments/V8.1f/20261202_2001/episodes/20261202_2001_r01_off_line/trace.jsonl:551), [restart and CPU handoff](/home/zodrak/gca/data/experiments/V8.1f/20261202_2001/episodes/20261202_2001_r01_off_line/trace.jsonl:1570), [first active frame](/home/zodrak/gca/data/experiments/V8.1f/20261202_2001/episodes/20261202_2001_r01_off_line/screenshots/observation_000002.png), [post-restart active frame](/home/zodrak/gca/data/experiments/V8.1f/20261202_2001/episodes/20261202_2001_r01_off_line/screenshots/observation_000198.png). Implementation [request routing](/home/zodrak/gca/harnesses/hybrid.py:3514), [schema](/home/zodrak/gca/harnesses/hybrid.py:615), [state handoff](/home/zodrak/gca/harnesses/hybrid.py:2071), [recovery applicability](/home/zodrak/gca/harnesses/hybrid.py:2193), [state transition](/home/zodrak/gca/harnesses/lifecycle.py:695), [recovery success](/home/zodrak/gca/harnesses/lifecycle.py:820). [V8.1 acceptance](/home/zodrak/gca/docs/roadmap.md:228).",
+      "root_cause": "Positive evidence is lost before state arbitration. V8.1f schedules only minimal_coaching, whose schema carries no lifecycle state or visual findings. Among the minimal modes, only V8.1c routes to the lifecycle-specific request, which can feed the signature learner. The hybrid caller also leaves positive_gameplay_evidence at its default false, and OCR only classifies non-active states. The manager therefore has no positive signal to consume on the inspected gameplay frames. Confirmed physical dispatch starts verification, but successful transition requires a subsequent active classification. A separate arbitration defect allows ordinary coaching macros to take recovery ownership when the stored episode, scene and lifecycle context match, even without a validated recovery action or a current visual cue. That allowed a wait generated on a gameplay frame to run as recovery on the later title screen.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "high",
+      "investigation_question": "Where does positive lifecycle evidence fail to become a state transition, and can bounded recovery confirm its outcome while preserving ordinary CPU decisions during uncertainty?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "V8.1f recorded zero confirmed active gameplay time, zero recognized signatures, and zero successful lifecycle transitions in all four games despite 4/4 scoring. Lifecycle state was uncertain for 94.66% to 100% of each episode. Off Line recorded one recovery exhaustion, with 3.14% of sampled time in that state, compared with 97.46% in historical run 20261201_2155. Both E-01 and E-02 warned.",
+      "classification_source": "V8.1f run 20261202_2001, per-game lifecycle and recovery evidence and checks E-01 and E-02. docs/abti-issues.md, V81-05. docs/roadmap.md, V8.1 and V9.",
+      "classification_root_cause": "The runtime did not turn visual observations into confirmed active lifecycle state or confirm successful recovery transitions. The historical parser correction accepts active-gameplay aliases and omitted actions. The current evidence leaves open why confirmation still failed.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.",
+      "confirmed_evidence": "Off Line entered visible gameplay after the first Space keydown at 0.403 s. Frame 2 at 0.613 s shows the playfield and a live HUD, but the runtime retained title, sent two more Space presses, and entered recovery_exhausted at 4.413 s while frame 21 still showed gameplay. CPU decisions resumed on that same decision. At 13.801 s a wait-only macro took lifecycle ownership on the visible title screen. Its source was frame 21, where the model had advised staying on the green line. The macro dispatched no recovery input and the title persisted. At 39.602 s a later Space macro physically dispatched, and frame 198 at 39.812 s shows gameplay again. The runtime still reported uncertain under bounded transition verification, but the ownership watchdog let an ordinary ArrowUp decision dispatch. All four V8.1f episodes had no lifecycle-specific model responses, visual findings, or signature-learning events. The supplied V8.1e and V8.1b Off Line traces show the same startup retry and exhaustion sequence.",
+      "confidence": "High for the missing evidence path, the stale wait taking recovery ownership, and the two visually confirmed starts in Off Line. The proposed correction still needs end-to-end verification.",
+      "correction": "Route a bounded, asynchronous lifecycle-specific request in V8.1f when a start or recovery needs verification or when lifecycle state remains uncertain. Reuse validated screenshot findings and CPU signature matching to provide observation-linked active evidence on the current frame. Keep outcome verification running after input ownership returns to the CPU. Require a fresh visible cue and a validated public transition input before a recovery proposal may take ownership, and make wait-only coaching ineligible. Release ownership on confirmation, expiry, or failure, and record the dispatch and confirming observation separately.",
+      "test": "Extend the existing production recovery test to exercise V8.1f through request routing, response validation, signature learning, matching and arbitration. Replay saved Off Line frames 0–21, 67–80 and 195–201 with recorded dispatch timing. Include a delayed finding, a pre-dispatch active-looking frame, a stale wait-only proposal, and unchanged title frames. Use the saved Cavebots and Asteroid Capitalist gameplay frames to cover positive confirmation outside Off Line. No gameplay or tests were run during this read-only investigation.",
+      "acceptance": "When the replay provides validated active evidence on frame 2 or 198, transition to active on that decision, record exactly one success for the corresponding dispatched Space press, and issue zero further lifecycle retries for that attempt. A pre-dispatch frame, a wait-only macro, and an unchanged title yield zero recovery successes. A stale or wait-only proposal owns zero decision slots. Unchanged title fixtures stop after at most three attempts per unchanged cue and return ownership by the configured five-second watchdog, subject to one decision interval. On every uncertain decision with no applicable recovery owner, the ordinary CPU path remains eligible, including the first decision after release.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.1",
+        "target_version": "V8.1",
+        "blocks_progression": true,
+        "justification": "The V8.1f request routing bypasses the existing visual lifecycle evidence contract, and recovery arbitration can grant ownership to an inapplicable coaching macro. The authoritative V8.1 acceptance explicitly names V81-05 as a progression blocker. This classification is a proposal only."
+      },
+      "uncertainties": "The artifacts establish the missed state transition and show that bounded physical recovery and CPU handoff can occur. Confirmation of the corrected end-to-end behavior requires replay after implementation. The saved trace does not distinguish whether OCR was unavailable, returned no usable title text, or discarded a stale result when the title reappeared. The run recorded a dirty source tree, so the inspected checkout cannot establish byte-for-byte source identity.\n\n",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-06",
+      "title": "Recognized rejection cues do not yield attributable penalties",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "Cavebots",
+      "evidence": "Run 20261201_2155 recorded three learned invalid-dig signatures and 538 decision-level rejection matches without a penalty. V8.1f recorded zero recognized signatures and zero action rejections across the suite. F9-04 and E-03 had insufficient evidence, so this run leaves the historical attribution issue open.",
+      "source": "Historical Cavebots trace events 4a03834879c041f69bf7d2aa98a08141 (button down) and 60bb5ee03c6b4d178a152b50a88f3f53 (cue observation). [Trace](/home/zodrak/gca/data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_cavebots/trace.jsonl:6750) · [Before cue](/home/zodrak/gca/data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_cavebots/observations/observation_001035.png) · [Cue onset](/home/zodrak/gca/data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_cavebots/observations/observation_001036.png) · [Dispatch filter](/home/zodrak/gca/harnesses/lifecycle.py:395) · [Hybrid attribution](/home/zodrak/gca/harnesses/hybrid.py:2114) · [Replay test](/home/zodrak/gca/tests/test_v81_lifecycle.py:307) · [Roadmap](/home/zodrak/gca/docs/roadmap.md:230)",
+      "root_cause": "The historical click hint and physical click_hold dispatch used different action identities. The current implementation canonicalizes both to click, which resolves the identity mismatch in the saved replay. A separate ambiguity defect remains in the current hybrid path. It keeps only per-hint singleton results, so a hint supporting two dispatches contributes nothing. A competing hint supporting one dispatch can then appear uniquely supported. A read-only check with the two recorded hints and three synthetic dispatch records reproduced that candidate pattern.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "high",
+      "investigation_question": "Can a fresh rejection cue be attributed to a uniquely supported dispatch and suppress that target without penalizing unrelated actions?",
+      "functions": [
+        "F2",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Run 20261201_2155 recorded three learned invalid-dig signatures and 538 decision-level rejection matches without a penalty. V8.1f recorded zero recognized signatures and zero action rejections across the suite. F9-04 and E-03 had insufficient evidence, so this run leaves the historical attribution issue open.",
+      "classification_source": "docs/abti-issues.md, V81-06. V8.1f run 20261202_2001, per-game rejection evidence and checks F9-04 and E-03. docs/roadmap.md, V8.1 and V8.3.",
+      "classification_root_cause": "The register documents a historical identity mismatch between click hints and dispatched click_hold actions. Those actions now share an identity. Additional causes of missing penalties remain unresolved, and the current run supplied no eligible rejection episode to validate the correction.",
+      "registered_issue_evidence": "## V81-06 · Rejection attribution\n\nCavebots learned three invalid-dig signatures (including event\n`2fb153f41f2f4f55b5e818dff2ede419`), and 538 decision-level rejection matches\nwere logged. No penalties were recorded. Recorded action hints used `click`\nwhile the runtime adapts Cavebots clicks to `click_hold`. Those actions\nnow share an identity for attribution and penalties. Acceptance requires\nreplay of a fresh cue onset with a uniquely supported dispatch and suppression\nof that target without penalizing unrelated actions. The historical absence of\npenalties has additional possible causes and remains under investigation.",
+      "confirmed_evidence": "Yes in offline replay. In Cavebots run 20261201_2155, frame 1035 has no warning, frame 1036 at 218.309 s shows “Error: can't dig here”, and recognition persists in frame 1037 without counting a second onset. The replay linked the fresh cue to exactly one recorded left-button down at (800, 630), 158.3 ms before capture, under execution eef212c913ea4e56a35ce9098f728449. The matching normalized click target received a 0.8 penalty in region 25:35. A different click target and ArrowRight received zero, and the seeded CPU selector chose the alternative. V8.1f and the two supplied reference runs contained zero Cavebots rejection onsets or attributed penalties, leaving current benchmark behavior unverified.",
+      "confidence": "High for the canonical identity fix, target-only suppression in the saved replay, and the ambiguity defect in the current selection logic. The available evidence cannot establish every cause of the historical zero penalties or whether the ambiguity defect occurred during gameplay.",
+      "correction": "Keep the canonical click identity. In the hybrid attribution path, collect all eligible physical actions across applicable hints and deduplicate repeated references to the same dispatched action. Attribute the fresh cue only when exactly one distinct action remains. Leave ambiguous onsets explicitly unattributed with zero rejection penalties. Apply confirmed penalties by scene, canonical action, and target region at the next eligible CPU selection.",
+      "test": "Five focused read-only tests passed, including saved-frame replay, adapted dispatch matching, same-target ambiguity, and duplicate attribution. Add a hybrid-path regression that replays frames 1035–1037 with their timestamped inputs, then repeats the onset with one matching dispatch for one hint and two for the competing hint. Check the actual attribution record and next CPU selection in both cases.",
+      "acceptance": "The positive replay emits exactly one confirmed attribution to eef212c913ea4e56a35ce9098f728449 and applies 0.8 only to the matching target on the next eligible CPU decision. Unrelated candidates receive zero rejection penalty, frame 1037 adds zero attributions, and suppression expires after 30 s or ceases to apply outside the scene. The competing-hints replay emits one explicit unattributed onset and zero penalties. Before closing the progression blocker, standard benchmark evidence must include at least one eligible fresh onset, passing F9-04 and E-03 with nonzero coverage, and show that the penalty changes selection only for the matching target.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F4",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.1",
+        "target_version": "V8.1",
+        "blocks_progression": true,
+        "justification": "V8.1 explicitly requires confirmed rejection cues to be attributable and to change only matching action selection. It names V81-06 as a progression blocker. V8.3 depends on V8.1 attribution for broader contextual learning. This classification is a proposal."
+      },
+      "uncertainties": "The saved positive replay exercises current components with historical artifacts. V8.1f provides no eligible onset to verify the full runtime path or suppression in a fresh benchmark. Historical decision-level matches include repeated detections and do not establish independent cue onsets.\n\n",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-07",
+      "title": "Strategic inference warnings at episode shutdown",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Cavebots",
+      "evidence": "The supplied R-06 events cluster at 300.591 s in Asteroid Capitalist and 300.321 s in Cavebots, just after the configured 300 s gameplay duration. Request and proposal lifecycle reconciliation passed. All four games scored, with zero recorded execution errors and decision timeouts.",
+      "source": "V8.1f run 20261202_2001, R-06, R-07, and benchmark metrics. V81-07 is a proposed ID.",
+      "root_cause": "Unresolved. Event timing is consistent with shutdown cancellation. The generic R-06 warning leaves the event subtype and gameplay impact undetermined.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Do the flagged events represent expected cancellation of outstanding strategic requests at episode expiry, an unexpected cancellation, or an inference or parsing failure?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied R-06 events cluster at 300.591 s in Asteroid Capitalist and 300.321 s in Cavebots, just after the configured 300 s gameplay duration. Request and proposal lifecycle reconciliation passed. All four games scored, with zero recorded execution errors and decision timeouts.",
+      "classification_source": "V8.1f run 20261202_2001, R-06, R-07, and benchmark metrics. V81-07 is a proposed ID.",
+      "classification_root_cause": "Unresolved. Event timing is consistent with shutdown cancellation. The generic R-06 warning leaves the event subtype and gameplay impact undetermined.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

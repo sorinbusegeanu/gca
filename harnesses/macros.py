@@ -219,9 +219,11 @@ def macro_command_schema(constraints: MacroRuntimeConstraints) -> dict[str, Any]
 
 
 def macro_command_reference(constraints: MacroRuntimeConstraints, *,
-                            include_allowed_keys: bool = True) -> str:
+                            include_allowed_keys: bool = True,
+                            compact: bool = False) -> str:
     """Render command syntax and bounds from the same source as schema generation."""
-    lines = ["Macro commands are JSON objects with a command discriminator. Durations are integer milliseconds."]
+    lines = (["Typed macro JSON commands; durations are integer milliseconds."] if compact else
+             ["Macro commands are JSON objects with a command discriminator. Durations are integer milliseconds."])
     for spec in MACRO_COMMAND_SPECS:
         if spec.name in {"tap", "hold"} and not constraints.allowed_keys:
             continue
@@ -230,9 +232,17 @@ def macro_command_reference(constraints: MacroRuntimeConstraints, *,
         fields = ", ".join(
             f"{field.name} {_field_reference(field, constraints, include_allowed_keys)}"
             for field in spec.fields)
-        lines.append(f"- {spec.name}({fields}): {spec.semantics}")
+        lines.append((f"{spec.name}({fields}): {spec.semantics}" if compact else
+                      f"- {spec.name}({fields}): {spec.semantics}"))
     if include_allowed_keys:
-        lines.append(f"Allowed keys: {', '.join(_canonical_allowed_keys(constraints)) or '(none)' }.")
+        lines.append(f"Keys: {', '.join(_canonical_allowed_keys(constraints)) or '(none)' }.")
+    if compact:
+        lines.extend((
+            f"Viewport {constraints.viewport[0]}x{constraints.viewport[1]} px; coordinates zero-based, inside viewport.",
+            f"tap interval_ms is between key-downs; minimum {constraints.tap_min_interval_ms} ms.",
+            f"Combined horizon <= {constraints.max_horizon_ms} ms; <= {constraints.max_commands} commands, <= {constraints.max_expanded_actions} actions.",
+        ))
+        return " ".join(lines)
     lines.extend((
         f"Viewport: {constraints.viewport[0]}x{constraints.viewport[1]} pixels; coordinates are zero-based and must be inside it.",
         f"Tap interval_ms is the time from one key-down event to the next and must be at least {constraints.tap_min_interval_ms}.",
