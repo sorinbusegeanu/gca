@@ -74,3 +74,24 @@ def test_image_cache_concurrent_reads_are_safe(tmp_path):
         rows = list(pool.map(lambda _: cache.prepare(path, max_size=(24, 24), mode="L").image.size,
                              range(32)))
     assert set(rows) == {(24, 12)}
+
+
+def test_source_grayscale_is_reused_and_bounded_for_repeated_recognition(tmp_path):
+    path = tmp_path / "large_frame.png"
+    Image.new("RGB", (1600, 1000), "#38506f").save(path)
+    cache = ObservationImageCache(max_entries=2)
+    first = cache.load_grayscale(path)
+    second = cache.load_grayscale(path)
+    assert first is second
+    assert first.mode == "L" and first.size == (1600, 1000)
+    assert sum(image.width * image.height for image in cache._grayscale.values()) <= cache.max_grayscale_bytes
+
+
+def test_source_grayscale_cache_supports_concurrent_reads(tmp_path):
+    path = tmp_path / "frame.png"
+    Image.new("RGB", (120, 80), "white").save(path)
+    cache = ObservationImageCache(max_entries=2)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        rows = list(pool.map(lambda _: cache.load_grayscale(path), range(24)))
+    assert all(image.size == (120, 80) for image in rows)
+    assert len(cache._grayscale) == 1

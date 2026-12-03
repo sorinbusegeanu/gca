@@ -31,11 +31,11 @@ def test_benchmark_cli_enables_capabilities_by_default_and_accepts_ablation():
     assert not ablated.continuous_capture
 
 
-def test_v882_profile_enables_tactical_vlm_and_lean_artifacts_by_default():
+def test_v883_profile_enables_tactical_vlm_and_lean_artifacts_by_default():
     from gca.benchmark import parser
     from gca.gga_benchmark import DEFAULT_CURRENT_VERSION, _version_execution_profile
-    assert DEFAULT_CURRENT_VERSION == "V8.8.2"
-    profile = _version_execution_profile("V8.8.2")
+    assert DEFAULT_CURRENT_VERSION == "V8.8.3"
+    profile = _version_execution_profile("V8.8.3")
     assert profile["model"] == "gpt-6-luna"
     assert profile["reasoning_effort"] == "medium"
     assert profile["response_mode"] == "v8.1b-coaching"

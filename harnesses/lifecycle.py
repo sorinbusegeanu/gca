@@ -259,7 +259,7 @@ class VisualKnowledgeMemory:
         matches = []
         try:
             color = OBSERVATION_IMAGE_CACHE.load(path)
-            image = color.convert("L")
+            image = OBSERVATION_IMAGE_CACHE.load_grayscale(path)
             relocated_searches = 0
             for signature in self._items:
                     if signature.confidence < self.minimum_confidence or signature.quality < 3.0:

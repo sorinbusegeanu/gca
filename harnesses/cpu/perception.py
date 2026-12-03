@@ -44,13 +44,16 @@ class ObservationImageCache:
         self.max_entries = max_entries
         self._images: OrderedDict[tuple[str, int, int], Image.Image] = OrderedDict()
         self._prepared: OrderedDict[tuple[tuple[str, int, int], tuple[int, int], str], ImageRepresentation] = OrderedDict()
+        self._grayscale: OrderedDict[tuple[str, int, int], Image.Image] = OrderedDict()
         self._lock = threading.RLock()
         self.max_prepared_bytes = 32 * 1024 * 1024
+        self.max_grayscale_bytes = 32 * 1024 * 1024
 
     def clear(self) -> None:
         with self._lock:
             self._images.clear()
             self._prepared.clear()
+            self._grayscale.clear()
 
     def load(self, path: str | Path | object) -> Image.Image:
         # In-memory real-time frames carry immutable source RGB bytes. Consume
@@ -68,11 +71,46 @@ class ObservationImageCache:
                     cached = opened.convert("RGB")
                 self._images[key] = cached
                 while len(self._images) > self.max_entries:
-                    self._images.popitem(last=False)
+                    evicted, _ = self._images.popitem(last=False)
+                    self._grayscale.pop(evicted, None)
                     self._prepared.clear()
             else:
                 self._images.move_to_end(key)
             return cached.copy()
+
+    def load_grayscale(self, path: str | Path | object) -> Image.Image:
+        """Return a cached full-resolution luminance view for read-only analysis.
+
+        Recognition runs several localized template comparisons on one source
+        frame. Cache this source-sized conversion so each decision does not
+        repeatedly convert megapixel RGB frames to grayscale. The returned
+        image is shared and must be treated as immutable.
+        """
+        rgb_factory = getattr(path, "rgb_image", None)
+        if callable(rgb_factory):
+            episode = str(getattr(path, "episode_id", ""))
+            frame_id = int(getattr(path, "frame_id", -1))
+            timestamp = int(float(getattr(path, "captured_at_monotonic_s", 0.0)) * 1e9)
+            compressed = getattr(path, "compressed_rgb", b"")
+            key = (f"ram://{episode}/{frame_id}", timestamp, len(compressed))
+            make_rgb = rgb_factory
+        else:
+            source = Path(path).resolve()
+            stat = source.stat()
+            key = (str(source), stat.st_mtime_ns, stat.st_size)
+            make_rgb = lambda: self.load(source)
+        with self._lock:
+            cached = self._grayscale.get(key)
+            if cached is not None:
+                self._grayscale.move_to_end(key)
+                return cached
+            cached = make_rgb().convert("L")
+            self._grayscale[key] = cached
+            while (len(self._grayscale) > self.max_entries or
+                   sum(image.width * image.height for image in self._grayscale.values()) >
+                   self.max_grayscale_bytes):
+                self._grayscale.popitem(last=False)
+            return cached
 
     def prepare(self, path: str | Path, *, max_size: tuple[int, int],
                 mode: Literal["RGB", "L", "HSV"] = "L") -> ImageRepresentation:
