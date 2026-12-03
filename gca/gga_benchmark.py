@@ -3295,6 +3295,7 @@ async def run_gga_benchmark(args) -> int:
     results = {
         "schema_version": 2,
         "duration_s_per_game": duration_s,
+        "artifact_profile": artifact_profile,
         "status": "complete" if all(
             len(run["games"]) == len(selected_ids)
             and all(row.get("status") == "complete" and not row.get("score_estimated") for row in run["games"])
@@ -3304,6 +3305,26 @@ async def run_gga_benchmark(args) -> int:
         "runs": all_runs,
         "aggregate_score": _mean([run["aggregate_score"] for run in all_runs if run["aggregate_score"] is not None]),
         "metrics": aggregate_gga_metrics(all_runs),
+    }
+    storage_rows = [row for run in all_runs for row in run["games"]]
+    storage_categories: dict[str, int] = {}
+    for row in storage_rows:
+        for category, size in ((row.get("artifact_storage") or {}).get("bytes_by_category") or {}).items():
+            storage_categories[category] = storage_categories.get(category, 0) + int(size)
+    trace_metrics_rows = [row.get("trace_metrics") or {} for row in storage_rows]
+    decisions_total = sum(int(row.get("controller_decisions", 0)) for row in storage_rows)
+    instrumentation_total_s = sum(float(row.get("instrumentation_overhead_s", 0.0))
+                                  for row in trace_metrics_rows)
+    results["artifact_storage"] = {
+        "bytes_by_category": storage_categories,
+        "total_bytes": sum(storage_categories.values()),
+        "total_mib": round(sum(storage_categories.values()) / (1024 * 1024), 3),
+        "target_mib": 200,
+        "target_met": sum(storage_categories.values()) < 200 * 1024 * 1024,
+        "instrumentation_overhead_s": round(instrumentation_total_s, 6),
+        "instrumentation_overhead_mean_ms_per_decision": round(
+            instrumentation_total_s * 1000 / decisions_total, 6) if decisions_total else None,
+        "instrumentation_target_ms_per_decision": 1.0,
     }
     if gpu_telemetry is not None:
         results["gpu_telemetry"] = gpu_telemetry

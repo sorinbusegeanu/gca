@@ -190,6 +190,7 @@ def _benchmark_report(data: dict[str, Any]) -> str:
         f"- Version / run: `{config.get('benchmark_version')}` / `{config.get('run_id')}`",
         f"- Games / duration / runs / seed / headless: `{config.get('games')}` / `{config.get('duration_s_per_game')}s` / `{config.get('runs')}` / `{config.get('seed')}` / `{config.get('headless')}`",
         f"- Execution profile: `{config.get('hybrid_config') or config.get('agent')}` / `{config.get('hybrid_response_mode') or 'N/A'}`",
+        f"- Artifact profile: `{config.get('artifact_profile', 'diagnostic (legacy)')}`",
         f"- Model: `{config.get('model')}` / `{config.get('reasoning_effort') or config.get('model_thinking')}`; backend `{config.get('backend')}`",
         f"- Source revision: `{config.get('source_revision') or 'N/A'}`", "", "## Scores", "",
         "| Game | Status | Raw | Normalized | Duration (s) | Model calls | Errors | Timeouts |", "|---|---|---:|---:|---:|---:|---:|---:|"]
@@ -229,6 +230,12 @@ def _benchmark_report(data: dict[str, Any]) -> str:
             f"Latency mean / p95 / p99 `{(tactical.get('latency_s') or {}).get('mean')}` / `{(tactical.get('latency_s') or {}).get('p95')}` / `{(tactical.get('latency_s') or {}).get('p99')}` seconds; recommendation age mean / p95 `{(tactical.get('recommendation_age_s') or {}).get('mean')}` / `{(tactical.get('recommendation_age_s') or {}).get('p95')}` seconds.",
             f"CPU agreement `{tactical.get('cpu_agreement')}`; accepted / selected / dispatched `{tactical.get('accepted')}` / `{tactical.get('selected')}` / `{tactical.get('dispatched')}`; text / image / output tokens `{tactical.get('text_input_tokens')}` / `{tactical.get('image_tokens')}` / `{tactical.get('output_tokens')}`.",
             f"GPU telemetry available: `{tactical.get('gpu_telemetry_available')}`."]
+    storage = benchmark.get("artifact_storage") or {}
+    lines += ["", "## Artifact and instrumentation footprint", "",
+        f"- Total: `{storage.get('total_mib', 'N/A')} MiB` ({storage.get('total_bytes', 'N/A')} bytes)",
+        f"- Bytes by category: `{json.dumps(storage.get('bytes_by_category', {}), sort_keys=True)}`",
+        f"- Instrumentation enqueue overhead mean: `{storage.get('instrumentation_overhead_mean_ms_per_decision', 'N/A')} ms/decision`",
+        f"- Essential trace events dropped: `{sum(int((row.get('trace_metrics') or {}).get('dropped_essential', 0)) for row in benchmark.get('games', {}).values()) if isinstance(benchmark.get('games'), dict) else 'see episode metrics'}`"]
     lines += ["", "## Historical comparisons", "", "| Reference | Current duration (s) | Reference duration (s) | Classification | Compatible | Aggregate | Delta |", "|---|---:|---:|---|---:|---:|---:|"]
     for ref in data["references"]:
         lines.append(f"| {ref['reference_label']} | {ref.get('current_duration_s_per_game','N/A')} | {ref.get('reference_duration_s_per_game','N/A')} | {ref['classification']} | {ref['compatible']} | {ref.get('aggregate_score','N/A')} | {ref.get('aggregate_delta','N/A')} |")
@@ -281,6 +288,11 @@ def _investigation_access(root: Path, references: list[Path], games: list[str]) 
 
     for name in ("config.json", "results.json"):
         require(root / name, current=True)
+    try:
+        run_config = json.loads((root / "config.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        run_config = {}
+    artifact_profile = run_config.get("artifact_profile", "diagnostic")
     episode_dirs = [path.resolve() for path in (root / "episodes").iterdir()
                     if path.is_dir()] if (root / "episodes").is_dir() else []
     episode_inventory: dict[str, dict[str, Any]] = {}
@@ -289,17 +301,25 @@ def _investigation_access(root: Path, references: list[Path], games: list[str]) 
         if episode is None:
             current_missing.append(f"{root}/episodes/*_{game}")
             continue
-        required = ("trace.jsonl", "observations.jsonl", "inputs.jsonl",
-                    "model_requests.jsonl", "model_responses.jsonl", "video.webm")
+        required = (("trace.jsonl",) if artifact_profile == "lean" else
+                    ("trace.jsonl", "observations.jsonl", "inputs.jsonl",
+                     "model_requests.jsonl", "model_responses.jsonl", "video.webm"))
         available = {name: require(episode / name, current=True) for name in required}
-        screenshots = sorted((episode / "screenshots").glob("*.png")) if (episode / "screenshots").is_dir() else []
+        screenshots = [path for folder in ("evidence", "screenshots", "observations")
+                       if (episode / folder).is_dir()
+                       for pattern in ("*.png", "*.jpg", "*.jpeg")
+                       for path in (episode / folder).glob(pattern)]
         screenshot_ok = bool(screenshots) and _path_readable(screenshots[0])
-        if not screenshot_ok:
+        if not screenshot_ok and artifact_profile != "lean":
             missing.append(str((episode / "screenshots").resolve()))
             current_missing.append(str((episode / "screenshots").resolve()))
         episode_inventory[game] = {
-            "directory": str(episode), "files": available,
+            "directory": str(episode), "artifact_profile": artifact_profile,
+            "files": available,
             "screenshots": len(screenshots), "screenshot_readable": screenshot_ok,
+            "optional_artifacts_omitted": (["continuous screenshots", "video.webm",
+                "observations.jsonl", "inputs.jsonl", "model_requests.jsonl",
+                "model_responses.jsonl", "timeline.html"] if artifact_profile == "lean" else []),
         }
 
     reference_inventory = []

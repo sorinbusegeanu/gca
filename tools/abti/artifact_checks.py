@@ -80,9 +80,12 @@ def artifact_checks(events, config, episode_paths, thresholds, result):
     failures = []
     paths = episode_paths or {}
     for event in events:
-        if event.get("event_type") not in {"observation.available", "legacy.observations"}:
+        event_type = event.get("event_type")
+        if event_type not in {"observation.available", "legacy.observations",
+                              "evidence.screenshot_retained"}:
             continue
-        reference = payload(event).get("screenshot")
+        row = payload(event)
+        reference = row.get("path") if event_type == "evidence.screenshot_retained" else row.get("screenshot")
         root = paths.get(event.get("episode_id"))
         if root is None or not isinstance(reference, str) or not reference:
             continue
