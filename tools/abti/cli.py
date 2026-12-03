@@ -16,12 +16,32 @@ from gca.gga_benchmark import DEFAULT_CURRENT_VERSION
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("duration must be a positive integer number of seconds") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("duration must be a positive integer number of seconds")
+    return parsed
+
+
 def _default_run_id(now: datetime | None = None) -> str:
     return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y%m%d_%H%M")
 
 
-def _references(version: str | None = None, exclude: Path | None = None) -> list[Path]:
+def _references(version: str | None = None, exclude: Path | None = None,
+                duration_s: int | float | None = None) -> list[Path]:
     candidates = []
+    target_duration = duration_s
+    if target_duration is None and exclude is not None:
+        try:
+            excluded_config = json.loads((exclude / "config.json").read_text(encoding="utf-8"))
+            target_duration = excluded_config.get("duration_s_per_game")
+        except (OSError, json.JSONDecodeError):
+            pass
+    if target_duration is None:
+        target_duration = 300
     for path in (ROOT / "data" / "experiments").rglob("results.json"):
         if exclude is not None and path.parent.resolve() == exclude.resolve():
             continue
@@ -32,7 +52,7 @@ def _references(version: str | None = None, exclude: Path | None = None) -> list
         except (OSError, json.JSONDecodeError):
             continue
         config = result.get("config") or {}
-        if config.get("duration_s_per_game") == 300:
+        if config.get("duration_s_per_game") == target_duration:
             candidates.append((path.parent, result.get("aggregate_score"), path.stat().st_mtime))
     if not candidates:
         return []
@@ -49,6 +69,8 @@ def _parser() -> argparse.ArgumentParser:
                            help=f"development benchmark version (default: {DEFAULT_CURRENT_VERSION})")
     benchmark.add_argument("--runs", type=int, default=1,
                            help="number of benchmark repetitions (default: 1)")
+    benchmark.add_argument("--duration", type=_positive_int, default=300,
+                           help="episode duration in seconds (positive integer; default: 300)")
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
     benchmark.add_argument("--output", type=Path, help="explicit artifact directory")
     benchmark.add_argument("--hybrid-config", help="execution profile override, if supported by the runner")
@@ -102,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         reasoning_effort = "low" if args.version == "V8.1e" else "medium"
         command = [sys.executable, "-m", "gca.benchmark", "--suite", "gga-practice", "--agent", "hybrid",
             "--model", "gpt-6-luna", "--reasoning-effort", reasoning_effort, "--seed", "67", "--runs", str(args.runs),
-            "--duration-s", "300", "--benchmark-version", args.version, "--output", str(output),
+            "--duration-s", str(args.duration), "--benchmark-version", args.version, "--output", str(output),
             "--run-id", run_id]
         if args.hybrid_config:
             command.extend(["--hybrid-config", args.hybrid_config])
@@ -138,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
                 shutil.copy2(profile, archived)
                 config["model_profile_artifact"] = str(archived.relative_to(output))
                 config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-        refs = args.reference or _references(args.version)
+        refs = args.reference or _references(args.version, duration_s=args.duration)
         (output / "abti").mkdir(parents=True, exist_ok=True)
         (output / "abti" / "benchmark.log").write_text(benchmark_output, encoding="utf-8")
         data = _analyse_with_log(output, references=refs, model=args.analysis_model,

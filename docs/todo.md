@@ -1,5 +1,18 @@
 # GCA Gameplay Improvements — Implementation Tracker
 
+## V8.5 adaptive strategy and controller selection
+
+| Capability | Status | Implementation and evidence | Remaining limitation |
+|---|---|---|---|
+| Intermediate objective selection | implemented | `objectives.py` selects retained objectives and advances after explicit completion evidence while preserving the primary model | Visual completion detection depends on currently available reward/screenshot evidence |
+| Strategy outcome assessment | implemented | `strategy.py` classifies objective progress, completion, regression, sustained stagnation and uncertainty; strategy history is bounded to the episode | Attribution and strategy-quality calibration require gameplay evidence |
+| Default-profile reassessment | implemented | `hybrid.py` enables event and periodic strategy reassessment in V8.1b; context includes objective rewards, mechanics, entities, survival, mechanism outcomes and prior strategies | No live intervention latency or inference-cost measurement |
+| Execution mechanism recommendations | implemented | Structured reassessment can request CPU, macro, reusable behavior or controller execution; selected mechanism and contextual outcomes are recorded through existing validation/arbitration | Comparative mechanism effectiveness has not been measured; no gameplay run was authorized |
+| Canonical V8.5 profile | implemented | `gga/gga_benchmark.py` makes V8.5 current while preserving V8.4 and earlier profiles | Benchmark intentionally not run |
+| V8.5 deterministic tests | validated | Focused tests passed (128); full suite passed (562), with one existing Starlette/httpx deprecation warning; results recorded in `docs/experiments/V8.5.md` | Gameplay effectiveness remains unvalidated |
+
+See [`docs/experiments/V8.5.md`](experiments/V8.5.md).
+
 ## V8.4 sustained execution and reactive visual control
 
 | Capability | Status | Implementation and evidence | Remaining limitation |

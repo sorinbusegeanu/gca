@@ -7,11 +7,18 @@ ABTI is the post-benchmark workflow for GCA. It runs the existing GGA benchmark,
 From the repository root:
 
 ```bash
-.venv/bin/python -m tools.abti.cli benchmark --version V8
+.venv/bin/python -m tools.abti.cli benchmark --version V8.6
+.venv/bin/python -m tools.abti.cli benchmark --duration 600
 .venv/bin/python -m tools.abti.cli analyse data/experiments/V8/<run-id> --reference data/experiments/V7-300s/<run-id>
 ```
 
 The standard benchmark is the four public GGA games, 300 seconds per game, one run, seed 67, headless, GPT-6-Luna/medium, using the runner's profile for the requested version. Set `--run-id` or `--output` to choose the artifact destination. `analyse` reads an existing completed run and does not repeat gameplay. Both commands run deterministic checks followed by roadmap-aware classification and independently bounded issue investigations. ABTI reasoning defaults to GPT-6-Luna with medium reasoning; the gameplay benchmark model also remains GPT-6-Luna/medium. The benchmark uses `--analysis-model` and `--analysis-reasoning` for investigation overrides. The standalone `analyse` command uses `--model` and `--reasoning`.
+
+Benchmark mode accepts `--duration SECONDS` as a positive integer (default 300).
+The value is forwarded to the GGA runner as `--duration-s`, saved in benchmark
+configuration and results, and shown for both sides of each comparison. Duration
+is part of reference compatibility, so 300-second and 600-second results are
+contextual rather than controlled comparisons against each other.
 
 The run writes `benchmark-report.md`, `trace-analysis.md`, and `improvements.md` in both `data/experiments/<version>/<run-id>/abti/` and `abti/<run-id>/`. `analysis.json` beside the run reports stores compact comparisons, per-game summaries, check results, and investigation duration/token usage. Historical report files are archived once under each report directory's `legacy/` subfolder when a report set is regenerated. Benchmark configuration, scores, traces, screenshots and recordings are not changed by analysis.
 

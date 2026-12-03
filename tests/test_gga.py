@@ -27,6 +27,7 @@ from gca.gga import (
 )
 from gca.gga_benchmark import (
     GeneratedInputTimeTracker,
+    _json_compatible,
     same_owned_held_action,
     _adapt_gga_actions,
     _game_context,
@@ -35,10 +36,25 @@ from gca.gga_benchmark import (
     _resolve_version_execution_profile,
     _decision_tick,
 )
+
+
+def test_benchmark_result_telemetry_normalizes_nested_sets_and_dataclasses():
+    from dataclasses import dataclass, field
+    import json
+
+    @dataclass
+    class ProgramMetric:
+        reward_event_ids: set[str] = field(default_factory=lambda: {"reward-b", "reward-a"})
+
+    normalized = _json_compatible({"hybrid": {"execution_objectives": [
+        {"program": ProgramMetric()}]}})
+    assert normalized["hybrid"]["execution_objectives"][0]["program"]["reward_event_ids"] == [
+        "reward-a", "reward-b"]
+    assert json.loads(json.dumps(normalized))["hybrid"]["execution_objectives"]
 from harnesses.actions import ActionContract
 
 
-def test_version_profile_resolves_v71_and_rejects_inconsistent_protocol() -> None:
+def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -> None:
     args = SimpleNamespace(benchmark_version="V7.1", agent="hybrid", hybrid_config=None,
         model="gpt-6-luna", reasoning_effort="medium", hybrid_response_mode=None)
     assert _resolve_version_execution_profile(args,
@@ -48,9 +64,10 @@ def test_version_profile_resolves_v71_and_rejects_inconsistent_protocol() -> Non
 
     args = SimpleNamespace(benchmark_version="V7.1", agent="hybrid", hybrid_config=None,
         model="gpt-6-luna", reasoning_effort="medium", hybrid_response_mode="strategic")
-    with pytest.raises(SystemExit, match="requires four official games, 300 seconds"):
-        _resolve_version_execution_profile(args,
-            selected_ids=OFFICIAL_GAME_ORDER, duration_s=600, run_count=1, base_seed=67)
+    assert _resolve_version_execution_profile(args,
+        selected_ids=OFFICIAL_GAME_ORDER, duration_s=600, run_count=1, base_seed=67) == "V7.1"
+    assert _resolve_version_execution_profile(args,
+        selected_ids=OFFICIAL_GAME_ORDER, duration_s=137, run_count=1, base_seed=67) == "V7.1"
 
     args = SimpleNamespace(benchmark_version="V7.1", agent="hybrid", hybrid_config="V7",
         model="gpt-6-luna", reasoning_effort="medium", hybrid_response_mode=None)
@@ -59,15 +76,15 @@ def test_version_profile_resolves_v71_and_rejects_inconsistent_protocol() -> Non
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
-def test_unversioned_standard_gga_dry_run_resolves_canonical_v84(tmp_path, capsys):
+def test_unversioned_standard_gga_dry_run_resolves_canonical_v86(tmp_path, capsys):
     import asyncio
     import json
     from gca.gga_benchmark import run_gga_benchmark
     args = parser().parse_args(["--suite", "gga-practice", "--dry-run",
-        "--output", str(tmp_path / "default-v84")])
+        "--output", str(tmp_path / "default-v86")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.4"
+    assert config["benchmark_version"] == "V8.6"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300
     assert config["runs"] == 1 and config["seed"] == 67 and config["headless"]
@@ -76,6 +93,21 @@ def test_unversioned_standard_gga_dry_run_resolves_canonical_v84(tmp_path, capsy
     assert config["hybrid_response_mode"] == "v8.1b-coaching"
     assert config["objective_reward_mode"] == "coach"
     assert all(config["capabilities"].values())
+
+
+def test_canonical_profile_dry_run_accepts_600_second_override(tmp_path, capsys):
+    import asyncio
+    import json
+    from gca.gga_benchmark import run_gga_benchmark
+    args = parser().parse_args(["--suite", "gga-practice", "--dry-run",
+        "--benchmark-version", "V8.5", "--duration-s", "600",
+        "--output", str(tmp_path / "long-v85")])
+    assert asyncio.run(run_gga_benchmark(args)) == 0
+    config = json.loads(capsys.readouterr().out)
+    assert config["benchmark_version"] == "V8.5"
+    assert config["duration_s_per_game"] == 600
+    assert config["duration_override_s"] == 600
+    assert config["runs"] == 1 and config["seed"] == 67
 
 
 def test_explicit_hybrid_profile_remains_available_without_version(tmp_path, capsys):

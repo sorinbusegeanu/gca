@@ -129,6 +129,9 @@ class HarnessObservation:
     memory_context: tuple[Any, ...] = ()
     # Benchmark-owned persistent copy, for memory that outlives VLM scratch cleanup.
     screenshot_archive_path: Path | None = None
+    # Shared immutable dual-resolution pixels produced by the capture worker.
+    visual_frame: Any | None = None
+    visual_results: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

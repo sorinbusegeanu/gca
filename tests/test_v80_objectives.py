@@ -11,7 +11,8 @@ from PIL import Image
 from harnesses.actions import ActionContract
 from harnesses.base import Decision, HarnessObservation
 from harnesses.hybrid import HybridHarness, V80_RESPONSE_SCHEMA_VERSION, structured_response_schema
-from harnesses.objectives import merge_objectives, validate_objective_model
+from harnesses.objectives import (merge_objectives, validate_objective_model,
+    select_current_objective, next_intermediate_objective)
 from harnesses.runtime import StrategicProposal, StrategicRequest
 from tests.test_v7_strategy import _response
 from tests.test_generated_controller import _context
@@ -76,6 +77,15 @@ def test_objective_validation_priorities_and_schema():
     empty = model(); empty["primary"] = claim("", "hypothesis", "", 0.0)
     empty["current_id"] = ""; empty["intermediate"] = []
     assert not validate_objective_model(empty)["primary"]["text"]
+
+
+def test_intermediate_objective_selection_preserves_knowledge_and_skips_completed():
+    source = model()
+    selected = select_current_objective(source, "start")
+    assert selected["current_id"] == "start"
+    assert selected["primary"] == source["primary"]
+    assert next_intermediate_objective(selected, "start") == "move"
+    assert next_intermediate_objective(selected, "start", unavailable_ids={"move"}) is None
 
 
 def test_primary_persistence_and_evidence_based_refinement():

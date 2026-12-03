@@ -52,7 +52,12 @@ class ObservationImageCache:
             self._images.clear()
             self._prepared.clear()
 
-    def load(self, path: str | Path) -> Image.Image:
+    def load(self, path: str | Path | object) -> Image.Image:
+        # In-memory real-time frames carry immutable source RGB bytes. Consume
+        # them directly instead of reopening or converting an archive file.
+        rgb_factory = getattr(path, "rgb_image", None)
+        if callable(rgb_factory):
+            return rgb_factory()
         source = Path(path).resolve()
         stat = source.stat()
         key = (str(source), stat.st_mtime_ns, stat.st_size)

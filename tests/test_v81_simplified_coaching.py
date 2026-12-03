@@ -128,6 +128,33 @@ def test_v81c_routes_requests_in_declared_priority_order():
     assert harness._select_v81c_request_type(None) == "minimal_coaching"
 
 
+def test_v81b_default_profile_can_reassess_strategy_on_objective_event():
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
+        objective_reward_mode="disabled", capabilities={"entity_discovery": False,
+            "mechanics_experiments": False})
+    harness._strategy_version = 1
+    harness._v7_trigger_events = ({"kind": "objective_completed"},)
+    assert harness._select_v81c_request_type(None) == "strategy_reassessment"
+
+
+def test_v85_strategy_contract_exposes_objective_and_execution_choices():
+    from harnesses.hybrid import (V81C_RESPONSE_SCHEMA_VERSION,
+        adapt_v81_minimal_response)
+    schema = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":strategy_reassessment",
+        {"move"})
+    assert schema["properties"]["execution_mechanism"]["enum"] == [
+        "cpu", "macro", "behavior", "controller"]
+    assert "addressed_objective_id" in schema["properties"]
+    adapted = adapt_v81_minimal_response({"decision": "adjust", "goal": "collect item",
+        "preferred_actions": ["move"], "ineffective_actions": [], "macro": [],
+        "execution_mechanism": "behavior", "addressed_objective_id": "collect",
+        "approach": "follow resource", "reusable_behavior": {"behavior_type": "follow_target"}},
+        "strategy_reassessment", {"move"})
+    assert adapted["execution_mode"] == "cpu"
+    assert adapted["_strategy_selection"] == {"execution_mechanism": "behavior",
+        "addressed_objective_id": "collect", "approach": "follow resource"}
+
+
 def test_v81c_schemas_are_request_specific_and_use_existing_contracts():
     constraints = MacroRuntimeConstraints(allowed_keys=frozenset({"ArrowRight"}))
     objective = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":objective_understanding",
@@ -221,6 +248,29 @@ def test_v82_indicator_discovery_is_a_bounded_focused_request_and_schemas_valida
     assert schema["properties"]["progress_indicators"]["items"] == INDICATOR_SCHEMA
     response = {"progress_indicators": []}
     assert adapt_v81_minimal_response(response, "indicator_discovery", {"move"})["objective"]
+
+
+def test_indicator_discovery_schema_is_codex_strict_compatible():
+    from agents.codex_cli import strict_schema
+    schema = structured_response_schema(
+        V81C_RESPONSE_SCHEMA_VERSION + ":indicator_discovery", {"move"})
+    strict = strict_schema(schema)
+
+    def check(node):
+        if isinstance(node, dict):
+            if node.get("type") == "object":
+                assert node.get("additionalProperties") is False
+                assert set(node.get("required", [])) == set(node.get("properties", {}))
+            for value in node.values():
+                check(value)
+        elif isinstance(node, list):
+            for value in node:
+                check(value)
+
+    check(strict)
+    indicator = strict["properties"]["progress_indicators"]["items"]
+    assert "anyOf" in indicator["properties"]["target_value"]
+
 
 
 def test_lifecycle_labels_are_canonical_and_evidence_schema_limits_match_adapter():
@@ -324,16 +374,16 @@ def test_v82_ablation_profiles_accept_single_default_and_explicit_repetitions(ve
             duration_s=300, run_count=1, base_seed=73)
 
 
-def test_canonical_v84_is_default_complete_profile_and_abti_matches():
+def test_canonical_v86_is_default_complete_profile_and_abti_matches():
     from gca.benchmark import parser
     from gca.gga import OFFICIAL_GAME_ORDER
     from gca.gga_benchmark import (DEFAULT_CURRENT_VERSION,
         _VERSION_EXECUTION_PROFILES, _resolve_version_execution_profile)
     from tools.abti.cli import _parser as abti_parser
-    assert DEFAULT_CURRENT_VERSION == "V8.4"
+    assert DEFAULT_CURRENT_VERSION == "V8.6"
     assert abti_parser().parse_args(["benchmark"]).version == DEFAULT_CURRENT_VERSION
     assert abti_parser().parse_args(["benchmark"]).runs == 1
-    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.4"])
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.6"])
     assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
     profile = _VERSION_EXECUTION_PROFILES[DEFAULT_CURRENT_VERSION]
@@ -343,13 +393,27 @@ def test_canonical_v84_is_default_complete_profile_and_abti_matches():
     assert args.hybrid_response_mode == "v8.1b-coaching"
     assert args.objective_reward_mode == "coach"
     assert all(getattr(args, name) for name in profile["capabilities"])
-    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.4",
+    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.6",
         "--no-continuous-capture", "--objective-reward-mode", "learn"])
     assert _resolve_version_execution_profile(ablated, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
     assert not ablated.continuous_capture and ablated.objective_reward_mode == "learn"
     # Direct benchmark and ABTI both resolve through this exact shared profile.
-    assert abti_parser().parse_args(["benchmark", "--version", "V8.4"]).version == DEFAULT_CURRENT_VERSION
+    assert abti_parser().parse_args(["benchmark", "--version", "V8.6"]).version == DEFAULT_CURRENT_VERSION
+
+
+def test_abti_references_are_selected_for_matching_duration(tmp_path, monkeypatch):
+    import json
+    import tools.abti.cli as cli
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    for version, duration, run in (("V8.4", 300, "short"), ("V8.3", 600, "long")):
+        directory = tmp_path / "data" / "experiments" / version / run
+        directory.mkdir(parents=True)
+        (directory / "results.json").write_text(json.dumps({"config": {
+            "benchmark_version": version, "duration_s_per_game": duration},
+            "aggregate_score": .5}), encoding="utf-8")
+    references = cli._references("V8.6", duration_s=600)
+    assert references == [tmp_path / "data" / "experiments" / "V8.3" / "long"]
 
 
 def test_v82_shared_seed_validation_profile_is_explicit_and_reproducible():

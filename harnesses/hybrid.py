@@ -41,7 +41,8 @@ from harnesses.vlm.temporal_memory import TemporalVisualMemory
 from harnesses.generated_controller import (DECISION_BUDGET_S, GeneratedControllerSpec,
     IsolatedControllerRuntime, validate_controller_source)
 from harnesses.strategy import StrategicEventDetector, StrategyTrial, assess_trial_outcome
-from harnesses.objectives import OBJECTIVE_SCHEMA, validate_objective_model, merge_objectives
+from harnesses.objectives import (OBJECTIVE_SCHEMA, validate_objective_model,
+    merge_objectives, select_current_objective, next_intermediate_objective)
 from harnesses.rewards import (INDICATOR_SCHEMA, ObjectiveRewardEngine,
     ProgressIndicator, RewardEvent)
 from harnesses.cpu.programs import (ActionSequenceMemory, ExecutionProgressTracker,
@@ -247,6 +248,16 @@ When proposing an executable program, you may include `program_definition` with 
 
 Return only the structured response. Keep the situation and goal concise."""
 
+V85_STRATEGY_REASSESSMENT_PROMPT = """Reassess the current strategy using the current screenshot, public instructions, objective progress, execution outcomes, and the supplied history.
+
+Continue a productive strategy while its objective and applicability remain valid. Adjust it when progress is uncertain. Replace or explore when objective progress regresses, the strategy repeatedly stagnates, or its conditions no longer apply.
+
+Choose an intermediate objective that supports the primary objective. Do not repeat an unsuccessful approach under equivalent conditions unless new evidence or changed conditions make it relevant.
+
+Select the execution mechanism supported by comparable evidence: cpu for exploration, macro for confirmed action sequences, behavior for reactive tracked targets/threats/paths, or controller for complex closed-loop tasks. Treat small samples as uncertain and preserve bounded exploration. Continue productive active execution while the request is evaluated.
+
+When the objective changes, return its existing addressed_objective_id. A behavior definition must use current tracked entities, documented controls, and explicit completion/failure conditions. A macro must use the supplied command definitions. Return only the structured response."""
+
 _OUTCOME_CONDITION_SCHEMA = {"type": "object", "additionalProperties": False,
     "properties": {"kind": {"type": "string", "enum": ["indicator", "lifecycle", "entity_present", "entity_absent"]},
         "indicator_id": {"type": "string", "maxLength": 64},
@@ -292,7 +303,7 @@ V81C_PROMPTS = {
     "entity_discovery": "Inspect the current screenshot and public game controls. Describe at most six visually distinctive entities that are useful for objective progress, survival, or interaction. Give a stable lowercase entity_type, semantic_role, exact source_observation_id, visible evidence, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give normalized template_region in this screenshot. Do not invent entities or use evaluator state.",
     "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable predicate: indicator_change (increase/decrease/change), target_state, entity_appearance, entity_disappearance, entity_movement (minimum distance), rejection, or lifecycle_transition. State the expected outcome and bounded observation window. Proposed actions are not evidence until the candidate's physical dispatch is observed; unavailable evidence must remain uncertain.",
     "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. When useful, also return one compact reusable_behavior configuration (follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction, or follow_path) tied to a currently recognized entity or visible region, with only documented controls and measurable completion/failure predicates. Include a program_definition with its objective, expected visible progress, applicability, and completion/failure predicates. Omit either definition when evidence is insufficient. Ground proposals in the current screenshot, available controls and established action effects. Return the execution program and expected observable outcome.",
-    "strategy_reassessment": "Assess whether the previous gameplay approach is advancing the current objective. Continue an effective approach. Adjust or replace an ineffective approach using the observed screen and action outcomes. Identify the next immediate goal and recommend a concrete alternative when necessary. Return a concise coaching recommendation.",
+    "strategy_reassessment": V85_STRATEGY_REASSESSMENT_PROMPT,
 }
 
 
@@ -563,6 +574,7 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
     source: dict[str, Any] = {}
     program_definition = None
     reusable_behavior = None
+    strategy_selection = None
     if request_type == "minimal_coaching":
         source = raw
         program_definition = source.pop("program_definition", None)
@@ -680,8 +692,28 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
                   "reusable_behavior": raw.get("reusable_behavior"),
                   "controller_decision": "replace" if mode == "controller" else "continue"}
     elif request_type == "strategy_reassessment":
+        program_definition = raw.get("program_definition")
+        reusable_behavior = raw.get("reusable_behavior")
+        mechanism = raw.get("execution_mechanism", "cpu")
+        if mechanism not in {"cpu", "macro", "behavior", "controller"}:
+            raise ValueError("execution_mechanism must be cpu, macro, behavior, or controller")
+        if ((mechanism == "macro" and not raw.get("macro")) or
+                (mechanism == "behavior" and not isinstance(raw.get("reusable_behavior"), dict)) or
+                (mechanism == "controller" and not isinstance(raw.get("controller"), dict))):
+            mechanism = "cpu"
+        strategy_selection = {"execution_mechanism": mechanism,
+            "addressed_objective_id": raw.get("addressed_objective_id"),
+            "approach": raw.get("approach", "")}
+        selected_mode = ("controller" if mechanism == "controller" and isinstance(raw.get("controller"), dict)
+            else "macro" if mechanism == "macro" and raw.get("macro") else "cpu")
         source = {"situation": "Reassessing the previous gameplay strategy", **raw,
+                  "execution_mode": selected_mode,
                   "objective": raw.get("goal", "Continue visible progress")}
+        if selected_mode == "controller":
+            source["controller_decision"] = "replace"
+        for private_field in ("execution_mechanism", "addressed_objective_id",
+                              "reusable_behavior", "program_definition"):
+            source.pop(private_field, None)
     else:
         raise ValueError(f"unknown focused response type {request_type!r}")
     situation = source.get("situation", "")
@@ -715,11 +747,13 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
         "preferred_actions": preferred, "ineffective_actions": ineffective,
         "action_combinations": [], "trial_duration_s": None,
         "expected_outcomes": [source.get("expected_outcome", "")[:120]] if source.get("expected_outcome") else [],
-        "reassessment_conditions": [], "mechanics": source.get("mechanics", []),
+        "reassessment_conditions": list(source.get("reassessment_conditions", ()))[:4], "mechanics": source.get("mechanics", []),
         "confidence": 0.7, "execution_mode": execution_mode,
         "macro": macro, "controller": source.get("controller"),
         "controller_decision": source.get("controller_decision", "continue"),
     }
+    if isinstance(source.get("expected_outcomes"), list):
+        result["expected_outcomes"] = [str(item)[:120] for item in source["expected_outcomes"][:4]]
     for field in ("objective_model", "addressed_objective_id", "visual_findings", "mechanics_hypotheses", "visual_entities", "lifecycle_state"):
         if field in source:
             result[field] = source[field]
@@ -727,6 +761,8 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
                         ("reusable_behavior", reusable_behavior or source.get("reusable_behavior"))):
         if item is not None:
             result[field] = item
+    if strategy_selection is not None:
+        result["_strategy_selection"] = strategy_selection
     return result
 
 
@@ -854,14 +890,26 @@ def _cached_structured_schema(
                     "program_definition": copy.deepcopy(_PROGRAM_DEFINITION_SCHEMA),
                     "reusable_behavior": copy.deepcopy(_REUSABLE_BEHAVIOR_SCHEMA),
                     "controller": {"anyOf": [copy.deepcopy(V6_RESPONSE_SCHEMA["properties"]["controller"]),
-                        {"type": "null"}]}},
+                        {"type": "null"}]},
+                    "controller_decision": {"type": "string", "enum": ["continue", "replace"]}},
                 "required": ["execution_mode", "expected_outcome", "macro", "controller"]}
         if request_type == "strategy_reassessment":
             return {"type": "object", "additionalProperties": False,
                 "properties": {"decision": {"type": "string", "enum": ["continue", "adjust", "replace", "explore"]},
                     "goal": {"type": "string", "maxLength": 250},
+                    "approach": {"type": "string", "maxLength": 160},
+                    "expected_outcomes": {"type": "array", "maxItems": 4,
+                        "items": {"type": "string", "maxLength": 160}},
+                    "reassessment_conditions": {"type": "array", "maxItems": 4,
+                        "items": {"type": "string", "maxLength": 160}},
                     "preferred_actions": candidate_list, "ineffective_actions": candidate_list,
-                    "macro": macro},
+                    "macro": macro,
+                    "addressed_objective_id": {"type": "string", "maxLength": 40},
+                    "execution_mechanism": {"type": "string", "enum": ["cpu", "macro", "behavior", "controller"]},
+                    "reusable_behavior": copy.deepcopy(_REUSABLE_BEHAVIOR_SCHEMA),
+                    "program_definition": copy.deepcopy(_PROGRAM_DEFINITION_SCHEMA),
+                    "controller": {"anyOf": [copy.deepcopy(V6_RESPONSE_SCHEMA["properties"]["controller"]),
+                        {"type": "null"}]}},
                 "required": ["decision", "goal", "preferred_actions", "ineffective_actions", "macro"]}
         raise ValueError(f"unknown V8.1c request type {request_type!r}")
     if contract_version in {V71_RESPONSE_SCHEMA_VERSION, V80_RESPONSE_SCHEMA_VERSION,
@@ -1817,6 +1865,11 @@ class HybridHarness:
         self._active_strategy_trial: StrategyTrial | None = None
         self._strategy_version = 0
         self._strategy_last_outcome = "inconclusive"
+        self._strategy_history: list[dict[str, Any]] = []
+        self._completed_objective_ids: set[str] = set()
+        self._strategy_entity_seen: set[tuple[str, str]] = set()
+        self._selected_execution_mechanism = "cpu"
+        self._strategy_mechanism_stats: dict[str, dict[str, float]] = {}
         self._v7_trigger_events: tuple[dict[str, Any], ...] = ()
         self._committed_update_ids: set[str] = set()
         self._learned_visual_finding_proposal_ids: set[str] = set()
@@ -1921,6 +1974,8 @@ class HybridHarness:
             "strategic_events": {}, "strategic_event_log": [],
             "strategic_event_to_request_s": [], "strategic_event_to_intervention_s": [],
             "strategy_lifecycles": [], "strategy_assessments": {},
+            "strategy_history": [], "strategy_mechanism_outcomes": [],
+            "objective_strategy_outcomes": [],
             "reflection_events": [], "context_assembly_s": [],
             "context_budget_chars": [], "coaching_influence_decisions": 0,
             "coaching_response_normalizations": [],
@@ -2035,6 +2090,13 @@ class HybridHarness:
                 time.monotonic() - self._entity_discovery_last_request_s >= 30.0 and
                 (not self.visual_entity_descriptions or self._visual_entity_refinement_due())):
             return "entity_discovery"
+        strategy_kinds = {"objective_completed", "strategy_failure", "strategy_regression",
+            "controller_failure", "opportunity_discovered", "threat_change", "resource_change",
+            "visible_progress", "periodic_review", "stagnation"}
+        if (self._strategy_version > 0 and
+                (self._strategy_last_outcome in {"failed", "regressing", "stagnant", "completed"}
+                 or bool(kinds & strategy_kinds))):
+            return "strategy_reassessment"
         if self.capabilities.mechanics_experiments and kinds & {
                 "action_loop", "stagnation", "mechanic_candidate", "action_rejection",
                 "action_effect_uncertain", "objective_unexplained_change",
@@ -2049,8 +2111,6 @@ class HybridHarness:
                 return "controller_development"
         if self.response_mode != "v8.1c-coaching":
             return "minimal_coaching"
-        if self._strategy_last_outcome in {"failed", "regressed", "stagnated"} and self._strategy_version > 0:
-            return "strategy_reassessment"
         return "minimal_coaching"
 
     def _minimal_context(self, observation: HarnessObservation, request_type: str,
@@ -2241,8 +2301,36 @@ class HybridHarness:
                         if self.capabilities.reusable_behaviors else {}),
                     "imports": ["math", "statistics", "random", "collections", "itertools", "PIL", "numpy", "cv2", "vision"]}}
         elif request_type == "strategy_reassessment":
-            additional = {"current_goal": (self._last_minimal_coaching or {}).get("goal"),
-                "strategy_assessment": self._strategy_last_outcome}
+            trial = self._active_strategy_trial
+            model = self.strategic_state.get("objective_model") or {}
+            current_intermediate = next((item for item in model.get("intermediate", ())
+                if item.get("id") == model.get("current_id")), None)
+            model_current_id = str(model.get("current_id") or "primary")
+            mechanism_stats = {key: value for key, value in self._strategy_mechanism_stats.items()
+                if key.endswith(f"|{model_current_id}|{self.scene_id}")}
+            current_rewards = [asdict(item) for item in list(self.objective_reward_engine.events)[-8:]]
+            attributed = [item for item in current_rewards if item.get("attributed_execution_ids")
+                and item.get("attribution_confidence", 0) >=
+                    self.objective_reward_engine.min_attribution_confidence]
+            additional = {"primary_objective": (model.get("primary") or {}).get("text") or
+                    (self._last_minimal_coaching or {}).get("goal"),
+                "current_intermediate_objective": current_intermediate,
+                "available_intermediate_objectives": model.get("intermediate", []),
+                "current_strategy": (asdict(trial) if trial else None),
+                "strategy_assessment": self._strategy_last_outcome,
+                "recent_objective_progress": current_rewards,
+                "successful_and_unsuccessful_actions": {
+                    "beneficial": [item for item in attributed if item.get("classification") == "beneficial"][-4:],
+                    "detrimental": [item for item in attributed if item.get("classification") == "detrimental"][-4:]},
+                "confirmed_mechanics": [{"claim": item.expected_outcome, "confidence": item.confidence,
+                    "context": item.context} for item in self.mechanics_memory.prioritize(context=self.scene_id)[:5]
+                    if item.confirmations > item.contradictions],
+                "entities_and_threats": self._current_entity_evidence()[:8],
+                "survival": (asdict(self.explorer.last_survival_signal)
+                    if self.explorer.last_survival_signal else None),
+                "execution_mechanism_effectiveness": mechanism_stats,
+                "previous_strategy_outcomes": self._strategy_history[-8:],
+                "available_execution_mechanisms": ["cpu", "macro", "behavior", "controller"]}
         if additional:
             entries.append(ContextEntry(type="text", role="user", field="focused_request_context",
                 text="Focused request context: " + json.dumps(additional, ensure_ascii=False, separators=(",", ":"))))
@@ -2331,6 +2419,11 @@ class HybridHarness:
         self._active_strategy_trial = None
         self._strategy_version = 0
         self._strategy_last_outcome = "inconclusive"
+        self._strategy_history = []
+        self._completed_objective_ids.clear()
+        self._strategy_entity_seen.clear()
+        self._selected_execution_mechanism = "cpu"
+        self._strategy_mechanism_stats.clear()
         self._v7_trigger_events = ()
         self._committed_update_ids.clear()
         self._learned_visual_finding_proposal_ids.clear()
@@ -2420,6 +2513,18 @@ class HybridHarness:
                 for track in tracker.tracks.values():
                     key = (scene_id, track.track_id)
                     if (track.confidence >= .7 and track.missed_observations == 0 and
+                            key not in self._strategy_entity_seen):
+                        self._strategy_entity_seen.add(key)
+                        role = str(track.semantic_role).casefold()
+                        if any(term in role for term in ("resource", "goal", "objective", "target")):
+                            self._emit_v81_event("opportunity_discovered", observation,
+                                scene_id, (f"entity_type={track.entity_type}",
+                                           f"semantic_role={track.semantic_role}"))
+                        elif any(term in role for term in ("threat", "enemy", "hazard")):
+                            self._emit_v81_event("threat_change", observation, scene_id,
+                                (f"entity_type={track.entity_type}",
+                                 f"semantic_role={track.semantic_role}"))
+                    if (track.confidence >= .7 and track.missed_observations == 0 and
                             key not in self._mechanics_entity_seen):
                         self._mechanics_entity_seen.add(key)
                         if self.capabilities.mechanics_experiments:
@@ -2489,7 +2594,6 @@ class HybridHarness:
                 reward_events = self.objective_reward_engine.observe(
                     observation, scene_id=scene_id, objective_ids=objective_ids,
                     lifecycle_state=lifecycle_state, visible_anchors=anchors)
-                self._evaluate_active_programs(observation, scene_id)
                 self._last_reward_events = reward_events
                 writer = getattr(self, "trace_writer", None)
                 for measurement in self.objective_reward_engine.last_measurements:
@@ -2501,6 +2605,11 @@ class HybridHarness:
                             correlations={"observation_id": measurement.observation_id,
                                 "indicator_id": measurement.indicator_id})
                 for event in reward_events:
+                    indicator = self.objective_reward_engine.indicators.get(event.indicator_id)
+                    if indicator is not None and str(indicator.category).casefold() == "resource":
+                        self._emit_v81_event("resource_change", observation, scene_id,
+                            (f"indicator_id={event.indicator_id}",
+                             f"classification={event.classification}"))
                     if (self._active_reusable_behavior is not None and
                             event.candidate_id == self.explorer._behavior_candidate_id and
                             event.classification in {"beneficial", "detrimental"}):
@@ -2645,6 +2754,9 @@ class HybridHarness:
                             not event.attributed_trial_ids):
                         self._emit_v81_event("objective_unexplained_change", observation,
                             scene_id, (event.evidence, f"indicator={event.indicator_id}"))
+            # Program predicates also run when reward extraction is disabled;
+            # lifecycle/entity conditions remain useful in that configuration.
+            self._evaluate_active_programs(observation, scene_id)
             # Active mechanics experiments are an independent capability. They
             # may use entity, rejection, lifecycle, or indicator evidence and
             # therefore must not depend on objective reward collection being on.
@@ -3822,20 +3934,89 @@ class HybridHarness:
                 "monotonic_s": event.monotonic_s,
             } for event in emitted)
         if self._active_strategy_trial is not None:
+            trial = self._active_strategy_trial
+            objective_events = [item for item in self._last_reward_events
+                if (not trial.objective_id or item.objective_id == trial.objective_id)]
+            attributed_rewards = [item for item in objective_events
+                if item.attributed_execution_ids and item.attribution_confidence >=
+                    self.objective_reward_engine.min_attribution_confidence]
+            objective_reward = (sum(item.reward for item in attributed_rewards)
+                                if attributed_rewards else None)
+            event_text = " ".join(str(item).lower() for item in evidence)
+            objective_completed = any(term in event_text for term in
+                ("objective complete", "objective completed", "target reached", "level complete"))
             status = assess_trial_outcome(
-                self._active_strategy_trial,
+                trial,
                 visual_change=getattr(signal, "visual_change", None),
                 stagnant=getattr(signal, "stagnated", None),
-                actual_input=bool(actual), objective_progress=visible_progress)
-            if status in {"successful", "ineffective"}:
-                trial = self._active_strategy_trial
+                actual_input=bool(actual), objective_progress=visible_progress,
+                objective_reward=objective_reward, objective_completed=objective_completed,
+                objective_failed=controller_failure,
+                applicability_valid=(not bool(getattr(signal, "scene_changed", False))))
+            self._strategy_last_outcome = status
+            self.strategic_event_detector.adapt_review_frequency(
+                productive=status == "productive", uncertain=status == "uncertain")
+            if objective_completed and trial.objective_id:
+                self._completed_objective_ids.add(trial.objective_id)
+                model = self.strategic_state.get("objective_model")
+                if model:
+                    next_id = next_intermediate_objective(
+                        model, trial.objective_id,
+                        unavailable_ids=self._completed_objective_ids)
+                    if next_id:
+                        next_model = select_current_objective(model, next_id)
+                        self.strategic_state["objective_model"] = next_model
+                        self.strategic_state.setdefault("scene_state", {})[
+                            "addressed_objective_id"] = next_id
+                        selected = next(item for item in next_model["intermediate"]
+                                        if item["id"] == next_id)
+                        self.strategic_state["scene_state"]["sub_objective"] = selected["claim"]["text"]
+                    else:
+                        completed_model = copy.deepcopy(model)
+                        completed_model["current_id"] = ""
+                        self.strategic_state["objective_model"] = completed_model
+                        self.strategic_state.setdefault("scene_state", {})[
+                            "addressed_objective_id"] = "primary"
+                        self.strategic_state["scene_state"]["sub_objective"] = (
+                            completed_model["primary"]["text"])
+                self.strategic_event_detector.emit("objective_completed",
+                    observation_id=observation_id, scene_id=scene_id,
+                    evidence=evidence or ("objective completion evidence",))
+            if status in {"completed", "failed", "stagnant", "regressing"}:
                 trial.status = status
                 self._strategy_last_outcome = status
                 lifecycle = {"strategy_id": trial.strategy_id, "version": trial.version,
                     "status": status, "objective": trial.objective,
+                    "objective_id": trial.objective_id, "approach": trial.approach,
+                    "execution_mechanisms": list(trial.execution_mechanisms),
+                    "progress_value": trial.progress_value,
+                    "positive_rewards": trial.positive_rewards,
+                    "negative_rewards": trial.negative_rewards,
                     "lifetime_s": max(0.0, time.monotonic() - trial.started_at_monotonic_s),
                     "observation_id": observation_id}
                 self.metrics["strategy_lifecycles"].append(lifecycle)
+                history = self.strategic_event_detector.record_strategy_outcome(
+                    objective_id=trial.objective_id or "primary", approach=trial.approach or trial.decision,
+                    mechanism=(trial.execution_mechanisms[-1] if trial.execution_mechanisms else "cpu"),
+                    status=status, scene_id=scene_id, progress=trial.progress_value)
+                self._strategy_history.append(history)
+                self.metrics["strategy_history"].append(history)
+                del self._strategy_history[:-32]
+                del self.metrics["strategy_history"][:-32]
+                mechanism = history["mechanism"]
+                mechanism_key = f"{mechanism}|{trial.objective_id or 'primary'}|{scene_id}"
+                aggregate = self._strategy_mechanism_stats.setdefault(mechanism_key,
+                    {"trials": 0.0, "productive": 0.0, "failures": 0.0, "progress": 0.0,
+                     "duration_s": 0.0, "progress_per_execution_second": 0.0})
+                aggregate["trials"] += 1
+                aggregate["productive"] += float(status in {"productive", "completed"})
+                aggregate["failures"] += float(status in {"failed", "stagnant", "regressing"})
+                aggregate["progress"] += trial.progress_value
+                aggregate["duration_s"] += history["monotonic_s"] - trial.started_at_monotonic_s
+                aggregate["progress_per_execution_second"] = aggregate["progress"] / max(
+                    aggregate["duration_s"], 1e-6)
+                self.metrics["strategy_mechanism_outcomes"].append({**history,
+                    "strategy_id": trial.strategy_id, "objective_id": trial.objective_id})
                 writer = getattr(self, "trace_writer", None)
                 if writer is not None:
                     writer.emit("strategy.assessment", lifecycle,
@@ -3843,8 +4024,12 @@ class HybridHarness:
                                       "observation_id": observation_id}, critical=True)
                 assessments = self.metrics["strategy_assessments"]
                 assessments[status] = int(assessments.get(status, 0)) + 1
+                self.metrics["objective_strategy_outcomes"].append({
+                    "strategy_id": trial.strategy_id, "objective_id": trial.objective_id,
+                    "status": status, "reward": objective_reward,
+                    "evidence_observation_id": observation_id})
                 self.strategic_event_detector.emit(
-                    "strategy_success" if status == "successful" else "strategy_failure",
+                    "strategy_success" if status == "completed" else "strategy_failure",
                     observation_id=observation_id, scene_id=scene_id,
                     evidence=evidence or ("actual action outcome",))
                 self._active_strategy_trial = None
@@ -4510,10 +4695,12 @@ class HybridHarness:
     def _update_visual_entity_candidates(self, observation: HarnessObservation,
                                          scene_id: str | None,
                                          visual_matches: list[dict[str, Any]] | None = None) -> None:
-        if not getattr(self.capabilities, "entity_tracking", True) or not observation.screenshot_path:
+        if (not getattr(self.capabilities, "entity_tracking", True) or
+                (not observation.screenshot_path and observation.visual_frame is None)):
             return
         from harnesses.cpu.perception import OBSERVATION_IMAGE_CACHE
-        image = OBSERVATION_IMAGE_CACHE.load(observation.screenshot_path)
+        image = OBSERVATION_IMAGE_CACHE.load(
+            observation.visual_frame if observation.visual_frame is not None else observation.screenshot_path)
         if image is None:
             return
         original_size = image.size
@@ -4669,6 +4856,24 @@ class HybridHarness:
         update = proposal.staged_strategic_update
         if not update:
             return
+        strategy_choice = update.get("scene_state", {}).get("strategy")
+        if isinstance(strategy_choice, dict):
+            requested_mechanism = str(strategy_choice.get("execution_mechanism") or
+                strategy_choice.get("execution_mode") or "cpu")
+            if requested_mechanism in {"behavior", "controller"} and not self.capabilities.reusable_behaviors:
+                requested_mechanism = "cpu"
+            previous_mechanism = self._selected_execution_mechanism
+            self._selected_execution_mechanism = requested_mechanism
+            self.metrics.setdefault("execution_mechanism_selections", []).append({
+                "requested": requested_mechanism,
+                "previous": previous_mechanism,
+                "changed": requested_mechanism != previous_mechanism,
+                "objective_id": update.get("scene_state", {}).get("addressed_objective_id"),
+                "scene_id": self.scene_id,
+                "observation_id": proposal.request.observation_id})
+            if requested_mechanism != previous_mechanism:
+                self.metrics.setdefault("execution_mechanism_switches", 0)
+                self.metrics["execution_mechanism_switches"] += 1
         if "reusable_behavior" in update and self.capabilities.reusable_behaviors:
             behavior = update["reusable_behavior"]
             self._active_reusable_behavior = copy.deepcopy(behavior) if isinstance(behavior, dict) else None
@@ -4745,6 +4950,9 @@ class HybridHarness:
         next_model = prior_model
         if update.get("objective_model") is not None:
             next_model = merge_objectives(prior_model, update["objective_model"])
+            requested_id = scene_state.get("addressed_objective_id")
+            if requested_id and requested_id in {item["id"] for item in next_model["intermediate"]}:
+                next_model = select_current_objective(next_model, requested_id)
             if next_model != prior_model:
                 change = {"proposal_id": proposal.proposal_id, "observation_id": source_observation,
                           "previous": prior_model, "current": next_model,
@@ -4834,6 +5042,10 @@ class HybridHarness:
                 old.objective = str(scene_state.get("sub_objective", old.objective))
                 old.expected_outcomes = tuple(strategy.get("expected_outcomes", old.expected_outcomes))
                 old.reassessment_conditions = tuple(strategy.get("reassessment_conditions", old.reassessment_conditions))
+                mechanism = str(strategy.get("execution_mechanism") or strategy.get("execution_mode") or "cpu")
+                if mechanism not in old.execution_mechanisms:
+                    old.execution_mechanisms.append(mechanism)
+                old.last_reassessment_at_s = time.monotonic()
                 self.metrics["strategy_lifecycles"].append({
                     "strategy_id": old.strategy_id, "version": old.version,
                     "status": "continued", "objective": old.objective,
@@ -4842,6 +5054,15 @@ class HybridHarness:
             else:
                 if old is not None:
                     old.status = "superseded"
+                    history_row = {"objective_id": old.objective_id or "primary",
+                        "approach": old.approach or old.decision,
+                        "mechanism": (old.execution_mechanisms[-1] if old.execution_mechanisms else "cpu"),
+                        "status": "superseded", "scene_id": self.scene_id,
+                        "progress": old.progress_value, "monotonic_s": time.monotonic()}
+                    self._strategy_history.append(history_row)
+                    self.metrics["strategy_history"].append(history_row)
+                    del self._strategy_history[:-32]
+                    del self.metrics["strategy_history"][:-32]
                     self.metrics["strategy_lifecycles"].append({
                         "strategy_id": old.strategy_id, "version": old.version,
                         "status": "superseded",
@@ -4856,7 +5077,11 @@ class HybridHarness:
                     reassessment_conditions=tuple(strategy.get("reassessment_conditions", ())),
                     started_at_monotonic_s=time.monotonic(),
                     source_observation_id=proposal.request.observation_id,
-                    objective_id=objective_id)
+                    objective_id=objective_id,
+                    approach=str(strategy.get("approach") or decision),
+                    applicability=dict(strategy.get("applicability") or {"scene_id": self.scene_id}),
+                    execution_mechanisms=[str(strategy.get("execution_mechanism") or
+                        strategy.get("execution_mode") or "cpu")])
                 self.metrics["strategy_lifecycles"].append({
                     "strategy_id": self._active_strategy_trial.strategy_id,
                     "version": self._active_strategy_trial.version, "status": "active",
@@ -5332,6 +5557,10 @@ class HybridHarness:
             if trigger_key:
                 self._rejection_inspected_cues.add(trigger_key)
                 self._pending_rejection_trigger_key = None
+        elif request_type == "strategy_reassessment":
+            self._strategy_last_outcome = "reassessment_requested"
+            self.metrics.setdefault("strategy_reassessment_requests", 0)
+            self.metrics["strategy_reassessment_requests"] += 1
         self.metrics.setdefault("request_types", {}).setdefault(request_type, 0)
         self.metrics["request_types"][request_type] += 1
         self.metrics["context_assembly_s"].append(time.monotonic() - source_time)
@@ -5521,6 +5750,7 @@ class HybridHarness:
         progress_indicators: list[ProgressIndicator] = []
         visual_entity_descriptions: list[VisualEntityDescription] = []
         mechanics_hypotheses: list[dict[str, Any]] = []
+        strategy_selection: dict[str, Any] | None = None
         program_definition: dict[str, Any] | None = None
         reusable_behavior: dict[str, Any] | None = None
         lifecycle_recovery_intent = False
@@ -5548,6 +5778,9 @@ class HybridHarness:
                             raw_v7 = dict(raw_v7)
                             raw_definition = raw_v7.pop("program_definition", None)
                             raw_behavior = raw_v7.pop("reusable_behavior", None)
+                            raw_strategy_selection = raw_v7.pop("_strategy_selection", None)
+                            if isinstance(raw_strategy_selection, dict):
+                                strategy_selection = raw_strategy_selection
                             if raw_definition is not None:
                                 try:
                                     program_definition = validate_program_definition(raw_definition)
@@ -5776,6 +6009,7 @@ class HybridHarness:
                     "confidence": response["confidence"], "provenance": response["provenance"],
                     "updated_from_observation": request.observation_id,
                     "strategy": ({"decision": v7_coaching["decision"],
+                        "approach": (strategy_selection or {}).get("approach", ""),
                         "expected_outcomes": v7_coaching["expected_outcomes"],
                         "reassessment_conditions": v7_coaching["reassessment_conditions"],
                         "action_combinations": v7_coaching["action_combinations"],
@@ -5785,6 +6019,19 @@ class HybridHarness:
                         "confidence": v7_coaching["confidence"]} if v7_coaching else None),
                     },
                 }
+                if strategy_selection is not None:
+                    selected_id = strategy_selection.get("addressed_objective_id")
+                    model_for_selection = effective_objective_model
+                    if (isinstance(selected_id, str) and model_for_selection and
+                            selected_id in {item["id"] for item in model_for_selection.get("intermediate", ())}):
+                        selected_model = select_current_objective(model_for_selection, selected_id)
+                        staged_update["objective_model"] = selected_model
+                        staged_update["scene_state"]["addressed_objective_id"] = selected_id
+                        selected_item = next(item for item in selected_model["intermediate"]
+                                             if item["id"] == selected_id)
+                        staged_update["scene_state"]["sub_objective"] = selected_item["claim"]["text"]
+                    staged_update["scene_state"]["strategy"]["execution_mechanism"] = (
+                        strategy_selection["execution_mechanism"])
                 if program_definition is not None:
                     staged_update["program_definition"] = program_definition
                 if reusable_behavior is not None:

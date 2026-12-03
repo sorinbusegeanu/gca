@@ -250,6 +250,39 @@ def test_standard_configuration_and_scores_pass():
     assert {r["check_id"]:r["status"] for r in rows}["B-03"]=="PASS"
 
 
+@pytest.mark.parametrize("duration", [600, 137])
+def test_abti_accepts_recorded_positive_duration_override(duration):
+    config = standard_config() | {"duration_s_per_game": duration,
+        "duration_override_s": duration}
+    checks = run_checks([], config=config, results=standard_results(config),
+        references=[], malformed=[])
+    assert next(row for row in checks if row["check_id"] == "B-01")["status"] == "PASS"
+
+
+def test_abti_rejects_unrecorded_nonstandard_duration():
+    config = standard_config() | {"duration_s_per_game": 137}
+    checks = run_checks([], config=config, results=standard_results(config),
+        references=[], malformed=[])
+    check = next(row for row in checks if row["check_id"] == "B-01")
+    assert check["status"] == "FAIL"
+    assert any(row["field"] == "duration_s_per_game" for row in check["observed"])
+
+
+def test_reference_comparison_records_and_distinguishes_duration(tmp_path):
+    current_config = standard_config() | {"duration_s_per_game": 600,
+        "duration_override_s": 600}
+    current_results = standard_results(current_config)
+    reference = tmp_path / "V8.4" / "old-run"
+    reference.mkdir(parents=True)
+    old = standard_results(standard_config() | {"benchmark_version": "V8.4"})
+    (reference / "results.json").write_text(json.dumps(old), encoding="utf-8")
+    rows = analysis._reference_info(current_results, current_config, [reference])
+    assert rows[0]["current_duration_s_per_game"] == 600
+    assert rows[0]["reference_duration_s_per_game"] == 300
+    assert rows[0]["compatible"] is False
+    assert rows[0]["classification"] == "historical_context"
+
+
 def test_v71_profile_mismatch_remains_configuration_invalid():
     config=standard_config() | {"benchmark_version":"V7.1","hybrid_config":"V7.1",
         "hybrid_response_mode":"strategic","response_contract_version":None,"model_thinking":"medium"}
@@ -436,7 +469,7 @@ def test_benchmark_cli_streams_game_progress_and_captures_logs(tmp_path, monkeyp
     assert (run/"abti/investigation.log").read_text().count("Codex progress line")==5
 
 
-def test_abti_default_and_explicit_v84_forward_same_single_run_profile(tmp_path, monkeypatch):
+def test_abti_default_and_explicit_v86_forward_same_single_run_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
     commands = []
     class FakeProcess:
@@ -448,7 +481,7 @@ def test_abti_default_and_explicit_v84_forward_same_single_run_profile(tmp_path,
     monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
     # Exit at the mocked gameplay failure; this test only verifies invocation.
     assert abti_cli.main(["benchmark", "--run-id", "default"]) == 1
-    assert abti_cli.main(["benchmark", "--version", "V8.4", "--runs", "1",
+    assert abti_cli.main(["benchmark", "--version", "V8.6", "--runs", "1",
                           "--run-id", "explicit"]) == 1
     def semantic_args(command):
         result = []
@@ -464,8 +497,33 @@ def test_abti_default_and_explicit_v84_forward_same_single_run_profile(tmp_path,
         return result
     assert semantic_args(commands[0]) == semantic_args(commands[1])
     for command in commands:
-        assert command[command.index("--benchmark-version") + 1] == "V8.4"
+        assert command[command.index("--benchmark-version") + 1] == "V8.6"
         assert command[command.index("--runs") + 1] == "1"
+        assert command[command.index("--duration-s") + 1] == "300"
+
+
+def test_abti_forwards_explicit_600_second_duration(tmp_path, monkeypatch):
+    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
+    commands = []
+    class FakeProcess:
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            self.stdout = iter(())
+        def wait(self):
+            return 1
+    monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
+    assert abti_cli.main(["benchmark", "--duration", "600", "--run-id", "long"]
+        ) == 1
+    assert commands[0][commands[0].index("--duration-s") + 1] == "600"
+    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.6"
+
+
+def test_abti_cli_duration_requires_positive_integer():
+    with pytest.raises(SystemExit):
+        abti_cli._parser().parse_args(["benchmark", "--duration", "0"])
+    with pytest.raises(SystemExit):
+        abti_cli._parser().parse_args(["benchmark", "--duration", "600.0"])
+    assert abti_cli._parser().parse_args(["benchmark", "--duration", "600"]).duration == 600
 
 
 @pytest.mark.parametrize("command", ["benchmark", "analyse"])

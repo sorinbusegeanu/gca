@@ -56,14 +56,64 @@ INDICATOR_SCHEMA: dict[str, Any] = {
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "applicability": {"type": "string", "maxLength": 120},
         "evidence": {"type": "string", "maxLength": 240},
-        "target_value": {"type": ["number", "string", "object", "array", "boolean", "null"]},
+        "target_value": {"anyOf": [
+            {"type": "number"}, {"type": "string"}, {"type": "boolean"},
+            {"type": "null"},
+            {"type": "array", "minItems": 2, "maxItems": 4,
+             "items": {"type": "number"}},
+            {"type": "object", "additionalProperties": False,
+             "properties": {"x": {"type": "number", "minimum": 0, "maximum": 1},
+                            "y": {"type": "number", "minimum": 0, "maximum": 1}},
+             "required": ["x", "y"]},
+        ]},
         "target_range": {"type": ["array", "null"], "minItems": 2, "maxItems": 2,
             "items": {"type": "number"}},
         "expected_min": {"type": ["number", "null"]},
         "expected_max": {"type": ["number", "null"]},
         "max_effect_delay_s": {"type": "number", "minimum": 0, "maximum": 30},
-        "extraction_parameters": {"type": "object"},
-        "applicability_conditions": {"type": "object"},
+        "extraction_parameters": {"type": "object", "additionalProperties": False,
+            "properties": {
+                "attribution_mode": {"type": "string", "enum": ["action_dependent", "passive", "mixed", "delayed_action", "held_input"]},
+                "expected_action_ids": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+                "expected_action_kinds": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+                "numeric_format": {"type": "string", "enum": ["auto", "integer", "decimal", "percentage", "ratio"]},
+                "foreground_ranges": {"type": "array", "maxItems": 8, "items": {"type": "object", "additionalProperties": False,
+                    "properties": {"lower": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": 0, "maximum": 255}},
+                                   "upper": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": 0, "maximum": 255}}}, "required": ["lower", "upper"]}},
+                "background_ranges": {"type": "array", "maxItems": 8, "items": {"type": "object", "additionalProperties": False,
+                    "properties": {"lower": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": 0, "maximum": 255}},
+                                   "upper": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": 0, "maximum": 255}}}, "required": ["lower", "upper"]}},
+                "foreground_gray_range": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "minimum": 0, "maximum": 255}},
+                "color_space": {"type": "string", "enum": ["RGB", "HSV"]},
+                "orientation": {"type": "string", "enum": ["horizontal", "vertical"]},
+                "fill_direction": {"type": "string", "enum": ["left", "right", "top", "bottom"]},
+                "measurement_mode": {"type": "string", "enum": ["contiguous_fill", "foreground_occupancy"]},
+                "tolerance": {"type": "integer", "minimum": 0, "maximum": 255},
+                "min_area": {"type": "number", "minimum": 0}, "threshold": {"type": "number", "minimum": 0, "maximum": 1},
+                "scale": {"type": "number", "minimum": 0}, "psm": {"type": "integer", "minimum": 0, "maximum": 13},
+                "channel": {"type": "string"}, "delayed_effect_window_s": {"type": "number", "minimum": 0, "maximum": 30},
+                "value_tolerance": {"type": "number", "minimum": 0},
+                "transition_polarity": {"type": "string", "enum": ["beneficial", "detrimental"]},
+                "event_polarity": {"type": "string", "enum": ["beneficial", "detrimental", "neutral"]},
+                "event_appearance_polarity": {"type": "string", "enum": ["beneficial", "detrimental", "neutral"]},
+                "event_disappearance_polarity": {"type": "string", "enum": ["beneficial", "detrimental", "neutral"]},
+                "present_value": {"anyOf": [{"type": "number"}, {"type": "string"}, {"type": "boolean"}, {"type": "null"}]},
+                "absence_value": {"anyOf": [{"type": "number"}, {"type": "string"}, {"type": "boolean"}, {"type": "null"}]},
+                "event_value": {"anyOf": [{"type": "number"}, {"type": "string"}, {"type": "boolean"}, {"type": "null"}]},
+                "objective_transition": {"type": "object", "additionalProperties": False,
+                    "properties": {"kind": {"type": "string", "enum": ["appearance", "disappearance", "state_change"]},
+                                   "polarity": {"type": "string", "enum": ["beneficial", "detrimental"]},
+                                   "threshold": {"type": "number", "minimum": 0, "maximum": 1},
+                                   "min_delta": {"type": "number", "minimum": 0, "maximum": 1}},
+                    "required": ["kind", "polarity"]},
+            }, "required": []},
+        "applicability_conditions": {"type": "object", "additionalProperties": False,
+            "properties": {
+                "lifecycle_states": {"type": "array", "maxItems": 10, "items": {"type": "string", "enum": ["unknown", "uncertain", "title", "overlay", "loading", "active", "failure", "success", "recovery", "recovery_exhausted"]}},
+                "required_anchors": {"type": "array", "maxItems": 12, "items": {"type": "string"}},
+                "scene_ids": {"type": "array", "maxItems": 12, "items": {"type": "string"}},
+                "objective_ids": {"type": "array", "maxItems": 12, "items": {"type": "string"}},
+            }, "required": []},
         "revision": {"type": "integer", "minimum": 1},
     },
     "required": ["indicator_id", "objective_id", "label", "category", "value_type",
@@ -432,7 +482,7 @@ def _image_bytes(image: Image.Image) -> bytes:
     return buffer.getvalue()
 
 
-def extract_indicator(indicator: ProgressIndicator, screenshot: str | Path, *,
+def extract_indicator(indicator: ProgressIndicator, screenshot: Any, *,
                       observation_id: str, captured_at_monotonic_s: float,
                       previous_screenshot: str | Path | None = None,
                       episode_id: str | None = None,
@@ -443,9 +493,11 @@ def extract_indicator(indicator: ProgressIndicator, screenshot: str | Path, *,
                       lifecycle_epoch: int = 0) -> IndicatorMeasurement:
     """CPU extraction for one localized indicator; safe to run in a worker thread."""
     started = time.perf_counter()
-    path = Path(screenshot)
+    screenshot_ref = (str(Path(screenshot)) if isinstance(screenshot, (str, Path)) else
+                      f"memory:{getattr(screenshot, 'episode_id', 'unknown')}:"
+                      f"{getattr(screenshot, 'frame_id', 'unknown')}")
     try:
-        image = OBSERVATION_IMAGE_CACHE.load(path)
+        image = OBSERVATION_IMAGE_CACHE.load(screenshot)
         box = _crop_box(image, indicator.region)
         crop = image.crop(box)
         if crop.width < 2 or crop.height < 2:
@@ -453,7 +505,7 @@ def extract_indicator(indicator: ProgressIndicator, screenshot: str | Path, *,
         params = indicator.extraction_parameters
         confidence = .85
         if indicator.extraction_method == "numeric_ocr":
-            value, confidence = _ocr_value(crop, params)
+                value, confidence = _ocr_value(crop, params)
         elif indicator.extraction_method == "color_fill":
             ranges = params.get("foreground_ranges")
             gray_range = params.get("foreground_gray_range")
@@ -543,12 +595,12 @@ def extract_indicator(indicator: ProgressIndicator, screenshot: str | Path, *,
             if indicator.expected_max is not None:
                 valid &= float(value) <= indicator.expected_max
         return IndicatorMeasurement(indicator.indicator_id, value, confidence, observation_id,
-            captured_at_monotonic_s, box, bool(valid), None if valid else "extraction unavailable or outside expected range", str(path), episode_id, scene_id,
+            captured_at_monotonic_s, box, bool(valid), None if valid else "extraction unavailable or outside expected range", screenshot_ref, episode_id, scene_id,
             max(0.0, time.perf_counter() - started), indicator.revision, lifecycle_state,
             visible_anchors, applicable_objective_ids, lifecycle_epoch)
     except (OSError, ValueError, ZeroDivisionError) as exc:
         return IndicatorMeasurement(indicator.indicator_id, None, 0.0, observation_id,
-            captured_at_monotonic_s, (0, 0, 0, 0), False, str(exc)[:160], str(path), episode_id, scene_id,
+            captured_at_monotonic_s, (0, 0, 0, 0), False, str(exc)[:160], screenshot_ref, episode_id, scene_id,
             max(0.0, time.perf_counter() - started), indicator.revision, lifecycle_state,
             visible_anchors, applicable_objective_ids, lifecycle_epoch)
 

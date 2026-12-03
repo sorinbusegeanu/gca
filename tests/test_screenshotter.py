@@ -76,20 +76,22 @@ def test_optional_screencast_keeps_bounded_fresh_frames_and_acks(tmp_path):
         await screenshotter.start_screencast(context=object(), page=object(),
             new_cdp_session=lambda: asyncio.sleep(0, result=session), frames_per_second=20)
         callback = session.handlers["Page.screencastFrame"]
-        callback({"data": base64.b64encode(b"frame").decode(), "sessionId": 3,
-                  "metadata": {"timestamp": 1.25}})
+        for index in range(3):
+            callback({"data": base64.b64encode(f"frame-{index}".encode()).decode(), "sessionId": index + 3,
+                      "metadata": {"timestamp": 1.25 + index * .05}})
         await asyncio.sleep(0)
         frame = screenshotter.latest_screencast_frame()
-        assert frame and frame.data == b"frame" and frame.cdp_timestamp == 1.25
-        assert len(screenshotter.screencast_frames) == 1
+        assert frame and frame.data == b"frame-2" and frame.cdp_timestamp == 1.35
+        assert len(screenshotter.screencast_frames) == 2
         assert any(method == "Page.screencastFrameAck" for method, _ in session.calls)
         await screenshotter.stop_screencast()
         assert "Page.screencastFrame" not in session.handlers
+        await screenshotter.close()
 
     asyncio.run(run())
 
 
-def test_screencast_capture_persists_png_and_records_source_timestamp(tmp_path):
+def test_screencast_capture_preserves_jpeg_and_records_source_timestamp(tmp_path):
     class Session:
         def __init__(self): self.handlers = {}; self.calls = []
         def on(self, name, handler): self.handlers[name] = handler
@@ -114,7 +116,8 @@ def test_screencast_capture_persists_png_and_records_source_timestamp(tmp_path):
             new_cdp_session=lambda: asyncio.sleep(0, result=session))
         path = result.path
         with Image.open(path) as persisted:
-            assert persisted.format == "PNG" and persisted.size == (8, 8)
+            assert persisted.format == "JPEG" and persisted.size == (8, 8)
+        assert path.suffix == ".jpg"
         assert result.metadata["source"] == "cdp_screencast"
         assert result.metadata["cdp_timestamp"] == 2.0
         assert result.metadata["timestamp_uncertain"] is True
@@ -123,5 +126,6 @@ def test_screencast_capture_persists_png_and_records_source_timestamp(tmp_path):
         assert screenshotter.latest_screencast_frame() is None
         assert prior_frame is not None and len(screenshotter.screencast_frames) == 0
         await screenshotter.stop_screencast()
+        await screenshotter.close()
 
     asyncio.run(run())

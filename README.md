@@ -43,7 +43,8 @@ measured results from the previous baseline.
 | V8.2 | Objective-aligned reward extraction (F8, F9) | Implemented and unit-tested; gameplay validation remains pending. Historical profile retained. See [`docs/experiments/V8.2.md`](docs/experiments/V8.2.md). |
 | V8.3 | Contextual learning and active mechanics discovery (F4, F8, F9) | Implemented and unit-tested; gameplay validation remains pending. Historical profile retained. See [`docs/experiments/V8.3.md`](docs/experiments/V8.3.md). |
 | V8.4 | Sustained execution and reactive visual control (F2, F6, F7) | Implemented and unit-tested; gameplay validation remains pending. See [`docs/experiments/V8.4.md`](docs/experiments/V8.4.md). |
-| V8.5 | Adaptive strategy and controller selection (F5, F6, F8, F9) | Planned |
+| V8.5 | Adaptive strategy and controller selection (F5, F6, F8, F9) | Implemented and unit-tested; gameplay validation remains pending. See [`docs/experiments/V8.5.md`](docs/experiments/V8.5.md). |
+| V8.6 | Real-time event-driven visual processing (F2, F3, F7) | Implemented with bounded frame processing and dual representations; runtime performance awaits benchmark validation. See [`docs/experiments/V8.6.md`](docs/experiments/V8.6.md). |
 | V9 | Spatial understanding and world modelling (F2, F3) | Planned |
 | V10 | Persistent skills and cross-game reuse (F4, F6, F9) | Planned |
 | V11 | Performance and policy optimization (F5, F8, F9) | Planned |
@@ -287,23 +288,35 @@ V7 event cooldown, periodic review and approximate context budget are configurab
 `--strategic-context-token-budget`. See [`docs/experiments/V7.md`](docs/experiments/V7.md)
 for validation evidence, results and remaining limitations.
 
-V8.4 is the canonical complete-system profile: all implemented entity discovery,
+V8.6 is the canonical complete-system profile: all implemented entity discovery,
 tracking, dynamic CPU candidates, semantic learning, reusable behaviours,
 productive persistence, mechanics experiments, continuous capture and objective
 reward/coaching capabilities are enabled. It uses the corrected V8.1b coaching
 contract, GPT-6-Luna medium, four official games, one 300-second run per game,
 seed 67, and headless execution. Both
 `.venv/bin/python -m tools.abti.cli benchmark` and
-`.venv/bin/python -m tools.abti.cli benchmark --version V8.4` select this same
+`.venv/bin/python -m tools.abti.cli benchmark --version V8.6` select this same
 profile. Use `--runs N` for explicit repetitions. V8.2a/b/c remain optional
 reward ablations (observe, learn, coach); individual capability switches can
 also be disabled for targeted ablations. ABTI's V82 checks inspect the reward
 lifecycle and compare reward direction with evaluator progress only offline. No
-canonical V8.4 gameplay result has been recorded. See
-[`docs/experiments/V8.4.md`](docs/experiments/V8.4.md), the historical
+canonical V8.6 gameplay result has been recorded. See
+[`docs/experiments/V8.6.md`](docs/experiments/V8.6.md), the historical
+[`docs/experiments/V8.5.md`](docs/experiments/V8.5.md),
 [`docs/experiments/V8.3.md`](docs/experiments/V8.3.md),
 [`docs/experiments/V8.2.md`](docs/experiments/V8.2.md), and the linked V8.2
 ablation records.
+
+To run the latest profile for a different per-game duration, use the positive
+integer `--duration` option. For example:
+
+```bash
+.venv/bin/python -m tools.abti.cli benchmark --duration 600
+```
+
+This runs one 600-second episode per official game. The selected duration is
+saved in the benchmark configuration and results; ABTI marks references with a
+different duration as contextual rather than protocol-compatible.
 
 ## Project layout
 

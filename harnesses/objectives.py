@@ -292,3 +292,23 @@ def merge_objectives(previous: dict[str, Any] | None, proposed: dict[str, Any]) 
         result["current_id"] = next((item["id"] for item in merged_intermediate), "")
     result["refinement_reason"] = reason or old["refinement_reason"]
     return result
+
+
+def select_current_objective(model: dict[str, Any], objective_id: str) -> dict[str, Any]:
+    """Select a retained intermediate objective without replacing objective knowledge."""
+    result = validate_objective_model(model)
+    if objective_id not in {item["id"] for item in result["intermediate"]}:
+        raise ValueError("current objective must reference a retained intermediate objective")
+    result["current_id"] = objective_id
+    return result
+
+
+def next_intermediate_objective(model: dict[str, Any], current_id: str, *,
+                                unavailable_ids: set[str] | None = None) -> str | None:
+    """Return the highest-priority eligible alternative, if one exists."""
+    validated = validate_objective_model(model)
+    unavailable = set(unavailable_ids or ())
+    candidates = [item for item in validated["intermediate"]
+                  if item["id"] != current_id and item["id"] not in unavailable]
+    selected = min(candidates, key=lambda item: (item["priority"], item["id"]), default=None)
+    return selected["id"] if selected else None

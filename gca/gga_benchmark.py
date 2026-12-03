@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import subprocess
 import math
@@ -67,7 +68,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.4"
+DEFAULT_CURRENT_VERSION = "V8.6"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 _VERSION_EXECUTION_PROFILES = {
@@ -124,6 +125,24 @@ _VERSION_EXECUTION_PROFILES = {
             "reusable_behaviors": True, "productive_persistence": True,
             "mechanics_experiments": True, "continuous_capture": True}},
     "V8.4": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True}},
+    "V8.5": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True}},
+    "V8.6": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "model_thinking": "medium",
         "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
         "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
@@ -217,11 +236,13 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
     # repetitions for any version without changing the profile's base setup.
     runs_valid = run_count >= expected_runs
     seed_valid = base_seed == int(v82_seed_label.group(2)) if v82_seed_label else base_seed == 67
-    if (duration_s != profile["duration_s_per_game"] or selected_ids != OFFICIAL_GAME_ORDER
+    duration_valid = (isinstance(duration_s, (int, float)) and not isinstance(duration_s, bool)
+        and math.isfinite(float(duration_s)) and duration_s > 0)
+    if (not duration_valid or selected_ids != OFFICIAL_GAME_ORDER
             or not runs_valid or not seed_valid or getattr(args, "headless", True) is not True):
         repetition_rule = f"at least {expected_runs}"
         seed_rule = (f"seed {v82_seed_label.group(2)}" if v82_seed_label else "seed 67")
-        raise SystemExit(f"{version} requires four official games, 300 seconds per game, {repetition_rule} run(s), {seed_rule}, headless")
+        raise SystemExit(f"{version} requires four official games, a positive duration per game, {repetition_rule} run(s), {seed_rule}, headless")
     features = _v51_features(args)
     if getattr(args, "v6_controller_generation_probe", False):
         raise SystemExit(f"{version} requires controller generation disabled")
@@ -752,9 +773,9 @@ async def _sample_frames(
             timestamp_uncertain = bool(capture_metadata.get("timestamp_uncertain", False))
             if not isinstance(source_capture_time, (int, float)) or source_capture_time > capture_completed:
                 timestamp_uncertain = True
-            target = output / "frames" / f"frame_{counter[0]:08d}.png"
+            target = output / "frames" / f"frame_{counter[0]:08d}{path.suffix}"
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target)
+            await asyncio.to_thread(shutil.copyfile, path, target)
             result.append(ObservationFrame(t=capture_started - started, screenshot_path=target,
                 captured_at_monotonic_s=capture_started,
                 capture_completed_monotonic_s=capture_completed,
@@ -1020,6 +1041,7 @@ async def _run_game(
         "scheduling_jitter_s": [],
         "missed_boundaries": 0,
     }
+    visual_processing_samples: list[dict[str, Any]] = []
     action_failures = 0
     action_reply_at: float | None = None
     last_decision_at: float | None = None
@@ -1070,7 +1092,7 @@ async def _run_game(
         cpu_controller = isinstance(harness, (AdaptiveExplorer, HybridHarness))
         await manager.page.evaluate("() => { try { window.focus(); document.body.focus(); } catch (_) {} }")
         started = time.monotonic()
-        manager._screenshotter.begin_episode(started)
+        manager._screenshotter.begin_episode(started, episode_id=episode_id)
         stop_score_sampling = asyncio.Event()
         score_sampler = asyncio.create_task(_sample_scores(
             manager,
@@ -1419,26 +1441,38 @@ async def _run_game(
             shot = capture_result.path
             capture_completed = time.monotonic()
             capture_metadata = dict(capture_result.metadata)
+            visual_processing_samples.append({
+                "frame_id": capture_metadata.get("frame_id"),
+                "visual_frame_id": capture_metadata.get("visual_frame_id"),
+                "capture_fps": capture_metadata.get("capture_fps_observed"),
+                "frame_age_s": capture_metadata.get("frame_age_s"),
+                "preprocessing_s": capture_metadata.get("visual_preprocessing_s"),
+                "queue_occupancy": capture_metadata.get("visual_preprocessing_queue_occupancy"),
+                "dropped_frames": capture_metadata.get("visual_preprocessing_dropped"),
+                "primitive_latency_s": capture_metadata.get("visual_primitive_latency_s"),
+                "primitive_dropped": capture_metadata.get("visual_primitive_dropped"),
+            })
             source_capture_time = capture_metadata.get("captured_at_monotonic_s")
             capture_start = capture_completed
             if isinstance(source_capture_time, (int, float)) and source_capture_time <= capture_completed:
                 capture_start = float(source_capture_time)
-            saved_shot = episode_dir / "observations" / f"observation_{observations:06d}.png"
+            image_suffix = capture_result.path.suffix or ".png"
+            saved_shot = episode_dir / "observations" / f"observation_{observations:06d}{image_suffix}"
             saved_shot.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(shot, saved_shot)
+            await asyncio.to_thread(shutil.copyfile, shot, saved_shot)
             # VLMHarness owns and deletes its screenshot history as it trims the
             # context. Give it a separate working copy so persisted observations
             # remain complete and reviewable after a long sequential run.
             agent_shot = episode_dir / "agent_observations" / saved_shot.name
             agent_shot.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(saved_shot, agent_shot)
+            await asyncio.to_thread(shutil.copyfile, saved_shot, agent_shot)
             screenshot_alias = episode_dir / "screenshots" / saved_shot.name
             screenshot_alias.parent.mkdir(parents=True, exist_ok=True)
             if not screenshot_alias.exists():
                 try:
                     os.link(saved_shot, screenshot_alias)
                 except OSError:
-                    shutil.copyfile(saved_shot, screenshot_alias)
+                    await asyncio.to_thread(shutil.copyfile, saved_shot, screenshot_alias)
             persistence_completed_at = time.monotonic()
             obs_t = time.monotonic() - started
             screenshot_latency = time.monotonic() - capture_start
@@ -1466,6 +1500,11 @@ async def _run_game(
                 t=obs_t,
                 screenshot_path=agent_shot,
                 screenshot_archive_path=saved_shot,
+                visual_frame=capture_result.visual_frame,
+                visual_results={key: capture_metadata.get(key) for key in (
+                    "color_analysis", "visual_primitive_latency_s", "visual_primitive_dropped",
+                    "visual_preprocessing_queue_occupancy", "visual_preprocessing_dropped",
+                    "capture_fps_observed", "frame_age_s")},
                 previous_result=observation_result,
                 remaining_s=remaining,
                 episode_id=episode_id,
@@ -2204,6 +2243,19 @@ async def _run_game(
             "controller_decisions": decisions,
             "scheduling_jitter_s": execution_metrics["scheduling_jitter_s"],
             "missed_decision_boundaries": execution_metrics["missed_boundaries"],
+            "visual_processing": {
+                "samples": visual_processing_samples,
+                "capture_fps_mean": _mean([float(row["capture_fps"]) for row in visual_processing_samples
+                    if isinstance(row.get("capture_fps"), (int, float))]),
+                "frame_age_mean_s": _mean([float(row["frame_age_s"]) for row in visual_processing_samples
+                    if isinstance(row.get("frame_age_s"), (int, float))]),
+                "preprocessing_mean_s": _mean([float(row["preprocessing_s"]) for row in visual_processing_samples
+                    if isinstance(row.get("preprocessing_s"), (int, float))]),
+                "max_queue_occupancy": max((int(row["queue_occupancy"]) for row in visual_processing_samples
+                    if isinstance(row.get("queue_occupancy"), (int, float))), default=0),
+                "dropped_frames": max((int(row["dropped_frames"]) for row in visual_processing_samples
+                    if isinstance(row.get("dropped_frames"), (int, float))), default=0),
+            },
             "tokens": (dict(harness.metrics.get("tokens", {}))
                        if isinstance(harness, HybridHarness) else usage),
             "hybrid": (dict(harness.metrics) if isinstance(harness, HybridHarness) else None),
@@ -2301,6 +2353,21 @@ async def _run_game(
 
 def _mean(values: list[float]) -> float | None:
     return round(sum(values) / len(values), 6) if values else None
+
+
+def _json_compatible(value: Any) -> Any:
+    """Normalize runtime telemetry before persistence; metric objects may contain sets."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        value = dataclasses.asdict(value)
+    if isinstance(value, dict):
+        return {str(key): _json_compatible(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_compatible(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return [_json_compatible(item) for item in sorted(value, key=repr)]
+    if isinstance(value, Path):
+        return str(value)
+    return value
 
 
 def _percentile(values: list[float], fraction: float) -> float | None:
@@ -2470,13 +2537,13 @@ async def run_gga_benchmark(args) -> int:
     required_seed = int(seed_label.group(1)) if seed_label else 67
     if benchmark_version and (
         selected_ids != OFFICIAL_GAME_ORDER
-        or protocol is None
+        or not math.isfinite(duration_s) or duration_s <= 0
         or run_count < int(_version_execution_profile(benchmark_version).get("runs", 1))
         or base_seed != required_seed
     ):
         expected_runs = int(_version_execution_profile(benchmark_version).get("runs", 1))
         raise SystemExit(
-            "version-table runs require all four official games, the declared duration, "
+            "version-table runs require all four official games, a positive duration, "
             f"{expected_runs} run(s), and seed 67"
         )
     run_id = _slug(args.run_id) if args.run_id else datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -2487,6 +2554,7 @@ async def run_gga_benchmark(args) -> int:
             "suite": "gga-practice",
             "games": list(selected_ids),
             "duration_s_per_game": duration_s,
+            "duration_override_s": (duration_s if duration_s != float(profile.get("duration_s_per_game", duration_s)) else None),
             "runs": run_count,
             "seed": base_seed,
             "repeat_seed_policy": ("same base seed for every repetition" if
@@ -2582,6 +2650,7 @@ async def run_gga_benchmark(args) -> int:
         "run_id": run_id,
         "games": list(selected_ids),
         "duration_s_per_game": duration_s,
+        "duration_override_s": (duration_s if duration_s != float(profile.get("duration_s_per_game", duration_s)) else None),
         "runs": run_count,
         "seed": base_seed,
         "repeat_seed_policy": ("same base seed for every repetition" if
@@ -2822,6 +2891,7 @@ async def run_gga_benchmark(args) -> int:
             }
     results = {
         "schema_version": 2,
+        "duration_s_per_game": duration_s,
         "status": "complete" if all(
             len(run["games"]) == len(selected_ids)
             and all(row.get("status") == "complete" and not row.get("score_estimated") for row in run["games"])
@@ -3024,6 +3094,7 @@ async def run_gga_benchmark(args) -> int:
             "repeated_ineffective_action_effects": sum(
                 int(row.get("repeated_ineffective_action_effects", 0)) for row in hybrid_rows),
         }
+    results = _json_compatible(results)
     (output / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     lines = [
         "# GGA Practice Benchmark Results", "",
@@ -3154,6 +3225,17 @@ async def run_gga_benchmark(args) -> int:
                 f"{metrics.get('observation_to_action_mean')} / {metrics.get('observation_to_action_p95')} | "
                 f"{actions_per_s} | {row.get('score_reader', '—')} |"
             )
+    visual_rows = [(run["run_id"], row) for run in all_runs for row in run["games"]
+                   if row.get("visual_processing")]
+    if visual_rows:
+        lines.extend(["", "## Real-time visual processing", "",
+            "| Run | Game | Capture FPS mean | Frame age mean (s) | Preprocess mean (s) | Max queue | Dropped frames |",
+            "|---|---|---:|---:|---:|---:|---:|"])
+        for run_id, row in visual_rows:
+            visual = row["visual_processing"]
+            lines.append(f"| {run_id} | {row['game_id']} | {visual['capture_fps_mean']} | "
+                f"{visual['frame_age_mean_s']} | {visual['preprocessing_mean_s']} | "
+                f"{visual['max_queue_occupancy']} | {visual['dropped_frames']} |")
     (output / "results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     render_tree(output)
     if benchmark_version:
@@ -3167,11 +3249,14 @@ async def run_gga_benchmark(args) -> int:
                 "or native model inference recorded errors.",
                 file=sys.stderr,
             )
-        else:
+        elif protocol is not None:
             row_label = append_gga_run_result_row(
-                results, benchmark_version, protocol=protocol or "600s")
+                results, benchmark_version, protocol=protocol)
             if row_label != benchmark_version:
                 print(f"Benchmark version already recorded; appended this run as {row_label!r}.")
+        else:
+            print("Skipping cumulative benchmark table update because this duration is outside the 300s and 600s protocols.",
+                  file=sys.stderr)
     print(json.dumps({"status": results["status"], "aggregate_score": results["aggregate_score"], "output": str(output)}, indent=2))
     return 0 if results["status"] == "complete" else 2
 
@@ -3248,6 +3333,7 @@ async def run_dataset_cpu_smoke(args) -> int:
         print(f"[{index + 1}/{len(requested)}] {game_id}: {result.get('status')} "
               f"actions={result.get('effective_actions', 0)} smoke_pass={result.get('smoke_pass')}", flush=True)
     results["status"] = "complete" if all(row.get("smoke_pass") for row in results["games"]) else "partial"
+    results = _json_compatible(results)
     (output / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     lines = ["# V2 DS-01 CPU Explorer Smoke Checks", "",
              f"- Status: `{results['status']}`", f"- Duration per game: `{duration_s:g}` s",

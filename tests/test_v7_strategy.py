@@ -281,15 +281,15 @@ def test_event_detector_prioritizes_deduplicates_and_coalesces_during_inference(
 def test_strategy_assessment_requires_actual_execution_and_repeated_stagnation():
     trial = StrategyTrial("s1", 1, "reach exit", "adjust", (), (), 0, "o1")
     assert assess_trial_outcome(trial, visual_change=0.0, stagnant=True,
-                                actual_input=False) == "inconclusive"
+                                actual_input=False) == "uncertain"
     assert assess_trial_outcome(trial, visual_change=0.0, stagnant=True,
                                 actual_input=True) == "active"
     assert assess_trial_outcome(trial, visual_change=0.0, stagnant=True,
                                 actual_input=True) == "active"
     assert assess_trial_outcome(trial, visual_change=0.0, stagnant=True,
-                                actual_input=True) == "ineffective"
+                                actual_input=True) == "stagnant"
     assert assess_trial_outcome(trial, visual_change=0.4, stagnant=False,
-                                actual_input=True, objective_progress=True) == "ineffective"
+                                actual_input=True, objective_progress=True) == "stagnant"
 
 
 def test_v7_proposal_is_staged_then_accepted_as_persistent_coaching(tmp_path):
@@ -689,13 +689,40 @@ def test_immediate_model_action_has_its_own_execution_mode():
         requested_mode="native-qwen") == "immediate"
 
 
-def test_successful_strategy_trial_cannot_later_become_ineffective():
+def test_productive_strategy_continues_through_short_pause_then_reassesses_stagnation():
     trial = StrategyTrial("s", 1, "goal", "continue", (), (), 0, "o")
     assert assess_trial_outcome(trial, visual_change=0.1, stagnant=False,
-        actual_input=True, objective_progress=True) == "successful"
-    for _ in range(3):
+        actual_input=True, objective_progress=True) == "productive"
+    for _ in range(2):
         assert assess_trial_outcome(trial, visual_change=0, stagnant=True,
-            actual_input=True) == "successful"
+            actual_input=True) == "active"
+    assert assess_trial_outcome(trial, visual_change=0, stagnant=True,
+        actual_input=True) == "stagnant"
+
+
+def test_strategy_outcome_prioritizes_objective_progress_over_visual_activity():
+    productive = StrategyTrial("p", 1, "collect", "adjust", (), (), 0, "o")
+    assert assess_trial_outcome(productive, visual_change=0.0, stagnant=True,
+        actual_input=True, objective_reward=.25) == "productive"
+    regressing = StrategyTrial("r", 1, "survive", "continue", (), (), 0, "o")
+    assert assess_trial_outcome(regressing, visual_change=.9, stagnant=False,
+        actual_input=True, objective_reward=-.2) == "active"
+    assert assess_trial_outcome(regressing, visual_change=.9, stagnant=False,
+        actual_input=True, objective_reward=-.2) == "regressing"
+    completed = StrategyTrial("c", 1, "exit", "continue", (), (), 0, "o")
+    assert assess_trial_outcome(completed, visual_change=None, stagnant=None,
+        actual_input=False, objective_completed=True) == "completed"
+
+
+def test_strategy_review_frequency_and_outcome_history_are_bounded():
+    detector = StrategicEventDetector(periodic_s=60)
+    assert detector.adapt_review_frequency(productive=True) == 90
+    assert detector.adapt_review_frequency(uncertain=True) == 30
+    detector.reset()
+    assert detector.periodic_s == 60
+    row = detector.record_strategy_outcome(objective_id="exit", approach="move",
+        mechanism="cpu", status="stagnant", scene_id="scene", now=5)
+    assert row["objective_id"] == "exit" and row["monotonic_s"] == 5
 
 
 def test_bug23_runtime_macro_rejection_can_reuse_valid_cpu_candidate():

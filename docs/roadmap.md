@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.2
+# GCA Development Roadmap — Revision 2.4
 
 **Revision date:** 2026-12-03
 **Status:** Authoritative development roadmap  
@@ -12,6 +12,10 @@
 | 2.0 | 2026-12-02 | Restores staged V8.2–V8.8 work, moves reusable visual modelling to V9 and the mechanics/controller library to V10, assigns measurable gates, and aligns ABTI issue classification. |
 | 2.1 | 2026-12-03 | Makes V8.3 canonical; combines contextual action learning and active mechanics discovery, consolidates V8.4/V8.5 scope, and renames V9–V11 around spatial modelling, persistent skills and policy optimization. |
 | 2.2 | 2026-12-03 | Makes V8.4 canonical and records the deterministic implementation of objective-oriented sustained execution and reactive visual behaviours; preserves V8.3 as a historical milestone. |
+| 2.3 | 2026-12-03 | Makes V8.5 canonical; enables strategy reassessment, intermediate objective selection and contextual execution-mechanism recommendations in the default coaching profile. |
+| 2.4 | 2026-12-03 | Adds V8.6 real-time event-driven visual processing, bounded continuous frame capture, shared dual representations and independent preprocessing; makes V8.6 canonical. |
+
+Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
 ## Project objective
 
@@ -64,7 +68,8 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.2 | Objective-aligned reward extraction | Implemented with observe/learn/coach profiles and focused validation; gameplay and ABTI benchmark acceptance pending. |
 | V8.3 | Contextual learning and active mechanics discovery | Implemented with deterministic unit coverage; gameplay effect awaits benchmark validation. |
 | V8.4 | Sustained execution and reactive visual control | Implemented with deterministic unit coverage; gameplay effect awaits benchmark validation. |
-| V8.5 | Adaptive strategy and controller selection | Planned; F5/F6/F8/F9, builds on validated objective, learning and execution evidence. |
+| V8.5 | Adaptive strategy and controller selection | Implemented and unit-tested; gameplay effectiveness remains unmeasured. |
+| V8.6 | Real-time event-driven visual processing | Implemented and unit-tested; capture cadence and latency targets require benchmark measurement. |
 | V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
 | V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
 | V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
@@ -264,7 +269,23 @@ For planned capabilities, each initiative must additionally:
 
 ### V8.5 — Adaptive strategy and controller selection (F5/F6/F8/F9)
 
-- **Scope:** Assess objectives and strategies independently, including objective initialization quality, stability, churn and downstream influence. Trigger strategic reasoning from meaningful progress, regression, mechanics, failure, action loops and uncertainty. Select CPU actions, macros or generated controllers using context-conditioned success, reliability, objective progress and switching cost; adapt trial durations and recover from ineffective strategies.
+- **Status:** Implemented and unit-tested; gameplay effectiveness remains unmeasured.
+- **Implementation:** `harnesses/objectives.py`, `harnesses/strategy.py`, `harnesses/hybrid.py`, `gca/gga_benchmark.py`.
+- **Scope:** Retains the current intermediate objective, selects retained alternatives after explicit completion evidence, and preserves accumulated objective definitions across strategic updates. Strategy trials track objective, approach, applicable scene, execution mechanisms, expected outcomes, progress/reward totals and reassessment status. Productive outcomes remain active; sustained stagnation, regression, failure or completion trigger reassessment.
+- **Adaptive planning:** The default V8.1b coaching profile can request strategy reassessment on meaningful events and periodic review. The bounded context includes the current objective/strategy, attributed reward evidence, confirmed mechanics, current entity/survival evidence, mechanism outcome summaries and recent strategy history. Structured responses can continue, adjust, replace or explore, select a retained objective, and request CPU, macro, behavior or controller execution through existing arbitration and validation.
+- **Intervention timing:** Review cadence lengthens during productive progress and shortens when evidence is uncertain. The existing event cooldown, deduplication, asynchronous single-request scheduler and CPU execution remain authoritative.
+- **Validation:** Focused tests cover objective selection, strategy outcome classification, review cadence, default-profile routing, and strategy response schema/adaptation. Full suite results are recorded in `docs/experiments/V8.5.md`. No gameplay benchmark or external inference was run; strategy quality and controller-selection benefit remain unmeasured.
+- **Dependencies:** V8.0 structured objectives, V8.2 rewards, V8.3 contextual learning/mechanics, V8.4 execution and V7 asynchronous event-driven coaching.
+- **Acceptance:** Matched benchmarks should report objective progress, strategy intervention latency/inference cost, execution mechanism reliability and contribution, switching behavior, score and cadence. Request/proposal lifecycles must reconcile, with single input ownership, CPU fallback and evaluator isolation preserved.
+
+### V8.6 — Real-time event-driven visual processing (F2/F3/F7)
+
+- **Status:** Implemented with deterministic frame preprocessing and capture integration; runtime performance awaits gameplay benchmark validation.
+- **Scope:** Uses headless CDP screencast at a 20 FPS target with periodic capture fallback. Keeps only two source frames in the capture buffer and preserves frame identity, episode identity, monotonic capture/receipt times and timestamp uncertainty. A resident bounded worker produces 160×120 8-bit grayscale and original-resolution RGB pixel representations from the original compressed frame. The grayscale representation preserves aspect ratio by proportional resize and centered padding; normalized detections can be mapped back to game viewport coordinates.
+- **Integration:** `VisualFrame` is attached to `HarnessObservation`; CPU visual assessment and entity recognition consume the in-memory representation when present. Screencast JPEG data is archived in its original compressed format and file persistence/copies run off the asyncio event loop. Existing 200 ms decision scheduling and authoritative execution remain unchanged. Frame queue occupancy, drops, observed capture FPS, frame age and preprocessing duration are exposed in capture metadata.
+- **Validation:** Synthetic fixtures cover grayscale conversion, aspect-ratio padding, coordinate mapping, latest-value bounded queues, preprocessing worker freshness, episode isolation and asynchronous archive persistence. The standard benchmark is required to measure actual headless capture rate, decision cadence, age and processing latency before asserting achievement of the 20 FPS, 5 ms preprocessing, 10 ms visual primitive and 5 Hz action opportunity targets.
+- **Dependencies:** V8.1–V8.5 shared gameplay runtime and `docs/design/GCA-realtime-event-driven-architecture-v1.0.md` DD_02, DD_09–DD_12, DD_15–DD_18.
+- **Acceptance:** Capture and visual result streams remain bounded and episode-safe; consumers use the freshest applicable frame; image transforms preserve viewport geometry; archive references reconcile with observations/actions; benchmark traces report capture FPS/age, preprocessing and primitive latency, queue occupancy/drop counts, missed 200 ms boundaries and observation-to-action latency.
 - **Dependencies:** V8.0 structured objectives, V8.2 rewards, V8.3 learning/mechanics, V8.4 execution, V7 asynchronous event-driven coaching.
 - **Acceptance:** Paired ablations report objective correctness and initialization/churn metrics, strategy intervention latency and inference cost, controller selection quality, switch cost, reliability and gameplay scores. Request and proposal lifecycles are trace-reconciled; CPU cadence, single input ownership and evaluator isolation do not regress.
 
@@ -336,7 +357,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. New canonical development uses V8.4; ABTI's default version follows the central benchmark profile constant.
+Completed run labels and experiment identities remain immutable. New canonical development uses V8.6; ABTI's default version follows the central benchmark profile constant.
 
 ## Roadmap-aware ABTI and progression
 

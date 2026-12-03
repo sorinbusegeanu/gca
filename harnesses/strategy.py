@@ -32,16 +32,28 @@ class StrategyTrial:
     status: str = "active"
     observations: list[dict[str, Any]] = field(default_factory=list)
     objective_id: str | None = None
+    approach: str = ""
+    applicability: dict[str, Any] = field(default_factory=dict)
+    execution_mechanisms: list[str] = field(default_factory=list)
+    progress_value: float = 0.0
+    positive_rewards: float = 0.0
+    negative_rewards: float = 0.0
+    stagnant_windows: int = 0
+    regression_windows: int = 0
+    last_reassessment_at_s: float | None = None
 
 
 class StrategicEventDetector:
     """Prioritized, deduplicated event queue with inference coalescing."""
 
     PRIORITY = {
-        "episode_start": 100, "controller_failure": 95, "death_or_restart": 90,
+        "episode_start": 100, "controller_failure": 95, "objective_completed": 94,
+        "death_or_restart": 90,
         "controller_handoff": 88,
-        "scene_change": 85, "strategy_failure": 80, "visible_progress": 75,
-        "strategy_success": 70, "mechanic_candidate": 60, "action_loop": 55,
+        "scene_change": 85, "strategy_failure": 83, "strategy_regression": 82,
+        "visible_progress": 75, "strategy_success": 70,
+        "opportunity_discovered": 68, "threat_change": 67, "resource_change": 66,
+        "mechanic_candidate": 60, "action_loop": 55,
         "action_rejection": 65, "entity_discovered": 62,
         "objective_unexplained_change": 61, "action_effect_uncertain": 58,
         "stagnation": 50, "periodic_review": 10,
@@ -52,6 +64,7 @@ class StrategicEventDetector:
         if cooldown_s < 0 or periodic_s <= 0 or dedupe_s < 0 or max_pending < 1:
             raise ValueError("invalid strategic event detector limits")
         self.cooldown_s, self.periodic_s = cooldown_s, periodic_s
+        self._default_periodic_s = periodic_s
         self.dedupe_s, self.max_pending = dedupe_s, max_pending
         self.pending: list[StrategicEvent] = []
         self._last_by_key: dict[tuple[str, str], float] = {}
@@ -62,6 +75,27 @@ class StrategicEventDetector:
         self.pending.clear()
         self._last_by_key.clear()
         self._last_request_s = self._last_periodic_s = None
+        self.periodic_s = self._default_periodic_s
+
+    def adapt_review_frequency(self, *, productive: bool = False, uncertain: bool = False) -> float:
+        """Lengthen reviews during stable progress and shorten them after doubt."""
+        if uncertain:
+            self.periodic_s = max(15.0, min(self.periodic_s, 30.0))
+        elif productive:
+            self.periodic_s = min(180.0, max(self.periodic_s, 90.0))
+        else:
+            self.periodic_s = max(20.0, min(self.periodic_s, 45.0))
+        return self.periodic_s
+
+    def record_strategy_outcome(self, *, objective_id: str, approach: str,
+                                mechanism: str, status: str, scene_id: str,
+                                progress: float = 0.0, now: float | None = None) -> dict[str, Any]:
+        """Retain a bounded, episode-local record used by later reassessments."""
+        row = {"objective_id": objective_id, "approach": approach,
+               "mechanism": mechanism, "status": status, "scene_id": scene_id,
+               "progress": float(progress),
+               "monotonic_s": time.monotonic() if now is None else now}
+        return row
 
     def emit(self, kind: str, *, observation_id: str, scene_id: str,
              evidence: Iterable[str] = (), now: float | None = None) -> StrategicEvent | None:
@@ -141,21 +175,57 @@ class StrategicEventDetector:
 
 def assess_trial_outcome(trial: StrategyTrial, *, visual_change: float | None,
                          stagnant: bool | None, actual_input: bool,
-                         objective_progress: bool = False) -> str:
-    """Conservative assessment: activity alone cannot establish objective success."""
-    if trial.status != "active":
+                         objective_progress: bool = False,
+                         objective_reward: float | None = None,
+                         objective_completed: bool = False,
+                         objective_failed: bool = False,
+                         applicability_valid: bool = True,
+                         minimum_regressions: int = 2,
+                         stagnation_window: int = 3) -> str:
+    """Classify an executed approach, using objective evidence before visual activity."""
+    if trial.status in {"completed", "failed", "stagnant", "regressing"}:
+        return trial.status
+    observation = {"visual_change": visual_change, "stagnant": stagnant,
+        "actual_input": actual_input, "objective_progress": objective_progress,
+        "objective_reward": objective_reward, "objective_completed": objective_completed,
+        "objective_failed": objective_failed, "applicability_valid": applicability_valid}
+    trial.observations.append(observation)
+    del trial.observations[:-64]
+    if objective_completed:
+        trial.status = "completed"
+        return trial.status
+    if objective_failed or not applicability_valid:
+        trial.status = "failed"
         return trial.status
     if not actual_input:
-        return "inconclusive"
+        return "uncertain"
+    if objective_reward is not None and objective_reward > 1e-6:
+        trial.positive_rewards += float(objective_reward)
+        trial.progress_value += float(objective_reward)
+        trial.stagnant_windows = 0
+        trial.regression_windows = 0
+        trial.status = "productive"
+        return trial.status
+    if objective_reward is not None and objective_reward < -1e-6:
+        trial.negative_rewards += abs(float(objective_reward))
+        trial.regression_windows += 1
+        trial.stagnant_windows = 0
+        trial.status = "regressing" if trial.regression_windows >= max(1, minimum_regressions) else "active"
+        return trial.status
     if objective_progress:
-        trial.status = "successful"
-    trial.observations.append({"visual_change": visual_change, "stagnant": stagnant,
-                               "actual_input": actual_input,
-                               "objective_progress": objective_progress})
-    if (not objective_progress and len(trial.observations) >= 3 and
-            sum(item["stagnant"] is True for item in trial.observations[-3:]) >= 3):
-        trial.status = "ineffective"
-    elif trial.status == "active" and visual_change is not None and visual_change > 0.08:
-        trial.status = "active"
-    return trial.status
+        trial.progress_value += 1.0
+        trial.stagnant_windows = 0
+        trial.regression_windows = 0
+        trial.status = "productive"
+        return trial.status
+    if stagnant is True:
+        trial.stagnant_windows += 1
+    elif stagnant is False and visual_change is not None and visual_change > 0.08:
+        # Visual activity clears one consecutive no-progress window, but never
+        # overrides objective regression or claims objective success.
+        trial.stagnant_windows = max(0, trial.stagnant_windows - 1)
+    if trial.stagnant_windows >= max(1, stagnation_window):
+        trial.status = "stagnant"
+        return trial.status
+    return "active" if visual_change is not None else "uncertain"
 

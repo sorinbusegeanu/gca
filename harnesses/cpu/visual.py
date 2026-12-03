@@ -65,7 +65,10 @@ class VisualFeatureExtractor:
         return (int(left, 16) ^ int(right, 16)).bit_count() / 64.0
 
     def extract(self, path: Path) -> VisualFeatures:
-        frame = self._load(path)
+        return self.extract_image(self._load(path))
+
+    def extract_image(self, image: Image.Image) -> VisualFeatures:
+        frame = image.convert("L").resize((self.width, self.height), Image.Resampling.BILINEAR)
         digest = self._hash(frame)
         prior = self._frames[-1] if self._frames else None
         if prior is None:
@@ -129,7 +132,10 @@ class VisualPerformanceAssessor:
                                     current.captured_at_monotonic_s or 0.0,
                                     stagnated=None, evidence=("screenshot unavailable",), confidence=0.0)
         try:
-            features = self.extractor.extract(current.screenshot_path)
+            if current.visual_frame is not None:
+                features = self.extractor.extract_image(current.visual_frame.grayscale_image())
+            else:
+                features = self.extractor.extract(current.screenshot_path)
         except (OSError, ValueError):
             self.last_features = None
             return AssessmentSignal(current.observation_id or str(current.step_index),

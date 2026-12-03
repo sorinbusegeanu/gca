@@ -108,6 +108,8 @@ def _reference_info(results: dict[str, Any], config: dict[str, Any], references:
         expected = protocol_same and not current_invalid and not _profile_mismatches(old_config)
         old_games = _result_games(old)
         output.append({"path": str(path), "reference_label": old_config.get("benchmark_version") or path.parent.name,
+            "current_duration_s_per_game": config.get("duration_s_per_game"),
+            "reference_duration_s_per_game": old_config.get("duration_s_per_game"),
             "compatible": expected, "expected_compatible": expected,
             "classification": "controlled_comparison" if expected else "invalid_current_configuration" if current_invalid else "historical_context",
             "aggregate_score": old.get("aggregate_score"),
@@ -220,10 +222,10 @@ def _benchmark_report(data: dict[str, Any]) -> str:
         "## Performance and inference", "", "| Metric | Value |", "|---|---|"]
     for key in ("latency_s","effective_actions","effective_actions_per_s","model_calls","tokens","execution_errors","decision_timeouts","episodes","duration_s"):
         if key in metrics: lines.append(f"| {key} | `{json.dumps(metrics[key],sort_keys=True) if isinstance(metrics[key],(dict,list)) else metrics[key]}` |")
-    lines += ["", "## Historical comparisons", "", "| Reference | Classification | Compatible | Aggregate | Delta |", "|---|---|---:|---:|---:|"]
+    lines += ["", "## Historical comparisons", "", "| Reference | Current duration (s) | Reference duration (s) | Classification | Compatible | Aggregate | Delta |", "|---|---:|---:|---|---:|---:|---:|"]
     for ref in data["references"]:
-        lines.append(f"| {ref['reference_label']} | {ref['classification']} | {ref['compatible']} | {ref.get('aggregate_score','N/A')} | {ref.get('aggregate_delta','N/A')} |")
-    if not data["references"]: lines.append("| None selected | N/A | N/A | N/A | N/A |")
+        lines.append(f"| {ref['reference_label']} | {ref.get('current_duration_s_per_game','N/A')} | {ref.get('reference_duration_s_per_game','N/A')} | {ref['classification']} | {ref['compatible']} | {ref.get('aggregate_score','N/A')} | {ref.get('aggregate_delta','N/A')} |")
+    if not data["references"]: lines.append("| None selected | N/A | N/A | N/A | N/A | N/A | N/A |")
     if data["configuration_validity"] == "invalid": lines += ["", "This benchmark is preserved as historical diagnostic evidence and excluded from controlled comparisons."]
     return "\n".join(lines)+"\n"
 

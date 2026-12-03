@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+from io import BytesIO
+import time
+
+from PIL import Image
+
+from harnesses.cpu.frames import (CapturedFrame, FramePreprocessor,
+    LatestQueue, VisualAlgorithmWorker, analyze_color, preprocess_frame)
+
+
+def _packet(frame_id=1, *, episode="ep-a", size=(320, 120), color=(255, 0, 0)):
+    image = Image.new("RGB", size, color)
+    buffer = BytesIO(); image.save(buffer, format="JPEG", quality=90)
+    now = time.monotonic()
+    return CapturedFrame(frame_id, episode, now, now, buffer.getvalue())
+
+
+def test_standard_representation_preserves_aspect_and_maps_coordinates():
+    frame = preprocess_frame(_packet(size=(320, 120)))
+    assert frame.grayscale_size == (160, 120)
+    assert len(frame.grayscale_160x120) == 160 * 120
+    assert frame.original_size == (320, 120)
+    assert frame.active_box == (0, 30, 160, 90)
+    assert frame.normalized_to_viewport(.5, .5) == (160.0, 60.0)
+    # Letterbox coordinates map to the closest valid viewport edge.
+    assert frame.normalized_to_viewport(.5, 0) == (160.0, 0.0)
+    assert frame.rgb_image().size == (320, 120)
+
+
+def test_latest_queue_is_bounded_and_replaces_oldest():
+    queue = LatestQueue[int](2)
+    queue.publish(1); queue.publish(2); queue.publish(3)
+    assert queue.occupancy == 2 and queue.dropped == 1
+    assert queue.latest() == 3 and queue.drain() == (2, 3)
+
+
+def test_preprocessor_publishes_fresh_episode_local_frame_and_drops_old_work():
+    processor = FramePreprocessor()
+    try:
+        processor.reset_episode("ep-a")
+        processor.submit(_packet(1, episode="ep-a"))
+        deadline = time.monotonic() + 2
+        frame = None
+        while time.monotonic() < deadline:
+            frame = processor.latest(episode_id="ep-a")
+            if frame:
+                break
+            time.sleep(.005)
+        assert frame is not None and frame.frame_id == 1
+        processor.reset_episode("ep-b")
+        assert processor.latest(episode_id="ep-b") is None
+        assert processor.latest(episode_id="ep-a") is None
+        processor.submit(_packet(2, episode="ep-a"))
+        time.sleep(.03)
+        assert processor.latest(episode_id="ep-b") is None
+    finally:
+        processor.close()
+
+
+def test_independent_color_worker_publishes_correlated_frame_result():
+    worker = VisualAlgorithmWorker("color-test", analyze_color)
+    processor = FramePreprocessor()
+    processor.subscribe(worker)
+    try:
+        processor.reset_episode("colors")
+        processor.submit(_packet(4, episode="colors", color=(220, 20, 20)))
+        deadline = time.monotonic() + 2
+        result = None
+        while time.monotonic() < deadline:
+            result = worker.latest(episode_id="colors")
+            if result:
+                break
+            time.sleep(.005)
+        assert result is not None and result.frame_id == 4
+        assert result.producer_id == "color-test" and result.confidence > 0
+        assert result.payload["dominant_colors"]
+    finally:
+        processor.close()
+        worker.close()
+
+

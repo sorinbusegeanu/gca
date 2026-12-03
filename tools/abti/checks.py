@@ -24,7 +24,7 @@ class Check:
 
 
 CHECKS = (
-    Check("B-01", "benchmark", "Benchmark configuration correctness", "Run follows its declared version profile and the standard 300-second protocol."),
+    Check("B-01", "benchmark", "Benchmark configuration correctness", "Run matches its version profile and records a valid actual duration; non-default durations require an explicit recorded override."),
     Check("B-02", "benchmark", "Benchmark completion and game coverage", "All four official games completed and have evaluator scores."),
     Check("B-03", "benchmark", "Score calculation correctness", "Normalized scores and the unweighted aggregate match the official calculation."),
     Check("B-04", "benchmark", "Reference benchmark compatibility", "Comparisons identify protocol-compatible references."),
@@ -102,7 +102,7 @@ def _result(check: Check, status: str, explanation: str, *, occurrences: list[di
 
 
 def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
-    expected: dict[str, Any] = {"games": list(OFFICIAL_GAMES), "duration_s_per_game": 300,
+    expected: dict[str, Any] = {"games": list(OFFICIAL_GAMES),
         "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna"}
     version = str(config.get("benchmark_version") or "")
     v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
@@ -143,8 +143,6 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
         actual = config.get(key)
         if key == "games":
             same = sorted(actual or []) == sorted(value)
-        elif key == "duration_s_per_game":
-            same = isinstance(actual, (int, float)) and actual == value
         elif key == "capabilities" and isinstance(actual, dict):
             same = all(actual.get(name) == item for name, item in value.items())
         elif key == "runs" and v82_base:
@@ -161,6 +159,15 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             same = actual == value
         if not same:
             mismatches.append({"field": key, "actual": actual, "expected": value})
+    actual_duration = config.get("duration_s_per_game")
+    duration_valid = (isinstance(actual_duration, (int, float)) and
+        not isinstance(actual_duration, bool) and math.isfinite(float(actual_duration)) and
+        actual_duration > 0 and (actual_duration in {300, 600} or
+            config.get("duration_override_s") == actual_duration))
+    if not duration_valid:
+        mismatches.append({"field": "duration_s_per_game", "actual": actual_duration,
+            "duration_override_s": config.get("duration_override_s"),
+            "expected": "positive 300/600-second protocol or matching explicit duration_override_s"})
     return mismatches
 
 
@@ -353,8 +360,8 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     checks: list[dict[str, Any]] = []
     mismatches = _profile_mismatches(config)
     checks.append(_result(CHECK_BY_ID["B-01"], "FAIL" if mismatches else "PASS",
-        "Benchmark configuration does not match the declared standard/profile." if mismatches else "Configuration matches the standard benchmark profile.",
-        observed=mismatches if mismatches else {k: config.get(k) for k in ("benchmark_version", "games", "duration_s_per_game", "runs", "seed", "headless", "agent", "model", "reasoning_effort")}))
+        "Benchmark configuration does not match the declared profile or its duration is invalid." if mismatches else "Configuration matches the declared profile and records its actual duration.",
+        observed=mismatches if mismatches else {k: config.get(k) for k in ("benchmark_version", "games", "duration_s_per_game", "duration_override_s", "runs", "seed", "headless", "agent", "model", "reasoning_effort")}))
 
     covered = [g for g in OFFICIAL_GAMES if games.get(g, {}).get("status") == "complete" and
         isinstance(games.get(g, {}).get("raw_score"), (int, float))]
