@@ -124,7 +124,10 @@ class TraceWriter:
         if self.artifact_profile == "lean":
             compact = {key: value for key, value in payload.items()
                        if key not in {"serialized_request", "raw_payload", "screenshot_data",
-                                      "image_base64", "full_prompt"}}
+                                      "image_base64", "full_prompt", "request_payload",
+                                      "system_prompt", "prompt", "raw_response"}}
+            if isinstance(payload.get("request_payload"), dict):
+                compact["context_summary"] = str(payload["request_payload"])[:2000]
             self.emit(f"artifact.{Path(name).stem}", compact,
                       correlations={key: payload[key] for key in
                           ("request_id", "observation_id", "proposal_id", "execution_id")

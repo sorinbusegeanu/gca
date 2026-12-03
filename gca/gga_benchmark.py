@@ -435,7 +435,17 @@ def _write_jsonl(path: Path, event: dict[str, Any]) -> None:
         correlations = {key: event.get(key) for key in (
             "request_id", "proposal_id", "controller_id", "macro_id", "execution_id",
             "observation_id", "decision_index", "step") if event.get(key) is not None}
-        writer.emit(event_type, event, elapsed_s=event.get("elapsed_s", event.get("t")),
+        payload = event
+        if kind in {"model_requests", "model_responses"}:
+            payload = {key: value for key, value in event.items()
+                if key not in {"request_payload", "serialized_request", "system_prompt",
+                               "prompt", "raw_response", "image_parts", "screenshot_references"}}
+            if event.get("request_payload") is not None:
+                payload["context_summary"] = str(event["request_payload"])[:2000]
+            if event.get("screenshot_references"):
+                payload["screenshot_frame_ids"] = [item.get("frame_id") for item in
+                    event["screenshot_references"] if isinstance(item, dict)]
+        writer.emit(event_type, payload, elapsed_s=event.get("elapsed_s", event.get("t")),
                     correlations=correlations,
                     critical=event_type in {"input.dispatched", "evaluator.score", "action.execution"})
         return
@@ -835,6 +845,7 @@ async def _sample_frames(
     result: deque[ObservationFrame],
     stop: asyncio.Event,
     updated: asyncio.Event | None = None,
+    ram_store: _RamScreenshotStore | None = None,
 ) -> None:
     while not stop.is_set():
         # Preserve a compact frame strip across long model calls. At one frame per
@@ -859,9 +870,14 @@ async def _sample_frames(
             if not isinstance(source_capture_time, (int, float)) or source_capture_time > capture_completed:
                 timestamp_uncertain = True
             suffix = capture_result.path.suffix or ".png"
-            target = output / "frames" / f"frame_{counter[0]:08d}{suffix}"
-            if not manager.archive_screenshot(capture_result, (target,)):
-                LOGGER.warning("Frame archive queue full; retained in-memory frame %s", target)
+            if ram_store is not None:
+                target = await asyncio.to_thread(ram_store.store,
+                    int(capture_metadata.get("frame_id", counter[0])),
+                    capture_result.compressed_data, suffix)
+            else:
+                target = output / "frames" / f"frame_{counter[0]:08d}{suffix}"
+                if not manager.archive_screenshot(capture_result, (target,)):
+                    LOGGER.warning("Frame archive queue full; retained in-memory frame %s", target)
             result.append(ObservationFrame(t=capture_started - started, screenshot_path=target,
                 captured_at_monotonic_s=capture_started,
                 capture_completed_monotonic_s=capture_completed,
@@ -1089,6 +1105,55 @@ async def _run_game(
         elif isinstance(harness, VLMHarness):
             harness.request_capture = request_journal.record_prepared_request
     _TRACE_WRITERS[episode_dir] = trace_writer
+    if artifact_profile == "lean":
+        _TRACE_WRITERS[output] = trace_writer
+    ram_store = _RamScreenshotStore(episode_id) if artifact_profile == "lean" else None
+    evidence_frame_ids: set[int] = set()
+    evidence_tasks: set[asyncio.Task] = set()
+    latest_capture_result = None
+    episode_result: dict[str, Any] | None = None
+    trace_metrics: dict[str, Any] = {}
+
+    async def retain_evidence(capture, observation_id: str, reason: str) -> None:
+        if capture is None or not capture.compressed_data:
+            return
+        frame_id = int(capture.metadata.get("frame_id", -1))
+        if frame_id < 0 or frame_id in evidence_frame_ids or len(evidence_frame_ids) >= 100:
+            return
+        evidence_frame_ids.add(frame_id)
+        def encode_jpeg() -> bytes:
+            from PIL import Image
+            from io import BytesIO
+            with Image.open(BytesIO(capture.compressed_data)) as image:
+                output_buffer = BytesIO()
+                image.convert("RGB").save(output_buffer, format="JPEG", quality=88, optimize=True)
+                return output_buffer.getvalue()
+        try:
+            payload = await asyncio.to_thread(encode_jpeg)
+            relative = f"evidence/frame_{frame_id:08d}.jpg"
+            target = episode_dir / relative
+            if not manager._screenshotter.schedule_archive(payload, (target,)):
+                trace_writer.emit("evidence.screenshot_dropped", {
+                    "frame_id": frame_id, "observation_id": observation_id,
+                    "reason": "archive_queue_full", "priority": reason},
+                    correlations={"observation_id": observation_id}, critical=True)
+                evidence_frame_ids.discard(frame_id)
+                return
+            trace_writer.emit("evidence.screenshot_retained", {
+                "frame_id": frame_id, "observation_id": observation_id,
+                "path": relative, "reason": reason},
+                correlations={"observation_id": observation_id}, critical=True)
+        except Exception as exc:
+            trace_writer.emit("evidence.screenshot_dropped", {
+                "frame_id": frame_id, "observation_id": observation_id,
+                "reason": f"encode_failed:{type(exc).__name__}", "priority": reason},
+                correlations={"observation_id": observation_id}, critical=True)
+            evidence_frame_ids.discard(frame_id)
+
+    def queue_evidence(capture, observation_id: str, reason: str) -> None:
+        task = asyncio.create_task(retain_evidence(capture, observation_id, reason))
+        evidence_tasks.add(task)
+        task.add_done_callback(evidence_tasks.discard)
     trace_writer.emit("episode.started", {"seed": seed, "duration_s": duration_s}, critical=True)
     if artifact_profile == "diagnostic":
         (episode_dir / "inputs.jsonl").touch()
@@ -1182,7 +1247,7 @@ async def _run_game(
         # Warm the CDP session and capture path outside the timed episode. This
         # frame is never inserted into the scored observation sequence.
         await manager.capture_screenshot("gga_capture_warmup.png")
-        video_obj = manager.page.video
+        video_obj = manager.page.video if artifact_profile == "diagnostic" else None
         context = _game_context(game, seed, harness.action_contract)
         cpu_controller = isinstance(harness, (AdaptiveExplorer, HybridHarness))
         await manager.page.evaluate("() => { try { window.focus(); document.body.focus(); } catch (_) {} }")
@@ -1533,6 +1598,7 @@ async def _run_game(
                 elapsed_s=capture_start - started,
                 correlations={"observation_id": f"{episode_id}:{observations}"})
             capture_result = await manager.capture_screenshot_with_metadata(f"gga_obs_{observations:06d}.png")
+            latest_capture_result = capture_result
             shot = capture_result.path
             capture_completed = time.monotonic()
             capture_metadata = dict(capture_result.metadata)
@@ -1552,24 +1618,31 @@ async def _run_game(
             if isinstance(source_capture_time, (int, float)) and source_capture_time <= capture_completed:
                 capture_start = float(source_capture_time)
             image_suffix = capture_result.path.suffix or ".png"
-            saved_shot = episode_dir / "observations" / f"observation_{observations:06d}{image_suffix}"
-            # RAM is authoritative during play. Archive aliases are written by
-            # the bounded screenshot worker and never block the 200 ms loop.
-            # VLMHarness owns and deletes its screenshot history as it trims the
-            # context. Give it a separate working copy so persisted observations
-            # remain complete and reviewable after a long sequential run.
-            agent_shot = episode_dir / "agent_observations" / saved_shot.name
-            screenshot_alias = episode_dir / "screenshots" / saved_shot.name
-            archive_queued = manager.archive_screenshot(capture_result,
-                (saved_shot, agent_shot, screenshot_alias))
-            archive_enqueued_at = time.monotonic()
-            if not archive_queued:
-                trace_writer.emit("runtime.screenshot_archive_deferred", {
-                    "observation_id": f"{episode_id}:{observations}",
-                    "paths": [str(saved_shot), str(agent_shot), str(screenshot_alias)],
-                    "reason": "archive_queue_full; bounded RAM fallback retained",
-                }, elapsed_s=capture_start - started,
-                    correlations={"observation_id": f"{episode_id}:{observations}"})
+            observation_id = f"{episode_id}:{observations}"
+            if artifact_profile == "lean" and ram_store is not None:
+                source_frame_id = int(capture_metadata.get("frame_id", observations))
+                agent_shot = await asyncio.to_thread(ram_store.store, source_frame_id,
+                    capture_result.compressed_data, image_suffix)
+                saved_shot = agent_shot
+                screenshot_alias = agent_shot
+                archive_queued = None
+                archive_enqueued_at = None
+                if observations == 0:
+                    queue_evidence(capture_result, observation_id, "initial_state")
+            else:
+                saved_shot = episode_dir / "observations" / f"observation_{observations:06d}{image_suffix}"
+                agent_shot = episode_dir / "agent_observations" / saved_shot.name
+                screenshot_alias = episode_dir / "screenshots" / saved_shot.name
+                archive_queued = manager.archive_screenshot(capture_result,
+                    (saved_shot, agent_shot, screenshot_alias))
+                archive_enqueued_at = time.monotonic()
+                if not archive_queued:
+                    trace_writer.emit("runtime.screenshot_archive_deferred", {
+                        "observation_id": observation_id,
+                        "paths": [str(saved_shot), str(agent_shot), str(screenshot_alias)],
+                        "reason": "archive_queue_full; bounded RAM fallback retained",
+                    }, elapsed_s=capture_start - started,
+                        correlations={"observation_id": observation_id})
             obs_t = time.monotonic() - started
             screenshot_latency = time.monotonic() - capture_start
             observation_latency.append(screenshot_latency)
@@ -1645,7 +1718,8 @@ async def _run_game(
                 "observation_id": observation.observation_id,
                 "elapsed_s": round(obs_t, 4),
                 "remaining_s": round(remaining, 4),
-                "screenshot": str(screenshot_alias.relative_to(episode_dir)),
+                "screenshot": (str(screenshot_alias.relative_to(episode_dir))
+                               if artifact_profile == "diagnostic" else None),
                 "history_frames": len(observation.frame_history),
                 "screenshot_capture_latency_s": round(screenshot_latency, 6),
                 "capture_started_monotonic_s": capture_start,
@@ -1682,6 +1756,7 @@ async def _run_game(
                 manager, started=started, output=episode_dir,
                 counter=frame_counter, result=frames, stop=stop_sampling,
                 updated=latest_observation_updated,
+                ram_store=ram_store,
             ))
             call_started = time.monotonic()
             previous_capture_request_id = None
@@ -1733,6 +1808,8 @@ async def _run_game(
                         correlations={"request_id": timeout_event["request_id"],
                                       "observation_id": observation.observation_id}, critical=True)
                 decisions += 1
+                if artifact_profile == "lean":
+                    queue_evidence(capture_result, observation.observation_id, "decision_timeout")
                 _write_jsonl(trace_path, {
                     "step": decisions - 1,
                     "elapsed_s": round(obs_t, 4),
@@ -1749,6 +1826,8 @@ async def _run_game(
                 stop_sampling.set()
                 await sampler
                 failure_latency = time.monotonic() - call_started
+                if artifact_profile == "lean":
+                    queue_evidence(capture_result, observation.observation_id, "decision_or_controller_failure")
                 action_failures += 1
                 if isinstance(harness, VLMHarness):
                     client = getattr(harness, "_client", None)
@@ -1826,16 +1905,40 @@ async def _run_game(
             inference_s = time.monotonic() - call_started
             inference.append(inference_s)
             decisions += 1
+            if artifact_profile == "lean" and isinstance(harness, HybridHarness):
+                trace = harness.last_trace
+                lifecycle = trace.get("lifecycle") or {}
+                controller_result = trace.get("generated_controller_result") or {}
+                significant_reason = None
+                if lifecycle.get("transition"):
+                    significant_reason = "lifecycle_transition"
+                elif trace.get("objective_reward_events"):
+                    significant_reason = "objective_reward"
+                elif trace.get("learned_penalty_effect"):
+                    significant_reason = "action_rejection_or_learning"
+                elif controller_result.get("handoff_reason"):
+                    significant_reason = "controller_failure_or_handoff"
+                elif trace.get("proposal_id"):
+                    significant_reason = "strategic_decision"
+                if significant_reason:
+                    queue_evidence(capture_result, observation.observation_id, significant_reason)
             if decision.model_request and not isinstance(harness, HybridHarness):
                 request_payload, image_parts = redact_multimodal_request(decision.model_request)
                 request_id = f"{episode_id}:{decisions - 1}"
                 screenshot_refs = []
-                for reference in decision.model_screenshot_references or [{
-                    "path": str(saved_shot), "role": "current", "captured_at_gameplay_s": obs_t,
-                }]:
-                    archived = _screenshot_reference(episode_dir, reference)
-                    if archived is not None:
-                        screenshot_refs.append(archived)
+                if artifact_profile == "lean":
+                    frame_id = int(capture_metadata.get("frame_id", -1))
+                    if frame_id in evidence_frame_ids:
+                        screenshot_refs.append({"frame_id": frame_id,
+                            "observation_id": observation.observation_id,
+                            "path": f"evidence/frame_{frame_id:08d}.jpg", "available": True})
+                else:
+                    for reference in decision.model_screenshot_references or [{
+                        "path": str(saved_shot), "role": "current", "captured_at_gameplay_s": obs_t,
+                    }]:
+                        archived = _screenshot_reference(episode_dir, reference)
+                        if archived is not None:
+                            screenshot_refs.append(archived)
                 request_record = {
                     "request_id": request_id, "observation_id": observation.observation_id,
                     "created_at_monotonic_s": call_started,
@@ -2331,7 +2434,7 @@ async def _run_game(
                 context_key = harness.explorer._context_key(features) if features is not None else None
                 harness.metrics["tactical_memory_summary"] = harness.tactical_memory.summary(
                     scene_id=harness.scene_id, context_key=context_key)
-        return {
+        episode_result = {
             "game_id": game.game_id,
             "title": game.title,
             "seed": seed,
@@ -2410,19 +2513,20 @@ async def _run_game(
             },
             "artifacts": {
                 "directory": str(episode_dir),
-                "observations": str(observation_path),
-                "decisions": str(trace_path),
-                "inputs": str(episode_dir / "inputs.jsonl"),
-                "actions": str(action_events_path),
-                "states": str(episode_dir / "states.jsonl"),
-                "video": str(episode_dir / "video.webm"),
-                "observation_images": str(episode_dir / "observations"),
-                "history_images": str(episode_dir / "frames"),
+                "observations": str(observation_path) if artifact_profile == "diagnostic" else None,
+                "decisions": str(trace_path) if artifact_profile == "diagnostic" else None,
+                "inputs": str(episode_dir / "inputs.jsonl") if artifact_profile == "diagnostic" else None,
+                "actions": str(action_events_path) if artifact_profile == "diagnostic" else None,
+                "states": str(episode_dir / "states.jsonl") if artifact_profile == "diagnostic" else None,
+                "video": str(episode_dir / "video.webm") if artifact_profile == "diagnostic" else None,
+                "observation_images": str(episode_dir / "observations") if artifact_profile == "diagnostic" else None,
+                "history_images": str(episode_dir / "frames") if artifact_profile == "diagnostic" else None,
                 "trace": str(episode_dir / "trace.jsonl"),
-                "model_requests": str(episode_dir / "model_requests.jsonl"),
-                "model_responses": str(episode_dir / "model_responses.jsonl"),
-                "timeline": str(episode_dir / "timeline.html"),
+                "model_requests": str(episode_dir / "model_requests.jsonl") if artifact_profile == "diagnostic" else None,
+                "model_responses": str(episode_dir / "model_responses.jsonl") if artifact_profile == "diagnostic" else None,
+                "timeline": str(episode_dir / "timeline.html") if artifact_profile == "diagnostic" else None,
                 "trace_report": str(episode_dir / "trace-report.md"),
+                "evidence_images": str(episode_dir / "evidence") if artifact_profile == "lean" else None,
                 "generated_controllers": controller_artifacts,
             },
         }
@@ -2444,6 +2548,12 @@ async def _run_game(
                 trace_writer.emit("runtime.input_cleanup", {"status": "failed", "error": str(exc)}, critical=True)
         if manager is not None:
             try:
+                if artifact_profile == "lean":
+                    if latest_capture_result is not None:
+                        queue_evidence(latest_capture_result,
+                            f"{episode_id}:{max(0, observations - 1)}", "final_state")
+                    if evidence_tasks:
+                        await asyncio.gather(*tuple(evidence_tasks), return_exceptions=True)
                 await manager.close()
                 screenshotter = manager._screenshotter
                 trace_writer.emit("runtime.screenshot_archival", {
@@ -2471,10 +2581,41 @@ async def _run_game(
                                               if started is not None else None}, critical=True)
         trace_metrics = trace_writer.close()
         _TRACE_WRITERS.pop(episode_dir, None)
+        _TRACE_WRITERS.pop(output, None)
         (episode_dir / "trace_metrics.json").write_text(
             json.dumps(trace_metrics, indent=2) + "\n", encoding="utf-8")
-        with contextlib.suppress(Exception):
-            render_episode(episode_dir)
+        if artifact_profile == "diagnostic":
+            with contextlib.suppress(Exception):
+                render_episode(episode_dir)
+        if ram_store is not None:
+            if isinstance(harness, HybridHarness):
+                stores = getattr(harness, "_abti_ram_screenshot_stores", None)
+                if stores is None:
+                    stores = []
+                    setattr(harness, "_abti_ram_screenshot_stores", stores)
+                stores.append(ram_store)
+            else:
+                ram_store.close()
+    if episode_result is not None:
+        episode_result["artifact_profile"] = artifact_profile
+        episode_result["trace_metrics"] = trace_metrics
+        episode_result["retained_screenshot_count"] = len(evidence_frame_ids)
+        categories = {"trace": 0, "screenshots": 0, "recording": 0, "other": 0}
+        for artifact in episode_dir.rglob("*"):
+            if not artifact.is_file():
+                continue
+            size = artifact.stat().st_size
+            if artifact.name == "trace.jsonl":
+                categories["trace"] += size
+            elif artifact.suffix.lower() in {".png", ".jpg", ".jpeg"}:
+                categories["screenshots"] += size
+            elif artifact.suffix.lower() in {".webm", ".mp4"}:
+                categories["recording"] += size
+            else:
+                categories["other"] += size
+        episode_result["artifact_storage"] = {"bytes_by_category": categories,
+            "total_bytes": sum(categories.values())}
+        return episode_result
 
 
 def _mean(values: list[float]) -> float | None:
@@ -3097,6 +3238,7 @@ async def run_gga_benchmark(args) -> int:
                     output=output,
                     run_id=current_run_id,
                     game_index=index,
+                    artifact_profile=artifact_profile,
                 )
             except Exception as exc:
                 result = {
@@ -3118,6 +3260,11 @@ async def run_gga_benchmark(args) -> int:
             print(f"[{run_index + 1}/{run_count}] {game_id}: {result.get('status')} score={result.get('normalized_score')}", flush=True)
         with contextlib.suppress(Exception):
             await harness.close()
+        for store in getattr(harness, "_abti_ram_screenshot_stores", ()):
+            with contextlib.suppress(Exception):
+                store.close()
+        if hasattr(harness, "_abti_ram_screenshot_stores"):
+            harness._abti_ram_screenshot_stores.clear()
         run_score = aggregate_gga_scores({row["game_id"]: row.get("normalized_score") for row in game_results})
         all_runs.append({"run_id": current_run_id, "seed": current_seed,
                          "aggregate_score": run_score, "games": game_results})
