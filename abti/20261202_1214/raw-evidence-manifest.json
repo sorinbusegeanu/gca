@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "run_id": "20261202_1214",
+  "source_directory": "data/experiments/V8.1b/20261202_1214",
+  "destination_directory": "abti/20261202_1214",
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 104857600,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 3594,
+      "sha256": "738dd033e7f257ff378935c38b2243ebce0f318a952d42d1a001d0a388de5885",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 2560137,
+      "sha256": "f8a32e3298bfd2dbf38c4f27f0720ab2854581061f8a7d332b8ea6b9219a4cc2",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261202_1214_r01_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 60089353,
+      "sha256": "4851b70b1d0ac3051fb70498a060466d7869aa830b1014e5cc31673565f37b91",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261202_1214_r01_asteroid_capitalist/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261202_1214_r01_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 212,
+      "sha256": "4d874e39575df6bea14b98c0cf4662c398a74daafe17a6189cabf7aba8014d9a",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261202_1214_r01_asteroid_capitalist/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261202_1214_r01_blarglike/trace.jsonl",
+      "size_bytes": 58683067,
+      "sha256": "8f190ac57d14bcd7bdbf1026f86672a9a5beddaaf0c4d862dbf7066ef095aa53",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261202_1214_r01_blarglike/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261202_1214_r01_blarglike/trace_metrics.json",
+      "size_bytes": 212,
+      "sha256": "739d095703a3ecbd8085e8a6eac011d42b7df6da4b652f1c5108ce561d360c95",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261202_1214_r01_blarglike/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261202_1214_r01_cavebots/trace.jsonl",
+      "size_bytes": 69473335,
+      "sha256": "412bdf7bde703aac9fd1a91db8db7e15d91eb9de5385386b7e2afb685bdeef69",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261202_1214_r01_cavebots/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261202_1214_r01_cavebots/trace_metrics.json",
+      "size_bytes": 213,
+      "sha256": "18122fd201ceeb7e216bc34697d275a83591ca67a007a9e36c06d4c2793a271f",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261202_1214_r01_cavebots/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261202_1214_r01_off_line/trace.jsonl",
+      "size_bytes": 51625864,
+      "sha256": "5283897958e62f4055b4225934a110aa6ad85eee1208f246412518e9208a1256",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261202_1214_r01_off_line/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261202_1214_r01_off_line/trace_metrics.json",
+      "size_bytes": 212,
+      "sha256": "d36a139094249940f17260955e75e0363ee7a6458c956a4b7f74826b512c7487",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261202_1214_r01_off_line/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

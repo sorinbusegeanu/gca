@@ -556,6 +556,9 @@ class CDPScreenshotter:
             if elapsed > 0:
                 capture_fps = (len(self._recent_capture_timestamps) - 1) / elapsed
         color_result = self.color_worker.latest(episode_id=self._episode_id)
+        preprocessing_performance = self.frame_preprocessor.performance_snapshot()
+        visual_worker_performance = {
+            "rgb_color_analysis": self.color_worker.performance_snapshot()}
         metadata = {**metadata,
             "visual_preprocessing_queue_occupancy": self.frame_preprocessor.input.qsize(),
             "visual_preprocessing_dropped": self.frame_preprocessor.dropped_input,
@@ -563,6 +566,8 @@ class CDPScreenshotter:
             "visual_primitive_latency_s": {
                 "rgb_color_analysis": color_result.latency_s if color_result else None},
             "visual_primitive_dropped": {"rgb_color_analysis": self.color_worker.dropped},
+            "visual_preprocessing_performance": preprocessing_performance,
+            "visual_worker_performance": visual_worker_performance,
             "color_analysis": color_result.payload if color_result else None,
             "visual_result_sources": ({"rgb_color_analysis": {
                 "frame_id": color_result.frame_id,

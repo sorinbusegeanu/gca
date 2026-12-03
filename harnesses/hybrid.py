@@ -290,7 +290,37 @@ _REUSABLE_BEHAVIOR_SCHEMA = {"type": "object", "additionalProperties": False,
         "controls": {"type": "object", "additionalProperties": False,
             "properties": {key: {"type": "string", "maxLength": 32}
                 for key in ("up", "down", "left", "right")}},
-        "parameters": {"type": "object", "maxProperties": 8},
+        # Codex strict structured outputs do not support maxProperties or
+        # arbitrary-key objects. Enumerate the supported behavior parameters;
+        # the runtime validator still enforces the tighter eight-value cap.
+        "parameters": {"type": "object", "additionalProperties": False,
+            "properties": {
+                "lookahead_s": {"type": "number", "minimum": 0, "maximum": 1.5},
+                "lookahead_px": {"type": "number", "minimum": 0, "maximum": 512},
+                "tolerance_px": {"type": "number", "minimum": 0, "maximum": 512},
+                "duration_s": {"type": "number", "minimum": 0.05, "maximum": 0.2},
+                "path_color_ranges": {"type": "array", "maxItems": 4,
+                    "items": {"type": "object", "additionalProperties": False,
+                        "properties": {
+                            "lower": {"type": "array", "minItems": 3, "maxItems": 3,
+                                "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+                            "upper": {"type": "array", "minItems": 3, "maxItems": 3,
+                                "items": {"type": "integer", "minimum": 0, "maximum": 255}}},
+                        "required": ["lower", "upper"]}},
+                "color_space": {"type": "string", "enum": ["RGB", "HSV"]},
+                "forward": {"type": "string", "enum": ["auto", "increasing", "decreasing"]},
+                "horizontal": {"type": "boolean"},
+                "interaction": {"type": "object", "additionalProperties": False,
+                    "properties": {
+                        "action": {"type": "string", "enum": ["press_key", "press_keys", "click", "click_hold"]},
+                        "key": {"type": "string", "maxLength": 32},
+                        "keys": {"type": "array", "maxItems": 8,
+                            "items": {"type": "string", "maxLength": 32}},
+                        "x": {"type": "number", "minimum": 0, "maximum": 100000},
+                        "y": {"type": "number", "minimum": 0, "maximum": 100000},
+                        "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                        "duration": {"type": "number", "minimum": 0.05, "maximum": 0.2}},
+                    "required": ["action", "key", "keys", "x", "y", "button", "duration"]}}},
         "completion_condition": _OUTCOME_CONDITION_SCHEMA,
         "failure_condition": _OUTCOME_CONDITION_SCHEMA},
     "required": ["behavior_type", "objective", "target_entity_type", "target_region",
@@ -2138,7 +2168,8 @@ class HybridHarness:
             route_reason = "initialize_primary_and_intermediate_objectives"
             self._last_capability_route_reason = route_reason
             return "objective_understanding"
-        if self.objective_reward_mode != "disabled":
+        objective_ready = bool(self.strategic_state.get("objective_model"))
+        if self.objective_reward_mode != "disabled" and objective_ready:
             engine = self.objective_reward_engine
             no_measurements = engine.metrics["scheduled"] >= 4 and engine.metrics["valid_measurements"] == 0
             unhealthy = bool(engine.rediscovery_diagnostics())
@@ -2203,6 +2234,18 @@ class HybridHarness:
             return "minimal_coaching"
         self._last_capability_route_reason = route_reason
         return "minimal_coaching"
+
+    def _reset_indicator_discovery_budget(self, reason: str) -> None:
+        attempts = self._reward_discovery_attempts
+        if attempts:
+            self.metrics.setdefault("indicator_discovery_budget_resets", []).append({
+                "reason": reason, "previous_attempts": attempts,
+                "scene_id": self.scene_id,
+            })
+            self.metrics["indicator_discovery_budget_resets"] = (
+                self.metrics["indicator_discovery_budget_resets"][-32:])
+        self._reward_discovery_attempts = 0
+        self._reward_discovery_last_request_s = 0.0
 
     def _minimal_context(self, observation: HarnessObservation, request_type: str,
                          candidates: tuple[dict[str, Any], ...]) -> tuple[ContextEntry, ...]:
@@ -2608,6 +2651,8 @@ class HybridHarness:
             self.scene_id = scene_id
             if scene_id != previous_scene_id and self.strategic_state.get("scene_state"):
                 self.strategic_state["scene_state"] = {}
+            if scene_id != previous_scene_id and previous_scene_id is not None:
+                self._reset_indicator_discovery_budget("scene_transition")
             if current_visual_matches is None and (observation.visual_frame is not None or observation.screenshot_path) and (
                     self.response_mode == "v8.1-coaching" or self.response_mode in V81_MINIMAL_MODES):
                 current_visual_matches = self.visual_knowledge.recognize(
@@ -3111,6 +3156,19 @@ class HybridHarness:
                           scene_id=current_scene_id)
                           if (self.response_mode == "v8.1-coaching" or self.response_mode in V81_MINIMAL_MODES)
                           and (observation.visual_frame is not None or observation.screenshot_path) else [])
+        source_frame_id = getattr(observation.visual_frame, "frame_id", None)
+        source_capture_s = getattr(observation.visual_frame, "captured_at_monotonic_s",
+                                   observation.captured_at_monotonic_s)
+        for match in visual_matches:
+            # The signature's observation_id identifies where its template was
+            # learned. Keep the current recognition source separately.
+            match.setdefault("source_observation_id", observation.observation_id)
+            match.setdefault("source_frame_id", source_frame_id)
+            match.setdefault("source_capture_s", source_capture_s)
+            match.setdefault("source_timestamp_uncertain",
+                             observation.capture_timestamp_uncertain)
+            match.setdefault("source_screenshot", str(observation.screenshot_archive_path or
+                observation.screenshot_path or "") or None)
         recognition_completed = time.monotonic()
         action_effect_processing_completed = recognition_started
         controls = getattr(getattr(getattr(self._game, "player", None), "controls", None), "allowed_keys", ())
@@ -3164,15 +3222,33 @@ class HybridHarness:
         self.metrics["lifecycle"] = copy.deepcopy(self.lifecycle_manager.metrics)
         rejection_signatures = [item for item in visual_matches if item.get("kind") == "rejection"]
         rejection_signature = rejection_signatures[0] if rejection_signatures else None
+        ocr_source = self.lifecycle_manager._text_source
+        cue_observation_id = (rejection_signature.get("source_observation_id")
+            if rejection_signature else getattr(ocr_source, "observation_id", None)
+            or observation.observation_id)
+        cue_frame_id = (rejection_signature.get("source_frame_id") if rejection_signature else
+                        getattr(ocr_source, "frame_id", None) if cue_observation_id != observation.observation_id else
+                        source_frame_id)
+        cue_capture_s = (rejection_signature.get("source_capture_s") if rejection_signature else
+                         getattr(ocr_source, "captured_at_monotonic_s", None)
+                         if cue_observation_id != observation.observation_id else source_capture_s)
+        cue_timestamp_uncertain = (bool(rejection_signature.get("source_timestamp_uncertain"))
+            if rejection_signature else bool(getattr(ocr_source, "capture_timestamp_uncertain",
+                observation.capture_timestamp_uncertain)))
+        cue_scene_id = (current_scene_id if rejection_signature else
+                        getattr(ocr_source, "scene_id", None) if cue_observation_id != observation.observation_id else
+                        current_scene_id)
         cue_id, cue_onset = self.rejection_feedback.begin_frame(
             text=self.lifecycle_manager._text, visual_rejection=rejection_signature)
         if cue_id and cue_onset:
-            cue_record = {"cue_id": cue_id, "observation_id": observation.observation_id,
-                "frame_id": observation.frame_id,
-                "captured_at_monotonic_s": observation.captured_at_monotonic_s,
-                "capture_timestamp_uncertain": observation.capture_timestamp_uncertain,
-                "screenshot": str(observation.screenshot_archive_path or observation.screenshot_path),
-                "scene_id": current_scene_id,
+            cue_record = {"cue_id": cue_id, "observation_id": cue_observation_id,
+                "frame_id": cue_frame_id,
+                "captured_at_monotonic_s": cue_capture_s,
+                "capture_timestamp_uncertain": cue_timestamp_uncertain,
+                "screenshot": ((rejection_signature or {}).get("source_screenshot") or
+                    getattr(ocr_source, "screenshot_reference", None) or
+                    str(observation.screenshot_archive_path or observation.screenshot_path)),
+                "scene_id": cue_scene_id,
                 "visual_signature_id": (rejection_signature or {}).get("signature_id"),
                 "meaning": (rejection_signature or {}).get("meaning") or self.lifecycle_manager._text,
                 "source": "visual_finding" if rejection_signature else "ocr_text"}
@@ -3180,9 +3256,11 @@ class HybridHarness:
             writer = getattr(self, "trace_writer", None)
             if writer is not None:
                 writer.emit("perception.action_rejection_cue", cue_record,
-                    elapsed_s=observation.t,
+                    elapsed_s=(getattr(ocr_source, "elapsed_gameplay_s", None)
+                        if cue_observation_id != observation.observation_id else observation.t),
                     correlations={"observation_id": observation.observation_id,
-                        "frame_id": str(observation.frame_id) if observation.frame_id is not None else ""})
+                        "cue_observation_id": str(cue_observation_id or ""),
+                        "frame_id": str(cue_frame_id) if cue_frame_id is not None else ""})
         input_actions = causal_dispatched_actions(observation, viewport=viewport)
         capture = observation.captured_at_monotonic_s
         if self.rejection_feedback.enabled and capture is not None:
@@ -3190,10 +3268,14 @@ class HybridHarness:
                 item["scene_id"] = item.get("scene_id") or previous_scene_id
             self._rejection_dispatch_history = [
                 item for item in (*self._rejection_dispatch_history, *input_actions)
-                if item["dispatch_monotonic_s"] >= capture - 2.0
-            ][-64:]
+                if item["dispatch_monotonic_s"] >= capture - 10.0
+            ][-256:]
         attribution_candidates: dict[str, tuple[dict[str, Any], float, Any]] = {}
-        if rejection_signature:
+        # OCR/screencast time uncertainty is diagnostic evidence, not a safe
+        # causal boundary. Keep the cue for inspection but never penalize an
+        # action based on an uncertain ordering.
+        causal_boundary_valid = (cue_capture_s is not None and not cue_timestamp_uncertain)
+        if rejection_signature and causal_boundary_valid:
             for matched_signature in rejection_signatures:
                 hints = self.visual_knowledge.action_hints(matched_signature)
                 if matched_signature.get('associated_action') and matched_signature['associated_action'] not in hints:
@@ -3201,16 +3283,16 @@ class HybridHarness:
                 for hint in hints:
                     candidate_signature = {**matched_signature, 'associated_action': hint}
                     eligible = collect_eligible_dispatches(
-                        self._rejection_dispatch_history, captured_at_monotonic_s=capture,
-                        scene_id=current_scene_id, visual_rejection=candidate_signature,
+                        self._rejection_dispatch_history, captured_at_monotonic_s=cue_capture_s,
+                        scene_id=cue_scene_id, visual_rejection=candidate_signature,
                         viewport=viewport)
                     for dispatch in eligible:
                         attribution_candidates[dispatch.get("physical_dispatch_id") or
                             repr(sorted(dispatch.items()))] = (dispatch, 0.95, candidate_signature)
-        else:
+        elif causal_boundary_valid:
             eligible = collect_eligible_dispatches(
-                self._rejection_dispatch_history, captured_at_monotonic_s=capture,
-                scene_id=current_scene_id, visual_rejection=None, viewport=viewport)
+                self._rejection_dispatch_history, captured_at_monotonic_s=cue_capture_s,
+                scene_id=cue_scene_id, visual_rejection=None, viewport=viewport)
             for dispatch in eligible:
                 attribution_candidates[dispatch.get("physical_dispatch_id") or
                     repr(sorted(dispatch.items()))] = (dispatch, 0.95, None)
@@ -3241,10 +3323,10 @@ class HybridHarness:
         if cue_id and cue_onset and causal_action is not None:
             action_record = dict(causal_action)
             rejection = self.rejection_feedback.observe(
-                self.lifecycle_manager._text, action_record, scene_id=current_scene_id,
+                self.lifecycle_manager._text, action_record, scene_id=cue_scene_id or current_scene_id,
                 now=time.monotonic(), confirmed_dispatch=bool(causal_action.get("dispatches")),
                 visual_rejection=rejection_signature,
-                observation_id=observation.observation_id,
+                observation_id=cue_observation_id,
                 execution_id=str(causal_action.get("execution_id") or "") or None,
                 physical_dispatch_id=causal_action.get("physical_dispatch_id"),
                 certainty=attribution_confidence, viewport=viewport, cue_onset=cue_onset)
@@ -3252,7 +3334,7 @@ class HybridHarness:
                 rejection["visual_region"] = (rejection_signature.get("region")
                     if rejection_signature else None)
                 rejection["target_signature"] = rejection_signature.get("signature_id") if rejection_signature else None
-                rejection["cue_observation_id"] = observation.observation_id
+                rejection["cue_observation_id"] = cue_observation_id
                 rejection["physical_dispatch_id"] = causal_action.get("physical_dispatch_id")
                 rejection["execution_id"] = causal_action.get("execution_id")
                 rejection["canonical_action"] = causal_action.get("identity")
@@ -5356,6 +5438,10 @@ class HybridHarness:
             if requested_id and requested_id in {item["id"] for item in next_model["intermediate"]}:
                 next_model = select_current_objective(next_model, requested_id)
             if next_model != prior_model:
+                if prior_model is None:
+                    self._objective_init_attempts = 0
+                    self._objective_init_last_request_s = 0.0
+                self._reset_indicator_discovery_budget("objective_model_changed")
                 change = {"proposal_id": proposal.proposal_id, "observation_id": source_observation,
                           "previous": prior_model, "current": next_model,
                           "reason": next_model["refinement_reason"]}
@@ -5383,6 +5469,8 @@ class HybridHarness:
                 except (TypeError, ValueError):
                     continue
             accepted = self.objective_reward_engine.register(parsed)
+            if accepted:
+                self._reset_indicator_discovery_budget("indicators_registered")
             self.metrics.setdefault("progress_indicators_registered", 0)
             self.metrics["progress_indicators_registered"] = len(self.objective_reward_engine.indicators)
             self.strategic_state["progress_indicators"] = [

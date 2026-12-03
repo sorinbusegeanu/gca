@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import sys
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,8 +24,8 @@ def test_tactical_profile_is_sglang_bf16_and_v883_is_canonical():
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V8.8.3"
-    profile_config = _version_execution_profile("V8.8.3")
+    assert DEFAULT_CURRENT_VERSION == "V8.8.4"
+    profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True
     assert _version_execution_profile("V8.7")["capabilities"]["tactical_vlm"] is True
@@ -46,7 +47,7 @@ def test_tactical_server_interpreter_prefers_explicit_then_isolated_environment(
 
 
 def test_current_profile_uses_v883_all_four_games_300s_seed67_and_lean():
-    profile = _version_execution_profile("V8.8.3")
+    profile = _version_execution_profile("V8.8.4")
     assert profile["duration_s_per_game"] == 300 and profile["runs"] == 1
     assert profile["repeat_same_seed"] is True
     assert profile["artifact_profile"] == "lean" and profile["tactical_vlm"] is True
@@ -352,7 +353,8 @@ def test_server_manager_reuses_external_endpoint_without_claiming_ownership():
     async def scenario():
         calls = []
         manager = TacticalServerManager(profile_name="qwen3.5-0.8b-tactical",
-            endpoint="http://127.0.0.1:30001/v1", probe=lambda _: True,
+            endpoint="http://127.0.0.1:30001/v1",
+            probe=lambda _: {"data": [{"id": "Qwen/Qwen3.5-0.8B"}]},
             spawn=lambda *args, **kwargs: calls.append(args))
         assert await manager.ensure_ready() == "preexisting_endpoint"
         assert manager.process is None and calls == []
@@ -360,10 +362,11 @@ def test_server_manager_reuses_external_endpoint_without_claiming_ownership():
     asyncio.run(scenario())
 
 
-def test_server_manager_starts_and_stops_owned_local_server():
+def test_server_manager_starts_and_stops_owned_local_server(tmp_path):
     async def scenario():
-        probes = iter((False, True))
         captured = {}
+        probes = iter(({"data": [{"id": "wrong-model"}]},
+                       {"data": [{"id": "Qwen/Qwen3.5-0.8B"}]}))
 
         class Process:
             returncode = None
@@ -380,20 +383,51 @@ def test_server_manager_starts_and_stops_owned_local_server():
             captured.update(args=args, kwargs=kwargs)
             return process
 
+        venv_bin = tmp_path / "isolated-venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        interpreter_link = venv_bin / "python"
+        interpreter_link.symlink_to(sys.executable)
         manager = TacticalServerManager(profile_name="qwen3.5-0.8b-tactical",
             endpoint="http://127.0.0.1:30001/v1", precision="bfloat16",
-            startup_timeout_s=1, interpreter="/opt/gca-torch/bin/python",
+            startup_timeout_s=1, interpreter=str(interpreter_link),
             probe=lambda _: next(probes), spawn=spawn)
         assert await manager.ensure_ready() == "managed_local"
         assert "--model" in captured["args"]
         assert "qwen3.5-0.8b-tactical" in captured["args"]
-        assert captured["args"][0] == "/opt/gca-torch/bin/python"
+        assert captured["args"][0] == str(interpreter_link)
         assert captured["args"][captured["args"].index("--port") + 1] == "30001"
-        assert captured["kwargs"]["env"]["PATH"].startswith("/opt/gca-torch/bin:")
+        assert captured["kwargs"]["env"]["PATH"].startswith(f"{venv_bin}:")
+        assert captured["kwargs"]["env"]["HF_HUB_OFFLINE"] == "1"
+        assert captured["kwargs"]["env"]["TRANSFORMERS_OFFLINE"] == "1"
+        assert captured["kwargs"]["env"]["HF_DATASETS_OFFLINE"] == "1"
+        assert captured["kwargs"]["env"]["HF_HUB_DISABLE_TELEMETRY"] == "1"
         await manager.close()
         assert process.terminated
         assert manager.process is None
     asyncio.run(scenario())
+
+
+def test_tactical_serve_model_forces_offline_hub_resolution(monkeypatch):
+    from types import SimpleNamespace
+    import tools.serve_model as serve_model
+
+    captured = {}
+    monkeypatch.setattr(serve_model, "load_model", lambda _: SimpleNamespace(
+        model="Qwen/Qwen3.5-0.8B", serve=SimpleNamespace(engine="sglang",
+            weights="Qwen/Qwen3.5-0.8B", args=["--dtype", "bfloat16"])))
+    monkeypatch.setattr(serve_model.importlib.util, "find_spec", lambda _: object())
+    monkeypatch.setattr(serve_model.shutil, "which", lambda _: "/isolated/bin/sglang")
+    monkeypatch.setattr(serve_model.subprocess, "call", lambda command, env: captured.update(
+        command=command, env=env) or 0)
+    for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE",
+                 "HF_HUB_DISABLE_TELEMETRY"):
+        monkeypatch.delenv(name, raising=False)
+
+    assert serve_model.main(["--model", "qwen3.5-0.8b-tactical"]) == 0
+    assert captured["env"]["HF_HUB_OFFLINE"] == "1"
+    assert captured["env"]["TRANSFORMERS_OFFLINE"] == "1"
+    assert captured["env"]["HF_DATASETS_OFFLINE"] == "1"
+    assert captured["env"]["HF_HUB_DISABLE_TELEMETRY"] == "1"
 
 
 def test_compatible_http_inference_can_use_in_memory_screenshot_bytes():

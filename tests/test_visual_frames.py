@@ -48,6 +48,10 @@ def test_preprocessor_publishes_fresh_episode_local_frame_and_drops_old_work():
                 break
             time.sleep(.005)
         assert frame is not None and frame.frame_id == 1
+        performance = processor.performance_snapshot()
+        assert performance["processed_frames"] == 1
+        assert performance["throughput_hz"] is None or performance["throughput_hz"] >= 0
+        assert performance["last_latency_s"] >= 0
         processor.reset_episode("ep-b")
         assert processor.latest(episode_id="ep-b") is None
         assert processor.latest(episode_id="ep-a") is None

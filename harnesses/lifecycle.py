@@ -374,10 +374,14 @@ def _ocr_image(path: Any, executable: str) -> str:
 class _OcrResult:
     text: str
     observation_id: str | None
+    frame_id: int | None
     captured_at_monotonic_s: float | None
+    capture_timestamp_uncertain: bool
+    elapsed_gameplay_s: float | None
     scene_id: str | None
     perceptual_hash: str | None
     episode_id: str | None = None
+    screenshot_reference: str | None = None
 
 
 def _dispatch_events(observation) -> tuple[dict[str, Any], ...]:
@@ -518,8 +522,9 @@ class VisualLifecycleManager:
         self.ocr_executable = ocr_executable or shutil.which("tesseract")
         self.state = "unknown"
         self._task: asyncio.Task | None = None
-        self._task_source: tuple[str | None, float | None, str | None, str | None,
-                                 str | None] | None = None
+        self._task_source: tuple[str | None, int | None, float | None, bool,
+                                 float | None, str | None, str | None,
+                                 str | None, str | None] | None = None
         self._last_ocr_schedule = 0.0
         self._text = ""
         self._text_source: _OcrResult | None = None
@@ -598,7 +603,11 @@ class VisualLifecycleManager:
 
     def _consume_ocr(self, observation, scene_id: str | None, now: float, features=None) -> None:
         if self._task is not None and self._task.done():
-            source = self._task_source or (None, None, None, None, None)
+            source = self._task_source or (None, None, None, True, None, None, None, None, None)
+            # Older callers/tests may have queued the pre-frame-provenance tuple.
+            if len(source) == 4:
+                source = (source[0], None, source[1], True, None, source[2], source[3],
+                          getattr(observation, "episode_id", None), None)
             try:
                 text = self._task.result()
             except Exception:
@@ -607,7 +616,12 @@ class VisualLifecycleManager:
             self._text = text
             self._task = None
             self._task_source = None
-        captured = getattr(observation, "captured_at_monotonic_s", None)
+        frame = getattr(observation, "visual_frame", None)
+        captured = getattr(frame, "captured_at_monotonic_s",
+                           getattr(observation, "captured_at_monotonic_s", None))
+        timestamp_uncertain = bool(getattr(frame, "timestamp_uncertain",
+            getattr(observation, "capture_timestamp_uncertain", False)))
+        path = frame or getattr(observation, "screenshot_path", None)
         if self._text_source is not None:
             src = self._text_source
             age = now - src.captured_at_monotonic_s if src.captured_at_monotonic_s is not None else float("inf")
@@ -624,12 +638,16 @@ class VisualLifecycleManager:
                     visual_distance > 0.12):
                 self._text = ""
                 self._text_source = None
-        path = getattr(observation, "visual_frame", None) or getattr(observation, "screenshot_path", None)
         if (self.ocr_executable and path and self._task is None and
                 now - self._last_ocr_schedule >= 0.5):
-            self._task_source = (getattr(observation, "observation_id", None), captured, scene_id,
+            self._task_source = (getattr(observation, "observation_id", None),
+                                 getattr(frame, "frame_id", None), captured,
+                                 timestamp_uncertain,
+                                 float(getattr(observation, "t", 0.0)), scene_id,
                                  getattr(features, "perceptual_hash", None),
-                                 getattr(observation, "episode_id", None))
+                                 getattr(observation, "episode_id", None),
+                                 str(getattr(observation, "screenshot_archive_path", None) or
+                                     getattr(observation, "screenshot_path", None) or "") or None)
             self._task = asyncio.create_task(asyncio.to_thread(_ocr_image, path, self.ocr_executable))
             self._last_ocr_schedule = now
 
@@ -819,9 +837,15 @@ class VisualLifecycleManager:
         # broad title template still resembles the current frame. Explicit
         # start/terminal text prevents static menu counters being mistaken for
         # active play. OCR source identity is retained in the evidence record.
+        # A numeric HUD by itself is not sufficient when the same screen also
+        # carries a reliable terminal, pause, or loading signature. Those
+        # states commonly preserve the score display in an overlay.
+        visual_blocks_active = bool(visual and visual.get("label") in {
+            "title", "overlay", "loading", "failure", "success", "recovery"})
         active_hud = bool(self._text and _ACTIVE_HUD.search(self._text) and
                           not _START.search(self._text) and not _FAIL.search(self._text) and
-                          not _SUCCESS.search(self._text) and not _LOADING.search(self._text))
+                          not _SUCCESS.search(self._text) and not _LOADING.search(self._text) and
+                          not _OVERLAY.search(self._text) and not visual_blocks_active)
         if active_hud and text_state is None:
             state = "active"
             evidence.append(f"fresh gameplay HUD text:{self._text_source.observation_id if self._text_source else 'unknown'}")

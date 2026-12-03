@@ -1,0 +1,218 @@
+{
+  "suite": "GGA public practice",
+  "run_id": "20261203_1738",
+  "games": [
+    "asteroid_capitalist",
+    "blarglike",
+    "cavebots",
+    "off_line"
+  ],
+  "duration_s_per_game": 300.0,
+  "artifact_profile": "lean",
+  "duration_override_s": null,
+  "runs": 1,
+  "seed": 67,
+  "repeat_seed_policy": "same base seed for every repetition",
+  "agent": "hybrid",
+  "model": "gpt-6-luna",
+  "backend": "codex_cli",
+  "model_server_engine": null,
+  "hybrid_config": "V8.1",
+  "model_profile_path": "/home/zodrak/gca/.cache/model_profiles/gpt-6-luna-medium-hybrid.yaml",
+  "model_endpoint": null,
+  "tactical_vlm": {
+    "enabled": true,
+    "profile": "qwen3.5-0.8b-tactical",
+    "model": "Qwen/Qwen3.5-0.8B",
+    "backend": "http_chat",
+    "endpoint": "http://127.0.0.1:30001/v1",
+    "precision": "bfloat16",
+    "thinking": "off",
+    "server_ownership": "startup_failed",
+    "server_interpreter": "/home/zodrak/gca/.venv/bin/python",
+    "server_log": "/home/zodrak/gca/data/experiments/V8.8.1/20261203_1738/tactical_server.log",
+    "startup_timeout_s": 600.0,
+    "timeout_s": 2.5,
+    "recommendation_ttl_s": 2.0,
+    "max_image_size": [
+      384,
+      384
+    ],
+    "max_candidates": 12,
+    "max_recent_actions": 5,
+    "max_mechanics": 3,
+    "max_output_tokens": 16,
+    "constrained_decoding": true,
+    "warmup": {
+      "status": "failed",
+      "error": "RuntimeError: tactical SGLang server exited during startup (2)"
+    },
+    "server_error": "RuntimeError: tactical SGLang server exited during startup (2)",
+    "server_command": [
+      "/home/zodrak/gca/.venv/bin/python",
+      "-m",
+      "tools.serve_model",
+      "--model",
+      "qwen3.5-0.8b-tactical",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "30001",
+      "--dtype",
+      "bfloat16"
+    ]
+  },
+  "model_max_tokens": 4096,
+  "hybrid_guidance_max_age_s": 30.0,
+  "hybrid_immediate_max_age_s": 1.0,
+  "macro_horizon_s": 5.0,
+  "strategic_event_cooldown_s": 10.0,
+  "strategic_periodic_s": 60.0,
+  "strategic_context_token_budget": 32768,
+  "hybrid_response_mode": "v8.1b-coaching",
+  "objective_reward_mode": "coach",
+  "capabilities": {
+    "entity_discovery": true,
+    "entity_tracking": true,
+    "dynamic_cpu_candidates": true,
+    "semantic_learning": true,
+    "reusable_behaviors": true,
+    "productive_persistence": true,
+    "mechanics_experiments": true,
+    "continuous_capture": true,
+    "tactical_vlm": true
+  },
+  "objective_reward_weights": {
+    "objective": 0.35,
+    "exploration": 0.4,
+    "controllability": 0.25
+  },
+  "response_contract_version": "gca-v8.1b-minimal-v1",
+  "resolved_inference_configuration": {
+    "response_mode": "v8.1b-coaching",
+    "response_contract_version": "gca-v8.1b-minimal-v1",
+    "thinking": "medium",
+    "max_output_tokens": 4096,
+    "model": "gpt-6-luna",
+    "endpoint": null,
+    "context_capacity": 65536
+  },
+  "v6_controller_generation_probe": false,
+  "generated_controller": {
+    "decision_budget_ms": 150.0,
+    "max_lifetime_s": 120.0,
+    "cpu_limit": 2.0,
+    "memory_limit_mb": 1024,
+    "runtime_image": "gca-controller-runtime:py312-pillow13-numpy22-opencv412-v2",
+    "network": "disabled",
+    "filesystem": "read-only + bounded tmpfs"
+  },
+  "v51_features": {
+    "temporal_memory": true,
+    "strategic_context": true,
+    "action_effect_adaptation": true,
+    "strategic_guidance": true,
+    "macro_execution": true
+  },
+  "v81_features": {
+    "visual_lifecycle": true,
+    "action_rejection_feedback": true,
+    "ocr_backend": "optional local tesseract"
+  },
+  "discrete_key_interval_ms": 200,
+  "reasoning_effort": "medium",
+  "model_thinking": "medium",
+  "history_steps": 50,
+  "history_images": 6,
+  "official_api_version": "1.3",
+  "official_fps": 20,
+  "official_decision_interval_s": 0.2,
+  "official_decision_deadline_s": 90,
+  "inference_mode": "realtime",
+  "score_source": "local evaluator-only state readers; official game readers withheld",
+  "benchmark_version": "V8.8.1",
+  "source_revision": "58a3e3dcfa6b7461071b128b5eb8e4bcfcc28ce3",
+  "source_tree_dirty": false,
+  "source_tree_status": [],
+  "source_diff_sha256": null,
+  "model_profile_sha256": "b89491362c0a0311a437b3a32220597f7fb7987b79a5f3233e66c2024d764cc6",
+  "enabled_capabilities": {
+    "agent": "hybrid",
+    "hybrid_config": "V8.1",
+    "capabilities": {
+      "entity_discovery": true,
+      "entity_tracking": true,
+      "dynamic_cpu_candidates": true,
+      "semantic_learning": true,
+      "reusable_behaviors": true,
+      "productive_persistence": true,
+      "mechanics_experiments": true,
+      "continuous_capture": true,
+      "tactical_vlm": true
+    },
+    "tactical_model": {
+      "enabled": true,
+      "profile": "qwen3.5-0.8b-tactical",
+      "model": "Qwen/Qwen3.5-0.8B",
+      "backend": "http_chat",
+      "endpoint": "http://127.0.0.1:30001/v1",
+      "precision": "bfloat16",
+      "thinking": "off",
+      "server_ownership": "managed_local",
+      "server_interpreter": "/home/zodrak/gca/.venv/bin/python",
+      "server_log": "/home/zodrak/gca/data/experiments/V8.8.1/20261203_1738/tactical_server.log",
+      "startup_timeout_s": 600.0,
+      "timeout_s": 2.5,
+      "recommendation_ttl_s": 2.0,
+      "max_image_size": [
+        384,
+        384
+      ],
+      "max_candidates": 12,
+      "max_recent_actions": 5,
+      "max_mechanics": 3,
+      "max_output_tokens": 16,
+      "constrained_decoding": true,
+      "warmup": "pending"
+    },
+    "v51_features": {
+      "temporal_memory": true,
+      "strategic_context": true,
+      "action_effect_adaptation": true,
+      "strategic_guidance": true,
+      "macro_execution": true
+    },
+    "v81_features": {
+      "visual_lifecycle": true,
+      "action_rejection_feedback": true,
+      "ocr_backend": "optional local tesseract"
+    },
+    "controller_generation": false,
+    "macro_execution": true,
+    "strategic_response_mode": "v8.1b-coaching",
+    "objective_reward_mode": "coach",
+    "objective_reward_weights": {
+      "objective": 0.35,
+      "exploration": 0.4,
+      "controllability": 0.25
+    },
+    "visual_lifecycle": true,
+    "action_rejection_feedback": true
+  },
+  "headless": true,
+  "controller_config": {
+    "seed": 67,
+    "exploration_c": 0.8,
+    "max_actions": 32,
+    "max_keys_per_action": 2,
+    "durations_s": [
+      0.2,
+      0.4,
+      0.8
+    ],
+    "history_size": 8,
+    "stagnation_window": 6
+  },
+  "gpu_telemetry": "nvidia-smi sampled every 2 seconds when available",
+  "model_profile_artifact": "abti/model_profile.yaml"
+}

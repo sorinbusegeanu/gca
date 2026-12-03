@@ -396,6 +396,129 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     assert any(row["check_id"] == "F2-02" for row in structured["checks"])
 
 
+def test_report_publication_copies_raw_evidence_exactly_and_is_label_independent(tmp_path, monkeypatch):
+    monkeypatch.setattr(analysis, "ROOT", tmp_path / "repository")
+    root = tmp_path / "data" / "experiments" / "V8.8.3" / "raw-run"
+    root.mkdir(parents=True)
+    source_files = {"config.json": b'{"precision":0.123456789}\n',
+        "results.json": b'{"score":0.123456789012345}\n'}
+    for name, content in source_files.items():
+        (root / name).write_bytes(content)
+    episode_payloads = {}
+    for episode_id in ("raw-run_r01_asteroid", "raw-run_r01_off_line"):
+        episode = root / "episodes" / episode_id
+        episode.mkdir(parents=True)
+        episode_payloads[episode_id] = {
+            "trace.jsonl": (f'{{"event_id":"{episode_id}:evt","sequence":1}}\n').encode(),
+            "trace_metrics.json": b'{"enqueue_s":0.000123456789}\n'}
+        for name, content in episode_payloads[episode_id].items():
+            (episode / name).write_bytes(content)
+
+    def report_data():
+        return {"benchmark": {"config": {"run_id": "raw-run", "benchmark_version": "V8.8.3",
+                "games": [], "duration_s_per_game": 300, "runs": 1, "seed": 67},
+            "games": {}, "metrics": {}, "aggregate_score": None, "scoring_coverage": None},
+            "configuration_validity": "valid", "checks": [], "trace_summary": {},
+            "per_game": {}, "references": [], "score_distributions": {}}
+
+    investigation = {"status": "failed", "failure_reason": "test fixture", "issues": []}
+    analysis._write_reports(root, report_data(), investigation, report_label="revision-a")
+    published = tmp_path / "repository" / "abti" / "raw-run"
+    for name, content in source_files.items():
+        assert (published / name).read_bytes() == content
+    for episode_id, files in episode_payloads.items():
+        for name, content in files.items():
+            assert (published / "episodes" / episode_id / name).read_bytes() == content
+    manifest = json.loads((published / "raw-evidence-manifest.json").read_text())
+    assert manifest["status"] == "complete"
+    assert len(manifest["files"]) == 6
+    assert all(row["sensitive_scan"] == "clean" for row in manifest["files"])
+    assert (published / "benchmark-report.md").is_file()
+    assert (published / "revision-a" / "benchmark-report.md").is_file()
+
+    # Revisions may refresh reports, but published source bytes stay identical.
+    prior_hashes = {path.relative_to(published): analysis._sha256_file(path)
+        for path in published.rglob("*") if path.is_file() and path.name != "raw-evidence-manifest.json"}
+    (root / "results.json").write_bytes(b'{"score":0.999999999999}\n')
+    analysis._write_reports(root, report_data(), investigation, report_label="revision-b")
+    assert (published / "results.json").read_bytes() == source_files["results.json"]
+    refreshed = json.loads((published / "raw-evidence-manifest.json").read_text())
+    assert next(row for row in refreshed["files"] if row["source"] == "results.json")["status"] == "published_source_mismatch"
+    assert (published / "revision-b" / "benchmark-report.md").exists()
+    assert prior_hashes[Path("results.json")] == analysis._sha256_file(published / "results.json")
+
+
+def test_raw_evidence_reports_missing_files_and_blocks_sensitive_content(tmp_path):
+    source = tmp_path / "sensitive.json"
+    source.write_text(json.dumps({"provider": {"api_key": "hf_" + "x" * 32}}))
+    result = analysis._publish_raw_file(source, tmp_path / "published", Path("config.json"))
+    assert result["status"] == "blocked_sensitive_content"
+    assert result["findings"][0]["kind"] == "sensitive_field_name"
+    assert "x" * 20 not in json.dumps(result)
+    assert not (tmp_path / "published" / "config.json").exists()
+
+    run = tmp_path / "run"
+    (run / "episodes" / "episode-1").mkdir(parents=True)
+    (run / "config.json").write_text("{}")
+    (run / "results.json").write_text("{}")
+    manifest = analysis._publish_raw_evidence(run, "run", tmp_path / "published-run")
+    assert manifest["status"] == "incomplete"
+    missing = {row["source"] for row in manifest["missing_evidence"]}
+    assert "episodes/episode-1/trace.jsonl" in missing
+    assert "episodes/episode-1/trace_metrics.json" in missing
+
+
+def test_incomplete_run_publication_is_reported_and_duplicate_run_ids_are_separated(tmp_path, monkeypatch):
+    repository = tmp_path / "repo"
+    monkeypatch.setattr(analysis, "ROOT", repository)
+    first = repository / "data" / "V8.6" / "same-id"
+    second = repository / "data" / "V8.6.1" / "same-id"
+    for source, version in ((first, "V8.6"), (second, "V8.6.1")):
+        source.mkdir(parents=True)
+        (source / "config.json").write_text(json.dumps({"run_id": "same-id", "benchmark_version": version}))
+        (source / "results.json").write_text("{}")
+    first_dir = analysis._git_run_directory("same-id", first, json.loads((first / "config.json").read_text()))
+    assert first_dir == repository / "abti" / "same-id"
+    analysis._publish_raw_evidence(first, "same-id", first_dir)
+    second_dir = analysis._git_run_directory("same-id", second, json.loads((second / "config.json").read_text()))
+    assert second_dir == repository / "abti" / "same-id--V8.6.1"
+
+    # Incomplete attempts still publish whatever is present and enumerate missing evidence.
+    manifest = analysis._publish_raw_evidence(second, "same-id", second_dir)
+    assert manifest["status"] == "incomplete"
+    assert (second_dir / "config.json").is_file()
+    assert (second_dir / "results.json").is_file()
+    assert {row["source"] for row in manifest["missing_evidence"]} == {"episodes/"}
+    data = {"benchmark": {"config": json.loads((second / "config.json").read_text()),
+            "games": {}, "metrics": {}, "aggregate_score": None, "scoring_coverage": None},
+        "configuration_validity": "invalid", "checks": [], "trace_summary": {},
+        "per_game": {}, "references": [], "score_distributions": {}}
+    analysis._write_reports(second, data, {"status": "failed", "failure_reason": "incomplete", "issues": []})
+    report = (second_dir / "benchmark-report.md").read_text()
+    assert "Publication status: `incomplete`" in report
+    assert "`episodes/`" in report
+
+
+def test_oversized_raw_evidence_is_losslessly_compressed_or_chunked(tmp_path):
+    source = tmp_path / "trace.jsonl"
+    source.write_bytes((b'{"event":"repeat"}\n' * 2000) + bytes(range(256)) * 4)
+    destination = tmp_path / "published"
+    result = analysis._publish_raw_file(source, destination, Path("trace.jsonl"),
+        max_file_bytes=256)
+    assert result["status"] == "published"
+    parts = [destination / name for name in result["published_files"]]
+    assert parts and all(part.stat().st_size <= 256 for part in parts)
+    recovered = tmp_path / "recovered"
+    import gzip
+    compressed = tmp_path / "joined.gz"
+    with compressed.open("wb") as output:
+        for part in parts:
+            output.write(part.read_bytes())
+    with gzip.open(compressed, "rb") as stream, recovered.open("wb") as output:
+        output.write(stream.read())
+    assert recovered.read_bytes() == source.read_bytes()
+
+
 def test_abti_score_distributions_preserve_per_game_repetition_statistics():
     result = standard_results()
     second = json.loads(json.dumps(result["runs"][0]))
@@ -406,10 +529,10 @@ def test_abti_score_distributions_preserve_per_game_repetition_statistics():
     result["runs"].append(second)
     distribution = analysis._score_distributions(result)
     assert distribution["Aggregate"]["normalized"] == {
-        "n": 2, "mean": round((result["runs"][0]["aggregate_score"] + .35) / 2, 6),
-        "median": round((result["runs"][0]["aggregate_score"] + .35) / 2, 6),
+        "n": 2, "mean": (result["runs"][0]["aggregate_score"] + .35) / 2,
+            "median": (result["runs"][0]["aggregate_score"] + .35) / 2,
         "min": min(result["runs"][0]["aggregate_score"], .35), "max": .35,
-        "stdev": round(abs(.35 - result["runs"][0]["aggregate_score"]) / 2**.5, 6)}
+            "stdev": abs(.35 - result["runs"][0]["aggregate_score"]) / 2**.5}
     assert distribution["off_line"]["normalized_score"]["n"] == 2
 
 
@@ -446,8 +569,16 @@ def test_abti_benchmark_report_includes_artifacts_tactical_and_request_counts():
             "artifact_storage": {"total_bytes": 100, "total_mib": .001,
                 "bytes_by_category": {"trace": 100}, "instrumentation_overhead_s": .01,
                 "instrumentation_overhead_mean_ms_per_decision": .1}}}
+    data["benchmark"]["episodes"] = [{"run_id": "run-1", "game_id": "off_line",
+        "visual_processing": {
+        "capture_fps_mean": 19.4, "preprocessing_throughput_hz_mean": 20.1,
+        "visual_worker_throughput_hz": {"entities": 8.2}, "frame_age_mean_s": .03,
+        "dropped_frames": 2, "visual_worker_dropped_frames": {}},
+        "inference_frequency_hz": {"all_model_requests": .4,
+            "strategic_requests": .2, "tactical_submitted": .2, "tactical_successful": .1}}]
     report = analysis._benchmark_report(data)
-    for term in ("Qwen/Qwen3.5-0.8B", "objective_understanding", "0.001 MiB", "0.01 s"):
+    for term in ("Qwen/Qwen3.5-0.8B", "objective_understanding", "0.001 MiB", "0.01 s",
+                 "19.4", "20.1", "entities", "0.1"):
         assert term in report
 
 
@@ -479,15 +610,66 @@ def test_incomplete_reference_is_not_classified_as_controlled_comparison(tmp_pat
 
 
 def test_benchmark_score_check_validates_every_repeated_run_independently():
-    result = standard_results()
+    config = standard_config() | {"runs": 2}
+    result = standard_results(config)
     second = json.loads(json.dumps(result["runs"][0]))
     second["run_id"] = "sample-run_r02"
     result["runs"].append(second)
-    rows = run_checks([], config=standard_config(), results=result, references=[])
+    rows = run_checks([], config=config, results=result, references=[])
     assert next(row for row in rows if row["check_id"] == "B-03")["status"] == "PASS"
+    assert next(row for row in rows if row["check_id"] == "B-02")["status"] == "PASS"
     result["runs"][1]["games"][0]["normalized_score"] += .05
-    rows = run_checks([], config=standard_config(), results=result, references=[])
+    rows = run_checks([], config=config, results=result, references=[])
     assert next(row for row in rows if row["check_id"] == "B-03")["status"] == "FAIL"
+
+
+def test_score_distributions_keep_full_precision_and_require_raw_scoring_coverage():
+    config = standard_config() | {"runs": 1}
+    result = standard_results(config)
+    result["status"] = "complete"
+    result["runs"] = [{"games": [dict(row, status="complete", score_estimated=False)
+        for row in result["runs"][0]["games"]], "aggregate_score": .1234567890123}]
+    result["aggregate_score"] = .1234567890123
+    distribution = analysis._score_distributions(result)
+    assert distribution["Aggregate"]["normalized"]["mean"] == .1234567890123
+    assert analysis._results_complete(result, config)
+    del result["runs"][0]["games"][0]["raw_score"]
+    assert not analysis._results_complete(result, config)
+
+
+def test_b02_fails_when_one_configured_repetition_is_missing():
+    config = standard_config() | {"runs": 2}
+    result = standard_results(config)
+    checks = {row["check_id"]: row for row in
+        run_checks([], config=config, results=result, references=[])}
+    assert checks["B-02"]["status"] == "FAIL"
+    assert checks["B-02"]["observed"]["missing_runs"] == 1
+
+
+def test_reference_comparison_uses_all_repeated_episode_scores_and_actual_tactical_operation(tmp_path):
+    config = standard_config() | {"runs": 2, "tactical_vlm": {
+        "enabled": True, "server_ownership": "external",
+        "warmup": {"status": "complete"}}}
+    current = standard_results(config)
+    second = json.loads(json.dumps(current["runs"][0]))
+    second["run_id"] = "current_r02"
+    for row in second["games"]:
+        row["normalized_score"] = min(1.0, row["normalized_score"] + .1)
+    current["runs"].append(second)
+    current["hybrid_metrics"] = {"tactical_vlm": {
+        "submitted": 3, "requests": 2, "valid": 2, "errors": 1}}
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    old = json.loads(json.dumps(current))
+    old["config"] = config | {"benchmark_version": "V8.8.3"}
+    old["hybrid_metrics"] = {"tactical_vlm": {
+        "submitted": 1, "requests": 1, "valid": 1, "errors": 0}}
+    (reference / "results.json").write_text(json.dumps(old))
+    comparison = analysis._reference_info(current, config, [reference])[0]
+    assert comparison["current_tactical_operational"] is True
+    assert comparison["reference_tactical_operational"] is True
+    assert comparison["games"]["off_line"]["episode_count_current"] == 2
+    assert comparison["games"]["off_line"]["episode_count_reference"] == 2
 
 
 def test_old_reports_are_archived_before_replacement(tmp_path, monkeypatch):
@@ -546,7 +728,7 @@ def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path,
     monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
     # Exit at the mocked gameplay failure; this test only verifies invocation.
     assert abti_cli.main(["benchmark", "--run-id", "default"]) == 1
-    assert abti_cli.main(["benchmark", "--version", "V8.8.3", "--runs", "1",
+    assert abti_cli.main(["benchmark", "--version", "V8.8.4", "--runs", "1",
                           "--run-id", "explicit"]) == 1
     def semantic_args(command):
         result = []
@@ -562,7 +744,7 @@ def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path,
         return result
     assert semantic_args(commands[0]) == semantic_args(commands[1])
     for command in commands:
-        assert command[command.index("--benchmark-version") + 1] == "V8.8.3"
+        assert command[command.index("--benchmark-version") + 1] == "V8.8.4"
         assert command[command.index("--runs") + 1] == "1"
         assert command[command.index("--duration-s") + 1] == "300"
         assert command[command.index("--artifact-profile") + 1] == "lean"
@@ -634,7 +816,7 @@ def test_abti_forwards_explicit_600_second_duration(tmp_path, monkeypatch):
     assert abti_cli.main(["benchmark", "--duration", "600", "--run-id", "long"]
         ) == 1
     assert commands[0][commands[0].index("--duration-s") + 1] == "600"
-    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.8.3"
+    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.8.4"
 
 
 def test_abti_cli_duration_requires_positive_integer():

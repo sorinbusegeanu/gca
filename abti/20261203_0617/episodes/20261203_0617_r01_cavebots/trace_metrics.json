@@ -1,0 +1,10 @@
+{
+  "events": 11713,
+  "dropped": 0,
+  "saturation": 0,
+  "write_errors": 0,
+  "queue_capacity": 4096,
+  "instrumentation_overhead_s": 0.33887388481525704,
+  "trace_bytes": 59306357,
+  "writer_terminated": true
+}

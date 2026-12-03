@@ -1,0 +1,1860 @@
+{
+  "schema_version": 2,
+  "duration_s_per_game": 300.0,
+  "status": "partial",
+  "config": {
+    "suite": "GGA public practice",
+    "run_id": "20261203_1601",
+    "games": [
+      "asteroid_capitalist",
+      "blarglike",
+      "cavebots",
+      "off_line"
+    ],
+    "duration_s_per_game": 300.0,
+    "duration_override_s": null,
+    "runs": 1,
+    "seed": 67,
+    "repeat_seed_policy": "same base seed for every repetition",
+    "agent": "hybrid",
+    "model": "gpt-6-luna",
+    "backend": "codex_cli",
+    "model_server_engine": null,
+    "hybrid_config": "V8.1",
+    "model_profile_path": "/home/zodrak/gca/.cache/model_profiles/gpt-6-luna-medium-hybrid.yaml",
+    "model_endpoint": null,
+    "model_max_tokens": 4096,
+    "hybrid_guidance_max_age_s": 30.0,
+    "hybrid_immediate_max_age_s": 1.0,
+    "macro_horizon_s": 5.0,
+    "strategic_event_cooldown_s": 10.0,
+    "strategic_periodic_s": 60.0,
+    "strategic_context_token_budget": 32768,
+    "hybrid_response_mode": "v8.1b-coaching",
+    "objective_reward_mode": "coach",
+    "capabilities": {
+      "entity_discovery": true,
+      "entity_tracking": true,
+      "dynamic_cpu_candidates": true,
+      "semantic_learning": true,
+      "reusable_behaviors": true,
+      "productive_persistence": true,
+      "mechanics_experiments": true,
+      "continuous_capture": true
+    },
+    "objective_reward_weights": {
+      "objective": 0.35,
+      "exploration": 0.4,
+      "controllability": 0.25
+    },
+    "response_contract_version": "gca-v8.1b-minimal-v1",
+    "resolved_inference_configuration": {
+      "response_mode": "v8.1b-coaching",
+      "response_contract_version": "gca-v8.1b-minimal-v1",
+      "thinking": "medium",
+      "max_output_tokens": 4096,
+      "model": "gpt-6-luna",
+      "endpoint": null,
+      "context_capacity": 65536
+    },
+    "v6_controller_generation_probe": false,
+    "generated_controller": {
+      "decision_budget_ms": 150.0,
+      "max_lifetime_s": 120.0,
+      "cpu_limit": 2.0,
+      "memory_limit_mb": 1024,
+      "runtime_image": "gca-controller-runtime:py312-pillow13-numpy22-opencv412-v2",
+      "network": "disabled",
+      "filesystem": "read-only + bounded tmpfs"
+    },
+    "v51_features": {
+      "temporal_memory": true,
+      "strategic_context": true,
+      "action_effect_adaptation": true,
+      "strategic_guidance": true,
+      "macro_execution": true
+    },
+    "v81_features": {
+      "visual_lifecycle": true,
+      "action_rejection_feedback": true,
+      "ocr_backend": "optional local tesseract"
+    },
+    "discrete_key_interval_ms": 200,
+    "reasoning_effort": "medium",
+    "model_thinking": "medium",
+    "history_steps": 50,
+    "history_images": 6,
+    "official_api_version": "1.3",
+    "official_fps": 20,
+    "official_decision_interval_s": 0.2,
+    "official_decision_deadline_s": 90,
+    "inference_mode": "realtime",
+    "score_source": "local evaluator-only state readers; official game readers withheld",
+    "benchmark_version": "V8.6.1",
+    "source_revision": "c6c6cf42ac40a21107571d97c36da6f1228628a8",
+    "source_tree_dirty": true,
+    "source_tree_status": [
+      " M env/browser_manager.py",
+      " M gca/gga_benchmark.py",
+      " M harnesses/cpu/adaptive_explorer.py",
+      " M harnesses/cpu/frames.py",
+      " M harnesses/cpu/visual.py",
+      " M harnesses/runtime.py",
+      " M tests/test_abti.py",
+      " M tests/test_gga.py"
+    ],
+    "source_diff_sha256": "f4394c2bf2f0499309045873eed117444d047746d0333b24d89c9f6e1a75b8c9",
+    "model_profile_sha256": "b89491362c0a0311a437b3a32220597f7fb7987b79a5f3233e66c2024d764cc6",
+    "enabled_capabilities": {
+      "agent": "hybrid",
+      "hybrid_config": "V8.1",
+      "v51_features": {
+        "temporal_memory": true,
+        "strategic_context": true,
+        "action_effect_adaptation": true,
+        "strategic_guidance": true,
+        "macro_execution": true
+      },
+      "v81_features": {
+        "visual_lifecycle": true,
+        "action_rejection_feedback": true,
+        "ocr_backend": "optional local tesseract"
+      },
+      "controller_generation": false,
+      "macro_execution": true,
+      "strategic_response_mode": "v8.1b-coaching",
+      "objective_reward_mode": "coach",
+      "objective_reward_weights": {
+        "objective": 0.35,
+        "exploration": 0.4,
+        "controllability": 0.25
+      },
+      "visual_lifecycle": true,
+      "action_rejection_feedback": true
+    },
+    "headless": true,
+    "controller_config": {
+      "seed": 67,
+      "exploration_c": 0.8,
+      "max_actions": 32,
+      "max_keys_per_action": 2,
+      "durations_s": [
+        0.2,
+        0.4,
+        0.8
+      ],
+      "history_size": 8,
+      "stagnation_window": 6
+    }
+  },
+  "runs": [
+    {
+      "run_id": "20261203_1601_r01",
+      "seed": 67,
+      "aggregate_score": 0.0,
+      "games": [
+        {
+          "game_id": "asteroid_capitalist",
+          "title": "Asteroid Capitalist",
+          "seed": 2269923616,
+          "status": "partial",
+          "duration_s": 0.208,
+          "raw_score": 0.0,
+          "normalized_score": 0.0,
+          "score_reader": "state.score",
+          "score_estimated": false,
+          "reference": 5760.0,
+          "reference_floor": 0.0,
+          "model_calls": 0,
+          "controller_decisions": 0,
+          "action_failures": 1,
+          "execution_errors": 1,
+          "decision_timeouts": 0,
+          "effective_actions": 0,
+          "effective_actions_per_s": 0.0,
+          "scheduling_jitter_s": [
+            0.0002677910204511025
+          ],
+          "missed_decision_boundaries": 0,
+          "visual_processing": {
+            "samples": [
+              {
+                "frame_id": 3,
+                "visual_frame_id": 3,
+                "capture_fps": 8.30271901503787,
+                "frame_age_s": 0.03582288499455899,
+                "preprocessing_s": 0.01105357299093157,
+                "queue_occupancy": 0,
+                "dropped_frames": 0,
+                "primitive_latency_s": {
+                  "rgb_color_analysis": 0.006470633001299575
+                },
+                "primitive_dropped": {
+                  "rgb_color_analysis": 0
+                }
+              }
+            ],
+            "capture_fps_mean": 8.302719,
+            "frame_age_mean_s": 0.035823,
+            "preprocessing_mean_s": 0.011054,
+            "max_queue_occupancy": 0,
+            "dropped_frames": 0
+          },
+          "tokens": {},
+          "hybrid": {
+            "proposals_received": 0,
+            "proposals_accepted": 0,
+            "proposals_rejected": 0,
+            "proposal_expirations": 0,
+            "proposal_scene_invalidations": 0,
+            "proposal_parsing_failures": 0,
+            "proposal_execution_failures": 0,
+            "tactical_memory_effect_updates": 0,
+            "tactical_memory_mechanic_updates": 0,
+            "tactical_memory_summary": {},
+            "immediate_overrides": 0,
+            "immediate_rejections": 0,
+            "native_actions_proposed": 0,
+            "native_actions_accepted": 0,
+            "native_actions_rejected": 0,
+            "decisions_influenced": 0,
+            "guidance_influence_proposals": 0,
+            "guidance_accepted": 0,
+            "guidance_applicable": 0,
+            "guidance_candidate_scores_modified": 0,
+            "guidance_action_selection_changed": 0,
+            "guidance_effect_events": [],
+            "model_calls": 0,
+            "tokens": {},
+            "inference_latency_s": [],
+            "inference_errors": [],
+            "rejection_reasons": {},
+            "macros_generated": 0,
+            "macros_accepted": 0,
+            "macros_completed": 0,
+            "macros_interrupted": 0,
+            "macros_rejected": 0,
+            "macros_expired": 0,
+            "macro_horizon_completions": 0,
+            "macro_scene_invalidations": 0,
+            "macro_parse_failures": 0,
+            "macro_execution_failures": 0,
+            "macro_validation_attempts": 0,
+            "macro_validation_successes": 0,
+            "macro_compilation_attempts": 0,
+            "macro_compilation_successes": 0,
+            "macro_typed_compilation_successes": 0,
+            "macro_acceptance_attempts": 0,
+            "macro_acceptance_successes": 0,
+            "macro_execution_attempts": 0,
+            "macro_execution_successes": 0,
+            "macro_failure_reasons": {},
+            "macro_validation_failure_reasons": {},
+            "macro_compilation_failure_reasons": {},
+            "macro_recent_failures": [],
+            "macro_seconds": 0.0,
+            "macro_duration_samples_s": [],
+            "cpu_fallback_decisions": 0,
+            "model_responses_received": 0,
+            "schema_preparation_s": [],
+            "schema_cache_hits": 0,
+            "schema_cache_misses": 0,
+            "macro_generation_attempts": 0,
+            "raw_model_outputs": [],
+            "response_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_requested_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_selected_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_executed_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_mode_events": [],
+            "structured_response_attempts": 0,
+            "structured_response_valid": 0,
+            "structured_response_invalid": 0,
+            "structured_response_received": 0,
+            "context_image_counts": [],
+            "context_text_chars": [],
+            "temporal_memory_bytes": [],
+            "strategic_objective_updates": 0,
+            "same_objective_continuations": 0,
+            "objective_validation_errors": [],
+            "indicator_validation_errors": [],
+            "objective_reward_events": [],
+            "objective_reward_measurements": [],
+            "objective_reward_learning_updates": [],
+            "objective_reward_execution_feedback": [],
+            "execution_objectives": [],
+            "mechanics_hypotheses": [],
+            "objective_reward_config": {
+              "mode": "coach",
+              "weights": {
+                "objective": 0.35,
+                "exploration": 0.4,
+                "controllability": 0.25
+              },
+              "evaluator_data_available_to_agent": false
+            },
+            "action_effect_samples": 0,
+            "unchanged_action_effects": 0,
+            "repeated_ineffective_action_effects": 0,
+            "strategic_updates_accepted": 0,
+            "strategic_updates_rejected": 0,
+            "inference_requests_started": 0,
+            "inference_requests_completed": 0,
+            "inference_requests_cancelled": 0,
+            "inference_requests_timed_out": 0,
+            "proposal_ids": [],
+            "macro_ids": [],
+            "inference_events": [],
+            "proposal_events": [],
+            "macro_events": [],
+            "macro_normalizations": [],
+            "applicability_rejections": 0,
+            "ineffective_memory_applied": 0,
+            "controllers_generated": 0,
+            "controllers_validated": 0,
+            "controllers_rejected": 0,
+            "controllers_activated": 0,
+            "controllers_terminated": 0,
+            "controller_decisions": 0,
+            "controller_directives_rejected": 0,
+            "controller_decision_latency_s": [],
+            "controller_generation_latency_s": [],
+            "controller_lifetime_s": [],
+            "controller_events": [],
+            "controller_handoff_reasons": {},
+            "controller_active_input_s": 0.0,
+            "controller_waiting_s": 0.0,
+            "controller_ownership_s": 0.0,
+            "controller_sources": [],
+            "penalty_selection_changes": 0,
+            "lifecycle": {
+              "states": {},
+              "transitions": 0,
+              "start_attempts": 0,
+              "restart_attempts": 0,
+              "successful_transitions": 0,
+              "recovery_failures": 0,
+              "recovery_latency_s": []
+            },
+            "action_rejections": 0,
+            "repeated_rejected_actions": 0,
+            "unattributed_rejection_cues": 0,
+            "rejection_selection_changes": 0,
+            "learned_constraints": [],
+            "rejection_cue_events": [],
+            "rejection_penalty_events": [],
+            "visual_signatures_learned": 0,
+            "visual_signatures_recognized": 0,
+            "lifecycle_evidence_chain": [],
+            "visual_finding_validation_errors": 0,
+            "visual_finding_errors": [],
+            "strategic_events": {},
+            "strategic_event_log": [],
+            "strategic_event_to_request_s": [],
+            "strategic_event_to_intervention_s": [],
+            "strategy_lifecycles": [],
+            "strategy_assessments": {},
+            "strategy_history": [],
+            "strategy_mechanism_outcomes": [],
+            "objective_strategy_outcomes": [],
+            "reflection_events": [],
+            "context_assembly_s": [],
+            "context_budget_chars": [],
+            "coaching_influence_decisions": 0,
+            "coaching_response_normalizations": [],
+            "learned_action_constraints": [],
+            "telemetry_reconciliation": {
+              "inference_requests": {
+                "started": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "proposals": {
+                "produced": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "macros": {
+                "generated": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "macro_terminal_event_counts": {},
+              "macro_terminals_match_counters": true
+            },
+            "model_response_count": 0,
+            "native_thinking_observed": 0,
+            "thinking_request_options": {},
+            "model_response_artifact": null,
+            "macro_gameplay_fraction": 0.0,
+            "macro_duration_mean_s": null,
+            "macro_duration_p95_s": null
+          },
+          "latency_s": {
+            "observation_mean": 0.038284,
+            "observation_p95": 0.038284,
+            "inference_mean": null,
+            "inference_p95": null,
+            "decision_mean": null,
+            "decision_p95": null,
+            "observation_to_action_mean": null,
+            "observation_to_action_p95": null,
+            "action_mean": null,
+            "action_p95": null,
+            "strategic_inference_mean": null,
+            "strategic_inference_p95": null
+          },
+          "latency_samples": {
+            "screenshot_capture_s": [
+              0.03828399159829132
+            ],
+            "decision_s": [],
+            "observation_to_action_s": [],
+            "action_dispatch_s": [],
+            "scheduling_jitter_s": [
+              0.0002677910204511025
+            ],
+            "action_completion_s": []
+          },
+          "latency_distributions": {
+            "screenshot_capture_s": {
+              "count": 1,
+              "mean": 0.038284,
+              "median": 0.038284,
+              "p95": 0.038284,
+              "max": 0.038284
+            },
+            "decision_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "observation_to_action_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "first_input_dispatch_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "action_completion_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "scheduling_jitter_s": {
+              "count": 1,
+              "mean": 0.000268,
+              "median": 0.000268,
+              "p95": 0.000268,
+              "max": 0.000268
+            }
+          },
+          "artifacts": {
+            "directory": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist",
+            "observations": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/observations.jsonl",
+            "decisions": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/decisions.jsonl",
+            "inputs": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/inputs.jsonl",
+            "actions": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/actions.jsonl",
+            "states": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/states.jsonl",
+            "video": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/video.webm",
+            "observation_images": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/observations",
+            "history_images": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/frames",
+            "trace": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/trace.jsonl",
+            "model_requests": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/model_requests.jsonl",
+            "model_responses": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/model_responses.jsonl",
+            "timeline": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/timeline.html",
+            "trace_report": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_asteroid_capitalist/trace-report.md",
+            "generated_controllers": []
+          }
+        },
+        {
+          "game_id": "blarglike",
+          "title": "Blarglike: Ascend. Detonate. Bloom.",
+          "seed": 3331250778,
+          "status": "partial",
+          "duration_s": 0.205,
+          "raw_score": 0.0,
+          "normalized_score": 0.0,
+          "score_reader": "GameMaker global.gmlplayer_score",
+          "score_estimated": false,
+          "reference": 902.0,
+          "reference_floor": 1.0,
+          "model_calls": 0,
+          "controller_decisions": 0,
+          "action_failures": 1,
+          "execution_errors": 1,
+          "decision_timeouts": 0,
+          "effective_actions": 0,
+          "effective_actions_per_s": 0.0,
+          "scheduling_jitter_s": [
+            0.0004069529939442762
+          ],
+          "missed_decision_boundaries": 0,
+          "visual_processing": {
+            "samples": [
+              {
+                "frame_id": 3,
+                "visual_frame_id": 3,
+                "capture_fps": 12.19736108703543,
+                "frame_age_s": 0.13861658700625412,
+                "preprocessing_s": 0.010165757004870102,
+                "queue_occupancy": 0,
+                "dropped_frames": 0,
+                "primitive_latency_s": {
+                  "rgb_color_analysis": 0.005545527004869655
+                },
+                "primitive_dropped": {
+                  "rgb_color_analysis": 0
+                }
+              }
+            ],
+            "capture_fps_mean": 12.197361,
+            "frame_age_mean_s": 0.138617,
+            "preprocessing_mean_s": 0.010166,
+            "max_queue_occupancy": 0,
+            "dropped_frames": 0
+          },
+          "tokens": {},
+          "hybrid": {
+            "proposals_received": 0,
+            "proposals_accepted": 0,
+            "proposals_rejected": 0,
+            "proposal_expirations": 0,
+            "proposal_scene_invalidations": 0,
+            "proposal_parsing_failures": 0,
+            "proposal_execution_failures": 0,
+            "tactical_memory_effect_updates": 0,
+            "tactical_memory_mechanic_updates": 0,
+            "tactical_memory_summary": {},
+            "immediate_overrides": 0,
+            "immediate_rejections": 0,
+            "native_actions_proposed": 0,
+            "native_actions_accepted": 0,
+            "native_actions_rejected": 0,
+            "decisions_influenced": 0,
+            "guidance_influence_proposals": 0,
+            "guidance_accepted": 0,
+            "guidance_applicable": 0,
+            "guidance_candidate_scores_modified": 0,
+            "guidance_action_selection_changed": 0,
+            "guidance_effect_events": [],
+            "model_calls": 0,
+            "tokens": {},
+            "inference_latency_s": [],
+            "inference_errors": [],
+            "rejection_reasons": {},
+            "macros_generated": 0,
+            "macros_accepted": 0,
+            "macros_completed": 0,
+            "macros_interrupted": 0,
+            "macros_rejected": 0,
+            "macros_expired": 0,
+            "macro_horizon_completions": 0,
+            "macro_scene_invalidations": 0,
+            "macro_parse_failures": 0,
+            "macro_execution_failures": 0,
+            "macro_validation_attempts": 0,
+            "macro_validation_successes": 0,
+            "macro_compilation_attempts": 0,
+            "macro_compilation_successes": 0,
+            "macro_typed_compilation_successes": 0,
+            "macro_acceptance_attempts": 0,
+            "macro_acceptance_successes": 0,
+            "macro_execution_attempts": 0,
+            "macro_execution_successes": 0,
+            "macro_failure_reasons": {},
+            "macro_validation_failure_reasons": {},
+            "macro_compilation_failure_reasons": {},
+            "macro_recent_failures": [],
+            "macro_seconds": 0.0,
+            "macro_duration_samples_s": [],
+            "cpu_fallback_decisions": 0,
+            "model_responses_received": 0,
+            "schema_preparation_s": [],
+            "schema_cache_hits": 0,
+            "schema_cache_misses": 0,
+            "macro_generation_attempts": 0,
+            "raw_model_outputs": [],
+            "response_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_requested_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_selected_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_executed_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_mode_events": [],
+            "structured_response_attempts": 0,
+            "structured_response_valid": 0,
+            "structured_response_invalid": 0,
+            "structured_response_received": 0,
+            "context_image_counts": [],
+            "context_text_chars": [],
+            "temporal_memory_bytes": [],
+            "strategic_objective_updates": 0,
+            "same_objective_continuations": 0,
+            "objective_validation_errors": [],
+            "indicator_validation_errors": [],
+            "objective_reward_events": [],
+            "objective_reward_measurements": [],
+            "objective_reward_learning_updates": [],
+            "objective_reward_execution_feedback": [],
+            "execution_objectives": [],
+            "mechanics_hypotheses": [],
+            "objective_reward_config": {
+              "mode": "coach",
+              "weights": {
+                "objective": 0.35,
+                "exploration": 0.4,
+                "controllability": 0.25
+              },
+              "evaluator_data_available_to_agent": false
+            },
+            "action_effect_samples": 0,
+            "unchanged_action_effects": 0,
+            "repeated_ineffective_action_effects": 0,
+            "strategic_updates_accepted": 0,
+            "strategic_updates_rejected": 0,
+            "inference_requests_started": 0,
+            "inference_requests_completed": 0,
+            "inference_requests_cancelled": 0,
+            "inference_requests_timed_out": 0,
+            "proposal_ids": [],
+            "macro_ids": [],
+            "inference_events": [],
+            "proposal_events": [],
+            "macro_events": [],
+            "macro_normalizations": [],
+            "applicability_rejections": 0,
+            "ineffective_memory_applied": 0,
+            "controllers_generated": 0,
+            "controllers_validated": 0,
+            "controllers_rejected": 0,
+            "controllers_activated": 0,
+            "controllers_terminated": 0,
+            "controller_decisions": 0,
+            "controller_directives_rejected": 0,
+            "controller_decision_latency_s": [],
+            "controller_generation_latency_s": [],
+            "controller_lifetime_s": [],
+            "controller_events": [],
+            "controller_handoff_reasons": {},
+            "controller_active_input_s": 0.0,
+            "controller_waiting_s": 0.0,
+            "controller_ownership_s": 0.0,
+            "controller_sources": [],
+            "penalty_selection_changes": 0,
+            "lifecycle": {
+              "states": {},
+              "transitions": 0,
+              "start_attempts": 0,
+              "restart_attempts": 0,
+              "successful_transitions": 0,
+              "recovery_failures": 0,
+              "recovery_latency_s": []
+            },
+            "action_rejections": 0,
+            "repeated_rejected_actions": 0,
+            "unattributed_rejection_cues": 0,
+            "rejection_selection_changes": 0,
+            "learned_constraints": [],
+            "rejection_cue_events": [],
+            "rejection_penalty_events": [],
+            "visual_signatures_learned": 0,
+            "visual_signatures_recognized": 0,
+            "lifecycle_evidence_chain": [],
+            "visual_finding_validation_errors": 0,
+            "visual_finding_errors": [],
+            "strategic_events": {},
+            "strategic_event_log": [],
+            "strategic_event_to_request_s": [],
+            "strategic_event_to_intervention_s": [],
+            "strategy_lifecycles": [],
+            "strategy_assessments": {},
+            "strategy_history": [],
+            "strategy_mechanism_outcomes": [],
+            "objective_strategy_outcomes": [],
+            "reflection_events": [],
+            "context_assembly_s": [],
+            "context_budget_chars": [],
+            "coaching_influence_decisions": 0,
+            "coaching_response_normalizations": [],
+            "learned_action_constraints": [],
+            "telemetry_reconciliation": {
+              "inference_requests": {
+                "started": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "proposals": {
+                "produced": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "macros": {
+                "generated": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "macro_terminal_event_counts": {},
+              "macro_terminals_match_counters": true
+            },
+            "model_response_count": 0,
+            "native_thinking_observed": 0,
+            "thinking_request_options": {},
+            "model_response_artifact": null,
+            "macro_gameplay_fraction": 0.0,
+            "macro_duration_mean_s": null,
+            "macro_duration_p95_s": null
+          },
+          "latency_s": {
+            "observation_mean": 0.138674,
+            "observation_p95": 0.138674,
+            "inference_mean": null,
+            "inference_p95": null,
+            "decision_mean": null,
+            "decision_p95": null,
+            "observation_to_action_mean": null,
+            "observation_to_action_p95": null,
+            "action_mean": null,
+            "action_p95": null,
+            "strategic_inference_mean": null,
+            "strategic_inference_p95": null
+          },
+          "latency_samples": {
+            "screenshot_capture_s": [
+              0.13867384899640456
+            ],
+            "decision_s": [],
+            "observation_to_action_s": [],
+            "action_dispatch_s": [],
+            "scheduling_jitter_s": [
+              0.0004069529939442762
+            ],
+            "action_completion_s": []
+          },
+          "latency_distributions": {
+            "screenshot_capture_s": {
+              "count": 1,
+              "mean": 0.138674,
+              "median": 0.138674,
+              "p95": 0.138674,
+              "max": 0.138674
+            },
+            "decision_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "observation_to_action_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "first_input_dispatch_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "action_completion_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "scheduling_jitter_s": {
+              "count": 1,
+              "mean": 0.000407,
+              "median": 0.000407,
+              "p95": 0.000407,
+              "max": 0.000407
+            }
+          },
+          "artifacts": {
+            "directory": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike",
+            "observations": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/observations.jsonl",
+            "decisions": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/decisions.jsonl",
+            "inputs": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/inputs.jsonl",
+            "actions": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/actions.jsonl",
+            "states": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/states.jsonl",
+            "video": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/video.webm",
+            "observation_images": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/observations",
+            "history_images": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/frames",
+            "trace": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/trace.jsonl",
+            "model_requests": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/model_requests.jsonl",
+            "model_responses": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/model_responses.jsonl",
+            "timeline": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/timeline.html",
+            "trace_report": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_blarglike/trace-report.md",
+            "generated_controllers": []
+          }
+        },
+        {
+          "game_id": "cavebots",
+          "title": "Cavebots",
+          "seed": 899627703,
+          "status": "partial",
+          "duration_s": 0.207,
+          "raw_score": 0.0,
+          "normalized_score": 0.0,
+          "score_reader": "local Go/WASM evaluator: floor(creepBaseLevel / creepsEvolutionRate)",
+          "score_estimated": false,
+          "reference": 600.0,
+          "reference_floor": 0.0,
+          "model_calls": 0,
+          "controller_decisions": 0,
+          "action_failures": 1,
+          "execution_errors": 1,
+          "decision_timeouts": 0,
+          "effective_actions": 0,
+          "effective_actions_per_s": 0.0,
+          "scheduling_jitter_s": [
+            0.0020944299874827155
+          ],
+          "missed_decision_boundaries": 0,
+          "visual_processing": {
+            "samples": [
+              {
+                "frame_id": 5,
+                "visual_frame_id": 5,
+                "capture_fps": 2.717560278408355,
+                "frame_age_s": 0.038150714011862874,
+                "preprocessing_s": 0.011845829983940348,
+                "queue_occupancy": 0,
+                "dropped_frames": 0,
+                "primitive_latency_s": {
+                  "rgb_color_analysis": 0.00446181301958859
+                },
+                "primitive_dropped": {
+                  "rgb_color_analysis": 0
+                }
+              }
+            ],
+            "capture_fps_mean": 2.71756,
+            "frame_age_mean_s": 0.038151,
+            "preprocessing_mean_s": 0.011846,
+            "max_queue_occupancy": 0,
+            "dropped_frames": 0
+          },
+          "tokens": {},
+          "hybrid": {
+            "proposals_received": 0,
+            "proposals_accepted": 0,
+            "proposals_rejected": 0,
+            "proposal_expirations": 0,
+            "proposal_scene_invalidations": 0,
+            "proposal_parsing_failures": 0,
+            "proposal_execution_failures": 0,
+            "tactical_memory_effect_updates": 0,
+            "tactical_memory_mechanic_updates": 0,
+            "tactical_memory_summary": {},
+            "immediate_overrides": 0,
+            "immediate_rejections": 0,
+            "native_actions_proposed": 0,
+            "native_actions_accepted": 0,
+            "native_actions_rejected": 0,
+            "decisions_influenced": 0,
+            "guidance_influence_proposals": 0,
+            "guidance_accepted": 0,
+            "guidance_applicable": 0,
+            "guidance_candidate_scores_modified": 0,
+            "guidance_action_selection_changed": 0,
+            "guidance_effect_events": [],
+            "model_calls": 0,
+            "tokens": {},
+            "inference_latency_s": [],
+            "inference_errors": [],
+            "rejection_reasons": {},
+            "macros_generated": 0,
+            "macros_accepted": 0,
+            "macros_completed": 0,
+            "macros_interrupted": 0,
+            "macros_rejected": 0,
+            "macros_expired": 0,
+            "macro_horizon_completions": 0,
+            "macro_scene_invalidations": 0,
+            "macro_parse_failures": 0,
+            "macro_execution_failures": 0,
+            "macro_validation_attempts": 0,
+            "macro_validation_successes": 0,
+            "macro_compilation_attempts": 0,
+            "macro_compilation_successes": 0,
+            "macro_typed_compilation_successes": 0,
+            "macro_acceptance_attempts": 0,
+            "macro_acceptance_successes": 0,
+            "macro_execution_attempts": 0,
+            "macro_execution_successes": 0,
+            "macro_failure_reasons": {},
+            "macro_validation_failure_reasons": {},
+            "macro_compilation_failure_reasons": {},
+            "macro_recent_failures": [],
+            "macro_seconds": 0.0,
+            "macro_duration_samples_s": [],
+            "cpu_fallback_decisions": 0,
+            "model_responses_received": 0,
+            "schema_preparation_s": [],
+            "schema_cache_hits": 0,
+            "schema_cache_misses": 0,
+            "macro_generation_attempts": 0,
+            "raw_model_outputs": [],
+            "response_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_requested_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_selected_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_executed_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_mode_events": [],
+            "structured_response_attempts": 0,
+            "structured_response_valid": 0,
+            "structured_response_invalid": 0,
+            "structured_response_received": 0,
+            "context_image_counts": [],
+            "context_text_chars": [],
+            "temporal_memory_bytes": [],
+            "strategic_objective_updates": 0,
+            "same_objective_continuations": 0,
+            "objective_validation_errors": [],
+            "indicator_validation_errors": [],
+            "objective_reward_events": [],
+            "objective_reward_measurements": [],
+            "objective_reward_learning_updates": [],
+            "objective_reward_execution_feedback": [],
+            "execution_objectives": [],
+            "mechanics_hypotheses": [],
+            "objective_reward_config": {
+              "mode": "coach",
+              "weights": {
+                "objective": 0.35,
+                "exploration": 0.4,
+                "controllability": 0.25
+              },
+              "evaluator_data_available_to_agent": false
+            },
+            "action_effect_samples": 0,
+            "unchanged_action_effects": 0,
+            "repeated_ineffective_action_effects": 0,
+            "strategic_updates_accepted": 0,
+            "strategic_updates_rejected": 0,
+            "inference_requests_started": 0,
+            "inference_requests_completed": 0,
+            "inference_requests_cancelled": 0,
+            "inference_requests_timed_out": 0,
+            "proposal_ids": [],
+            "macro_ids": [],
+            "inference_events": [],
+            "proposal_events": [],
+            "macro_events": [],
+            "macro_normalizations": [],
+            "applicability_rejections": 0,
+            "ineffective_memory_applied": 0,
+            "controllers_generated": 0,
+            "controllers_validated": 0,
+            "controllers_rejected": 0,
+            "controllers_activated": 0,
+            "controllers_terminated": 0,
+            "controller_decisions": 0,
+            "controller_directives_rejected": 0,
+            "controller_decision_latency_s": [],
+            "controller_generation_latency_s": [],
+            "controller_lifetime_s": [],
+            "controller_events": [],
+            "controller_handoff_reasons": {},
+            "controller_active_input_s": 0.0,
+            "controller_waiting_s": 0.0,
+            "controller_ownership_s": 0.0,
+            "controller_sources": [],
+            "penalty_selection_changes": 0,
+            "lifecycle": {
+              "states": {},
+              "transitions": 0,
+              "start_attempts": 0,
+              "restart_attempts": 0,
+              "successful_transitions": 0,
+              "recovery_failures": 0,
+              "recovery_latency_s": []
+            },
+            "action_rejections": 0,
+            "repeated_rejected_actions": 0,
+            "unattributed_rejection_cues": 0,
+            "rejection_selection_changes": 0,
+            "learned_constraints": [],
+            "rejection_cue_events": [],
+            "rejection_penalty_events": [],
+            "visual_signatures_learned": 0,
+            "visual_signatures_recognized": 0,
+            "lifecycle_evidence_chain": [],
+            "visual_finding_validation_errors": 0,
+            "visual_finding_errors": [],
+            "strategic_events": {},
+            "strategic_event_log": [],
+            "strategic_event_to_request_s": [],
+            "strategic_event_to_intervention_s": [],
+            "strategy_lifecycles": [],
+            "strategy_assessments": {},
+            "strategy_history": [],
+            "strategy_mechanism_outcomes": [],
+            "objective_strategy_outcomes": [],
+            "reflection_events": [],
+            "context_assembly_s": [],
+            "context_budget_chars": [],
+            "coaching_influence_decisions": 0,
+            "coaching_response_normalizations": [],
+            "learned_action_constraints": [],
+            "telemetry_reconciliation": {
+              "inference_requests": {
+                "started": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "proposals": {
+                "produced": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "macros": {
+                "generated": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "macro_terminal_event_counts": {},
+              "macro_terminals_match_counters": true
+            },
+            "model_response_count": 0,
+            "native_thinking_observed": 0,
+            "thinking_request_options": {},
+            "model_response_artifact": null,
+            "macro_gameplay_fraction": 0.0,
+            "macro_duration_mean_s": null,
+            "macro_duration_p95_s": null
+          },
+          "latency_s": {
+            "observation_mean": 0.038207,
+            "observation_p95": 0.038207,
+            "inference_mean": null,
+            "inference_p95": null,
+            "decision_mean": null,
+            "decision_p95": null,
+            "observation_to_action_mean": null,
+            "observation_to_action_p95": null,
+            "action_mean": null,
+            "action_p95": null,
+            "strategic_inference_mean": null,
+            "strategic_inference_p95": null
+          },
+          "latency_samples": {
+            "screenshot_capture_s": [
+              0.03820718589122407
+            ],
+            "decision_s": [],
+            "observation_to_action_s": [],
+            "action_dispatch_s": [],
+            "scheduling_jitter_s": [
+              0.0020944299874827155
+            ],
+            "action_completion_s": []
+          },
+          "latency_distributions": {
+            "screenshot_capture_s": {
+              "count": 1,
+              "mean": 0.038207,
+              "median": 0.038207,
+              "p95": 0.038207,
+              "max": 0.038207
+            },
+            "decision_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "observation_to_action_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "first_input_dispatch_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "action_completion_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "scheduling_jitter_s": {
+              "count": 1,
+              "mean": 0.002094,
+              "median": 0.002094,
+              "p95": 0.002094,
+              "max": 0.002094
+            }
+          },
+          "artifacts": {
+            "directory": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots",
+            "observations": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/observations.jsonl",
+            "decisions": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/decisions.jsonl",
+            "inputs": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/inputs.jsonl",
+            "actions": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/actions.jsonl",
+            "states": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/states.jsonl",
+            "video": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/video.webm",
+            "observation_images": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/observations",
+            "history_images": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/frames",
+            "trace": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/trace.jsonl",
+            "model_requests": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/model_requests.jsonl",
+            "model_responses": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/model_responses.jsonl",
+            "timeline": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/timeline.html",
+            "trace_report": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_cavebots/trace-report.md",
+            "generated_controllers": []
+          }
+        },
+        {
+          "game_id": "off_line",
+          "title": "Off Line",
+          "seed": 4017878977,
+          "status": "partial",
+          "duration_s": 0.203,
+          "raw_score": 0.0,
+          "normalized_score": 0.0,
+          "score_reader": "window.score",
+          "score_estimated": false,
+          "reference": 781.0,
+          "reference_floor": 0.0,
+          "model_calls": 0,
+          "controller_decisions": 0,
+          "action_failures": 1,
+          "execution_errors": 1,
+          "decision_timeouts": 0,
+          "effective_actions": 0,
+          "effective_actions_per_s": 0.0,
+          "scheduling_jitter_s": [
+            0.00045469398610292755
+          ],
+          "missed_decision_boundaries": 0,
+          "visual_processing": {
+            "samples": [
+              {
+                "frame_id": 5,
+                "visual_frame_id": 5,
+                "capture_fps": 20.74112318803661,
+                "frame_age_s": 0.029074441001284868,
+                "preprocessing_s": 0.0026247749920003116,
+                "queue_occupancy": 0,
+                "dropped_frames": 0,
+                "primitive_latency_s": {
+                  "rgb_color_analysis": 0.0018167599919252098
+                },
+                "primitive_dropped": {
+                  "rgb_color_analysis": 0
+                }
+              }
+            ],
+            "capture_fps_mean": 20.741123,
+            "frame_age_mean_s": 0.029074,
+            "preprocessing_mean_s": 0.002625,
+            "max_queue_occupancy": 0,
+            "dropped_frames": 0
+          },
+          "tokens": {},
+          "hybrid": {
+            "proposals_received": 0,
+            "proposals_accepted": 0,
+            "proposals_rejected": 0,
+            "proposal_expirations": 0,
+            "proposal_scene_invalidations": 0,
+            "proposal_parsing_failures": 0,
+            "proposal_execution_failures": 0,
+            "tactical_memory_effect_updates": 0,
+            "tactical_memory_mechanic_updates": 0,
+            "tactical_memory_summary": {},
+            "immediate_overrides": 0,
+            "immediate_rejections": 0,
+            "native_actions_proposed": 0,
+            "native_actions_accepted": 0,
+            "native_actions_rejected": 0,
+            "decisions_influenced": 0,
+            "guidance_influence_proposals": 0,
+            "guidance_accepted": 0,
+            "guidance_applicable": 0,
+            "guidance_candidate_scores_modified": 0,
+            "guidance_action_selection_changed": 0,
+            "guidance_effect_events": [],
+            "model_calls": 0,
+            "tokens": {},
+            "inference_latency_s": [],
+            "inference_errors": [],
+            "rejection_reasons": {},
+            "macros_generated": 0,
+            "macros_accepted": 0,
+            "macros_completed": 0,
+            "macros_interrupted": 0,
+            "macros_rejected": 0,
+            "macros_expired": 0,
+            "macro_horizon_completions": 0,
+            "macro_scene_invalidations": 0,
+            "macro_parse_failures": 0,
+            "macro_execution_failures": 0,
+            "macro_validation_attempts": 0,
+            "macro_validation_successes": 0,
+            "macro_compilation_attempts": 0,
+            "macro_compilation_successes": 0,
+            "macro_typed_compilation_successes": 0,
+            "macro_acceptance_attempts": 0,
+            "macro_acceptance_successes": 0,
+            "macro_execution_attempts": 0,
+            "macro_execution_successes": 0,
+            "macro_failure_reasons": {},
+            "macro_validation_failure_reasons": {},
+            "macro_compilation_failure_reasons": {},
+            "macro_recent_failures": [],
+            "macro_seconds": 0.0,
+            "macro_duration_samples_s": [],
+            "cpu_fallback_decisions": 0,
+            "model_responses_received": 0,
+            "schema_preparation_s": [],
+            "schema_cache_hits": 0,
+            "schema_cache_misses": 0,
+            "macro_generation_attempts": 0,
+            "raw_model_outputs": [],
+            "response_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_requested_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_selected_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_executed_modes": {
+              "macro": 0,
+              "cpu": 0,
+              "strategic": 0,
+              "controller": 0,
+              "native-qwen": 0
+            },
+            "response_mode_events": [],
+            "structured_response_attempts": 0,
+            "structured_response_valid": 0,
+            "structured_response_invalid": 0,
+            "structured_response_received": 0,
+            "context_image_counts": [],
+            "context_text_chars": [],
+            "temporal_memory_bytes": [],
+            "strategic_objective_updates": 0,
+            "same_objective_continuations": 0,
+            "objective_validation_errors": [],
+            "indicator_validation_errors": [],
+            "objective_reward_events": [],
+            "objective_reward_measurements": [],
+            "objective_reward_learning_updates": [],
+            "objective_reward_execution_feedback": [],
+            "execution_objectives": [],
+            "mechanics_hypotheses": [],
+            "objective_reward_config": {
+              "mode": "coach",
+              "weights": {
+                "objective": 0.35,
+                "exploration": 0.4,
+                "controllability": 0.25
+              },
+              "evaluator_data_available_to_agent": false
+            },
+            "action_effect_samples": 0,
+            "unchanged_action_effects": 0,
+            "repeated_ineffective_action_effects": 0,
+            "strategic_updates_accepted": 0,
+            "strategic_updates_rejected": 0,
+            "inference_requests_started": 0,
+            "inference_requests_completed": 0,
+            "inference_requests_cancelled": 0,
+            "inference_requests_timed_out": 0,
+            "proposal_ids": [],
+            "macro_ids": [],
+            "inference_events": [],
+            "proposal_events": [],
+            "macro_events": [],
+            "macro_normalizations": [],
+            "applicability_rejections": 0,
+            "ineffective_memory_applied": 0,
+            "controllers_generated": 0,
+            "controllers_validated": 0,
+            "controllers_rejected": 0,
+            "controllers_activated": 0,
+            "controllers_terminated": 0,
+            "controller_decisions": 0,
+            "controller_directives_rejected": 0,
+            "controller_decision_latency_s": [],
+            "controller_generation_latency_s": [],
+            "controller_lifetime_s": [],
+            "controller_events": [],
+            "controller_handoff_reasons": {},
+            "controller_active_input_s": 0.0,
+            "controller_waiting_s": 0.0,
+            "controller_ownership_s": 0.0,
+            "controller_sources": [],
+            "penalty_selection_changes": 0,
+            "lifecycle": {
+              "states": {},
+              "transitions": 0,
+              "start_attempts": 0,
+              "restart_attempts": 0,
+              "successful_transitions": 0,
+              "recovery_failures": 0,
+              "recovery_latency_s": []
+            },
+            "action_rejections": 0,
+            "repeated_rejected_actions": 0,
+            "unattributed_rejection_cues": 0,
+            "rejection_selection_changes": 0,
+            "learned_constraints": [],
+            "rejection_cue_events": [],
+            "rejection_penalty_events": [],
+            "visual_signatures_learned": 0,
+            "visual_signatures_recognized": 0,
+            "lifecycle_evidence_chain": [],
+            "visual_finding_validation_errors": 0,
+            "visual_finding_errors": [],
+            "strategic_events": {},
+            "strategic_event_log": [],
+            "strategic_event_to_request_s": [],
+            "strategic_event_to_intervention_s": [],
+            "strategy_lifecycles": [],
+            "strategy_assessments": {},
+            "strategy_history": [],
+            "strategy_mechanism_outcomes": [],
+            "objective_strategy_outcomes": [],
+            "reflection_events": [],
+            "context_assembly_s": [],
+            "context_budget_chars": [],
+            "coaching_influence_decisions": 0,
+            "coaching_response_normalizations": [],
+            "learned_action_constraints": [],
+            "telemetry_reconciliation": {
+              "inference_requests": {
+                "started": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "proposals": {
+                "produced": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "macros": {
+                "generated": 0,
+                "terminal": 0,
+                "reconciled": true
+              },
+              "macro_terminal_event_counts": {},
+              "macro_terminals_match_counters": true
+            },
+            "model_response_count": 0,
+            "native_thinking_observed": 0,
+            "thinking_request_options": {},
+            "model_response_artifact": null,
+            "macro_gameplay_fraction": 0.0,
+            "macro_duration_mean_s": null,
+            "macro_duration_p95_s": null
+          },
+          "latency_s": {
+            "observation_mean": 0.029172,
+            "observation_p95": 0.029172,
+            "inference_mean": null,
+            "inference_p95": null,
+            "decision_mean": null,
+            "decision_p95": null,
+            "observation_to_action_mean": null,
+            "observation_to_action_p95": null,
+            "action_mean": null,
+            "action_p95": null,
+            "strategic_inference_mean": null,
+            "strategic_inference_p95": null
+          },
+          "latency_samples": {
+            "screenshot_capture_s": [
+              0.029171606263844296
+            ],
+            "decision_s": [],
+            "observation_to_action_s": [],
+            "action_dispatch_s": [],
+            "scheduling_jitter_s": [
+              0.00045469398610292755
+            ],
+            "action_completion_s": []
+          },
+          "latency_distributions": {
+            "screenshot_capture_s": {
+              "count": 1,
+              "mean": 0.029172,
+              "median": 0.029172,
+              "p95": 0.029172,
+              "max": 0.029172
+            },
+            "decision_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "observation_to_action_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "first_input_dispatch_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "action_completion_s": {
+              "count": 0,
+              "mean": null,
+              "median": null,
+              "p95": null,
+              "max": null
+            },
+            "scheduling_jitter_s": {
+              "count": 1,
+              "mean": 0.000455,
+              "median": 0.000455,
+              "p95": 0.000455,
+              "max": 0.000455
+            }
+          },
+          "artifacts": {
+            "directory": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line",
+            "observations": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/observations.jsonl",
+            "decisions": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/decisions.jsonl",
+            "inputs": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/inputs.jsonl",
+            "actions": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/actions.jsonl",
+            "states": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/states.jsonl",
+            "video": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/video.webm",
+            "observation_images": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/observations",
+            "history_images": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/frames",
+            "trace": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/trace.jsonl",
+            "model_requests": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/model_requests.jsonl",
+            "model_responses": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/model_responses.jsonl",
+            "timeline": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/timeline.html",
+            "trace_report": "/home/zodrak/gca/data/experiments/V8.6.1/20261203_1601/episodes/20261203_1601_r01_off_line/trace-report.md",
+            "generated_controllers": []
+          }
+        }
+      ]
+    }
+  ],
+  "aggregate_score": 0.0,
+  "metrics": {
+    "scoring_coverage": {
+      "scored": 4,
+      "total": 4
+    },
+    "latency_s": {
+      "screenshot_capture_latency_s": {
+        "count": 4,
+        "mean": 0.061084,
+        "p95": 0.138674
+      },
+      "decision_latency_s": {
+        "count": 0,
+        "mean": null,
+        "p95": null
+      },
+      "observation_to_action_latency_s": {
+        "count": 0,
+        "mean": null,
+        "p95": null
+      },
+      "action_dispatch_latency_s": {
+        "count": 0,
+        "mean": null,
+        "p95": null
+      }
+    },
+    "effective_actions": 0,
+    "effective_actions_per_s": 0.0,
+    "model_calls": 0,
+    "tokens": {
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0
+    },
+    "execution_errors": 4,
+    "decision_timeouts": 0,
+    "unscored_episodes": 0,
+    "episodes": 4,
+    "duration_s": 0.823
+  },
+  "hybrid_metrics": {
+    "proposals_received": 0,
+    "proposals_accepted": 0,
+    "proposals_rejected": 0,
+    "tactical_memory_effect_updates": 0,
+    "tactical_memory_mechanic_updates": 0,
+    "tactical_memory_by_game": {
+      "asteroid_capitalist": {},
+      "blarglike": {},
+      "cavebots": {},
+      "off_line": {}
+    },
+    "immediate_overrides": 0,
+    "immediate_rejections": 0,
+    "native_actions_proposed": 0,
+    "native_actions_accepted": 0,
+    "native_actions_rejected": 0,
+    "model_response_events": 0,
+    "native_thinking_observed": 0,
+    "thinking_request_options": {},
+    "model_response_artifacts": [],
+    "cpu_decisions_influenced": 0,
+    "background_inference_latency_s": {
+      "count": 0,
+      "mean": null,
+      "median": null,
+      "p95": null,
+      "max": null
+    },
+    "macros_generated": 0,
+    "macros_accepted": 0,
+    "macros_completed": 0,
+    "macros_interrupted": 0,
+    "macro_horizon_completions": 0,
+    "macros_rejected": 0,
+    "macros_expired": 0,
+    "macro_parse_failures": 0,
+    "macro_execution_failures": 0,
+    "macro_scene_invalidations": 0,
+    "macro_seconds": 0.0,
+    "macro_gameplay_fraction": 0.0,
+    "macro_duration_s": {
+      "count": 0,
+      "mean": null,
+      "median": null,
+      "p95": null,
+      "max": null
+    },
+    "macro_contract": {
+      "macro_validation_attempts": 0,
+      "macro_validation_successes": 0,
+      "macro_compilation_attempts": 0,
+      "macro_compilation_successes": 0,
+      "macro_acceptance_attempts": 0,
+      "macro_acceptance_successes": 0,
+      "macro_execution_attempts": 0,
+      "macro_execution_successes": 0,
+      "failure_reasons": {},
+      "validation_failure_reasons": {},
+      "compilation_failure_reasons": {}
+    },
+    "cpu_fallback_decisions": 0,
+    "cpu_fallback_frequency": 0.0,
+    "generated_controllers": {
+      "generated": 0,
+      "validated": 0,
+      "rejected": 0,
+      "activated": 0,
+      "terminated": 0,
+      "decisions": 0,
+      "lifecycle_events": {
+        "validated": 0,
+        "rejected": 0,
+        "activated": 0,
+        "decision": 0,
+        "handoff_requested": 0,
+        "failed": 0,
+        "terminated": 0
+      },
+      "generation_validation_latency_s": {
+        "count": 0,
+        "mean": null,
+        "median": null,
+        "p95": null,
+        "max": null
+      },
+      "decision_latency_s": {
+        "count": 0,
+        "mean": null,
+        "median": null,
+        "p95": null,
+        "max": null
+      },
+      "lifetime_s": {
+        "count": 0,
+        "mean": null,
+        "median": null,
+        "p95": null,
+        "max": null
+      },
+      "ownership_s": 0.0,
+      "active_input_s": 0.0,
+      "waiting_s": 0.0,
+      "handoff_reasons": {},
+      "sources": []
+    },
+    "learned_penalty_selection_changes": 0,
+    "cpu_decisions_suppressed": 0,
+    "proposal_expirations": 0,
+    "proposal_scene_invalidations": 0,
+    "proposal_parsing_failures": 0,
+    "proposal_execution_failures": 0,
+    "inference_requests_started": 0,
+    "inference_requests_completed": 0,
+    "inference_requests_cancelled": 0,
+    "inference_requests_timed_out": 0,
+    "rejection_reasons": {},
+    "missed_decision_boundaries": 0,
+    "telemetry_reconciliation": {
+      "all_games_reconciled": true,
+      "per_game": {
+        "asteroid_capitalist": {
+          "inference_requests": {
+            "started": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "proposals": {
+            "produced": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "macros": {
+            "generated": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "macro_terminal_event_counts": {},
+          "macro_terminals_match_counters": true
+        },
+        "blarglike": {
+          "inference_requests": {
+            "started": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "proposals": {
+            "produced": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "macros": {
+            "generated": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "macro_terminal_event_counts": {},
+          "macro_terminals_match_counters": true
+        },
+        "cavebots": {
+          "inference_requests": {
+            "started": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "proposals": {
+            "produced": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "macros": {
+            "generated": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "macro_terminal_event_counts": {},
+          "macro_terminals_match_counters": true
+        },
+        "off_line": {
+          "inference_requests": {
+            "started": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "proposals": {
+            "produced": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "macros": {
+            "generated": 0,
+            "terminal": 0,
+            "reconciled": true
+          },
+          "macro_terminal_event_counts": {},
+          "macro_terminals_match_counters": true
+        }
+      }
+    },
+    "inference_errors": [],
+    "structured_response_attempts": 0,
+    "structured_response_received": 0,
+    "structured_response_valid": 0,
+    "structured_response_invalid": 0,
+    "structured_response_validity_rate": 0.0,
+    "strategic_objective_updates": 0,
+    "same_objective_continuations": 0,
+    "strategic_event_counts": {},
+    "strategic_events": [],
+    "strategic_event_to_request_s": {
+      "count": 0,
+      "mean": null,
+      "median": null,
+      "p95": null,
+      "max": null
+    },
+    "strategic_event_to_intervention_s": {
+      "count": 0,
+      "mean": null,
+      "median": null,
+      "p95": null,
+      "max": null
+    },
+    "strategy_lifecycles": [],
+    "strategy_assessments": {},
+    "reflection_event_count": 0,
+    "coaching_influence_decisions": 0,
+    "coaching_response_normalizations": [],
+    "context_assembly_s": {
+      "count": 0,
+      "mean": null,
+      "median": null,
+      "p95": null,
+      "max": null
+    },
+    "context_budget_chars": {
+      "count": 0,
+      "mean": null,
+      "median": null,
+      "p95": null,
+      "max": null
+    },
+    "context_images_per_request": {
+      "count": 0,
+      "mean": null,
+      "median": null,
+      "p95": null,
+      "max": null
+    },
+    "context_text_chars_per_request": {
+      "count": 0,
+      "mean": null,
+      "median": null,
+      "p95": null,
+      "max": null
+    },
+    "temporal_memory_bytes": {
+      "count": 0,
+      "mean": null,
+      "median": null,
+      "p95": null,
+      "max": null
+    },
+    "action_effect_samples": 0,
+    "unchanged_action_effects": 0,
+    "repeated_ineffective_action_effects": 0
+  }
+}

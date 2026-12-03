@@ -107,7 +107,7 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     version = str(config.get("benchmark_version") or "")
     v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
     v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
-    if version in {"V8.7", "V8.8", "V8.8.1", "V8.8.2", "V8.8.3"}:
+    if version in {"V8.7", "V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4"}:
         expected.update({"agent": "hybrid", "hybrid_config": "V8.1",
             "hybrid_response_mode": "v8.1b-coaching",
             "response_contract_version": "gca-v8.1b-minimal-v1",
@@ -118,7 +118,7 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
                 "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
                 "semantic_learning", "reusable_behaviors", "productive_persistence",
                 "mechanics_experiments", "continuous_capture", "tactical_vlm")}})
-        if version in {"V8.8", "V8.8.1", "V8.8.2", "V8.8.3"}:
+        if version in {"V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4"}:
             expected["artifact_profile"] = "lean"
     elif v82_base:
         expected.update({"runs": 1, "agent": "hybrid", "hybrid_config": "V8.1",
@@ -387,20 +387,49 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         "Benchmark configuration does not match the declared profile or its duration is invalid." if mismatches else "Configuration matches the declared profile and records its actual duration.",
         observed=mismatches if mismatches else {k: config.get(k) for k in ("benchmark_version", "games", "duration_s_per_game", "duration_override_s", "runs", "seed", "headless", "agent", "model", "reasoning_effort")}))
 
-    covered = [g for g in OFFICIAL_GAMES if games.get(g, {}).get("status") == "complete" and
-        isinstance(games.get(g, {}).get("raw_score"), (int, float))]
-    missing = sorted(set(OFFICIAL_GAMES) - set(covered))
-    checks.append(_result(CHECK_BY_ID["B-02"], "FAIL" if missing else "PASS",
-        f"Completed/scored games: {len(covered)}/{len(OFFICIAL_GAMES)}.", observed={"covered": covered, "missing": missing}))
+    configured_games = [str(game) for game in (config.get("games") or OFFICIAL_GAMES)]
+    expected_runs = int(config.get("runs", len(run_rows) or 1))
+    coverage_rows = []
+    for run_index, run in enumerate(run_rows, 1):
+        run_id = str(run.get("run_id") or run_index)
+        rows = [row for row in run.get("games", []) if isinstance(row, dict)]
+        by_game: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            by_game.setdefault(str(row.get("game_id")), []).append(row)
+        missing_games = []
+        for game in configured_games:
+            matching = by_game.get(game, [])
+            if (len(matching) != 1 or matching[0].get("status") != "complete" or
+                    not isinstance(matching[0].get("raw_score"), (int, float)) or
+                    not math.isfinite(matching[0].get("raw_score"))):
+                missing_games.append(game)
+        coverage_rows.append({"run_id": run_id, "covered": len(configured_games) - len(missing_games),
+            "expected": len(configured_games), "missing": missing_games})
+    missing_runs = max(0, expected_runs - len(run_rows))
+    bad_runs = [row for row in coverage_rows if row["missing"]]
+    coverage_ok = len(run_rows) == expected_runs and not bad_runs
+    checks.append(_result(CHECK_BY_ID["B-02"], "PASS" if coverage_ok else "FAIL",
+        f"Completed/scored configured episodes: {sum(row['covered'] for row in coverage_rows)}/{expected_runs * len(configured_games)} across {len(run_rows)}/{expected_runs} repetitions.",
+        observed={"configured_games": configured_games, "configured_runs": expected_runs,
+            "observed_runs": len(run_rows), "missing_runs": missing_runs,
+            "per_run_coverage": coverage_rows, "coverage_complete": coverage_ok}))
 
     score_errors = []
     game_metadata = load_practice_games()
     validated_aggregates = []
+    score_games = [str(game) for game in (config.get("games") or OFFICIAL_GAMES)]
+    expected_runs = int(config.get("runs", len(run_rows) or 1))
+    if len(run_rows) != expected_runs:
+        score_errors.append({"expected_runs": expected_runs, "observed_runs": len(run_rows),
+                             "issue": "benchmark repetition count mismatch"})
     for run in run_rows:
         run_id = str(run.get("run_id") or "run")
-        run_games = {str(row.get("game_id")): row for row in run.get("games", []) if isinstance(row, dict)}
+        raw_rows = [row for row in run.get("games", []) if isinstance(row, dict)]
+        run_games = {str(row.get("game_id")): row for row in raw_rows}
+        if len(run_games) != len(raw_rows):
+            score_errors.append({"run_id": run_id, "issue": "duplicate game episode in repetition"})
         normalized: dict[str, float | None] = {}
-        for game in OFFICIAL_GAMES:
+        for game in score_games:
             row = run_games.get(game, {})
             raw, claimed = row.get("raw_score"), row.get("normalized_score")
             normalized[game] = claimed if isinstance(claimed, (int, float)) and math.isfinite(claimed) else None
@@ -409,6 +438,8 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             if isinstance(raw, (int, float)) and math.isfinite(raw):
                 try:
                     metadata = game_metadata.get(game)
+                    if metadata is None:
+                        raise ValueError("game is absent from official scoring metadata")
                     reference_score = row.get("reference", metadata.reference if metadata else None)
                     direction = row.get("direction", metadata.direction if metadata else "maximize")
                     floor = row.get("reference_floor", metadata.floor if metadata else 0.0)

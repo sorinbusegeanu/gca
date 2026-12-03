@@ -186,13 +186,21 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
     controls = value["controls"]
     if not isinstance(controls, dict) or set(controls) - {"up", "down", "left", "right"}:
         raise ValueError("behavior controls must map directions to documented keys")
+    controls = {direction: key for direction, key in controls.items() if key is not None}
     allowed = set(allowed_keys)
     for key in controls.values():
         if not isinstance(key, str) or key not in allowed:
             raise ValueError("behavior control is not in the documented allowed-key set")
     parameters = value["parameters"]
-    if not isinstance(parameters, dict) or len(parameters) > 8:
+    if not isinstance(parameters, dict):
         raise ValueError("behavior parameters must be a bounded object")
+    parameters = {name: item for name, item in parameters.items() if item is not None}
+    if len(parameters) > 8:
+        raise ValueError("behavior parameters must be a bounded object")
+    interaction = parameters.get("interaction")
+    if isinstance(interaction, dict):
+        parameters["interaction"] = {name: item for name, item in interaction.items()
+                                     if item is not None}
     for name in ("lookahead_s", "lookahead_px", "tolerance_px", "duration_s"):
         if name in parameters and (isinstance(parameters[name], bool) or
                 not isinstance(parameters[name], (int, float)) or not math.isfinite(parameters[name])):
@@ -216,20 +224,25 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
             raise ValueError("path color_space must be RGB or HSV")
         if parameters.get("forward", "auto") not in {"auto", "increasing", "decreasing"}:
             raise ValueError("path forward must be auto, increasing or decreasing")
+    conditions = {}
     for name in ("completion_condition", "failure_condition"):
         condition = value[name]
-        if not isinstance(condition, dict) or len(condition) > 4:
+        if not isinstance(condition, dict):
+            raise ValueError(f"{name} must be a bounded predicate object")
+        condition = {key: item for key, item in condition.items() if item is not None}
+        if len(condition) > 4:
             raise ValueError(f"{name} must be a bounded predicate object")
         if condition and condition.get("kind") not in {"indicator", "lifecycle", "entity_present", "entity_absent"}:
             raise ValueError(f"{name} has an unsupported predicate")
+        conditions[name] = condition
     interaction = parameters.get("interaction")
     if interaction is not None and repeat_interaction(interaction,
             allowed_keys=allowed, allow_mouse=allow_mouse) is None:
         raise ValueError("behavior interaction is not a documented valid action")
     return {**value, "target_region": list(region) if region is not None else None,
             "controls": dict(controls), "parameters": dict(parameters),
-            "completion_condition": dict(value["completion_condition"]),
-            "failure_condition": dict(value["failure_condition"])}
+            "completion_condition": conditions["completion_condition"],
+            "failure_condition": conditions["failure_condition"]}
 
 
 def reusable_behavior_step(definition: dict, *, entities: list[dict], player=None,

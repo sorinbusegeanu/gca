@@ -1,0 +1,16 @@
+{
+  "events": 14,
+  "dropped": 0,
+  "dropped_essential": 0,
+  "saturation": 0,
+  "write_errors": 0,
+  "queue_capacity": 4096,
+  "instrumentation_overhead_s": 0.00045952302752994,
+  "serialization_s": 0.0005008110601920635,
+  "writer_busy_s": 0.002953494986286387,
+  "queue_occupancy": 0,
+  "queue_peak": 2,
+  "bytes_written": 15259,
+  "trace_bytes": 15259,
+  "writer_terminated": true
+}

@@ -13,6 +13,10 @@ def validate_outcome_condition(value: Any, *, name: str = "condition") -> dict[s
         if value in ({}, None):
             return {}
         raise ValueError(f"{name} must be an object")
+    # Codex strict schemas represent optional fields as required nullable keys.
+    value = {key: item for key, item in value.items() if item is not None}
+    if not value:
+        return {}
     kind = value.get("kind")
     if kind == "indicator":
         if set(value) != {"kind", "indicator_id", "operator", "value"} or not value.get("indicator_id") or value.get("operator") not in {"eq", "gte", "lte"}:
@@ -43,6 +47,7 @@ def validate_program_definition(value: Any) -> dict[str, Any]:
     allowed = {"scene_ids", "lifecycle_states", "entity_type", "objective_id"}
     if not isinstance(applicability, dict) or set(applicability) - allowed:
         raise ValueError("program applicability has unsupported fields")
+    applicability = {key: item for key, item in applicability.items() if item is not None}
     for field_name in ("scene_ids", "lifecycle_states"):
         items = applicability.get(field_name, [])
         if not isinstance(items, list) or len(items) > 8 or any(not isinstance(item, str) for item in items):

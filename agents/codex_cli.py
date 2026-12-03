@@ -186,6 +186,11 @@ def strict_schema(schema: Any) -> Any:
     # inputs are still checked for duplicate keys by validate_typed_macro after
     # decoding, so omit this provider-unsupported constraint from the wire schema.
     out.pop("uniqueItems", None)
+    # The strict structured-output subset also rejects maxProperties. Keep
+    # object-size enforcement in the harness validators (for example,
+    # validate_reusable_behavior limits parameters to eight entries), and omit
+    # this keyword only from the provider-facing schema.
+    out.pop("maxProperties", None)
     if isinstance(out.get("properties"), dict):
         required = set(out.get("required") or [])
         properties = {}

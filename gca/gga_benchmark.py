@@ -72,7 +72,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.8.3"
+DEFAULT_CURRENT_VERSION = "V8.8.4"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -388,6 +388,16 @@ _VERSION_EXECUTION_PROFILES = {
             "mechanics_experiments": True, "continuous_capture": True,
             "tactical_vlm": True}},
     "V8.8.3": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid", "tactical_vlm": True, "artifact_profile": "lean",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True,
+            "tactical_vlm": True}},
+    "V8.8.4": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "model_thinking": "medium",
         "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
         "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
@@ -1913,6 +1923,8 @@ async def _run_game(
                 "preprocessing_s": capture_metadata.get("visual_preprocessing_s"),
                 "queue_occupancy": capture_metadata.get("visual_preprocessing_queue_occupancy"),
                 "dropped_frames": capture_metadata.get("visual_preprocessing_dropped"),
+                "preprocessor_performance": capture_metadata.get("visual_preprocessing_performance"),
+                "visual_worker_performance": capture_metadata.get("visual_worker_performance"),
                 "primitive_latency_s": capture_metadata.get("visual_primitive_latency_s"),
                 "primitive_dropped": capture_metadata.get("visual_primitive_dropped"),
             })
@@ -2819,6 +2831,33 @@ async def _run_game(
                     if isinstance(row.get("queue_occupancy"), (int, float))), default=0),
                 "dropped_frames": max((int(row["dropped_frames"]) for row in visual_processing_samples
                     if isinstance(row.get("dropped_frames"), (int, float))), default=0),
+                "preprocessing_throughput_hz_mean": _mean([
+                    float((row.get("preprocessor_performance") or {}).get("throughput_hz"))
+                    for row in visual_processing_samples
+                    if isinstance((row.get("preprocessor_performance") or {}).get("throughput_hz"), (int, float))]),
+                "visual_worker_throughput_hz": {
+                    name: _mean([float((row.get("visual_worker_performance") or {}).get(name, {}).get("throughput_hz"))
+                        for row in visual_processing_samples
+                        if isinstance((row.get("visual_worker_performance") or {}).get(name, {}).get("throughput_hz"), (int, float))])
+                    for name in sorted({name for row in visual_processing_samples
+                        for name in (row.get("visual_worker_performance") or {})})},
+                "visual_worker_dropped_frames": {
+                    name: max((int((row.get("visual_worker_performance") or {}).get(name, {}).get("dropped_frames", 0))
+                        for row in visual_processing_samples), default=0)
+                    for name in sorted({name for row in visual_processing_samples
+                        for name in (row.get("visual_worker_performance") or {})})},
+            },
+            "inference_frequency_hz": {
+                "all_model_requests": (int(hybrid_episode_metrics.get("model_calls", 0)) / elapsed
+                    if elapsed and isinstance(hybrid_episode_metrics, dict) else
+                    decisions / elapsed if elapsed else None),
+                "strategic_requests": (sum(int(value) for value in
+                    (hybrid_episode_metrics.get("request_types") or {}).values()) / elapsed
+                    if elapsed and isinstance(hybrid_episode_metrics, dict) else None),
+                "tactical_submitted": (int((hybrid_episode_metrics.get("tactical") or {}).get("submitted", 0)) / elapsed
+                    if elapsed and isinstance(hybrid_episode_metrics, dict) else None),
+                "tactical_successful": (int((hybrid_episode_metrics.get("tactical") or {}).get("requests", 0)) / elapsed
+                    if elapsed and isinstance(hybrid_episode_metrics, dict) else None),
             },
             "tokens": (dict(harness.metrics.get("tokens", {}))
                        if isinstance(harness, HybridHarness) else usage),
@@ -3011,7 +3050,8 @@ def _aggregate_tactical_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
         tactical = (row.get("hybrid") or {}).get("tactical")
         if tactical is None:
             continue
-        per_game[str(row.get("game_id"))] = {key: value for key, value in tactical.items()
+        episode_key = f"{row.get('run_id') or 'run'}:{row.get('game_id') or 'unknown'}"
+        per_game[episode_key] = {key: value for key, value in tactical.items()
             if key not in {"events", "dispatch_events", "selection_events", "request_events"}}
     latency = [float(value) for metrics in per_game.values()
                for value in metrics.get("latency_s", [])]
@@ -3023,6 +3063,10 @@ def _aggregate_tactical_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
                                for metrics in per_game.values())
     return {
         "requests": sum(int(item.get("requests", 0)) for item in per_game.values()),
+        "submitted": sum(int(item.get("submitted", 0)) for item in per_game.values()),
+        "skipped": sum(int(item.get("skipped", 0)) for item in per_game.values()),
+        "health_checks": sum(int(item.get("health_checks", 0)) for item in per_game.values()),
+        "recoveries": sum(int(item.get("recoveries", 0)) for item in per_game.values()),
         "valid": sum(int(item.get("valid", 0)) for item in per_game.values()),
         "invalid": sum(int(item.get("invalid", 0)) for item in per_game.values()),
         "expired": sum(int(item.get("expired", 0)) for item in per_game.values()),
@@ -3497,6 +3541,7 @@ async def run_gga_benchmark(args) -> int:
             precision=getattr(args, "tactical_precision", "bfloat16"),
             startup_timeout_s=float(getattr(args, "tactical_startup_timeout_s", 600.0)),
             interpreter=_tactical_server_interpreter(args),
+            expected_model=tactical_profile.model,
             log_path=output / "tactical_server.log")
         try:
             ownership = await tactical_server_manager.ensure_ready()
@@ -3670,9 +3715,13 @@ async def run_gga_benchmark(args) -> int:
         "schema_version": 2,
         "duration_s_per_game": duration_s,
         "artifact_profile": artifact_profile,
-        "status": "complete" if all(
+        "status": "complete" if len(all_runs) == run_count and all(
             len(run["games"]) == len(selected_ids)
-            and all(row.get("status") == "complete" and not row.get("score_estimated") for row in run["games"])
+            and len({row.get("game_id") for row in run["games"]}) == len(selected_ids)
+            and all(row.get("status") == "complete" and not row.get("score_estimated") and
+                    isinstance(row.get("raw_score"), (int, float)) and math.isfinite(row["raw_score"]) and
+                    isinstance(row.get("normalized_score"), (int, float)) and
+                    math.isfinite(row["normalized_score"]) for row in run["games"])
             for run in all_runs
         ) else "partial",
         "config": config,
@@ -3683,6 +3732,7 @@ async def run_gga_benchmark(args) -> int:
                             if any(run["aggregate_score"] is not None for run in all_runs) else None),
         "metrics": aggregate_gga_metrics(all_runs),
     }
+    results["scoring_coverage"] = results["metrics"].get("scoring_coverage")
     storage_rows = [row for run in all_runs for row in run["games"]]
     storage_categories: dict[str, int] = {}
     for row in storage_rows:
@@ -3706,7 +3756,8 @@ async def run_gga_benchmark(args) -> int:
     if gpu_telemetry is not None:
         results["gpu_telemetry"] = gpu_telemetry
     if agent_kind == "hybrid":
-        rows = [row for run in all_runs for row in run["games"]]
+        rows = [{**row, "run_id": row.get("run_id") or run.get("run_id")}
+                for run in all_runs for row in run["games"]]
         hybrid_rows = [row.get("hybrid") or {} for row in rows]
         strategic_latencies = [value for row in hybrid_rows
                                for value in row.get("inference_latency_s", [])]
@@ -3746,7 +3797,7 @@ async def run_gga_benchmark(args) -> int:
                 int(row.get("tactical_memory_effect_updates", 0)) for row in hybrid_rows),
             "tactical_memory_mechanic_updates": sum(
                 int(row.get("tactical_memory_mechanic_updates", 0)) for row in hybrid_rows),
-            "tactical_memory_by_game": {str(row.get("game_id")): (row.get("hybrid") or {}).get(
+            "tactical_memory_by_game": {f"{row.get('run_id') or 'run'}:{row.get('game_id')}": (row.get("hybrid") or {}).get(
                 "tactical_memory_summary", {}) for row in rows},
             "immediate_overrides": sum(int(row.get("immediate_overrides", 0)) for row in hybrid_rows),
             "immediate_rejections": sum(int(row.get("immediate_rejections", 0)) for row in hybrid_rows),
@@ -3761,7 +3812,7 @@ async def run_gga_benchmark(args) -> int:
                                           if row.get("model_response_artifact")],
             "cpu_decisions_influenced": sum(int(row.get("decisions_influenced", 0)) for row in hybrid_rows),
             "background_inference_latency_s": _latency_distribution(strategic_latencies),
-            "tactical_vlm": _aggregate_tactical_metrics(hybrid_rows),
+            "tactical_vlm": _aggregate_tactical_metrics(rows),
             "macros_generated": sum(int(row.get("macros_generated", 0)) for row in hybrid_rows),
             "macros_accepted": sum(int(row.get("macros_accepted", 0)) for row in hybrid_rows),
             "macros_completed": sum(int(row.get("macros_completed", 0)) for row in hybrid_rows),

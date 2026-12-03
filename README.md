@@ -52,6 +52,7 @@ measured results from the previous baseline.
 | V8.8.1 | Runtime reliability and instrumentation corrections | Tactical fallback, RAM-backed inference, selective evidence and compact tracing corrections; full runtime targets await benchmark validation. See [`docs/experiments/V8.8.1.md`](docs/experiments/V8.8.1.md). |
 | V8.8.2 | Tactical and lean-runtime corrections | Objective-aware tactical prompts, RAM frame leases, confirmed tactical dispatch attribution, bounded inference lifecycle and prioritized evidence retention. See [`docs/experiments/V8.8.2.md`](docs/experiments/V8.8.2.md). |
 | V8.8.3 | Gameplay capability corrections and ABTI reliability | Fair objective/reward discovery, source-bound lifecycle OCR, rejection attribution deduplication, ABTI correctness and verified local Qwen/SGLang multimodal smoke. See [`docs/experiments/V8.8.3.md`](docs/experiments/V8.8.3.md). |
+| V8.8.4 | Runtime and benchmark correctness | Source-frame rejection attribution, fair discovery retries, model identity readiness, lifecycle evidence arbitration, per-repetition score correctness and raw ABTI evidence. See [`docs/experiments/V8.8.4.md`](docs/experiments/V8.8.4.md). |
 | V9 | Spatial understanding and world modelling (F2, F3) | Planned |
 | V10 | Persistent skills and cross-game reuse (F4, F6, F9) | Planned |
 | V11 | Performance and policy optimization (F5, F8, F9) | Planned |
@@ -295,14 +296,14 @@ V7 event cooldown, periodic review and approximate context budget are configurab
 `--strategic-context-token-budget`. See [`docs/experiments/V7.md`](docs/experiments/V7.md)
 for validation evidence, results and remaining limitations.
 
-V8.8.3 is the canonical complete-system profile: all implemented entity discovery,
+V8.8.4 is the canonical complete-system profile: all implemented entity discovery,
 tracking, dynamic CPU candidates, semantic learning, reusable behaviours,
 productive persistence, mechanics experiments, continuous capture, objective
 reward/coaching and tactical inference are enabled. It uses the corrected V8.1b
 strategic coaching contract, GPT-6-Luna medium, a separate Qwen/Qwen3.5-0.8B
 tactical model, four official games, one 300-second run per game, seed 67 and
 headless execution, with lean artifact retention by default. Both `.venv/bin/python -m tools.abti.cli benchmark` and the
-explicit `--version V8.8.3` command select this profile. Use `--runs N` for explicit
+explicit `--version V8.8.4` command select this profile. Use `--runs N` for explicit
 repetitions and `--no-tactical-vlm` for a controlled ablation. Start the local
 tactical server with `.venv/bin/python -m tools.serve_model --model
 qwen3.5-0.8b-tactical --port 30001`, or configure `GCA_TACTICAL_ENDPOINT` / the
@@ -312,10 +313,11 @@ and constrained numeric-response smoke; this verifies backend compatibility, not
 in-game effectiveness. A warm-up failure is recorded and the CPU agent continues. V8.2a/b/c
 remain optional reward ablations (observe, learn, coach). ABTI reports tactical
 latency, request validity, recommendation age, token usage and dispatched actions
-when present. `--artifact-profile diagnostic` enables recordings, full model records and detailed visual evidence; `--artifact-profile lean` is the default. Lean runs retain up to 100 event-selected screenshots per episode and render timelines on demand with `python -m tools.trace.render`. No canonical V8.8.3 gameplay result has been recorded. See
+when present. `--artifact-profile diagnostic` enables recordings, full model records and detailed visual evidence; `--artifact-profile lean` is the default. Lean runs retain up to 100 event-selected screenshots per episode and render timelines on demand with `python -m tools.trace.render`. No canonical V8.8.4 gameplay result has been recorded. See
 [`docs/experiments/V8.7.md`](docs/experiments/V8.7.md), the V8.6.2 foundation
 [`docs/experiments/V8.6.2.md`](docs/experiments/V8.6.2.md),
 and [`docs/experiments/V8.8.3.md`](docs/experiments/V8.8.3.md),
+[`docs/experiments/V8.8.4.md`](docs/experiments/V8.8.4.md),
 [`docs/experiments/V8.6.md`](docs/experiments/V8.6.md), the historical
 [`docs/experiments/V8.5.md`](docs/experiments/V8.5.md),
 [`docs/experiments/V8.3.md`](docs/experiments/V8.3.md),

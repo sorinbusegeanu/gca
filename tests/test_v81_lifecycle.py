@@ -39,13 +39,37 @@ def test_fresh_numeric_gameplay_hud_recovers_from_exhausted_lifecycle(tmp_path):
     manager.state = "recovery_exhausted"
     manager._unresolved_state = "uncertain"
     manager._text = "SCORE 2"
-    manager._text_source = _OcrResult("SCORE 2", "ep:17", now, "scene-1", "abcd")
+    manager._text_source = _OcrResult("SCORE 2", "ep:17", None, now, False,
+        3.4, "scene-1", "abcd", "ep", str(screenshot))
     observation = HarnessObservation(17, 3.4, screenshot_path=screenshot,
         episode_id="ep", observation_id="ep:17", captured_at_monotonic_s=now)
     decision = manager.observe(observation, features=_features("abcd"),
         public_instructions="Press Space to start; arrows steer.", scene_id="scene-1")
     assert decision.state == "active"
     assert any("gameplay HUD" in row for row in decision.evidence)
+
+
+@pytest.mark.parametrize(("text", "visual_label", "expected"), [
+    ("GAME OVER SCORE: 250", "failure", "failure"),
+    ("PAUSED SCORE: 250", "overlay", "overlay"),
+])
+def test_numeric_score_does_not_override_terminal_or_overlay_evidence(
+        text, visual_label, expected):
+    from harnesses.lifecycle import _OcrResult
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager._text = text
+    manager._text_source = _OcrResult(text, "ep:1", 1, now, False, .2,
+        "scene", "abcd", "ep", "frame.jpg")
+    decision = manager.observe(
+        replace(_observation(1), captured_at_monotonic_s=now),
+        features=_features("abcd"), scene_id="scene",
+        visual_matches=({"kind": "lifecycle", "label": visual_label,
+            "confidence": .96, "similarity": .98, "signature_id": "terminal",
+            "meaning": expected},))
+    assert decision.state == expected
+    assert not any("gameplay HUD" in item for item in decision.evidence)
 
 
 def test_retained_game_screenshots_decode_and_stale_lifecycle_evidence_is_rejected():
@@ -63,8 +87,8 @@ def test_retained_game_screenshots_decode_and_stale_lifecycle_evidence_is_reject
         manager = VisualLifecycleManager(ocr_executable=None)
         manager.state = "recovery_exhausted"
         manager._text = "SCORE 2"
-        manager._text_source = _OcrResult("SCORE 2", "old-episode:1", now,
-                                          "current-scene", "abcd", "old-episode")
+        manager._text_source = _OcrResult("SCORE 2", "old-episode:1", None, now, False,
+            index * .2, "current-scene", "abcd", "old-episode", str(path))
         observation = HarnessObservation(index, index * .2, screenshot_path=path,
             episode_id="new-episode", observation_id=f"new-episode:{index}",
             captured_at_monotonic_s=now, scene_id="current-scene")
@@ -529,12 +553,42 @@ def test_delayed_ocr_is_discarded_when_capture_or_scene_is_stale():
         future = asyncio.get_running_loop().create_future()
         future.set_result("GAME OVER")
         manager._task = future
-        manager._task_source = ("old-observation", time.monotonic() - .1, "same-scene", "ffffffffffffffff")
+        manager._task_source = ("old-observation", None, time.monotonic() - .1,
+            False, 0.0, "same-scene", "ffffffffffffffff", "ep", None)
         result = manager.observe(_observation(1), features=_features("0000000000000000"),
             scene_id="same-scene")
         assert manager._text == ""
         assert result.state == "uncertain"
         await asyncio.sleep(0)
+    asyncio.run(run())
+
+
+def test_ocr_rejection_provenance_uses_visual_frame_capture_metadata(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    import harnesses.lifecycle as lifecycle
+
+    async def run():
+        monkeypatch.setattr(lifecycle, "_ocr_image", lambda *_args: "INVALID ACTION")
+        manager = VisualLifecycleManager(enabled=True, ocr_executable="tesseract")
+        payload = BytesIO()
+        Image.new("RGB", (80, 60), "white").save(payload, format="JPEG")
+        captured = time.monotonic() - .01
+        frame = preprocess_frame(CapturedFrame(42, "ep", captured, captured,
+            payload.getvalue()))
+        observation = replace(_observation(2), visual_frame=frame,
+            screenshot_path=None, captured_at_monotonic_s=captured + .02,
+            capture_timestamp_uncertain=False)
+        manager.observe(observation, features=_features("abcd"), scene_id="ep:0")
+        assert manager._task_source[1] == 42
+        assert manager._task_source[2] == captured
+        assert manager._task_source[3] is False
+        await manager._task
+        manager.observe(replace(observation, step_index=3, t=.6),
+            features=_features("abcd"), scene_id="ep:0")
+        assert manager._text_source.frame_id == 42
+        assert manager._text_source.captured_at_monotonic_s == captured
     asyncio.run(run())
 
 
@@ -750,6 +804,62 @@ def test_hybrid_lifecycle_action_uses_existing_proposal_and_release_authority(tm
                     harness.last_trace["decision_phase_latency_s"])
         assert abs(harness.lifecycle_manager.metrics["recovery_latency_s"][0] - 1.35) < 1e-6
         assert all(action.get("key") != "Space" for action in third.decision.plan.actions)
+        await harness.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("with_visual_frame", "timestamp_uncertain"), [
+    (False, False), (True, False), (True, True)])
+def test_hybrid_decide_recognizes_rejection_from_source_frame(
+        tmp_path, with_visual_frame, timestamp_uncertain):
+    async def run():
+        from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+        game = GameDefinition(game_name="test", game_rules="Click targets with the mouse.",
+            game_roles=[PlayerRole(name="player", controls=RoleControls(allowed_keys={"Space"}),
+                context=RoleContext(role_description="player", control_notes="Use mouse"))],
+            width=100, height=100)
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
+            explorer_config=ExplorerConfig(seed=67), lifecycle_enabled=False,
+            action_rejection_enabled=True)
+        await harness.activate(HarnessContext("test", game, None, ActionContract(), seed=67))
+        harness._schedule = lambda observation: None
+        harness.visual_knowledge.recognize = lambda *_args, **_kwargs: [{
+            "kind": "rejection", "label": "invalid", "meaning": "Invalid action",
+            "signature_id": "rejection-1", "region": (.4, .4, .2, .2),
+            "confidence": .99, "similarity": .99,
+            "associated_action": {"action": "click", "x": .5, "y": .5,
+                "coordinate_space": "normalized"}}]
+        capture = time.monotonic()
+        event = {"event": "mousedown", "action": "click", "client_x": 50,
+            "client_y": 50, "button_name": "left", "source_observation_id": "ep:0",
+            "source_scene_id": "ep:0", "execution_id": "exec-1", "action_index": 0,
+            "candidate_id": "click-center", "input_dispatch_monotonic_s": capture - .05}
+        observation = HarnessObservation(1, .2, screenshot_path=tmp_path / "frame.png",
+            episode_id="ep", observation_id="ep:1", captured_at_monotonic_s=capture,
+            action_outcome=ActionOutcome(input_events=(event,)))
+        Image.new("RGB", (100, 100), "black").save(observation.screenshot_path)
+        if with_visual_frame:
+            payload = observation.screenshot_path.read_bytes()
+            observation = replace(observation, visual_frame=preprocess_frame(CapturedFrame(
+                22, "ep", capture, capture, payload),
+                timestamp_uncertain=timestamp_uncertain),
+                capture_timestamp_uncertain=timestamp_uncertain)
+        await harness.decide(observation)
+        expected_confirmed = not timestamp_uncertain
+        assert harness.metrics["action_rejections"] == int(expected_confirmed), {
+            "cues": harness.metrics.get("rejection_cue_events"),
+            "unattributed": harness.metrics.get("unattributed_rejection_cues"),
+            "scene": harness.scene_id,
+            "history": harness._rejection_dispatch_history,
+            "learned": harness.learned_rejections}
+        cue = harness.metrics["rejection_cue_events"][-1]
+        assert cue["frame_id"] == (22 if with_visual_frame else None)
+        assert cue["observation_id"] == "ep:1"
+        if timestamp_uncertain:
+            assert harness.metrics["unattributed_rejection_cues"] == 1
+            assert not harness.learned_rejections
+        else:
+            assert harness.learned_rejections[-1]["physical_dispatch_id"].startswith("exec-1:")
         await harness.close()
     asyncio.run(run())
 

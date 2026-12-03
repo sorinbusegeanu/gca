@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mem-fraction-static", type=float,
                         help="fraction of device memory reserved for the static model/KV pool")
     args = parser.parse_args(argv)
+    if args.model == "qwen3.5-0.8b-tactical":
+        # Qwen tactical inference is local-only. Keep model resolution inside
+        # the user's existing cache and prevent Hub metadata/download calls.
+        os.environ.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+                           "HF_DATASETS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"})
     profile = load_model(args.model)
     if profile.serve is None:
         parser.error(f"{args.model} has no local serving configuration")
@@ -66,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
             del command[index:min(index + 2, len(command))]
         command.extend((flag, str(value)))
     print("Starting model server:", " ".join(command), flush=True)
-    return subprocess.call(command)
+    return subprocess.call(command, env=os.environ.copy())
 
 
 if __name__ == "__main__":

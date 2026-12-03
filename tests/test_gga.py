@@ -147,7 +147,7 @@ def test_unversioned_standard_gga_dry_run_resolves_canonical_v883(tmp_path, caps
         "--output", str(tmp_path / "default-v88")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.8.3"
+    assert config["benchmark_version"] == "V8.8.4"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300
@@ -168,7 +168,7 @@ def test_v86_profile_setup_uses_model_profile_path_before_gameplay(tmp_path, mon
     async def stop_before_gameplay(**kwargs):
         game = kwargs["game"]
         return {"game_id": game.game_id, "title": game.title, "status": "complete",
-            "normalized_score": 0.0, "score_estimated": False, "model_calls": 0,
+            "raw_score": 0.0, "normalized_score": 0.0, "score_estimated": False, "model_calls": 0,
             "tokens": {}, "duration_s": 0.0, "execution_errors": 0,
             "decision_timeouts": 0, "effective_actions": 0, "latency_samples": {},
             "hybrid": {}}
@@ -194,6 +194,23 @@ def test_v86_profile_setup_uses_model_profile_path_before_gameplay(tmp_path, mon
     results = json.loads((tmp_path / "run" / "results.json").read_text())
     assert results["hybrid_metrics"]["tactical_vlm"]["requests"] == 0
     assert results["hybrid_metrics"]["tactical_vlm"]["latency_s"]["count"] == 0
+
+
+def test_tactical_aggregation_keeps_every_repeated_game_episode():
+    from gca.gga_benchmark import _aggregate_tactical_metrics
+
+    rows = [
+        {"run_id": "run-1", "game_id": "cavebots", "hybrid": {
+            "tactical": {"requests": 2, "submitted": 2, "valid": 2,
+                "latency_s": [.2], "recommendation_age_s": [.1]}}},
+        {"run_id": "run-2", "game_id": "cavebots", "hybrid": {
+            "tactical": {"requests": 3, "submitted": 3, "valid": 1,
+                "latency_s": [.4], "recommendation_age_s": [.3]}}},
+    ]
+    summary = _aggregate_tactical_metrics(rows)
+    assert summary["requests"] == 5
+    assert summary["valid"] == 3
+    assert len(summary["per_game"]) == 2
 
 
 def test_sample_frames_archives_capture_bytes_without_waiting_for_capture_path(tmp_path):

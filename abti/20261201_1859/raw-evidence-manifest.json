@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "run_id": "20261201_1859",
+  "source_directory": "data/experiments/V8.0-corrected/20261201_1859",
+  "destination_directory": "abti/20261201_1859",
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 104857600,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 3369,
+      "sha256": "539dc71ed2e3b0695e1f96ba77beed47c20f4c01a5b1047212d706fc9456005b",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 2354648,
+      "sha256": "3d9faada60db0259e160aee851c0903ccf2279da6154f484621fff0e762c4e67",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261201_1859_r01_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 55926649,
+      "sha256": "c5014a60b91712226ec15936f09ef0a19d28aee1ebe75020cdfbe4f707111f95",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261201_1859_r01_asteroid_capitalist/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261201_1859_r01_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 211,
+      "sha256": "3fe7ff19a67cdf10595643e7b69b7d7dfebdc320ce576e2a9355a3db37de46fc",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261201_1859_r01_asteroid_capitalist/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261201_1859_r01_blarglike/trace.jsonl",
+      "size_bytes": 55912788,
+      "sha256": "27db7cbaf79acce7d7fc3fc607a4495f32eae07ede1d7a05d9e48775f0e991ea",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261201_1859_r01_blarglike/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261201_1859_r01_blarglike/trace_metrics.json",
+      "size_bytes": 211,
+      "sha256": "366bf261bdf0f535c99c49ad1a417c745d6a7130a7edbb8f1f457a3dd8db15c2",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261201_1859_r01_blarglike/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261201_1859_r01_cavebots/trace.jsonl",
+      "size_bytes": 61941827,
+      "sha256": "2cf87c066eb3e94ce51d1701b86c073978223f03ac7f79003bb8ec76cd8c05fd",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261201_1859_r01_cavebots/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261201_1859_r01_cavebots/trace_metrics.json",
+      "size_bytes": 212,
+      "sha256": "c599f15dab9fe2bc2e7300e5932e22bc0948cce831c42a0cba80f9b9d5bff440",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261201_1859_r01_cavebots/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261201_1859_r01_off_line/trace.jsonl",
+      "size_bytes": 50996334,
+      "sha256": "b384438ff2af2c012100098f2daa097377e643b6ba868f69d6f24df6a64f9bfa",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261201_1859_r01_off_line/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261201_1859_r01_off_line/trace_metrics.json",
+      "size_bytes": 213,
+      "sha256": "8d08a89a5520f531b8a9219a7a358e3cefc7a450e646cbaeea95adbf27044883",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261201_1859_r01_off_line/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

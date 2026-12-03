@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "run_id": "20261203_0617",
+  "source_directory": "data/experiments/V8.1f-run2/20261203_0617",
+  "destination_directory": "abti/20261203_0617",
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 104857600,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 3527,
+      "sha256": "c1c2b896cc9a04d6714178597772f9812be8b064b1327e6d8d7a4eaf5484cfdf",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 2514961,
+      "sha256": "351d3fd9a29908a32faaac2a85fdd16f85ce4c0eac8fd9b9d488bda5f5886837",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_0617_r01_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 63304067,
+      "sha256": "3985b52b8ccd20b3cd6e124647b3522acc9df07505cbc7793fce6ab8ac918b8c",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_0617_r01_asteroid_capitalist/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_0617_r01_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 213,
+      "sha256": "de504483dfdc71e81e475fd6d2991ce5f1a0e04b35b5928bf559d595eb373a92",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_0617_r01_asteroid_capitalist/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_0617_r01_blarglike/trace.jsonl",
+      "size_bytes": 59005267,
+      "sha256": "f12ec382703a802562f21924dc119d23b00021645be0e955d42195d8f0174436",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_0617_r01_blarglike/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_0617_r01_blarglike/trace_metrics.json",
+      "size_bytes": 212,
+      "sha256": "c0a0fdfe62ac576c3c86615f5e9dd4c4094fb626911f9ba35016728f1d65fa9c",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_0617_r01_blarglike/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_0617_r01_cavebots/trace.jsonl",
+      "size_bytes": 59306357,
+      "sha256": "50f39a3daca6d79390a248e11a69aec0102412db4e8a65f60df53d0c2cdc6794",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_0617_r01_cavebots/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_0617_r01_cavebots/trace_metrics.json",
+      "size_bytes": 213,
+      "sha256": "e4d1e34801a6ccdffcd62fa272722ca00c32046fc48074c89bc79fbc2bb020ac",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_0617_r01_cavebots/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_0617_r01_off_line/trace.jsonl",
+      "size_bytes": 50050570,
+      "sha256": "de8f71aecc69732338c907cad6dd7c46891e7e6a7026082178ced708719061d4",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_0617_r01_off_line/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_0617_r01_off_line/trace_metrics.json",
+      "size_bytes": 212,
+      "sha256": "096d0702d673bc7ca0ee16c239259321f0a462492eb62f2944c831c77f812ccd",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_0617_r01_off_line/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

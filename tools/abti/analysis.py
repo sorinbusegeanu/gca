@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import gzip
+import hashlib
 import math
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -22,6 +25,249 @@ from . import staged
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ANALYSIS_MODEL = "gpt-6-luna"
 DEFAULT_ANALYSIS_REASONING = "medium"
+GITHUB_FILE_LIMIT_BYTES = 100 * 1024 * 1024
+PUBLISHED_FILE_CHUNK_BYTES = 90 * 1024 * 1024
+_SENSITIVE_KEY = re.compile(
+    r"(?:api[_-]?key|authorization|password|passwd|client[_-]?secret|"
+    r"access[_-]?token|refresh[_-]?token|hf[_-]?token|github[_-]?token|"
+    r"private[_-]?key|credential)", re.I)
+_SENSITIVE_VALUE = re.compile(
+    r"(?i)(?:\bBearer\s+[A-Za-z0-9._~+/-]{12,}|"
+    r"\b(?:hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|"
+    r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{20,})|"
+    r"https?://[^/@\s:]+:[^/@\s]+@|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)")
+
+
+def _scan_sensitive_value(value: Any, *, location: str = "$") -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+    if isinstance(value, dict):
+        for key, child in value.items():
+            key_text = str(key)
+            child_location = f"{location}.{key_text}"
+            if _SENSITIVE_KEY.search(key_text):
+                findings.append({"location": child_location, "kind": "sensitive_field_name"})
+            findings.extend(_scan_sensitive_value(child, location=child_location))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            findings.extend(_scan_sensitive_value(child, location=f"{location}[{index}]"))
+    elif isinstance(value, str):
+        if _SENSITIVE_VALUE.search(value):
+            findings.append({"location": location, "kind": "credential_pattern"})
+    return findings
+
+
+def _scan_raw_file(path: Path) -> list[dict[str, Any]]:
+    """Scan JSON/JSONL raw evidence without placing secret values in diagnostics."""
+    findings: list[dict[str, Any]] = []
+    suffix = path.name
+    if suffix.endswith(".json"):
+        try:
+            findings.extend({"line": 1, **item} for item in
+                            _scan_sensitive_value(json.loads(path.read_text(encoding="utf-8"))))
+            return findings
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            pass
+    with path.open("rb") as stream:
+        for line_number, raw in enumerate(stream, 1):
+            text = raw.decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                parsed = text
+            findings.extend({"line": line_number, **item} for item in _scan_sensitive_value(parsed))
+    return findings
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _copy_atomic(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".raw-", delete=False) as out:
+        temporary = Path(out.name)
+        try:
+            with source.open("rb") as incoming:
+                shutil.copyfileobj(incoming, out, length=1024 * 1024)
+            out.flush()
+            os.fsync(out.fileno())
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+    os.replace(temporary, destination)
+
+
+def _gzip_temp(source: Path, directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=directory, prefix=".raw-gz-", delete=False) as out:
+        temporary = Path(out.name)
+    try:
+        with source.open("rb") as incoming, temporary.open("wb") as raw_out:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, mtime=0) as compressed:
+                shutil.copyfileobj(incoming, compressed, length=1024 * 1024)
+            raw_out.flush()
+            os.fsync(raw_out.fileno())
+        return temporary
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _decompressed_sha256(paths: list[Path]) -> str:
+    digest = hashlib.sha256()
+    with tempfile.NamedTemporaryFile(prefix="abti-raw-gz-", delete=False) as joined:
+        combined = Path(joined.name)
+        try:
+            for path in paths:
+                with path.open("rb") as part:
+                    shutil.copyfileobj(part, joined, length=1024 * 1024)
+            joined.flush()
+        finally:
+            joined.close()
+    try:
+        with gzip.open(combined, "rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        return digest.hexdigest()
+    finally:
+        combined.unlink(missing_ok=True)
+
+
+def _publish_raw_file(source: Path, destination_root: Path, relative: Path, *,
+                      max_file_bytes: int = GITHUB_FILE_LIMIT_BYTES) -> dict[str, Any]:
+    scan = _scan_raw_file(source)
+    source_hash = _sha256_file(source)
+    entry: dict[str, Any] = {"source": str(relative), "size_bytes": source.stat().st_size,
+        "sha256": source_hash, "sensitive_scan": "blocked" if scan else "clean",
+        "findings": scan, "published_files": [], "status": "blocked_sensitive_content" if scan else "pending"}
+    if scan:
+        return entry
+    target = destination_root / relative
+    if source.stat().st_size <= max_file_bytes:
+        if target.exists():
+            published_hash = _sha256_file(target)
+            if published_hash != source_hash:
+                entry["status"] = "published_source_mismatch"
+                entry["published_files"] = [str(target.relative_to(destination_root))]
+                return entry
+        else:
+            _copy_atomic(source, target)
+        entry["published_files"] = [str(target.relative_to(destination_root))]
+    else:
+        compressed_target = target.with_name(target.name + ".gz")
+        existing_parts = sorted(target.parent.glob(target.name + ".gz.part[0-9][0-9][0-9][0-9]"))
+        if compressed_target.exists():
+            published_paths = [compressed_target]
+            published_hash = _decompressed_sha256(published_paths)
+        elif existing_parts:
+            published_paths = existing_parts
+            published_hash = _decompressed_sha256(published_paths)
+        else:
+            temporary = _gzip_temp(source, target.parent)
+            try:
+                if temporary.stat().st_size <= max_file_bytes:
+                    os.replace(temporary, compressed_target)
+                    published_paths = [compressed_target]
+                else:
+                    published_paths = []
+                    chunk_size = min(PUBLISHED_FILE_CHUNK_BYTES, max_file_bytes)
+                    with temporary.open("rb") as stream:
+                        part = 0
+                        while True:
+                            block = stream.read(chunk_size)
+                            if not block:
+                                break
+                            part += 1
+                            published = target.with_name(target.name + f".gz.part{part:04d}")
+                            with tempfile.NamedTemporaryFile(dir=published.parent,
+                                    prefix=".raw-part-", delete=False) as out:
+                                staged_part = Path(out.name)
+                                out.write(block); out.flush(); os.fsync(out.fileno())
+                            os.replace(staged_part, published)
+                            published_paths.append(published)
+            finally:
+                temporary.unlink(missing_ok=True)
+            published_hash = _decompressed_sha256(published_paths)
+        entry["published_files"] = [str(path.relative_to(destination_root)) for path in published_paths]
+        if any(path.stat().st_size > max_file_bytes for path in published_paths):
+            raise ValueError(f"published raw evidence exceeds file-size limit: {relative}")
+        if published_hash != source_hash:
+            entry["status"] = "published_source_mismatch"
+            return entry
+    entry["status"] = "published"
+    return entry
+
+
+def _publish_raw_evidence(root: Path, run_id: str, destination: Path) -> dict[str, Any]:
+    expected: list[tuple[Path, Path]] = [(root / "config.json", Path("config.json")),
+        (root / "results.json", Path("results.json"))]
+    files, missing = [], []
+    episode_root = root / "episodes"
+    episode_dirs = sorted(path for path in episode_root.iterdir() if path.is_dir()) if episode_root.is_dir() else []
+    if not episode_dirs:
+        missing.append({"source": "episodes/", "reason": "no episode evidence directories are available"})
+    for episode in episode_dirs:
+        expected.extend(((episode / "trace.jsonl", Path("episodes") / episode.name / "trace.jsonl"),
+                         (episode / "trace_metrics.json", Path("episodes") / episode.name / "trace_metrics.json")))
+    for source, relative in expected:
+        if not source.is_file():
+            missing.append({"source": str(relative), "reason": "source file is missing"})
+            continue
+        try:
+            files.append(_publish_raw_file(source, destination, relative))
+        except (OSError, ValueError, gzip.BadGzipFile) as exc:
+            missing.append({"source": str(relative), "reason": f"publication failed: {type(exc).__name__}: {exc}"})
+    try:
+        source_directory = str(root.resolve().relative_to(ROOT.resolve()))
+    except ValueError:
+        source_directory = root.name
+    try:
+        destination_directory = str(destination.resolve().relative_to(ROOT.resolve()))
+    except ValueError:
+        destination_directory = destination.name
+    manifest = {"schema_version": 1, "run_id": run_id, "source_directory": source_directory,
+        "destination_directory": destination_directory, "file_limit_bytes": GITHUB_FILE_LIMIT_BYTES,
+        "lossless_gzip_threshold_bytes": GITHUB_FILE_LIMIT_BYTES,
+        "files": files, "missing_evidence": missing,
+        "status": "complete" if not missing and all(row["status"] == "published" for row in files) else "incomplete"}
+    destination.mkdir(parents=True, exist_ok=True)
+    staged.atomic_json(destination / "raw-evidence-manifest.json", manifest)
+    return manifest
+
+
+def _git_run_directory(run_id: str, root: Path, config: dict[str, Any]) -> Path:
+    """Keep same timestamp run IDs from different versions in separate folders."""
+    base = ROOT / "abti" / run_id
+    source = str(root.resolve())
+    try:
+        source_relative = str(root.resolve().relative_to(ROOT.resolve()))
+    except ValueError:
+        source_relative = root.name
+    existing_manifest = _read_json(base / "raw-evidence-manifest.json") if base.is_dir() else {}
+    existing_analysis = _read_json(base / "analysis.json") if base.is_dir() else {}
+    existing_source = (existing_manifest.get("source_directory") or
+        existing_analysis.get("artifact_directory"))
+    if existing_source is None and (base / "config.json").is_file():
+        existing_config = _read_json(base / "config.json")
+        if existing_config != config:
+            existing_source = "different_published_configuration"
+    if not base.exists() or existing_source in {None, source, source_relative}:
+        return base
+    version = re.sub(r"[^A-Za-z0-9._-]+", "_", str(config.get("benchmark_version") or "unknown"))
+    candidate = ROOT / "abti" / f"{run_id}--{version}"
+    suffix = 2
+    while candidate.exists():
+        manifest = _read_json(candidate / "raw-evidence-manifest.json")
+        if manifest.get("source_directory") in {source, source_relative}:
+            return candidate
+        candidate = ROOT / "abti" / f"{run_id}--{version}-{suffix}"
+        suffix += 1
+    return candidate
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -85,10 +331,51 @@ def _result_games(results: dict[str, Any]) -> dict[str, dict[str, Any]]:
             for row in run.get("games", []) if isinstance(row, dict)}
 
 
+def _result_game_rows(results: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return every game episode without collapsing repeated runs by game ID."""
+    runs = [run for run in results.get("runs", []) if isinstance(run, dict)]
+    if runs:
+        return [{**row, "run_id": row.get("run_id") or run.get("run_id"),
+                 "run_seed": row.get("run_seed", run.get("seed"))}
+                for run in runs for row in run.get("games", []) if isinstance(row, dict)]
+    games = results.get("games", {})
+    return list(games.values()) if isinstance(games, dict) else [row for row in games if isinstance(row, dict)]
+
+
+def _results_complete(results: dict[str, Any], config: dict[str, Any]) -> bool:
+    runs = [run for run in results.get("runs", []) if isinstance(run, dict)]
+    expected_runs = int(config.get("runs", len(runs) or 1))
+    expected_games = [str(game) for game in (config.get("games") or OFFICIAL_GAME_ORDER)]
+    if results.get("status") != "complete" or len(runs) != expected_runs:
+        return False
+    for run in runs:
+        rows = [row for row in run.get("games", []) if isinstance(row, dict)]
+        by_game: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            by_game.setdefault(str(row.get("game_id")), []).append(row)
+        if set(by_game) != set(expected_games):
+            return False
+        for game in expected_games:
+            matching = by_game[game]
+            if (len(matching) != 1 or matching[0].get("status") != "complete" or
+                    matching[0].get("score_estimated") or
+                    not isinstance(matching[0].get("raw_score"), (int, float)) or
+                    not math.isfinite(matching[0]["raw_score"]) or
+                    not isinstance(matching[0].get("normalized_score"), (int, float)) or
+                    not math.isfinite(matching[0]["normalized_score"])):
+                return False
+    total = expected_runs * len(expected_games)
+    scored = sum(1 for row in _result_game_rows(results)
+        if row.get("status") == "complete" and not row.get("score_estimated") and
+        isinstance(row.get("raw_score"), (int, float)) and math.isfinite(row["raw_score"]) and
+        isinstance(row.get("normalized_score"), (int, float)) and math.isfinite(row["normalized_score"]))
+    return total > 0 and scored == total
+
+
 def _metrics(results: dict[str, Any]) -> dict[str, Any]:
     metrics = results.get("metrics")
     if isinstance(metrics, dict) and metrics: return metrics
-    rows = list(_result_games(results).values())
+    rows = _result_game_rows(results)
     return {"model_calls": sum(int(r.get("model_calls", 0) or 0) for r in rows),
         "execution_errors": sum(int(r.get("execution_errors", r.get("action_failures", 0)) or 0) for r in rows),
         "decision_timeouts": sum(int(r.get("decision_timeouts", 0) or 0) for r in rows),
@@ -99,37 +386,55 @@ def _reference_info(results: dict[str, Any], config: dict[str, Any], references:
     current_protocol = (config.get("duration_s_per_game"), tuple(config.get("games") or []), config.get("runs"), config.get("seed"))
     current_invalid = bool(_profile_mismatches(config))
     current_games = _result_games(results)
+    current_rows = _result_game_rows(results)
     output = []
     for path in references:
         old = _read_results(path)
         old_config = old.get("config") or _read_json(path / "config.json")
         old_protocol = (old_config.get("duration_s_per_game"), tuple(old_config.get("games") or []), old_config.get("runs"), old_config.get("seed"))
         protocol_same = current_protocol == old_protocol
-        old_complete = old.get("status") == "complete" and all(
-            old_games_row.get("status") == "complete" and
-            isinstance(old_games_row.get("normalized_score"), (int, float))
-            for old_games_row in _result_games(old).values()) and len(_result_games(old)) >= len(OFFICIAL_GAME_ORDER)
-        current_complete = (results.get("status") == "complete" and
-            len(current_games) >= len(OFFICIAL_GAME_ORDER) and all(
-                current_games.get(game, {}).get("status") == "complete" and
-                isinstance(current_games.get(game, {}).get("normalized_score"), (int, float)) and
-                math.isfinite(current_games[game]["normalized_score"])
-                for game in OFFICIAL_GAME_ORDER))
+        old_complete = _results_complete(old, old_config)
+        current_complete = _results_complete(results, config)
         old_metrics = old.get("hybrid_metrics") or {}
         current_metrics = results.get("hybrid_metrics") or {}
         def tactical_operational(cfg, hybrid):
             tactical_cfg = cfg.get("tactical_vlm") or {}
             tactical_metrics = hybrid.get("tactical_vlm") or {}
             warmup = tactical_cfg.get("warmup") or {}
-            return bool(tactical_cfg.get("enabled") and
-                (warmup.get("status") in {"ready", "complete", "success"} or
-                 tactical_metrics.get("requests", 0) > 0 and tactical_metrics.get("errors", 0) == 0))
+            ownership_available = tactical_cfg.get("server_ownership") in {
+                "managed_local", "preexisting_endpoint", "external"}
+            warmup_available = (isinstance(warmup, dict) and
+                warmup.get("status") in {"ready", "complete", "success"})
+            successful_gameplay = (int(tactical_metrics.get("submitted", 0) or 0) > 0 and
+                int(tactical_metrics.get("requests", 0) or 0) > 0 and
+                int(tactical_metrics.get("valid", 0) or 0) > 0)
+            return bool(tactical_cfg.get("enabled") and ownership_available and
+                warmup_available and successful_gameplay)
         capability_compatible = (
             (config.get("capabilities") or {}) == (old_config.get("capabilities") or {}) and
             tactical_operational(config, current_metrics) == tactical_operational(old_config, old_metrics))
         expected = (protocol_same and current_complete and old_complete and capability_compatible and
                     not current_invalid and not _profile_mismatches(old_config))
-        old_games = _result_games(old)
+        old_rows = _result_game_rows(old)
+        old_by_game: dict[str, list[dict[str, Any]]] = {}
+        current_by_game: dict[str, list[dict[str, Any]]] = {}
+        for row in old_rows:
+            old_by_game.setdefault(str(row.get("game_id")), []).append(row)
+        for row in current_rows:
+            current_by_game.setdefault(str(row.get("game_id")), []).append(row)
+        comparison_games = {}
+        for game in (config.get("games") or OFFICIAL_GAME_ORDER):
+            current_scores = [row.get("normalized_score") for row in current_by_game.get(str(game), [])
+                if isinstance(row.get("normalized_score"), (int, float)) and math.isfinite(row["normalized_score"])]
+            reference_scores = [row.get("normalized_score") for row in old_by_game.get(str(game), [])
+                if isinstance(row.get("normalized_score"), (int, float)) and math.isfinite(row["normalized_score"])]
+            comparison_games[str(game)] = {
+                "current": statistics.fmean(current_scores) if current_scores else None,
+                "reference": statistics.fmean(reference_scores) if reference_scores else None,
+                "current_episodes": current_scores, "reference_episodes": reference_scores,
+                "episode_count_current": len(current_scores),
+                "episode_count_reference": len(reference_scores),
+            }
         output.append({"path": str(path), "reference_label": old_config.get("benchmark_version") or path.parent.name,
             "current_duration_s_per_game": config.get("duration_s_per_game"),
             "reference_duration_s_per_game": old_config.get("duration_s_per_game"),
@@ -145,7 +450,7 @@ def _reference_info(results: dict[str, Any], config: dict[str, Any], references:
                 "incomplete_current_run" if not current_complete else "historical_context",
             "aggregate_score": old.get("aggregate_score"),
             "aggregate_delta": results.get("aggregate_score") - old["aggregate_score"] if isinstance(results.get("aggregate_score"),(int,float)) and isinstance(old.get("aggregate_score"),(int,float)) else None,
-            "games": {game: {"current": current_games.get(game, {}).get("normalized_score"), "reference": old_games.get(game, {}).get("normalized_score")} for game in OFFICIAL_GAME_ORDER}})
+            "games": comparison_games})
     return output
 
 
@@ -208,10 +513,12 @@ def _score_distributions(results: dict[str, Any]) -> dict[str, dict[str, dict[st
     def summarize(values: list[float]) -> dict[str, Any]:
         if not values:
             return {"n": 0, "mean": None, "median": None, "min": None, "max": None, "stdev": None}
-        return {"n": len(values), "mean": round(statistics.fmean(values), 6),
-            "median": round(statistics.median(values), 6), "min": round(min(values), 6),
-            "max": round(max(values), 6),
-            "stdev": round(statistics.stdev(values), 6) if len(values) > 1 else None}
+        # Preserve machine-readable precision. Markdown formatting may round for
+        # display, but comparisons and downstream tooling use the original values.
+        return {"n": len(values), "mean": statistics.fmean(values),
+            "median": statistics.median(values), "min": min(values),
+            "max": max(values),
+            "stdev": statistics.stdev(values) if len(values) > 1 else None}
     result: dict[str, dict[str, dict[str, Any]]] = {"Aggregate": {}}
     aggregate_values = [float(run["aggregate_score"]) for run in runs
         if isinstance(run.get("aggregate_score"), (int, float)) and math.isfinite(run["aggregate_score"])]
@@ -270,6 +577,33 @@ def _benchmark_report(data: dict[str, Any]) -> str:
         if row.get("strategic_request_types") or row.get("strategic_request_outcomes"):
             lines.append(f"| {game} strategic request types | `{json.dumps(row.get('strategic_request_types', {}), sort_keys=True)}` |")
             lines.append(f"| {game} strategic request outcomes | `{json.dumps(row.get('strategic_request_outcomes', {}), sort_keys=True)}` |")
+    visual_rows = [(f"{row.get('run_id', 'run')}/{row.get('game_id', 'unknown')}",
+                    row.get("visual_processing") or {})
+                   for row in benchmark.get("episodes", [])
+                   if isinstance(row, dict) and row.get("visual_processing")]
+    if visual_rows:
+        lines += ["", "## Visual processing throughput", "",
+            "| Game | Capture FPS | Preprocessing FPS | Worker FPS | Frame age mean (s) | Preprocess drops | Worker drops |",
+            "|---|---:|---:|---|---:|---:|---|"]
+        for game, visual in visual_rows:
+            lines.append(f"| {game} | {visual.get('capture_fps_mean', 'N/A')} | "
+                f"{visual.get('preprocessing_throughput_hz_mean', 'N/A')} | "
+                f"`{json.dumps(visual.get('visual_worker_throughput_hz', {}), sort_keys=True)}` | "
+                f"{visual.get('frame_age_mean_s', 'N/A')} | {visual.get('dropped_frames', 'N/A')} | "
+                f"`{json.dumps(visual.get('visual_worker_dropped_frames', {}), sort_keys=True)}` |")
+    frequency_rows = [(f"{row.get('run_id', 'run')}/{row.get('game_id', 'unknown')}",
+                       row.get("inference_frequency_hz"))
+                      for row in benchmark.get("episodes", [])
+                      if isinstance(row, dict) and row.get("inference_frequency_hz")]
+    if frequency_rows:
+        lines += ["", "## Inference frequency", "",
+            "| Game | Model requests Hz | Strategic requests Hz | Tactical submitted Hz | Tactical successful Hz |",
+            "|---|---:|---:|---:|---:|"]
+        for game, frequencies in frequency_rows:
+            lines.append(f"| {game} | {frequencies.get('all_model_requests', 'N/A')} | "
+                f"{frequencies.get('strategic_requests', 'N/A')} | "
+                f"{frequencies.get('tactical_submitted', 'N/A')} | "
+                f"{frequencies.get('tactical_successful', 'N/A')} |")
     tactical = (benchmark.get("hybrid_metrics") or {}).get("tactical_vlm")
     if tactical:
         lines += ["", "## Tactical VLM", "",
@@ -719,12 +1053,28 @@ def _improvements_report(investigation: dict[str, Any]) -> str:
 def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, Any], *, report_label=None) -> None:
     out=root/"abti"
     run_id=str(data["benchmark"]["config"].get("run_id") or root.name)
-    mirrors=(out,ROOT/"abti"/run_id)
+    git_run_directory = _git_run_directory(run_id, root, data["benchmark"]["config"])
+    mirrors=(out, git_run_directory)
     if report_label:
-        mirrors = tuple(directory / report_label for directory in mirrors)
-        out = mirrors[0]
+        out = out / report_label
+        mirrors = (out, git_run_directory, git_run_directory / report_label)
     for directory in mirrors: _archive_prior_reports(directory)
+    raw_manifest = _publish_raw_evidence(root, run_id, git_run_directory)
     benchmark=_benchmark_report(data)
+    missing_evidence = raw_manifest.get("missing_evidence", [])
+    blocked_files = [row for row in raw_manifest.get("files", [])
+                     if row.get("status") != "published"]
+    benchmark += "\n## Published raw evidence\n\n"
+    benchmark += (f"- Publication status: `{raw_manifest.get('status')}`; "
+        f"files: `{sum(row.get('status') == 'published' for row in raw_manifest.get('files', []))}`; "
+        f"missing/failed: `{len(missing_evidence) + len(blocked_files)}`.\n")
+    if missing_evidence or blocked_files:
+        benchmark += "\nRaw evidence requiring attention:\n\n"
+        for row in missing_evidence:
+            benchmark += f"- `{row.get('source')}` — {row.get('reason')}\n"
+        for row in blocked_files:
+            kinds = ", ".join(sorted({item.get('kind', 'sensitive') for item in row.get('findings', [])}))
+            benchmark += f"- `{row.get('source')}` — {row.get('status')}; findings: {kinds or 'publication issue'}\n"
     summary=_summary_report(data)
     trace=_deterministic_report(data["checks"])
     coverage = data.get("original_checklist_coverage", [])
@@ -781,6 +1131,8 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     for directory in mirrors:
         staged.atomic_json(directory/"proposed-issue-register-updates.json",
                            data["proposed_issue_register_updates"])
+    staged.atomic_json(git_run_directory / "proposed-issue-register-updates.json",
+                       data["proposed_issue_register_updates"])
     # Retire only superseded ABTI analysis products for this reanalysed run.
     for name in ("evidence-index.json","evidence-packages.json","investigation-queue.json","improvements.json","investigation.json"):
         (out/name).unlink(missing_ok=True)
@@ -822,7 +1174,7 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
         summary["benchmark_metrics"]={k:row.get(k) for k in ("latency_s","model_calls","effective_actions","effective_actions_per_s","execution_errors","decision_timeouts")}
     metrics=_metrics(results)
     benchmark={"status":results.get("status"),"aggregate_score":results.get("aggregate_score"),"scoring_coverage":results.get("scoring_coverage") or metrics.get("scoring_coverage"),
-        "config":config,"games":games,"metrics":metrics,
+        "config":config,"games":games,"episodes":_result_game_rows(results),"metrics":metrics,
         "artifact_storage":results.get("artifact_storage"),
         "hybrid_metrics":results.get("hybrid_metrics")}
     data={"schema_version":2,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"artifact_directory":str(root),

@@ -196,6 +196,7 @@ class TacticalServerManager:
     def __init__(self, *, profile_name: str, endpoint: str, precision: str = "bfloat16",
                  startup_timeout_s: float = 600.0, log_path: Path | None = None,
                  interpreter: str | None = None,
+                 expected_model: str | None = None,
                  probe: Callable[[str], Any] | None = None,
                  spawn: Callable[..., Any] | None = None):
         if precision not in {"auto", "bfloat16", "float16", "float32"}:
@@ -208,6 +209,8 @@ class TacticalServerManager:
         self.startup_timeout_s = startup_timeout_s
         self.log_path = log_path
         self.interpreter = str(interpreter or __import__("sys").executable)
+        self.expected_model = str(expected_model or {
+            "qwen3.5-0.8b-tactical": "Qwen/Qwen3.5-0.8B"}.get(profile_name, profile_name))
         self.command: tuple[str, ...] = ()
         self._probe_override = probe
         self._spawn_override = spawn
@@ -223,13 +226,20 @@ class TacticalServerManager:
                 self.process.kill()
 
     def _probe(self, endpoint: str) -> bool:
-        if self._probe_override is not None:
-            return bool(self._probe_override(endpoint))
         try:
-            with urlopen(endpoint + "/models", timeout=1.0) as response:
-                if not 200 <= int(response.status) < 300:
+            if self._probe_override is not None:
+                advertised = self._probe_override(endpoint)
+                if isinstance(advertised, bool):
                     return False
-                return 200 <= int(response.status) < 300
+            else:
+                with urlopen(endpoint + "/models", timeout=1.0) as response:
+                    if not 200 <= int(response.status) < 300:
+                        return False
+                    advertised = json.loads(response.read().decode("utf-8"))
+            rows = advertised.get("data", []) if isinstance(advertised, dict) else advertised
+            served = {str(row.get("id", "")).casefold().rstrip("/")
+                      for row in rows if isinstance(row, dict)}
+            return self.expected_model.casefold().rstrip("/") in served
         except Exception:
             return False
 
@@ -252,8 +262,15 @@ class TacticalServerManager:
         # selected isolated interpreter.  Keep them discoverable even when the
         # benchmark itself runs from a different Python environment.
         env = dict(os.environ)
-        interpreter_bin = str(Path(self.interpreter).resolve().parent)
+        # Preserve the configured venv path even when its python executable is
+        # a symlink to a system interpreter outside that venv.
+        interpreter_bin = os.path.dirname(os.path.abspath(os.path.expanduser(self.interpreter)))
         env["PATH"] = interpreter_bin + os.pathsep + env.get("PATH", "")
+        # This profile is explicitly local inference. Hugging Face resolution
+        # must use the existing cache and fail locally when files are absent;
+        # it must never turn a benchmark inference into a Hub request.
+        env.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+                    "HF_DATASETS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"})
         kwargs["env"] = env
         self.process = await spawn(self.interpreter, *command, **kwargs)
         self.ownership = "managed_local"

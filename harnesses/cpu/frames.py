@@ -144,6 +144,8 @@ class FramePreprocessor:
         self.dropped_input = 0
         self.last_error: str | None = None
         self.processing_s: deque[float] = deque(maxlen=256)
+        self.completed_at_monotonic_s: deque[float] = deque(maxlen=256)
+        self.processed_count = 0
         self._lock = threading.Lock()
         self.episode_id = "unassigned"
         self._subscribers: list[VisualAlgorithmWorker] = []
@@ -152,6 +154,18 @@ class FramePreprocessor:
 
     def subscribe(self, worker: "VisualAlgorithmWorker") -> None:
         self._subscribers.append(worker)
+
+    def performance_snapshot(self) -> dict[str, object]:
+        with self._lock:
+            stamps = tuple(self.completed_at_monotonic_s)
+            count = self.processed_count
+            latency = self.processing_s[-1] if self.processing_s else None
+            dropped = self.dropped_input
+        throughput = ((len(stamps) - 1) / (stamps[-1] - stamps[0])
+                      if len(stamps) > 1 and stamps[-1] > stamps[0] else None)
+        return {"processed_frames": count, "throughput_hz": throughput,
+            "last_latency_s": latency, "dropped_frames": dropped,
+            "queue_occupancy": self.input.qsize()}
 
     def submit(self, frame: CapturedFrame, *, timestamp_uncertain: bool = False) -> None:
         try:
@@ -192,6 +206,10 @@ class FramePreprocessor:
                 break
         for subscriber in tuple(self._subscribers):
             subscriber.reset_episode(episode_id)
+        with self._lock:
+            self.completed_at_monotonic_s.clear()
+            self.processing_s.clear()
+            self.processed_count = 0
 
     def _run(self) -> None:
         while True:
@@ -206,6 +224,9 @@ class FramePreprocessor:
                     self.output.publish(result)
                     for subscriber in tuple(self._subscribers):
                         subscriber.publish(result)
+                    with self._lock:
+                        self.processed_count += 1
+                        self.completed_at_monotonic_s.append(time.monotonic())
                 else:
                     self.last_error = f"episode mismatch: worker={self.episode_id} frame={packet.episode_id}"
             except (OSError, ValueError) as exc:
@@ -252,6 +273,10 @@ class VisualAlgorithmWorker:
         self.output: LatestQueue[VisualProcessingResult] = LatestQueue(5)
         self.dropped = 0
         self._last_processed_at = 0.0
+        self.processed_count = 0
+        self.processing_s: deque[float] = deque(maxlen=256)
+        self.completed_at_monotonic_s: deque[float] = deque(maxlen=256)
+        self._stats_lock = threading.Lock()
         self.episode_id = "unassigned"
         self._thread = threading.Thread(target=self._run,
             name=f"gca-visual-{producer_id}", daemon=True)
@@ -286,6 +311,18 @@ class VisualAlgorithmWorker:
              result.captured_at_monotonic_s <= not_after_monotonic_s + .001)]
         return max(candidates, key=lambda result: result.captured_at_monotonic_s, default=None)
 
+    def performance_snapshot(self) -> dict[str, object]:
+        with self._stats_lock:
+            stamps = tuple(self.completed_at_monotonic_s)
+            count = self.processed_count
+            latency = self.processing_s[-1] if self.processing_s else None
+            dropped = self.dropped
+        throughput = ((len(stamps) - 1) / (stamps[-1] - stamps[0])
+                      if len(stamps) > 1 and stamps[-1] > stamps[0] else None)
+        return {"processed_frames": count, "throughput_hz": throughput,
+            "last_latency_s": latency, "dropped_frames": dropped,
+            "queue_occupancy": self._input.qsize()}
+
     def reset_episode(self, episode_id: str) -> None:
         self.episode_id = episode_id
         while True:
@@ -294,6 +331,10 @@ class VisualAlgorithmWorker:
             except queue.Empty:
                 break
         self.output.drain()
+        with self._stats_lock:
+            self.completed_at_monotonic_s.clear()
+            self.processing_s.clear()
+            self.processed_count = 0
 
     def _run(self) -> None:
         while True:
@@ -313,6 +354,10 @@ class VisualAlgorithmWorker:
                         frame.episode_id, frame.frame_id, frame.captured_at_monotonic_s,
                         created, max(0.0, min(1.0, float(confidence))), payload,
                         time.perf_counter() - started))
+                    with self._stats_lock:
+                        self.processed_count += 1
+                        self.processing_s.append(time.perf_counter() - started)
+                        self.completed_at_monotonic_s.append(time.monotonic())
             except Exception:
                 continue
             finally:

@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "run_id": "20261203_1634",
+  "source_directory": "data/experiments/V8.6.2/20261203_1634",
+  "destination_directory": "abti/20261203_1634--V8.6.2",
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 104857600,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 5281,
+      "sha256": "91a42dc9ad7ea7a9643fe122a1ad7ff5f0b368f5e07d0ff1e0a78455713907ef",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_1634_r01_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 15794,
+      "sha256": "62268093a1a2d2e4a2e5b5ee2ffe25433e6f50dbd3e52eb829dbb50a8eb8aaa2",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_1634_r01_asteroid_capitalist/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_1634_r01_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 210,
+      "sha256": "d1c73e98647c653c3da86ecf0e581ed8394e304234be2238eefcdf17adb7b531",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_1634_r01_asteroid_capitalist/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_1634_r01_blarglike/trace.jsonl",
+      "size_bytes": 114243,
+      "sha256": "3f8d162b138b1c8c2412d9fd28d5e561664b63d88ab41d4dba6ddbd81543d8ce",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_1634_r01_blarglike/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_1634_r01_blarglike/trace_metrics.json",
+      "size_bytes": 210,
+      "sha256": "f6299dbc754fe8750b254c6c4454bc5a0cb0f34814a3920eea46a6e5bcc36dda",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_1634_r01_blarglike/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_1634_r01_cavebots/trace.jsonl",
+      "size_bytes": 1374,
+      "sha256": "ec5eebe729e4d13dc2621fa2ae1207055b228037113d89f6e0bc7e06cc1b8e55",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_1634_r01_cavebots/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261203_1634_r01_cavebots/trace_metrics.json",
+      "size_bytes": 207,
+      "sha256": "920723d6458ddede78dff6e754dd127aa5f884b60b6d49ee324c922797a4a06b",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261203_1634_r01_cavebots/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [
+    {
+      "source": "results.json",
+      "reason": "source file is missing"
+    }
+  ],
+  "status": "incomplete"
+}
