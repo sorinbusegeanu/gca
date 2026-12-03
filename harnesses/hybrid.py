@@ -1981,7 +1981,8 @@ class HybridHarness:
             "context_text_chars": [], "temporal_memory_bytes": [],
             "strategic_objective_updates": 0, "same_objective_continuations": 0,
             "objective_validation_errors": [],
-            "indicator_validation_errors": [], "objective_reward_events": [],
+            "indicator_validation_errors": [], "capability_request_routes": [],
+            "objective_reward_events": [],
             "objective_reward_measurements": [], "objective_reward_learning_updates": [],
             "objective_reward_execution_feedback": [],
             "execution_objectives": [], "mechanics_hypotheses": [],
@@ -2116,6 +2117,7 @@ class HybridHarness:
         return None
 
     def _select_v81c_request_type(self, observation: HarnessObservation) -> str:
+        route_reason = "ordinary_coaching"
         mandatory = self._select_mandatory_capability_request(observation)
         state = self.lifecycle_manager.recovery_context_state
         urgent_lifecycle = (mandatory == "lifecycle_recovery" and (
@@ -2124,6 +2126,8 @@ class HybridHarness:
             self.lifecycle_manager._pending_action is not None or
             self.lifecycle_manager._awaiting_transition))
         if urgent_lifecycle:
+            route_reason = "urgent_lifecycle_intervention_or_verification"
+            self._last_capability_route_reason = route_reason
             return mandatory
         kinds = {str(event.get("kind")) for event in self._v7_trigger_events}
         if ((self.response_mode == "v8.1c-coaching" or self.objective_reward_mode != "disabled")
@@ -2131,6 +2135,8 @@ class HybridHarness:
                 self._objective_init_attempts < 5 and
                 time.monotonic() - self._objective_init_last_request_s >=
                     (30.0 if self._objective_init_attempts else 0.0)):
+            route_reason = "initialize_primary_and_intermediate_objectives"
+            self._last_capability_route_reason = route_reason
             return "objective_understanding"
         if self.objective_reward_mode != "disabled":
             engine = self.objective_reward_engine
@@ -2139,15 +2145,22 @@ class HybridHarness:
             missing_or_stale = not engine.indicators or no_measurements or unhealthy
             if (missing_or_stale and self._reward_discovery_attempts < 5 and
                     time.monotonic() - self._reward_discovery_last_request_s >= 30.0):
+                route_reason = ("discover_visible_objective_indicators" if not engine.indicators else
+                    "rediscover_missing_or_unhealthy_objective_indicators")
+                self._last_capability_route_reason = route_reason
                 return "indicator_discovery"
         # Lifecycle and rejection investigations remain available, but cannot
         # repeatedly starve objective initialization and indicator discovery.
         if mandatory is not None:
+            route_reason = "bounded_lifecycle_or_rejection_investigation"
+            self._last_capability_route_reason = route_reason
             return mandatory
         if (self.capabilities.entity_discovery and
                 self._entity_discovery_attempts < 3 and
                 time.monotonic() - self._entity_discovery_last_request_s >= 30.0 and
                 (not self.visual_entity_descriptions or self._visual_entity_refinement_due())):
+            route_reason = "discover_or_refine_visual_entities"
+            self._last_capability_route_reason = route_reason
             return "entity_discovery"
         strategy_kinds = {"objective_completed", "strategy_failure", "strategy_regression",
             "controller_failure", "opportunity_discovered", "threat_change", "resource_change",
@@ -2155,11 +2168,15 @@ class HybridHarness:
         if (self._strategy_version > 0 and
                 (self._strategy_last_outcome in {"failed", "regressing", "stagnant", "completed"}
                  or bool(kinds & strategy_kinds))):
+            route_reason = "strategy_outcome_or_event_requires_review"
+            self._last_capability_route_reason = route_reason
             return "strategy_reassessment"
         if self.capabilities.mechanics_experiments and kinds & {
                 "action_loop", "stagnation", "mechanic_candidate", "action_rejection",
                 "action_effect_uncertain", "objective_unexplained_change",
                 "entity_discovered"}:
+            route_reason = "uncertain_or_unproductive_mechanics_requires_experiment"
+            self._last_capability_route_reason = route_reason
             return "mechanics_discovery"
         if self.capabilities.reusable_behaviors and self._active_generated_runtime is None and (
                 self._lifecycle_macro_proposal is None and
@@ -2167,9 +2184,24 @@ class HybridHarness:
             recent = self.temporal_memory.summary(limit=5)["effects"]
             signatures = [json.dumps(item.get("actions", []), sort_keys=True) for item in recent]
             if signatures and len(set(signatures)) <= 2:
+                route_reason = "repeated_action_sequence_suggests_controller_development"
+                self._last_capability_route_reason = route_reason
                 return "controller_development"
+        blocked = []
+        if (self.objective_reward_mode != "disabled" and
+                not self.strategic_state.get("objective_model") and
+                self._objective_init_attempts >= 5):
+            blocked.append("objective_initialization_retry_budget_exhausted")
+        if (self.objective_reward_mode != "disabled" and
+                not self.objective_reward_engine.indicators and
+                self._reward_discovery_attempts >= 5):
+            blocked.append("indicator_discovery_retry_budget_exhausted")
+        if blocked:
+            route_reason += "; " + ", ".join(blocked)
         if self.response_mode != "v8.1c-coaching":
+            self._last_capability_route_reason = route_reason
             return "minimal_coaching"
+        self._last_capability_route_reason = route_reason
         return "minimal_coaching"
 
     def _minimal_context(self, observation: HarnessObservation, request_type: str,
@@ -5932,6 +5964,21 @@ class HybridHarness:
             self._strategy_last_outcome = "reassessment_requested"
             self.metrics.setdefault("strategy_reassessment_requests", 0)
             self.metrics["strategy_reassessment_requests"] += 1
+        if request_type != "minimal_coaching":
+            route_record = {"request_id": request.request_id,
+                "observation_id": request.observation_id, "request_type": request_type,
+                "reason": getattr(self, "_last_capability_route_reason", request_type),
+                "objective_attempts": self._objective_init_attempts,
+                "indicator_attempts": self._reward_discovery_attempts,
+                "lifecycle_state": self.lifecycle_manager.recovery_context_state}
+            self.metrics["capability_request_routes"] = [
+                *self.metrics.get("capability_request_routes", ())[-127:], route_record]
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("capability.request_routed", route_record,
+                    elapsed_s=observation.t,
+                    correlations={"request_id": request.request_id,
+                        "observation_id": request.observation_id}, critical=True)
         self.metrics.setdefault("request_types", {}).setdefault(request_type, 0)
         self.metrics["request_types"][request_type] += 1
         self.metrics["context_assembly_s"].append(time.monotonic() - source_time)
@@ -6257,9 +6304,28 @@ class HybridHarness:
                                             raise ValueError("objective_id must reference the accepted primary or intermediate objective")
                                         progress_indicators.append(indicator)
                                     except (TypeError, ValueError) as exc:
-                                        self.metrics.setdefault("indicator_validation_errors", []).append({
+                                        failure = {
                                             "request_id": request.request_id, "indicator_index": index,
-                                            "reason": str(exc)[:200]})
+                                            "reason": str(exc)[:200]}
+                                        self.metrics.setdefault("indicator_validation_errors", []).append(failure)
+                                        if trace_writer is not None:
+                                            trace_writer.emit("capability.validation_failed", {
+                                                "capability": "objective_indicator",
+                                                "observation_id": request.observation_id, **failure},
+                                                elapsed_s=observation.t,
+                                                correlations={"request_id": request.request_id,
+                                                    "observation_id": request.observation_id})
+                                if not progress_indicators:
+                                    failure = {"request_id": request.request_id,
+                                        "reason": "indicator discovery returned no valid visible indicators"}
+                                    self.metrics.setdefault("indicator_validation_errors", []).append(failure)
+                                    if trace_writer is not None:
+                                        trace_writer.emit("capability.validation_failed", {
+                                            "capability": "objective_indicator",
+                                            "observation_id": request.observation_id, **failure},
+                                            elapsed_s=observation.t,
+                                            correlations={"request_id": request.request_id,
+                                                "observation_id": request.observation_id})
                             if self.response_mode == "v8.1-coaching" or (self.response_mode in V81_MINIMAL_MODES and request.request_type in {"lifecycle_recovery", "rejection_investigation"}):
                                 raw_visual_findings = raw_v7.pop("visual_findings", [])
                                 public_controls = getattr(getattr(self._game, "player", None), "controls", None)
@@ -6302,8 +6368,27 @@ class HybridHarness:
                                 except (TypeError, ValueError) as exc:
                                     objective_model = None
                                     addressed_objective_id = ""
-                                    self.metrics["objective_validation_errors"].append({
-                                        "request_id": request.request_id, "reason": str(exc)[:240]})
+                                    failure = {
+                                        "request_id": request.request_id, "reason": str(exc)[:240]}
+                                    self.metrics["objective_validation_errors"].append(failure)
+                                    if trace_writer is not None:
+                                        trace_writer.emit("capability.validation_failed", {
+                                            "capability": "objective_model",
+                                            "observation_id": request.observation_id, **failure},
+                                            elapsed_s=observation.t,
+                                            correlations={"request_id": request.request_id,
+                                                "observation_id": request.observation_id})
+                            elif request.request_type == "objective_understanding":
+                                failure = {"request_id": request.request_id,
+                                    "reason": "response omitted objective_model"}
+                                self.metrics["objective_validation_errors"].append(failure)
+                                if trace_writer is not None:
+                                    trace_writer.emit("capability.validation_failed", {
+                                        "capability": "objective_model",
+                                        "observation_id": request.observation_id, **failure},
+                                        elapsed_s=observation.t,
+                                        correlations={"request_id": request.request_id,
+                                            "observation_id": request.observation_id})
                             if effective_objective_model and not addressed_objective_id:
                                 addressed_objective_id = (effective_objective_model.get("current_id") or "primary")
                             if self.response_mode == "v8.1-coaching":

@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.9
+# GCA Development Roadmap — Revision 2.11
 
 **Revision date:** 2026-12-03
 **Status:** Authoritative development roadmap  
@@ -20,6 +20,7 @@
 | 2.8 | 2026-12-03 | Adds lean/diagnostic benchmark artifact profiles, RAM-first gameplay screenshots, selective asynchronous visual evidence and compact authoritative traces; makes V8.8 canonical. |
 | 2.9 | 2026-12-03 | Corrects tactical endpoint fallback, image ownership, request deduplication and lean trace retention; makes V8.8.1 canonical. |
 | 2.10 | 2026-12-03 | Corrects tactical objective context, RAM screenshot ownership, physical dispatch accounting, inference lifecycle and prioritized evidence; makes V8.8.2 canonical. |
+| 2.11 | 2026-12-03 | Corrects objective/reward discovery starvation, lifecycle evidence freshness, rejection onset attribution and ABTI reporting; validates the local Qwen/SGLang multimodal configuration and makes V8.8.3 canonical. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -82,6 +83,7 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.8 | Lightweight benchmark instrumentation and evidence retention | Implemented and unit-tested; storage reduction and gameplay-thread overhead await measurement in a standard benchmark. |
 | V8.8.1 | Runtime reliability and instrumentation corrections | Implemented with mocked regression tests; SGLang compatibility, gameplay storage and latency targets await runtime validation. |
 | V8.8.2 | Remaining tactical and lean-runtime corrections | Implemented with deterministic unit coverage; storage, instrumentation overhead and live model behavior await the next authorized benchmark. |
+| V8.8.3 | Gameplay capability corrections and ABTI reliability | Implemented with focused regressions; local Qwen multimodal smoke passed. Gameplay effectiveness, four-game lifecycle behavior, rejection attribution and measured Cavebots latency await benchmark evidence. |
 | V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
 | V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
 | V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
@@ -360,6 +362,16 @@ For planned capabilities, each initiative must additionally:
 - **Lean instrumentation and evidence:** Lean decision records retain phase and image-materialization timing without copying cumulative snapshots. The evidence queue remains bounded and allows higher-priority final/failure evidence to replace lower-value images while keeping published references tied to successful files.
 - **Validation:** Full unit suite recorded in `docs/experiments/V8.8.2.md`. SGLang compatibility, multi-game gameplay behavior, storage reduction, and measured instrumentation targets require later authorized runtime evaluation.
 
+### V8.8.3 — Gameplay capability corrections and ABTI reliability (F1/F2/F4/F7/F8/F9)
+
+- **Status:** Implemented with focused tests. A local multimodal Qwen smoke passed; no gameplay benchmark or full ABTI run was made.
+- **Tactical model:** The managed server now launches with the selected interpreter's `bin` directory on `PATH`, so the cached isolated SGLang environment can invoke `ninja` for FlashInfer warm-up. It serves instruction-tuned `Qwen/Qwen3.5-0.8B` in BF16 with thinking disabled. Keep the runtime server configuration and smoke details in `experiments/V8.8.3.md`.
+- **Objective/reward discovery:** Screenshot-backed objective claims with omitted provenance are bound to the current request observation before strict validation; explicit stale IDs remain rejected. Objective initialization and indicator discovery precede non-urgent lifecycle/rejection investigations, use bounded retries, and send prior validation/extraction failures back to the next request. Missing, invalid and scheduled capability outcomes now have trace evidence.
+- **Lifecycle/rejection:** Numeric HUD evidence can confirm active gameplay only when its OCR source is fresh and from the current episode. Repeated rejection cues deduplicate against the physical dispatch/cue pair. The retained Off Line title/active frames and representative frames from the other games are committed as small local regression fixtures.
+- **ABTI:** The B-03 checker accepts only six-decimal historical aggregate presentation rounding; F1-01 follows the actual objective reward capability; incomplete references are excluded; reports include storage, instrumentation, tactical runtime and per-request-type counts. Zero qualifying failures are not reported as a failure.
+- **Performance evidence:** The 73 missed Cavebots boundaries in `20261203_1738` have no per-phase spans in that historical trace, so their cause cannot be assigned to recognition, CPU selection, arbitration or writing. Current decision records carry these spans for the next run. No speedup is claimed without new measurements.
+- **Validation:** Focused lifecycle/objective/ABTI/tactical tests passed before the full suite; final count is recorded in `experiments/V8.8.3.md`. A standard gameplay benchmark and full ABTI analysis remain separate validation activities.
+
 ### V9 — Spatial understanding and world modelling (F2/F3)
 
 - **Scope:** Build game-independent image algorithms for interface/object detection, position, movement, appearance and state; track multiple entities; model spatial relationships, obstacles and navigable regions; maintain confidence/provenance-aware episode-local world state; update from screenshots and actual action effects; discover and reuse visual algorithms across games.
@@ -428,7 +440,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. New canonical development uses V8.8.2; ABTI's default version follows the central benchmark profile constant.
+Completed run labels and experiment identities remain immutable. New canonical development uses V8.8.3; ABTI's default version follows the central benchmark profile constant.
 
 ## Roadmap-aware ABTI and progression
 
