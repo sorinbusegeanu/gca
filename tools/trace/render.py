@@ -55,7 +55,8 @@ def render_episode(episode: Path, *, run_root: Path | None = None) -> tuple[Path
     legacy = {name: _read(episode / f"{name}.jsonl") for name in
               ("observations", "decisions", "actions", "inputs", "states", "macros", "model_responses", "model_requests")}
     types = Counter(str(e.get("event_type", "unknown")) for e in trace)
-    responses = legacy["model_responses"]
+    responses = legacy["model_responses"] or [event.get("payload") or {} for event in trace
+        if event.get("event_type") in {"model.response", "artifact.model_responses"}]
     latencies = [float(x["latency_s"]) for x in responses if isinstance(x.get("latency_s"), (int, float))]
     valid = [x for x in responses if x.get("structured_response") is not None or x.get("actions")]
     errors = [e for e in trace if "error" in str(e.get("event_type", "")).lower()
@@ -162,6 +163,9 @@ def render_tree(root: Path) -> list[tuple[Path, Path]]:
                     else ref for ref in refs]
             if payload.get("screenshot") and not Path(str(payload["screenshot"])).is_absolute():
                 payload["screenshot"] = f"{prefix}/{payload['screenshot']}"
+            if (event.get("event_type") == "evidence.screenshot_retained" and
+                    payload.get("path") and not Path(str(payload["path"])).is_absolute()):
+                payload["path"] = f"{prefix}/{payload['path']}"
             event["payload"] = payload
             merged.append(event)
         report = episode / "trace-report.md"
