@@ -107,7 +107,18 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     version = str(config.get("benchmark_version") or "")
     v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
     v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
-    if v82_base:
+    if version == "V8.7":
+        expected.update({"agent": "hybrid", "hybrid_config": "V8.1",
+            "hybrid_response_mode": "v8.1b-coaching",
+            "response_contract_version": "gca-v8.1b-minimal-v1",
+            "objective_reward_mode": "coach", "backend": "codex_cli",
+            "reasoning_effort": "medium", "model_thinking": "medium",
+            "repeat_seed_policy": "same base seed for every repetition",
+            "capabilities": {name: True for name in (
+                "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
+                "semantic_learning", "reusable_behaviors", "productive_persistence",
+                "mechanics_experiments", "continuous_capture", "tactical_vlm")}})
+    elif v82_base:
         expected.update({"runs": 1, "agent": "hybrid", "hybrid_config": "V8.1",
             "hybrid_response_mode": "v8.1b-coaching",
             "response_contract_version": "gca-v8.1b-minimal-v1",
@@ -159,6 +170,13 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             same = actual == value
         if not same:
             mismatches.append({"field": key, "actual": actual, "expected": value})
+    if version == "V8.7":
+        tactical = config.get("tactical_vlm") or {}
+        for key, value in {"enabled": True, "model": "Qwen/Qwen3.5-0.8B",
+                           "precision": "bfloat16", "thinking": "off"}.items():
+            if tactical.get(key) != value:
+                mismatches.append({"field": f"tactical_vlm.{key}",
+                    "actual": tactical.get(key), "expected": value})
     actual_duration = config.get("duration_s_per_game")
     duration_valid = (isinstance(actual_duration, (int, float)) and
         not isinstance(actual_duration, bool) and math.isfinite(float(actual_duration)) and

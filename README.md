@@ -47,6 +47,7 @@ measured results from the previous baseline.
 | V8.6 | Real-time event-driven visual processing (F2, F3, F7) | Implemented with bounded frame processing and dual representations; runtime performance awaits benchmark validation. See [`docs/experiments/V8.6.md`](docs/experiments/V8.6.md). |
 | V8.6.1 | Correct event-driven visual processing | Frame-consistent RAM observations, asynchronous archival, screencast fallback processing and independent visual workers; full unit suite passed. |
 | V8.6.2 | Event-driven runtime corrections | Correct asynchronous archive fallback, source-frame evidence gating, fresh entity snapshots and reusable worker lifecycle. |
+| V8.7 | Fast tactical VLM and dual-model arbitration | Implemented with deterministic mocked-backend tests; local Qwen/SGLang compatibility and gameplay effect await live validation. See [`docs/experiments/V8.7.md`](docs/experiments/V8.7.md). |
 | V9 | Spatial understanding and world modelling (F2, F3) | Planned |
 | V10 | Persistent skills and cross-game reuse (F4, F6, F9) | Planned |
 | V11 | Performance and policy optimization (F5, F8, F9) | Planned |
@@ -290,20 +291,25 @@ V7 event cooldown, periodic review and approximate context budget are configurab
 `--strategic-context-token-budget`. See [`docs/experiments/V7.md`](docs/experiments/V7.md)
 for validation evidence, results and remaining limitations.
 
-V8.6.2 is the canonical complete-system profile: all implemented entity discovery,
+V8.7 is the canonical complete-system profile: all implemented entity discovery,
 tracking, dynamic CPU candidates, semantic learning, reusable behaviours,
-productive persistence, mechanics experiments, continuous capture and objective
-reward/coaching capabilities are enabled. It uses the corrected V8.1b coaching
-contract, GPT-6-Luna medium, four official games, one 300-second run per game,
-seed 67, and headless execution. Both
-`.venv/bin/python -m tools.abti.cli benchmark` and
-`.venv/bin/python -m tools.abti.cli benchmark --version V8.6.2` select this same
-profile. Use `--runs N` for explicit repetitions. V8.2a/b/c remain optional
-reward ablations (observe, learn, coach); individual capability switches can
-also be disabled for targeted ablations. ABTI's V82 checks inspect the reward
-lifecycle and compare reward direction with evaluator progress only offline. No
-canonical V8.6.2 gameplay result has been recorded. See
-[`docs/experiments/V8.6.2.md`](docs/experiments/V8.6.2.md) and its foundation
+productive persistence, mechanics experiments, continuous capture, objective
+reward/coaching and tactical inference are enabled. It uses the corrected V8.1b
+strategic coaching contract, GPT-6-Luna medium, a separate Qwen/Qwen3.5-0.8B
+tactical model, four official games, one 300-second run per game, seed 67 and
+headless execution. Both `.venv/bin/python -m tools.abti.cli benchmark` and the
+explicit `--version V8.7` command select this profile. Use `--runs N` for explicit
+repetitions and `--no-tactical-vlm` for a controlled ablation. Start the local
+tactical server with `.venv/bin/python -m tools.serve_model --model
+qwen3.5-0.8b-tactical --port 30001`, or configure `GCA_TACTICAL_ENDPOINT` / the
+`--tactical-endpoint` benchmark option. The benchmark warms the endpoint before
+timed games. Installed SGLang multimodal-template compatibility still needs live
+verification; a warm-up failure is recorded and the CPU agent continues. V8.2a/b/c
+remain optional reward ablations (observe, learn, coach). ABTI reports tactical
+latency, request validity, recommendation age, token usage and dispatched actions
+when present. No canonical V8.7 gameplay result has been recorded. See
+[`docs/experiments/V8.7.md`](docs/experiments/V8.7.md), the V8.6.2 foundation
+[`docs/experiments/V8.6.2.md`](docs/experiments/V8.6.2.md),
 [`docs/experiments/V8.6.md`](docs/experiments/V8.6.md), the historical
 [`docs/experiments/V8.5.md`](docs/experiments/V8.5.md),
 [`docs/experiments/V8.3.md`](docs/experiments/V8.3.md),

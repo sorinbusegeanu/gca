@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.6
+# GCA Development Roadmap — Revision 2.7
 
 **Revision date:** 2026-12-03
 **Status:** Authoritative development roadmap  
@@ -16,6 +16,7 @@
 | 2.4 | 2026-12-03 | Adds V8.6 real-time event-driven visual processing, bounded continuous frame capture, shared dual representations and independent preprocessing; makes V8.6 canonical. |
 | 2.5 | 2026-12-03 | Adds V8.6.1 corrections for immutable frame consistency, RAM-first observations, asynchronous screenshot archival, periodic fallback preprocessing and independent visual consumers. |
 | 2.6 | 2026-12-03 | Adds V8.6.2 corrections for asynchronous archive fallback, source-frame evidence consistency, fresh entity snapshots and worker reuse across sequential games. |
+| 2.7 | 2026-12-03 | Adds V8.7 fast tactical VLM and dual-model arbitration, with independent local inference, source-frame recommendations and CPU fallback; makes V8.7 canonical. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -74,6 +75,7 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.6 | Real-time event-driven visual processing | Implemented; capture cadence and latency targets require benchmark measurement. |
 | V8.6.1 | Correct event-driven visual processing | Implemented and unit-tested; runtime performance awaits benchmark validation. |
 | V8.6.2 | Event-driven runtime corrections | Implemented and unit-tested; runtime performance awaits benchmark validation. |
+| V8.7 | Fast tactical VLM and dual-model arbitration | Implemented with mocked multimodal backend and deterministic tests; SGLang/model compatibility and gameplay effectiveness await live validation. |
 | V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
 | V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
 | V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
@@ -311,6 +313,17 @@ For planned capabilities, each initiative must additionally:
 - **Acceptance:** Four sequential games can use one harness without terminated or cross-episode workers; gameplay does not wait for disk; stale evidence cannot alter learning or candidate state; archive failures remain visible and path consumers either receive complete files or an explicit failure.
 - **Dependencies:** V8.0 structured objectives, V8.2 rewards, V8.3 learning/mechanics, V8.4 execution, V7 asynchronous event-driven coaching.
 - **Acceptance:** Paired ablations report objective correctness and initialization/churn metrics, strategy intervention latency and inference cost, controller selection quality, switch cost, reliability and gameplay scores. Request and proposal lifecycles are trace-reconciled; CPU cadence, single input ownership and evaluator isolation do not regress.
+
+### V8.7 — Fast tactical VLM and dual-model arbitration (F2/F5/F7/F8/F9)
+
+- **Status:** Implemented with mocked-backend tests. Model/server compatibility and gameplay benefit are not experimentally validated.
+- **Scope:** Adds a separate asynchronous Qwen/Qwen3.5-0.8B OpenAI-compatible worker for current-frame tactical action selection. It sends one <=384x384 RGB JPEG, a fixed short system prompt, bounded compact context and at most 12 numeric candidate aliases; constrained output is validated locally. The worker holds one request and one replaceable latest observation, with a bounded timeout and 2-second source-capture validity.
+- **Arbitration:** Recommendations carry request, episode, frame, timestamp, scene, objective and candidate provenance. At the existing scene-aware CPU selection callback, a valid tactical candidate becomes a bounded preference in `AdaptiveExplorer`; fresh dynamic candidate identity resolves current coordinates. Lifecycle recovery, active programs/controllers and applicable strategic immediate actions retain existing arbitration priority. Tactical inference never owns input and failures leave CPU execution intact.
+- **Runtime:** Retains GPT-6-Luna medium Codex strategic reasoning and existing capabilities. Catalogued `qwen3.5-0.8b-tactical` SGLang profile uses BF16 and thinking disabled. Start the resident local endpoint with `python -m tools.serve_model --model qwen3.5-0.8b-tactical --port 30001`, or set `GCA_TACTICAL_ENDPOINT` / `--tactical-endpoint` for an externally managed endpoint. The benchmark warms the endpoint before timed gameplay and keeps it resident across game transitions.
+- **Evidence and measurement:** Per-request events retain compact prompts, candidate mappings, response/validation, timing and reported token usage. Benchmark and ABTI summaries include request latency mean/p95/p99, recommendation age, validity/expiry/abstention, CPU agreement, selected/dispatched actions, text/image/output token counts and GPU telemetry availability. Image token counts remain unavailable when the endpoint does not report them separately.
+- **Validation:** Tests cover profile metadata, mocked multimodal HTTP payload and template options, prompt/candidate limits, numeric parsing, freshness and context rejection, one-shot consumption, failure fallback and episode isolation. No SGLang process or external model was started. Installed SGLang support for Qwen3.5 multimodal input, `chat_template_kwargs`, and regex-constrained decoding remains a live compatibility check.
+- **Dependencies:** V8.6 immutable RGB frames; V8.3 contextual preferences; V8.4/V8.5 arbitration and execution persistence; existing `tools.serve_model` local serving command.
+- **Acceptance:** Matched enabled/disabled runs should report tactical latency, image/text tokens, actual dispatch contribution and per-game objective progress while preserving 200 ms boundaries and CPU fallback. Compare with V8.6.2 at equal model, duration, games and seeds before claiming gameplay benefit.
 
 ### V9 — Spatial understanding and world modelling (F2/F3)
 

@@ -2590,8 +2590,7 @@ class HybridHarness:
                 if tactical_recommendation is not None:
                     self._tactical_candidate_id = tactical_recommendation.candidate_id
                     self._tactical_recommendation_id = tactical_recommendation.request_id
-                    confirmed_mechanics[tactical_recommendation.candidate_id] = max(
-                        confirmed_mechanics.get(tactical_recommendation.candidate_id, 0.0), .5)
+                    self.explorer.set_tactical_recommendation(tactical_recommendation.candidate_id)
                     self.metrics["tactical"] = self.tactical_worker.metrics
                     self.metrics["tactical"]["recommendation_events"] = self.metrics["tactical"].get(
                         "recommendation_events", [])
@@ -2604,6 +2603,8 @@ class HybridHarness:
                         "recommendation_age_s": max(0.0, time.monotonic() -
                             tactical_recommendation.source_capture_s),
                     })
+                else:
+                    self.explorer.set_tactical_recommendation(None)
                 self.explorer.set_mechanics_preferences(confirmed_mechanics)
             self.explorer.set_sequence_preferences(
                 self.action_sequence_memory.action_preferences(

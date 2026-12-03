@@ -74,6 +74,15 @@ def _parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
     benchmark.add_argument("--output", type=Path, help="explicit artifact directory")
     benchmark.add_argument("--hybrid-config", help="execution profile override, if supported by the runner")
+    benchmark.add_argument("--tactical-vlm", action=argparse.BooleanOptionalAction, default=None,
+                           help="enable/disable V8.7 fast tactical inference")
+    benchmark.add_argument("--tactical-model", help="catalog tactical model profile")
+    benchmark.add_argument("--tactical-endpoint", help="external OpenAI-compatible tactical endpoint")
+    benchmark.add_argument("--tactical-precision", choices=("auto", "bfloat16", "float16", "float32"))
+    benchmark.add_argument("--tactical-timeout-s", type=float)
+    benchmark.add_argument("--tactical-startup-timeout-s", type=float)
+    benchmark.add_argument("--tactical-constrained-decoding", action=argparse.BooleanOptionalAction,
+                           default=None)
     benchmark.add_argument("--analysis-model", default=DEFAULT_ANALYSIS_MODEL)
     benchmark.add_argument("--analysis-reasoning", default=DEFAULT_ANALYSIS_REASONING)
     benchmark.add_argument("--analysis-timeout-s", type=int, default=720)
@@ -128,6 +137,18 @@ def main(argv: list[str] | None = None) -> int:
             "--run-id", run_id]
         if args.hybrid_config:
             command.extend(["--hybrid-config", args.hybrid_config])
+        if args.tactical_vlm is not None:
+            command.append("--tactical-vlm" if args.tactical_vlm else "--no-tactical-vlm")
+        for option, value in (("--tactical-model", args.tactical_model),
+                              ("--tactical-endpoint", args.tactical_endpoint),
+                              ("--tactical-precision", args.tactical_precision),
+                              ("--tactical-timeout-s", args.tactical_timeout_s),
+                              ("--tactical-startup-timeout-s", args.tactical_startup_timeout_s)):
+            if value is not None:
+                command.extend([option, str(value)])
+        if args.tactical_constrained_decoding is not None:
+            command.append("--tactical-constrained-decoding" if args.tactical_constrained_decoding
+                           else "--no-tactical-constrained-decoding")
         progress_lines: list[str] = []
         output.parent.mkdir(parents=True, exist_ok=True)
         with (output.parent / f"{output.name}.benchmark.log").open("w", encoding="utf-8") as process_log:

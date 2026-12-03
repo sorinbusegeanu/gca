@@ -495,8 +495,18 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--tactical-model", default="qwen3.5-0.8b-tactical",
                         help="catalog profile for the fast tactical VLM")
     result.add_argument("--tactical-endpoint", help="OpenAI-compatible tactical endpoint; overrides profile/environment")
+    result.add_argument("--tactical-precision", choices=("auto", "bfloat16", "float16", "float32"),
+                        default="bfloat16", help="dtype for a benchmark-managed tactical SGLang server")
+    result.add_argument("--tactical-startup-timeout-s", type=float, default=600.0)
     result.add_argument("--tactical-timeout-s", type=float, default=2.5)
     result.add_argument("--tactical-max-image", type=int, default=384)
+    result.add_argument("--tactical-ttl-s", type=float, default=2.0)
+    result.add_argument("--tactical-max-candidates", type=int, default=12)
+    result.add_argument("--tactical-max-recent-actions", type=int, default=5)
+    result.add_argument("--tactical-max-mechanics", type=int, default=3)
+    result.add_argument("--tactical-max-output-tokens", type=int, default=16)
+    result.add_argument("--tactical-constrained-decoding", action=argparse.BooleanOptionalAction,
+                        default=True, help="use SGLang regex decoding when supported by the endpoint")
     result.add_argument("--controller-decision-budget-ms", type=float, default=150.0,
                         help="generated-controller compute deadline per 200 ms decision grid (maximum 200)")
     result.add_argument("--controller-max-lifetime-s", type=float, default=120.0,

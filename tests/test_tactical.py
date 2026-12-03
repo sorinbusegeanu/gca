@@ -9,8 +9,9 @@ from PIL import Image
 from catalog.models import load_model
 from gca.gga_benchmark import DEFAULT_CURRENT_VERSION, _version_execution_profile
 from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+from harnesses.cpu.adaptive_explorer import AdaptiveExplorer
 from harnesses.tactical import (
-    TACTICAL_SYSTEM_PROMPT, TacticalConfig, TacticalHTTPClient, TacticalWorker,
+    TACTICAL_SYSTEM_PROMPT, TacticalConfig, TacticalHTTPClient, TacticalServerManager, TacticalWorker,
     build_tactical_context, encode_tactical_image, parse_tactical_alias,
 )
 
@@ -23,6 +24,28 @@ def test_tactical_profile_is_sglang_bf16_and_v87_is_canonical():
     assert profile.model == "Qwen/Qwen3.5-0.8B"
     assert DEFAULT_CURRENT_VERSION == "V8.7"
     assert _version_execution_profile("V8.7")["capabilities"]["tactical_vlm"] is True
+
+
+def test_abti_accepts_recorded_v87_dual_model_configuration():
+    from tools.abti.checks import _profile_mismatches
+    config = {
+        "benchmark_version": "V8.7", "games": ["asteroid_capitalist", "blarglike", "cavebots", "off_line"],
+        "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna",
+        "agent": "hybrid", "hybrid_config": "V8.1",
+        "hybrid_response_mode": "v8.1b-coaching",
+        "response_contract_version": "gca-v8.1b-minimal-v1",
+        "objective_reward_mode": "coach", "backend": "codex_cli",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "repeat_seed_policy": "same base seed for every repetition",
+        "capabilities": {name: True for name in (
+            "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
+            "semantic_learning", "reusable_behaviors", "productive_persistence",
+            "mechanics_experiments", "continuous_capture", "tactical_vlm")},
+        "tactical_vlm": {"enabled": True, "model": "Qwen/Qwen3.5-0.8B",
+            "precision": "bfloat16", "thinking": "off"},
+        "duration_s_per_game": 300,
+    }
+    assert _profile_mismatches(config) == []
 
 
 def test_compact_prompt_and_multimodal_http_payload_are_bounded():
@@ -71,6 +94,20 @@ def test_numeric_response_validation(text, count, expected):
     assert parse_tactical_alias(text, count) == expected
 
 
+@pytest.mark.parametrize("force_explore", [False, True])
+def test_tactical_candidate_flows_through_existing_cpu_selector(force_explore):
+    explorer = AdaptiveExplorer()
+    explorer.candidates = [
+        {"_candidate_key": "move:left", "action": "press_key", "key": "ArrowLeft"},
+        {"_candidate_key": "move:right", "action": "press_key", "key": "ArrowRight"},
+    ]
+    candidate_id = explorer.action_candidates()[1]["id"]
+    explorer.set_tactical_recommendation(candidate_id)
+    index, rationale = explorer._select("scene|goal", force_explore=force_explore)
+    assert index == 1
+    assert "tactical" in rationale.casefold()
+
+
 @pytest.mark.parametrize("text", ["1 or 2", "1.0", "-1", "5", "", "<|action|>1"])
 def test_invalid_or_unavailable_action_alias_is_rejected(text):
     with pytest.raises(ValueError):
@@ -105,65 +142,115 @@ class _FakeClient:
         pass
 
 
-@pytest.mark.asyncio
-async def test_worker_recommendation_is_fresh_contextual_and_consumed_once():
-    client = _FakeClient()
-    worker = TacticalWorker(TacticalConfig(enabled=True), client)
-    observation = _observation()
-    candidates = (("left", {"action": "press_key", "key": "ArrowLeft"}),
-                  ("right", {"action": "press_key", "key": "ArrowRight"}))
-    worker.submit(observation, objective="collect", objective_id="goal-1",
-        scene_id="scene-1", candidates=candidates)
-    await worker._task
-    assert len(client.calls) == 1
-    assert worker.metrics["image_tokens"] == 30
-    current = ({"id": "left", "action": candidates[0][1]},
-               {"id": "right", "action": candidates[1][1]})
-    rec = worker.take_valid(observation, scene_id="scene-1", objective="goal-1",
-                            current_candidates=current, now_s=11.0)
-    assert rec is not None and rec.candidate_id == "right"
-    assert rec.action["key"] == "ArrowRight"
-    with pytest.raises(TypeError):
-        rec.action["key"] = "ArrowLeft"
-    assert worker.take_valid(observation, scene_id="scene-1", objective="goal-1",
-                             current_candidates=current, now_s=11.0) is None
-    await worker.close()
+def test_worker_recommendation_is_fresh_contextual_and_consumed_once():
+    async def scenario():
+        client = _FakeClient()
+        worker = TacticalWorker(TacticalConfig(enabled=True), client)
+        observation = _observation()
+        candidates = (("left", {"action": "press_key", "key": "ArrowLeft"}),
+                      ("right", {"action": "press_key", "key": "ArrowRight"}))
+        worker.submit(observation, objective="collect", objective_id="goal-1",
+            scene_id="scene-1", candidates=candidates)
+        await worker._task
+        assert len(client.calls) == 1
+        assert worker.metrics["image_tokens"] == 30
+        current = ({"id": "left", "action": candidates[0][1]},
+                   {"id": "right", "action": candidates[1][1]})
+        rec = worker.take_valid(observation, scene_id="scene-1", objective="goal-1",
+                                current_candidates=current, now_s=11.0)
+        assert rec is not None and rec.candidate_id == "right"
+        assert rec.action["key"] == "ArrowRight"
+        with pytest.raises(TypeError):
+            rec.action["key"] = "ArrowLeft"
+        assert worker.take_valid(observation, scene_id="scene-1", objective="goal-1",
+                                 current_candidates=current, now_s=11.0) is None
+        await worker.close()
+    asyncio.run(scenario())
 
 
-@pytest.mark.asyncio
-async def test_worker_expires_stale_or_context_changed_recommendations():
-    worker = TacticalWorker(TacticalConfig(enabled=True), _FakeClient())
-    observation = _observation()
-    candidates = (("left", {"action": "press_key", "key": "ArrowLeft"}),
-                  ("right", {"action": "press_key", "key": "ArrowRight"}))
-    worker.submit(observation, objective="collect", objective_id="goal-1",
-        scene_id="scene-1", candidates=candidates)
-    await worker._task
-    current = tuple({"id": key, "action": value} for key, value in candidates)
-    assert worker.take_valid(observation, scene_id="scene-2", objective="goal-1",
-        current_candidates=current, now_s=11.0) is None
-    worker.recommendation = None
-    worker.submit(observation, objective="collect", objective_id="goal-1",
-        scene_id="scene-1", candidates=candidates)
-    await worker._task
-    assert worker.take_valid(observation, scene_id="scene-1", objective="goal-1",
-        current_candidates=current, now_s=13.0) is None
-    assert worker.metrics["expired"] == 1
-    await worker.close()
+def test_worker_expires_stale_or_context_changed_recommendations():
+    async def scenario():
+        worker = TacticalWorker(TacticalConfig(enabled=True), _FakeClient())
+        observation = _observation()
+        candidates = (("left", {"action": "press_key", "key": "ArrowLeft"}),
+                      ("right", {"action": "press_key", "key": "ArrowRight"}))
+        worker.submit(observation, objective="collect", objective_id="goal-1",
+            scene_id="scene-1", candidates=candidates)
+        await worker._task
+        current = tuple({"id": key, "action": value} for key, value in candidates)
+        assert worker.take_valid(observation, scene_id="scene-2", objective="goal-1",
+            current_candidates=current, now_s=11.0) is None
+        worker.recommendation = None
+        worker.submit(observation, objective="collect", objective_id="goal-1",
+            scene_id="scene-1", candidates=candidates)
+        await worker._task
+        assert worker.take_valid(observation, scene_id="scene-1", objective="goal-1",
+            current_candidates=current, now_s=13.0) is None
+        assert worker.metrics["expired"] == 1
+        await worker.close()
+    asyncio.run(scenario())
 
 
-@pytest.mark.asyncio
-async def test_worker_failure_keeps_cpu_path_unblocked_and_episode_reset_isolated():
-    worker = TacticalWorker(TacticalConfig(enabled=True), _FakeClient(fail=True))
-    old = _observation("episode-old", 1)
-    candidates = (("left", {"action": "press_key", "key": "ArrowLeft"}),)
-    worker.submit(old, objective="survive", candidates=candidates)
-    await worker._task
-    assert worker.metrics["errors"] == 1
-    assert worker.recommendation is None
-    worker.reset_episode("episode-new")
-    new = _observation("episode-new", 1, capture_s=20)
-    worker.submit(new, objective="survive", candidates=candidates)
-    await worker._task
-    assert worker.recommendation.episode_id == "episode-new"
-    await worker.close()
+def test_worker_failure_keeps_cpu_path_unblocked_and_episode_reset_isolated():
+    async def scenario():
+        worker = TacticalWorker(TacticalConfig(enabled=True), _FakeClient(fail=True))
+        old = _observation("episode-old", 1)
+        candidates = (("left", {"action": "press_key", "key": "ArrowLeft"}),)
+        worker.submit(old, objective="survive", candidates=candidates)
+        await worker._task
+        assert worker.metrics["errors"] == 1
+        assert worker.recommendation is None
+        worker.reset_episode("episode-new")
+        worker.client.fail = False
+        worker.client.response = "1"
+        new = _observation("episode-new", 1, capture_s=20)
+        worker.submit(new, objective="survive", candidates=candidates)
+        await worker._task
+        assert worker.recommendation.episode_id == "episode-new"
+        await worker.close()
+    asyncio.run(scenario())
+
+
+def test_server_manager_reuses_external_endpoint_without_claiming_ownership():
+    async def scenario():
+        calls = []
+        manager = TacticalServerManager(profile_name="qwen3.5-0.8b-tactical",
+            endpoint="http://127.0.0.1:30001/v1", probe=lambda _: True,
+            spawn=lambda *args, **kwargs: calls.append(args))
+        assert await manager.ensure_ready() == "preexisting_endpoint"
+        assert manager.process is None and calls == []
+        await manager.close()
+    asyncio.run(scenario())
+
+
+def test_server_manager_starts_and_stops_owned_local_server():
+    async def scenario():
+        probes = iter((False, True))
+        captured = {}
+
+        class Process:
+            returncode = None
+            def __init__(self):
+                self.terminated = False
+            def terminate(self):
+                self.terminated = True
+                self.returncode = 0
+            async def wait(self):
+                return self.returncode
+
+        process = Process()
+        async def spawn(*args, **kwargs):
+            captured.update(args=args, kwargs=kwargs)
+            return process
+
+        manager = TacticalServerManager(profile_name="qwen3.5-0.8b-tactical",
+            endpoint="http://127.0.0.1:30001/v1", precision="bfloat16",
+            startup_timeout_s=1, probe=lambda _: next(probes), spawn=spawn)
+        assert await manager.ensure_ready() == "managed_local"
+        assert "--model" in captured["args"]
+        assert "qwen3.5-0.8b-tactical" in captured["args"]
+        assert captured["args"][captured["args"].index("--port") + 1] == "30001"
+        await manager.close()
+        assert process.terminated
+        assert manager.process is None
+    asyncio.run(scenario())

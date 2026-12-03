@@ -7,7 +7,9 @@ attached to a source observation.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import base64
+import contextlib
 from dataclasses import dataclass, replace
 from io import BytesIO
 import re
@@ -15,6 +17,9 @@ import time
 import uuid
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+from pathlib import Path
 
 import requests
 from PIL import Image
@@ -40,16 +45,19 @@ class TacticalConfig:
     max_recent_actions: int = 5
     max_mechanics: int = 3
     temperature: float = 0.0
+    constrained_decoding: bool = True
 
     def __post_init__(self) -> None:
         if not self.model.strip() or not self.endpoint.strip():
             raise ValueError("tactical model and endpoint must be non-empty")
         if self.timeout_s <= 0 or self.recommendation_ttl_s <= 0:
             raise ValueError("tactical timeout and recommendation TTL must be positive")
-        if self.max_image_size[0] < 1 or self.max_image_size[1] < 1:
-            raise ValueError("tactical image dimensions must be positive")
+        if any(value < 1 or value > 384 for value in self.max_image_size):
+            raise ValueError("tactical image dimensions must be in 1..384")
         if not 1 <= self.max_output_tokens <= 16 or not 1 <= self.max_candidates <= 12:
             raise ValueError("tactical output and candidate limits exceed supported budgets")
+        if not 0 <= self.max_recent_actions <= 5 or not 0 <= self.max_mechanics <= 3:
+            raise ValueError("tactical recent actions/mechanics exceed prompt limits")
         if self.temperature != 0:
             raise ValueError("tactical inference uses deterministic temperature 0")
 
@@ -149,8 +157,9 @@ class TacticalHTTPClient:
             "temperature": 0,
             "max_tokens": self.config.max_output_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
-            "regex": rf"^(?:{aliases})$",
         }
+        if self.config.constrained_decoding:
+            payload["regex"] = rf"^(?:{aliases})$"
         url = self.config.endpoint.rstrip("/") + "/chat/completions"
         response = (self._post_override or self._session.post)(url, json=payload,
             timeout=self.config.timeout_s)
@@ -163,6 +172,85 @@ class TacticalHTTPClient:
 
     def close(self) -> None:
         self._session.close()
+
+
+class TacticalServerManager:
+    """Start the catalogued local SGLang endpoint when none is already available."""
+    def __init__(self, *, profile_name: str, endpoint: str, precision: str = "bfloat16",
+                 startup_timeout_s: float = 600.0, log_path: Path | None = None,
+                 probe: Callable[[str], Any] | None = None,
+                 spawn: Callable[..., Any] | None = None):
+        if precision not in {"auto", "bfloat16", "float16", "float32"}:
+            raise ValueError("unsupported tactical precision")
+        if startup_timeout_s <= 0:
+            raise ValueError("tactical startup timeout must be positive")
+        self.profile_name = profile_name
+        self.endpoint = endpoint.rstrip("/")
+        self.precision = precision
+        self.startup_timeout_s = startup_timeout_s
+        self.log_path = log_path
+        self._probe_override = probe
+        self._spawn_override = spawn
+        self.process: Any | None = None
+        self.log_handle: Any | None = None
+        self.ownership = "not_started"
+        self._exit_callback = self._terminate_on_exit
+        atexit.register(self._exit_callback)
+
+    def _terminate_on_exit(self) -> None:
+        if self.process is not None and getattr(self.process, "returncode", None) is None:
+            with contextlib.suppress(Exception):
+                self.process.kill()
+
+    def _probe(self, endpoint: str) -> bool:
+        if self._probe_override is not None:
+            return bool(self._probe_override(endpoint))
+        try:
+            with urlopen(endpoint + "/models", timeout=1.0) as response:
+                return 200 <= int(response.status) < 300
+        except Exception:
+            return False
+
+    async def ensure_ready(self) -> str:
+        if await asyncio.to_thread(self._probe, self.endpoint):
+            self.ownership = "preexisting_endpoint"
+            return self.ownership
+        parsed = urlsplit(self.endpoint)
+        host, port = parsed.hostname or "127.0.0.1", parsed.port or (443 if parsed.scheme == "https" else 80)
+        command = ["-m", "tools.serve_model", "--model", self.profile_name,
+                   "--host", host, "--port", str(port), "--dtype", self.precision]
+        if self.log_path is not None:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self.log_handle = self.log_path.open("ab")
+        spawn = self._spawn_override or asyncio.create_subprocess_exec
+        kwargs = {"stdout": self.log_handle or asyncio.subprocess.DEVNULL,
+                  "stderr": self.log_handle or asyncio.subprocess.STDOUT}
+        self.process = await spawn(__import__("sys").executable, *command, **kwargs)
+        self.ownership = "managed_local"
+        deadline = time.monotonic() + self.startup_timeout_s
+        while time.monotonic() < deadline:
+            if getattr(self.process, "returncode", None) is not None:
+                raise RuntimeError(f"tactical SGLang server exited during startup ({self.process.returncode})")
+            if await asyncio.to_thread(self._probe, self.endpoint):
+                return self.ownership
+            await asyncio.sleep(.5)
+        await self.close()
+        raise TimeoutError(f"tactical SGLang server did not become ready in {self.startup_timeout_s:g}s")
+
+    async def close(self) -> None:
+        with contextlib.suppress(Exception):
+            atexit.unregister(self._exit_callback)
+        process, self.process = self.process, None
+        if process is not None and getattr(process, "returncode", None) is None:
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=5.0)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+        if self.log_handle is not None:
+            self.log_handle.close()
+            self.log_handle = None
 
 
 class TacticalWorker:
@@ -356,10 +444,12 @@ class TacticalWorker:
         self._closed = True
         self._latest_pending = None
         if self._task is not None and not self._task.done():
-            self._task.cancel()
             try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+                await asyncio.wait_for(asyncio.shield(self._task),
+                    timeout=self.config.timeout_s + .5)
+            except (asyncio.CancelledError, TimeoutError):
+                self._task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._task
         self.client.close()
 

@@ -46,6 +46,7 @@ from harnesses.hybrid import (HybridHarness, V71_RESPONSE_SCHEMA_VERSION,
     V80_RESPONSE_SCHEMA_VERSION, V81_RESPONSE_SCHEMA_VERSION,
     V81B_RESPONSE_SCHEMA_VERSION, V81C_RESPONSE_SCHEMA_VERSION,
     V81D_RESPONSE_SCHEMA_VERSION, V81F_RESPONSE_SCHEMA_VERSION)
+from harnesses.tactical import TacticalServerManager
 from harnesses.macros import (COORDINATE_REGION_MAX_DISTANCE,
                               CompiledActionProgram, MacroExecutor)
 from harnesses.runtime import GameplayController
@@ -239,6 +240,9 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
     if configured not in (None, profile["hybrid_config"]):
         raise SystemExit(f"{version} requires hybrid_config={profile['hybrid_config']}; got {configured!r}")
     args.hybrid_config = profile["hybrid_config"]
+    for name, enabled in profile.get("capabilities", {}).items():
+        if getattr(args, name, None) is None:
+            setattr(args, name, enabled)
     for field, expected in (("model", profile["model"]),
                             ("reasoning_effort", profile["reasoning_effort"])):
         actual = getattr(args, field, None)
@@ -2749,6 +2753,8 @@ async def run_gga_benchmark(args) -> int:
     tactical_endpoint = (getattr(args, "tactical_endpoint", None) or
         os.environ.get("GCA_TACTICAL_ENDPOINT") or tactical_profile.endpoint or
         tactical_profile.base_url or "http://127.0.0.1:30001/v1")
+    tactical_endpoint_external = bool(getattr(args, "tactical_endpoint", None) or
+                                      os.environ.get("GCA_TACTICAL_ENDPOINT"))
     tactical_enabled = bool(agent_kind == "hybrid" and getattr(args, "tactical_vlm", False))
     git_status = subprocess.run(["git", "status", "--porcelain"], cwd=PROJECT_ROOT,
         capture_output=True, text=True, check=False).stdout.splitlines()
@@ -2756,6 +2762,31 @@ async def run_gga_benchmark(args) -> int:
         capture_output=True, check=False).stdout
     selected_thinking = (getattr(args, "model_thinking", None) or resolved_profile.resolve_thinking(None)
                          if resolved_profile else None)
+    enabled_capabilities = {name.replace("-", "_"): bool(getattr(args,
+        name.replace("-", "_"), False)) for name in (
+            "entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
+            "semantic-learning", "reusable-behaviors", "productive-persistence",
+            "mechanics-experiments", "continuous-capture", "tactical-vlm")}
+    tactical_config_record = {
+        "enabled": tactical_enabled,
+        "profile": getattr(args, "tactical_model", "qwen3.5-0.8b-tactical"),
+        "model": tactical_profile.model,
+        "backend": tactical_profile.backend,
+        "endpoint": tactical_endpoint,
+        "precision": getattr(args, "tactical_precision", "bfloat16"), "thinking": "off",
+        "server_ownership": "external" if tactical_endpoint_external else
+            "managed_local" if tactical_enabled else "disabled",
+        "startup_timeout_s": float(getattr(args, "tactical_startup_timeout_s", 600.0)),
+        "timeout_s": float(getattr(args, "tactical_timeout_s", 2.5)),
+        "recommendation_ttl_s": float(getattr(args, "tactical_ttl_s", 2.0)),
+        "max_image_size": [int(getattr(args, "tactical_max_image", 384))] * 2,
+        "max_candidates": int(getattr(args, "tactical_max_candidates", 12)),
+        "max_recent_actions": int(getattr(args, "tactical_max_recent_actions", 5)),
+        "max_mechanics": int(getattr(args, "tactical_max_mechanics", 3)),
+        "max_output_tokens": int(getattr(args, "tactical_max_output_tokens", 16)),
+        "constrained_decoding": bool(getattr(args, "tactical_constrained_decoding", True)),
+        "warmup": "pending" if tactical_enabled else "disabled",
+    }
     config = {
         "suite": "GGA public practice",
         "run_id": run_id,
@@ -2777,17 +2808,7 @@ async def run_gga_benchmark(args) -> int:
         "model_profile_path": str(model_profile_path) if agent_kind == "hybrid" else None,
         "model_endpoint": ((resolved_profile.endpoint or resolved_profile.base_url)
                            if resolved_profile else getattr(args, "model_endpoint", None)),
-        "tactical_vlm": {
-            "enabled": tactical_enabled,
-            "profile": getattr(args, "tactical_model", "qwen3.5-0.8b-tactical"),
-            "model": tactical_profile.model,
-            "backend": tactical_profile.backend,
-            "endpoint": tactical_endpoint,
-            "precision": "bfloat16", "thinking": "off",
-            "timeout_s": float(getattr(args, "tactical_timeout_s", 2.5)),
-            "max_image_size": [int(getattr(args, "tactical_max_image", 384))] * 2,
-            "warmup": "pending" if tactical_enabled else "disabled",
-        },
+        "tactical_vlm": tactical_config_record,
         "model_max_tokens": resolved_profile.max_tokens if resolved_profile else None,
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
         "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
@@ -2797,10 +2818,7 @@ async def run_gga_benchmark(args) -> int:
         "strategic_context_token_budget": getattr(args, "strategic_context_token_budget", 32768),
         "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
         "objective_reward_mode": getattr(args, "objective_reward_mode", None) or "disabled",
-        "capabilities": {name.replace("-", "_"): bool(getattr(args, name.replace("-", "_"), False))
-            for name in ("entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
-                         "semantic-learning", "reusable-behaviors", "productive-persistence",
-                         "mechanics-experiments", "continuous-capture", "tactical-vlm")},
+        "capabilities": enabled_capabilities,
         "objective_reward_weights": {"objective": getattr(args, "objective_reward_weight", .35),
             "exploration": getattr(args, "exploration_reward_weight", .40),
             "controllability": getattr(args, "controllability_reward_weight", .25)},
@@ -2870,6 +2888,8 @@ async def run_gga_benchmark(args) -> int:
                                   if model_profile_path.is_file() else None),
         "enabled_capabilities": {
             "agent": agent_kind, "hybrid_config": hybrid_config,
+            "capabilities": dict(enabled_capabilities),
+            "tactical_model": dict(tactical_config_record),
             "v51_features": _v51_features(args),
         "v81_features": {
             "visual_lifecycle": (getattr(args, "v81_lifecycle", None)
@@ -2910,6 +2930,25 @@ async def run_gga_benchmark(args) -> int:
         config["gpu_telemetry"] = "nvidia-smi sampled every 2 seconds when available"
         gpu_sampler = asyncio.create_task(_sample_gpu(gpu_stop, gpu_samples))
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    tactical_server_manager = None
+    tactical_server_error = None
+    if tactical_enabled and not tactical_endpoint_external:
+        tactical_server_manager = TacticalServerManager(
+            profile_name=getattr(args, "tactical_model", "qwen3.5-0.8b-tactical"),
+            endpoint=tactical_endpoint,
+            precision=getattr(args, "tactical_precision", "bfloat16"),
+            startup_timeout_s=float(getattr(args, "tactical_startup_timeout_s", 600.0)),
+            log_path=output / "tactical_server.log")
+        try:
+            ownership = await tactical_server_manager.ensure_ready()
+            config["tactical_vlm"]["server_ownership"] = ownership
+        except Exception as exc:
+            tactical_server_error = f"{type(exc).__name__}: {exc}"[:400]
+            config["tactical_vlm"]["server_ownership"] = "startup_failed"
+            config["tactical_vlm"]["server_error"] = tactical_server_error
+            print("Tactical SGLang startup failed; CPU gameplay will continue: " +
+                  tactical_server_error, flush=True)
+        (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     all_runs: list[dict[str, Any]] = []
     for run_index in range(run_count):
         repeat_same_seed = bool(_version_execution_profile(benchmark_version).get("repeat_same_seed"))
@@ -2954,14 +2993,24 @@ async def run_gga_benchmark(args) -> int:
                 "model": tactical_profile.model,
                 "endpoint": tactical_endpoint,
                 "timeout_s": float(getattr(args, "tactical_timeout_s", 2.5)),
+                "recommendation_ttl_s": float(getattr(args, "tactical_ttl_s", 2.0)),
                 "max_image_size": (int(getattr(args, "tactical_max_image", 384)),
                                     int(getattr(args, "tactical_max_image", 384))),
+                "max_candidates": int(getattr(args, "tactical_max_candidates", 12)),
+                "max_recent_actions": int(getattr(args, "tactical_max_recent_actions", 5)),
+                "max_mechanics": int(getattr(args, "tactical_max_mechanics", 3)),
+                "max_output_tokens": int(getattr(args, "tactical_max_output_tokens", 16)),
+                "constrained_decoding": bool(getattr(args, "tactical_constrained_decoding", True)),
             },
         ) if agent_kind == "hybrid" else VLMHarness(
             model_id=str(model_profile_path),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images),
         ) if agent_kind == "vlm" else AdaptiveExplorer(ExplorerConfig(seed=current_seed)))
-        if tactical_enabled:
+        if tactical_enabled and tactical_server_error:
+            warmup = {"status": "failed", "error": tactical_server_error}
+            config["tactical_vlm"]["warmup"] = warmup
+            (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        elif tactical_enabled:
             try:
                 warmup = await harness.tactical_worker.warmup()
                 warmup["status"] = "complete"
@@ -3008,6 +3057,8 @@ async def run_gga_benchmark(args) -> int:
         run_score = aggregate_gga_scores({row["game_id"]: row.get("normalized_score") for row in game_results})
         all_runs.append({"run_id": current_run_id, "seed": current_seed,
                          "aggregate_score": run_score, "games": game_results})
+    if tactical_server_manager is not None:
+        await tactical_server_manager.close()
     gpu_telemetry = None
     if gpu_sampler is not None:
         gpu_stop.set()
@@ -3088,7 +3139,6 @@ async def run_gga_benchmark(args) -> int:
                 int(row.get("tactical_memory_mechanic_updates", 0)) for row in hybrid_rows),
             "tactical_memory_by_game": {str(row.get("game_id")): (row.get("hybrid") or {}).get(
                 "tactical_memory_summary", {}) for row in rows},
-            "tactical_vlm": _aggregate_tactical_metrics(hybrid_rows),
             "immediate_overrides": sum(int(row.get("immediate_overrides", 0)) for row in hybrid_rows),
             "immediate_rejections": sum(int(row.get("immediate_rejections", 0)) for row in hybrid_rows),
             "native_actions_proposed": sum(int(row.get("native_actions_proposed", 0)) for row in hybrid_rows),

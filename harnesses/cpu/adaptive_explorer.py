@@ -120,6 +120,8 @@ class AdaptiveExplorer:
         self.last_penalty_effect: dict[str, Any] = {}
         self._action_penalties: dict[str, float] = {}
         self._mechanics_preferences: dict[str, float] = {}
+        self._tactical_candidate_id: str | None = None
+        self._tactical_preference_weight: float = 0.0
         self._sequence_preferences: dict[str, float] = {}
         self._behavior_candidate_id: str | None = None
         self._behavior_state: dict[str, Any] = {}
@@ -225,6 +227,8 @@ class AdaptiveExplorer:
         self._guidance = None
         self._action_penalties.clear()
         self._mechanics_preferences.clear()
+        self._tactical_candidate_id = None
+        self._tactical_preference_weight = 0.0
         self._behavior_candidate_id = None
         self._behavior_state.clear()
         self._objective_reward_event_ids.clear()
@@ -805,6 +809,12 @@ class AdaptiveExplorer:
             for key, value in preferences.items()
             if math.isfinite(float(value)) and float(value) > 0}
 
+    def set_tactical_recommendation(self, candidate_id: str | None,
+                                    weight: float = .35) -> None:
+        """Expose one fresh tactical candidate as a bounded selector preference."""
+        self._tactical_candidate_id = str(candidate_id) if candidate_id else None
+        self._tactical_preference_weight = min(.5, max(0.0, float(weight))) if candidate_id else 0.0
+
     def set_sequence_preferences(self, preferences: dict[str, float]) -> None:
         self._sequence_preferences = {str(key): max(-.35, min(.35, float(value)))
             for key, value in preferences.items()
@@ -886,6 +896,12 @@ class AdaptiveExplorer:
                 candidate_id = self._action_id(index, self.candidates[index])
                 self._candidate_contexts[candidate_id] = context
                 return index, f"stagnation recovery with mechanics preference={weight:.3f}"
+            tactical = next((index for index in eligible if
+                self._action_id(index, self.candidates[index]) == self._tactical_candidate_id), None)
+            if tactical is not None:
+                candidate_id = self._action_id(tactical, self.candidates[tactical])
+                self._candidate_contexts[candidate_id] = context
+                return tactical, "stagnation recovery with fresh tactical recommendation"
             index = self.rng.choice(eligible)
             self._candidate_contexts[self._action_id(index, self.candidates[index])] = context
             return index, "stagnation recovery: sampled an alternative action"
@@ -945,15 +961,21 @@ class AdaptiveExplorer:
             else:
                 score += mechanics_preference
             score += self._sequence_preferences.get(action_id, 0.0)
+            if action_id == self._tactical_candidate_id:
+                score += self._tactical_preference_weight
             score -= self._action_penalties.get(action_id, 0.0)
             scores.append(score)
         maximum = max(scores)
         best = [index for index, score in enumerate(scores) if score == maximum]
-        index = self.rng.choice(best)
+        tactical_best = [index for index in best if
+            self._action_id(index, self.candidates[index]) == self._tactical_candidate_id]
+        index = tactical_best[0] if tactical_best else self.rng.choice(best)
         self._candidate_contexts[self._action_id(index, self.candidates[index])] = context
         rationale = "exploration" if math.isinf(maximum) else f"UCB={maximum:.4f} ({'explore' if counts[index] < math.sqrt(total) else 'exploit'})"
         if self._guidance and self._action_id(index, self.candidates[index]) in self._guidance.preferred_actions:
             rationale += "; VLM-preferred"
+        if self._action_id(index, self.candidates[index]) == self._tactical_candidate_id:
+            rationale += "; tactical-VLM"
         if self._action_id(index, self.candidates[index]) in self._mechanics_preferences:
             rationale += "; confirmed-mechanics"
         return index, rationale

@@ -83,15 +83,15 @@ def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
-def test_unversioned_standard_gga_dry_run_resolves_canonical_v862(tmp_path, capsys):
+def test_unversioned_standard_gga_dry_run_resolves_canonical_v87(tmp_path, capsys):
     import asyncio
     import json
     from gca.gga_benchmark import run_gga_benchmark
     args = parser().parse_args(["--suite", "gga-practice", "--dry-run",
-        "--output", str(tmp_path / "default-v862")])
+        "--output", str(tmp_path / "default-v87")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.6.2"
+    assert config["benchmark_version"] == "V8.7"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300
     assert config["runs"] == 1 and config["seed"] == 67 and config["headless"]
@@ -128,7 +128,9 @@ def test_v86_profile_setup_uses_model_profile_path_before_gameplay(tmp_path, mon
     assert profile_path.is_file()
     assert config["model_profile_sha256"] == hashlib.sha256(profile_path.read_bytes()).hexdigest()
     assert config["objective_reward_mode"] == "coach"
-    assert all(config["capabilities"].values())
+    assert all(value for name, value in config["capabilities"].items()
+               if name != "tactical_vlm")
+    assert config["capabilities"]["tactical_vlm"] is False
 
 
 def test_sample_frames_archives_capture_bytes_without_waiting_for_capture_path(tmp_path):
