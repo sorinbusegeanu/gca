@@ -8,6 +8,7 @@ import json
 import subprocess
 import math
 import os
+import re
 import shutil
 import csv
 import hashlib
@@ -83,6 +84,9 @@ _VERSION_EXECUTION_PROFILES = {
     "V8.1d": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "model_thinking": "medium", "response_mode": "v8.1d-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},
+    "V8.1d-run2": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium", "response_mode": "v8.1d-coaching",
+        "duration_s_per_game": 300.0, "agent": "hybrid"},
     "V8.1e": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "low", "model_thinking": "low", "response_mode": "v8.1b-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},
@@ -95,6 +99,22 @@ _VERSION_EXECUTION_PROFILES = {
     "V8.1": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.1-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},
+    "V8.1b-repeat": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "response_mode": "v8.1b-coaching",
+        "objective_reward_mode": "disabled", "duration_s_per_game": 300.0,
+        "runs": 3, "repeat_same_seed": True, "agent": "hybrid"},
+    "V8.2a": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "response_mode": "v8.1b-coaching",
+        "objective_reward_mode": "observe", "duration_s_per_game": 300.0,
+        "runs": 3, "repeat_same_seed": True, "agent": "hybrid"},
+    "V8.2b": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "response_mode": "v8.1b-coaching",
+        "objective_reward_mode": "learn", "duration_s_per_game": 300.0,
+        "runs": 3, "repeat_same_seed": True, "agent": "hybrid"},
+    "V8.2c": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "response_mode": "v8.1b-coaching",
+        "objective_reward_mode": "coach", "duration_s_per_game": 300.0,
+        "runs": 3, "repeat_same_seed": True, "agent": "hybrid"},
     "V8.0-corrected": {"hybrid_config": "V8.0", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.0-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},
@@ -107,12 +127,32 @@ _VERSION_EXECUTION_PROFILES = {
 }
 
 
+def _version_execution_profile(version: Any) -> dict[str, Any]:
+    label = str(version or "")
+    direct = _VERSION_EXECUTION_PROFILES.get(label)
+    if direct is not None:
+        return direct
+    match = re.fullmatch(r"(V8\.2[abc])-seed\d+", label, re.IGNORECASE)
+    if match:
+        base = next((key for key in ("V8.2a", "V8.2b", "V8.2c")
+                     if key.lower() == match.group(1).lower()), None)
+        return _VERSION_EXECUTION_PROFILES.get(base, {}) if base else {}
+    return {}
+
+
 def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
                                        duration_s: float, run_count: int,
                                        base_seed: int) -> str | None:
     """Resolve and validate version-labelled execution settings before gameplay."""
     version = getattr(args, "benchmark_version", None)
-    profile = _VERSION_EXECUTION_PROFILES.get(str(version))
+    profile = _version_execution_profile(version) or None
+    v82_seed_label = re.fullmatch(r"(V8\.2[abc])-seed(\d+)", str(version or ""), re.IGNORECASE)
+    if v82_seed_label and base_seed != int(v82_seed_label.group(2)):
+        raise SystemExit(f"{version} label requires --seed {v82_seed_label.group(2)}")
+    if profile is None and v82_seed_label:
+        base_label = next((key for key in ("V8.2a", "V8.2b", "V8.2c")
+                           if key.lower() == v82_seed_label.group(1).lower()), None)
+        profile = _VERSION_EXECUTION_PROFILES.get(base_label) if base_label else None
     if profile is None:
         return getattr(args, "hybrid_config", None)
     if getattr(args, "agent", "vlm") != profile["agent"]:
@@ -135,9 +175,20 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
     if mode not in (None, "strategic", profile["response_mode"]):
         raise SystemExit(f"{version} requires response_mode={profile['response_mode']}; got {mode!r}")
     args.hybrid_response_mode = profile["response_mode"]
+    configured_reward_mode = getattr(args, "objective_reward_mode", None)
+    expected_reward_mode = profile.get("objective_reward_mode")
+    if expected_reward_mode and configured_reward_mode not in (None, expected_reward_mode):
+        raise SystemExit(f"{version} requires objective_reward_mode={expected_reward_mode}; got {configured_reward_mode!r}")
+    args.objective_reward_mode = configured_reward_mode or expected_reward_mode or "disabled"
+    expected_runs = int(profile.get("runs", 1))
+    v82_profile = str(version).startswith(("V8.2a", "V8.2b", "V8.2c"))
+    runs_valid = run_count >= expected_runs if v82_profile else run_count == expected_runs
+    seed_valid = base_seed >= 0 if v82_profile else base_seed == 67
     if (duration_s != profile["duration_s_per_game"] or selected_ids != OFFICIAL_GAME_ORDER
-            or run_count != 1 or base_seed != 67 or getattr(args, "headless", True) is not True):
-        raise SystemExit(f"{version} requires four official games, 300 seconds per game, one run, seed 67, headless")
+            or not runs_valid or not seed_valid or getattr(args, "headless", True) is not True):
+        repetition_rule = f"at least {expected_runs}" if v82_profile else str(expected_runs)
+        seed_rule = "a non-negative shared seed" if v82_profile else "seed 67"
+        raise SystemExit(f"{version} requires four official games, 300 seconds per game, {repetition_rule} run(s), {seed_rule}, headless")
     features = _v51_features(args)
     missing = [name for name in ("temporal_memory", "strategic_context",
         "action_effect_adaptation", "strategic_guidance", "macro_execution") if not features[name]]
@@ -2311,12 +2362,15 @@ async def run_gga_benchmark(args) -> int:
     if benchmark_version and (
         selected_ids != OFFICIAL_GAME_ORDER
         or protocol is None
-        or run_count != 1
-        or base_seed != 67
+        or (run_count != int(_version_execution_profile(benchmark_version).get("runs", 1))
+            if not _version_execution_profile(benchmark_version).get("repeat_same_seed") else
+            run_count < int(_version_execution_profile(benchmark_version).get("runs", 1)))
+        or (base_seed != 67 if not _version_execution_profile(benchmark_version).get("repeat_same_seed") else base_seed < 0)
     ):
+        expected_runs = int(_version_execution_profile(benchmark_version).get("runs", 1))
         raise SystemExit(
-            "version-table runs require all four official games, 300 or 600 seconds per game, "
-            "one run, and seed 67"
+            "version-table runs require all four official games, the declared duration, "
+            f"{expected_runs} run(s), and seed 67"
         )
     run_id = _slug(args.run_id) if args.run_id else datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     artifact_version = _slug(benchmark_version) if benchmark_version else "V1"
@@ -2328,6 +2382,9 @@ async def run_gga_benchmark(args) -> int:
             "duration_s_per_game": duration_s,
             "runs": run_count,
             "seed": base_seed,
+            "repeat_seed_policy": ("same base seed for every repetition" if
+                _version_execution_profile(benchmark_version).get("repeat_same_seed") else
+                "increment base seed per repetition"),
             "model": args.model,
             "reasoning_effort": args.reasoning_effort,
             "model_thinking": (getattr(args, "model_thinking", None) or
@@ -2345,6 +2402,10 @@ async def run_gga_benchmark(args) -> int:
             "strategic_periodic_s": getattr(args, "strategic_periodic_s", 60.0),
             "strategic_context_token_budget": getattr(args, "strategic_context_token_budget", 32768),
             "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+            "objective_reward_mode": getattr(args, "objective_reward_mode", None) or "disabled",
+            "objective_reward_weights": {"objective": getattr(args, "objective_reward_weight", .35),
+                "exploration": getattr(args, "exploration_reward_weight", .40),
+                "controllability": getattr(args, "controllability_reward_weight", .25)},
             "response_contract_version": (V81F_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.1f-coaching" else
                 V81D_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.1d-coaching" else
                 V81B_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.1b-coaching" else
@@ -2410,6 +2471,9 @@ async def run_gga_benchmark(args) -> int:
         "duration_s_per_game": duration_s,
         "runs": run_count,
         "seed": base_seed,
+        "repeat_seed_policy": ("same base seed for every repetition" if
+            _version_execution_profile(benchmark_version).get("repeat_same_seed") else
+            "increment base seed per repetition"),
         "agent": agent_kind,
         "model": args.model if agent_kind in {"vlm", "hybrid"} else None,
         "backend": (resolved_profile.backend if resolved_profile else
@@ -2428,6 +2492,10 @@ async def run_gga_benchmark(args) -> int:
         "strategic_periodic_s": getattr(args, "strategic_periodic_s", 60.0),
         "strategic_context_token_budget": getattr(args, "strategic_context_token_budget", 32768),
         "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+        "objective_reward_mode": getattr(args, "objective_reward_mode", None) or "disabled",
+        "objective_reward_weights": {"objective": getattr(args, "objective_reward_weight", .35),
+            "exploration": getattr(args, "exploration_reward_weight", .40),
+            "controllability": getattr(args, "controllability_reward_weight", .25)},
         "response_contract_version": (V81F_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.1f-coaching" else
                 V81D_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.1d-coaching" else
                 V81B_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.1b-coaching" else
@@ -2505,6 +2573,10 @@ async def run_gga_benchmark(args) -> int:
             "controller_generation": bool(getattr(args, "v6_controller_generation_probe", False)),
             "macro_execution": bool(getattr(args, "v51_macro_execution", True)),
             "strategic_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
+            "objective_reward_mode": getattr(args, "objective_reward_mode", None) or "disabled",
+            "objective_reward_weights": {"objective": getattr(args, "objective_reward_weight", .35),
+                "exploration": getattr(args, "exploration_reward_weight", .40),
+                "controllability": getattr(args, "controllability_reward_weight", .25)},
             "visual_lifecycle": bool(getattr(args, "v81_lifecycle", None)
                 if getattr(args, "v81_lifecycle", None) is not None else hybrid_config == "V8.1"),
             "action_rejection_feedback": bool(getattr(args, "v81_action_rejection", None)
@@ -2531,7 +2603,8 @@ async def run_gga_benchmark(args) -> int:
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     all_runs: list[dict[str, Any]] = []
     for run_index in range(run_count):
-        current_seed = base_seed + run_index
+        repeat_same_seed = bool(_version_execution_profile(benchmark_version).get("repeat_same_seed"))
+        current_seed = base_seed if repeat_same_seed else base_seed + run_index
         current_run_id = f"{run_id}_r{run_index + 1:02d}"
         harness = (HybridHarness(
             model_id=str(profile),
@@ -2562,6 +2635,10 @@ async def run_gga_benchmark(args) -> int:
             action_rejection_enabled=(getattr(args, "v81_action_rejection", None)
                                       if getattr(args, "v81_action_rejection", None) is not None
                                       else str(hybrid_config).startswith("V8.1")),
+            objective_reward_mode=getattr(args, "objective_reward_mode", None) or "disabled",
+            objective_reward_weight=getattr(args, "objective_reward_weight", .35),
+            exploration_reward_weight=getattr(args, "exploration_reward_weight", .40),
+            controllability_reward_weight=getattr(args, "controllability_reward_weight", .25),
         ) if agent_kind == "hybrid" else VLMHarness(
             model_id=str(profile),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images),

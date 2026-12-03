@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import statistics
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -55,10 +56,20 @@ CHECKS = (
     Check("E-02", "F7", "Recovery exhaustion", "The fraction of observed lifecycle time spent exhausted stays below the configured limit."),
     Check("E-03", "F4", "Rejection attribution", "Recognized rejection cue onsets are attributed to actual actions when evidence supports it."),
     Check("E-04", "F1", "Objective initialization latency", "Primary objectives are committed within the configured time."),
+    Check("V82-01", "reward", "Indicator discovery and objective association", "Discovered indicators have valid objective IDs, visible regions, and source observations."),
+    Check("V82-02", "reward", "Indicator measurement integrity", "Measurements include finite values, confidence, timestamps, and source regions."),
+    Check("V82-03", "reward", "Indicator temporal consistency", "Change events have ordered, scene-consistent source observations and stable identities."),
+    Check("V82-04", "reward", "Objective reward semantics", "Reward classifications and normalized components are valid and bounded."),
+    Check("V82-05", "reward", "Reward attribution", "Attributed outcomes reference eligible physical executions."),
+    Check("V82-06", "learning", "Objective reward learning influence", "Only sufficiently attributed reward events alter CPU candidate estimates."),
+    Check("V82-07", "learning", "Objective reward duplicate prevention", "Each reward event produces at most one learning update."),
+    Check("V82-08", "isolation", "Evaluator isolation", "Reward inputs and events do not contain evaluator-side score data."),
+    Check("V82-09", "runtime", "Objective extraction runtime budget", "Asynchronous extraction remains within its configured processing budget."),
+    Check("V82-10", "evaluation", "Offline reward/progress alignment", "Agent reward events correlate directionally with evaluator progress only in offline analysis."),
 )
 CHECK_BY_ID = {check.check_id: check for check in CHECKS}
 OFFICIAL_GAMES = OFFICIAL_GAME_ORDER
-DEFAULT_THRESHOLDS = {"R-01": 0.5, "R-02": 2.0, "R-03": 2.0, "R-09": 8.0, "R-10": 8.0, "E-01": 0.5, "E-02": 0.25, "E-03": 0.5, "E-04": 60.0, "E-02-min-attempts": 3, "E-02-min-success": 0.2}
+DEFAULT_THRESHOLDS = {"R-01": 0.5, "R-02": 2.0, "R-03": 2.0, "R-09": 8.0, "R-10": 8.0, "E-01": 0.5, "E-02": 0.25, "E-03": 0.5, "E-04": 60.0, "E-02-min-attempts": 3, "E-02-min-success": 0.2, "V82-09": 0.02, "V82-10-min-pairs": 3, "V82-10-min-agreement": 0.5, "V82-10-horizon-s": 15.0}
 
 
 def _all_events(events: Any) -> list[dict[str, Any]]:
@@ -94,6 +105,19 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     expected: dict[str, Any] = {"games": list(OFFICIAL_GAMES), "duration_s_per_game": 300,
         "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna"}
     version = str(config.get("benchmark_version") or "")
+    v82_modes = {"V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
+    v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
+    if v82_base:
+        expected.update({"runs": 3, "agent": "hybrid", "hybrid_config": "V8.1",
+            "hybrid_response_mode": "v8.1b-coaching",
+            "response_contract_version": "gca-v8.1b-minimal-v1",
+            "objective_reward_mode": v82_modes[v82_base],
+            "repeat_seed_policy": "same base seed for every repetition"})
+    elif version == "V8.1b-repeat":
+        expected.update({"runs": 3, "agent": "hybrid", "hybrid_config": "V8.1",
+            "hybrid_response_mode": "v8.1b-coaching",
+            "response_contract_version": "gca-v8.1b-minimal-v1",
+            "objective_reward_mode": "disabled", "repeat_seed_policy": "same base seed for every repetition"})
     if version in {"V7.1", "V8.0", "V8.0-corrected", "V8.1"}:
         contract_version = ("gca-v8.1-objectives-visual-v3" if version == "V8.1" else
                             "gca-v8.0-objectives-v2" if version == "V8.0-corrected" else
@@ -117,11 +141,186 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             same = isinstance(actual, (int, float)) and actual == value
         elif key == "enabled_capabilities" and isinstance(actual, dict):
             same = all(actual.get(name) == item for name, item in value.items())
+        elif key == "runs" and v82_base:
+            same = isinstance(actual, int) and actual >= 3
+        elif key == "seed" and v82_base:
+            same = isinstance(actual, int) and actual >= 0
         else:
             same = actual == value
         if not same:
             mismatches.append({"field": key, "actual": actual, "expected": value})
     return mismatches
+
+
+def _objective_reward_checks(flat: list[dict[str, Any]], config: dict[str, Any],
+                             thresholds: dict[str, float]) -> list[dict[str, Any]]:
+    mode = config.get("objective_reward_mode") or (config.get("enabled_capabilities") or {}).get("objective_reward_mode") or "disabled"
+    applicable = mode != "disabled" or any(str(e.get("event_type", "")).startswith("reward.") or
+        e.get("event_type") == "learning.objective_reward" for e in flat)
+    if not applicable:
+        return [_result(CHECK_BY_ID[f"V82-{i:02d}"], "NOT_APPLICABLE",
+            "Objective reward capability is disabled for this run.") for i in range(1, 11)]
+    by_type: dict[str, list[dict[str, Any]]] = {}
+    for event in flat:
+        by_type.setdefault(str(event.get("event_type")), []).append(event)
+    discoveries = by_type.get("reward.indicators_discovered", [])
+    measures = by_type.get("reward.indicator_measurement", [])
+    rewards = by_type.get("reward.objective_event", []) + by_type.get("learning.objective_reward", [])
+    learning = by_type.get("learning.objective_reward", [])
+    physical_ids = set()
+    for event in by_type.get("input.dispatched", []):
+        p = _payload(event)
+        if p.get("execution_id"):
+            physical_ids.add(str(p["execution_id"]))
+        for key in ("event_id", "physical_dispatch_id"):
+            if p.get(key):
+                physical_ids.add(str(p[key]))
+        physical_ids.update(str(value) for value in (event.get("correlations") or {}).values() if value)
+    invalid_discovery = []
+    for event in discoveries:
+        p = _payload(event)
+        rows = p.get("indicators") or []
+        if not rows or any(not row.get("objective_id") or not row.get("region") or not row.get("source_observation_id")
+                           for row in rows if isinstance(row, dict)):
+            invalid_discovery.append(event)
+    statuses = []
+    statuses.append(_result(CHECK_BY_ID["V82-01"],
+        "FAIL" if invalid_discovery else "PASS" if discoveries else "WARNING",
+        f"Valid objective-linked indicator discoveries: {len(discoveries)-len(invalid_discovery)}/{len(discoveries)}.",
+        occurrences=invalid_discovery, observed={"discovery_events": len(discoveries), "invalid": len(invalid_discovery)}))
+    def valid_measurement_payload(payload: dict[str, Any]) -> bool:
+        confidence, captured = payload.get("confidence"), payload.get("captured_at_monotonic_s")
+        region, value = payload.get("source_region"), payload.get("value")
+        if (not isinstance(confidence, (int, float)) or not math.isfinite(confidence) or not 0 <= confidence <= 1 or
+                not isinstance(captured, (int, float)) or not math.isfinite(captured) or
+                not payload.get("observation_id") or not isinstance(region, (list, tuple)) or len(region) != 4 or
+                any(not isinstance(item, (int, float)) or not math.isfinite(item) for item in region)):
+            return False
+        if isinstance(value, (int, float)):
+            return math.isfinite(value)
+        if isinstance(value, (list, tuple)):
+            return all(isinstance(item, (int, float)) and math.isfinite(item) for item in value)
+        return value is None or isinstance(value, (bool, str))
+    invalid_measurements = [e for e in measures if not valid_measurement_payload(_payload(e))]
+    statuses.append(_result(CHECK_BY_ID["V82-02"],
+        "FAIL" if invalid_measurements else "PASS" if measures else "INSUFFICIENT_EVIDENCE",
+        "Measurement records include confidence, original observation and source region.",
+        occurrences=invalid_measurements, observed={"measurements": len(measures), "invalid": len(invalid_measurements)}))
+    bad_temporal = [e for e in rewards if _payload(e).get("classification") != "uncertain" and
+        (not _payload(e).get("source_observation_id") or not _payload(e).get("previous_observation_id") or
+         _payload(e).get("source_observation_id") == _payload(e).get("previous_observation_id"))]
+    semantic_rewards = by_type.get("reward.objective_event", [])
+    reward_ids = [_payload(e).get("reward_event_id") for e in semantic_rewards]
+    duplicate_events = [e for e in semantic_rewards if reward_ids.count(_payload(e).get("reward_event_id")) > 1]
+    statuses.append(_result(CHECK_BY_ID["V82-03"],
+        "FAIL" if bad_temporal or duplicate_events else "PASS" if rewards else "INSUFFICIENT_EVIDENCE",
+        "Reward change IDs and source observation order are consistent.",
+        occurrences=bad_temporal + duplicate_events, observed={"reward_events": len(rewards), "invalid": len(bad_temporal), "duplicate_ids": len(duplicate_events)}))
+    invalid_semantics = [e for e in rewards if _payload(e).get("classification") not in {"beneficial", "detrimental", "neutral", "uncertain"} or
+        not isinstance(_payload(e).get("reward"), (int, float)) or not -1 <= float(_payload(e).get("reward", 0)) <= 1]
+    statuses.append(_result(CHECK_BY_ID["V82-04"],
+        "FAIL" if invalid_semantics else "PASS" if rewards else "INSUFFICIENT_EVIDENCE",
+        "Reward labels are recognized and components remain normalized to [-1, 1].",
+        occurrences=invalid_semantics, observed={"events": len(rewards), "invalid": len(invalid_semantics)}))
+    attributed = [e for e in rewards if _payload(e).get("attributed_execution_ids")]
+    bad_attribution = [e for e in attributed if not set(map(str, _payload(e).get("attributed_execution_ids", ()))) & physical_ids]
+    statuses.append(_result(CHECK_BY_ID["V82-05"],
+        "FAIL" if bad_attribution else "PASS" if attributed else "INSUFFICIENT_EVIDENCE",
+        "Attributed reward events reference a physical-dispatch trace record.",
+        occurrences=bad_attribution, observed={"attributed": len(attributed), "unmatched": len(bad_attribution)}))
+    bad_learning = [e for e in learning if not _payload(e).get("candidate_id") or
+        not _payload(e).get("attributed_execution_ids") or not _payload(e).get("applied_to_learning")]
+    statuses.append(_result(CHECK_BY_ID["V82-06"],
+        "FAIL" if bad_learning else "PASS" if learning else "INSUFFICIENT_EVIDENCE",
+        "CPU updates require attributed execution, candidate identity and applied learning evidence.",
+        occurrences=bad_learning, observed={"learning_updates": len(learning), "invalid": len(bad_learning)}))
+    learned_ids = [_payload(e).get("reward_event_id") for e in learning]
+    duplicate_learning = [e for e in learning if learned_ids.count(_payload(e).get("reward_event_id")) > 1]
+    statuses.append(_result(CHECK_BY_ID["V82-07"],
+        "FAIL" if duplicate_learning else "PASS" if learning else "INSUFFICIENT_EVIDENCE",
+        "Each reward event is applied no more than once.", occurrences=duplicate_learning,
+        observed={"learning_updates": len(learning), "duplicate_updates": len(duplicate_learning)}))
+    def contains_evaluator(value: Any) -> bool:
+        if isinstance(value, dict):
+            return any(str(key).lower() in {"evaluator", "evaluator_score", "score_progress", "raw_score"} or contains_evaluator(item)
+                       for key, item in value.items())
+        if isinstance(value, list):
+            return any(contains_evaluator(item) for item in value)
+        return False
+    leaked = [e for e in discoveries + measures + rewards + learning if contains_evaluator(_payload(e))]
+    statuses.append(_result(CHECK_BY_ID["V82-08"], "FAIL" if leaked else "PASS" if measures or discoveries else "INSUFFICIENT_EVIDENCE",
+        "Reward pipeline payloads are checked for evaluator-only fields.", occurrences=leaked,
+        observed={"reward_records": len(discoveries + measures + rewards + learning), "leaks": len(leaked)}))
+    latencies = []
+    for event in flat:
+        if event.get("event_type") not in {"agent.decision", "cpu.decision"}:
+            continue
+        hybrid = _payload(event).get("hybrid") or {}
+        metric = hybrid.get("objective_reward_metrics") or {}
+        latencies.extend(v for v in metric.get("processing_latency_s", [])
+                         if isinstance(v, (int, float)) and math.isfinite(v))
+    p95 = sorted(latencies)[max(0, math.ceil(.95 * len(latencies)) - 1)] if latencies else None
+    statuses.append(_result(CHECK_BY_ID["V82-09"],
+        "WARNING" if p95 is not None and p95 > thresholds["V82-09"] else "PASS" if latencies else "INSUFFICIENT_EVIDENCE",
+        f"Asynchronous processing latency p95 compared with {thresholds['V82-09']:.3f}s.",
+        observed={"samples": len(latencies), "p95_s": p95, "threshold_s": thresholds["V82-09"]}))
+    alignment = _reward_score_alignment(flat, min_pairs=int(thresholds["V82-10-min-pairs"]),
+                                        horizon_s=float(thresholds["V82-10-horizon-s"]))
+    alignment_status = ("INSUFFICIENT_EVIDENCE" if alignment["pairs"] < thresholds["V82-10-min-pairs"]
+        else "PASS" if alignment["directional_agreement"] >= thresholds["V82-10-min-agreement"]
+        else "WARNING")
+    statuses.append(_result(CHECK_BY_ID["V82-10"], alignment_status,
+        "Offline diagnostic compares reward direction with subsequent evaluator score change; evaluator-only data is never passed to gameplay.",
+        observed=alignment | {"minimum_pairs": thresholds["V82-10-min-pairs"],
+            "minimum_directional_agreement": thresholds["V82-10-min-agreement"]}))
+    for row in statuses:
+        row["roadmap_milestone"] = "V8.2"
+    return statuses
+
+
+def _reward_score_alignment(flat: list[dict[str, Any]], *, min_pairs: int,
+                            horizon_s: float) -> dict[str, Any]:
+    """Compare reward signs with later evaluator changes using trace-local clocks."""
+    observations: dict[tuple[str, str], float] = {}
+    scores: dict[str, list[tuple[float, float]]] = {}
+    reward_events = []
+    for event in flat:
+        episode = str(event.get("episode_id") or "")
+        kind, payload = event.get("event_type"), _payload(event)
+        if kind == "observation.available":
+            obs_id = str(payload.get("observation_id") or (event.get("correlations") or {}).get("observation_id") or "")
+            elapsed = payload.get("elapsed_s")
+            if obs_id and isinstance(elapsed, (int, float)) and math.isfinite(elapsed):
+                observations[(episode, obs_id)] = float(elapsed)
+        elif kind == "evaluator.score":
+            reading = payload.get("reading")
+            value = reading.get("value") if isinstance(reading, dict) else None
+            elapsed = event.get("elapsed_gameplay_s", payload.get("t"))
+            if isinstance(value, (int, float)) and math.isfinite(value) and isinstance(elapsed, (int, float)) and math.isfinite(elapsed):
+                scores.setdefault(episode, []).append((float(elapsed), float(value)))
+        elif kind == "reward.objective_event":
+            reward_events.append((episode, payload))
+    aligned = []
+    for episode, payload in reward_events:
+        classification, reward = payload.get("classification"), payload.get("reward")
+        if classification not in {"beneficial", "detrimental"} or not isinstance(reward, (int, float)) or reward == 0:
+            continue
+        obs_id = str(payload.get("source_observation_id") or "")
+        event_time = observations.get((episode, obs_id), payload.get("elapsed_s"))
+        if not isinstance(event_time, (int, float)):
+            continue
+        samples = sorted(scores.get(episode, []))
+        before = [sample for sample in samples if sample[0] <= float(event_time)]
+        after = [sample for sample in samples if float(event_time) < sample[0] <= float(event_time) + horizon_s]
+        if before and after:
+            aligned.append({"classification": classification, "reward": float(reward),
+                "evaluator_score_delta": after[0][1] - before[-1][1]})
+    agreements = [((row["evaluator_score_delta"] > 0) if row["classification"] == "beneficial"
+                  else (row["evaluator_score_delta"] < 0)) for row in aligned]
+    return {"pairs": len(aligned), "reward_events": len(reward_events),
+        "score_samples": sum(map(len, scores.values())),
+        "directional_agreement": sum(agreements) / len(agreements) if agreements else None,
+        "aligned": aligned, "horizon_s": horizon_s}
 
 
 def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
@@ -132,8 +331,12 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     flat = _all_events(events)
     by_episode = events if isinstance(events, dict) else {}
     thresholds = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
-    aggregate = (results.get("runs") or [{}])[0].get("aggregate_score", results.get("aggregate_score"))
-    game_rows = [row for run in results.get("runs", []) for row in run.get("games", [])]
+    run_rows = [run for run in results.get("runs", []) if isinstance(run, dict)]
+    if not run_rows:
+        fallback_games = results.get("games", {})
+        run_rows = [{"aggregate_score": results.get("aggregate_score"),
+                     "games": list(fallback_games.values()) if isinstance(fallback_games, dict) else fallback_games}]
+    game_rows = [row for run in run_rows for row in run.get("games", []) if isinstance(row, dict)]
     games = {str(row.get("game_id")): row for row in game_rows}
     checks: list[dict[str, Any]] = []
     mismatches = _profile_mismatches(config)
@@ -148,34 +351,47 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         f"Completed/scored games: {len(covered)}/{len(OFFICIAL_GAMES)}.", observed={"covered": covered, "missing": missing}))
 
     score_errors = []
-    normalized: dict[str, float | None] = {}
     game_metadata = load_practice_games()
-    for game, row in games.items():
-        raw, claimed = row.get("raw_score"), row.get("normalized_score")
-        normalized[game] = claimed if isinstance(claimed, (int, float)) and math.isfinite(claimed) else None
-        if claimed is not None and (not isinstance(claimed, (int, float)) or not math.isfinite(claimed) or not 0 <= claimed <= 1):
-            score_errors.append({"game_id": game, "claimed": claimed, "issue": "normalized score outside [0,1] or non-finite"})
-        if isinstance(raw, (int, float)) and math.isfinite(raw) and row.get("reference") is not None:
-            try:
-                metadata = game_metadata.get(game)
-                reference_score = row.get("reference", metadata.reference if metadata else None)
-                direction = row.get("direction", metadata.direction if metadata else "maximize")
-                floor = row.get("reference_floor", metadata.floor if metadata else 0.0)
-                expected_score = normalize_gga_score(float(raw), float(reference_score), str(direction), float(floor))
-                if claimed is None or not math.isclose(float(claimed), expected_score, rel_tol=1e-7, abs_tol=1e-7):
-                    score_errors.append({"game_id": game, "claimed": claimed, "expected": expected_score, "issue": "normalization mismatch"})
-            except (TypeError, ValueError) as exc:
-                score_errors.append({"game_id": game, "claimed": claimed, "issue": str(exc)})
-    try:
-        expected_aggregate = aggregate_gga_scores({game: normalized.get(game) for game in OFFICIAL_GAMES})
-    except (TypeError, ValueError) as exc:
-        expected_aggregate = None
-        score_errors.append({"issue": f"aggregate invalid: {exc}"})
+    validated_aggregates = []
+    for run in run_rows:
+        run_id = str(run.get("run_id") or "run")
+        run_games = {str(row.get("game_id")): row for row in run.get("games", []) if isinstance(row, dict)}
+        normalized: dict[str, float | None] = {}
+        for game in OFFICIAL_GAMES:
+            row = run_games.get(game, {})
+            raw, claimed = row.get("raw_score"), row.get("normalized_score")
+            normalized[game] = claimed if isinstance(claimed, (int, float)) and math.isfinite(claimed) else None
+            if claimed is not None and (not isinstance(claimed, (int, float)) or not math.isfinite(claimed) or not 0 <= claimed <= 1):
+                score_errors.append({"run_id": run_id, "game_id": game, "claimed": claimed, "issue": "normalized score outside [0,1] or non-finite"})
+            if isinstance(raw, (int, float)) and math.isfinite(raw):
+                try:
+                    metadata = game_metadata.get(game)
+                    reference_score = row.get("reference", metadata.reference if metadata else None)
+                    direction = row.get("direction", metadata.direction if metadata else "maximize")
+                    floor = row.get("reference_floor", metadata.floor if metadata else 0.0)
+                    expected_score = normalize_gga_score(float(raw), float(reference_score), str(direction), float(floor))
+                    if claimed is None or not math.isclose(float(claimed), expected_score, rel_tol=1e-7, abs_tol=1e-7):
+                        score_errors.append({"run_id": run_id, "game_id": game, "claimed": claimed, "expected": expected_score, "issue": "normalization mismatch"})
+                except (TypeError, ValueError) as exc:
+                    score_errors.append({"run_id": run_id, "game_id": game, "claimed": claimed, "issue": str(exc)})
+        try:
+            expected_run_aggregate = aggregate_gga_scores(normalized)
+            claimed_run_aggregate = run.get("aggregate_score")
+            if claimed_run_aggregate is None or not math.isclose(float(claimed_run_aggregate), expected_run_aggregate, rel_tol=1e-7, abs_tol=1e-7):
+                score_errors.append({"run_id": run_id, "aggregate": claimed_run_aggregate,
+                    "expected_aggregate": expected_run_aggregate, "issue": "run aggregate mismatch"})
+            else:
+                validated_aggregates.append(float(claimed_run_aggregate))
+        except (TypeError, ValueError) as exc:
+            score_errors.append({"run_id": run_id, "issue": f"aggregate invalid: {exc}"})
+    aggregate = results.get("aggregate_score")
+    expected_aggregate = statistics.fmean(validated_aggregates) if validated_aggregates else None
     if aggregate is None or expected_aggregate is None or not math.isclose(float(aggregate), expected_aggregate, rel_tol=1e-7, abs_tol=1e-7):
-        score_errors.append({"aggregate": aggregate, "expected_aggregate": expected_aggregate, "issue": "aggregate mismatch"})
+        score_errors.append({"aggregate": aggregate, "expected_aggregate": expected_aggregate, "issue": "benchmark aggregate mismatch"})
     checks.append(_result(CHECK_BY_ID["B-03"], "FAIL" if score_errors else "PASS",
         "Score normalization or aggregate does not match official calculation." if score_errors else "Scores and official unweighted aggregate are consistent.",
-        observed={"errors": score_errors, "aggregate": aggregate, "expected_aggregate": expected_aggregate}))
+        observed={"errors": score_errors, "aggregate": aggregate, "expected_aggregate": expected_aggregate,
+            "validated_runs": len(validated_aggregates), "runs": len(run_rows)}))
 
     bad_reference_classification = [r for r in references if r.get("expected_compatible") != r.get("compatible")]
     checks.append(_result(CHECK_BY_ID["B-04"], "FAIL" if bad_reference_classification else "PASS" if references else "INSUFFICIENT_EVIDENCE",
@@ -452,4 +668,5 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         f"First committed objective per episode, threshold {thresholds['E-04']} seconds.", observed=valid))
     for row in checks[-4:]:
         row["roadmap_milestone"] = "V8.0" if row["check_id"] == "E-04" else "V8.1"
+    checks.extend(_objective_reward_checks(flat, config, thresholds))
     return checks

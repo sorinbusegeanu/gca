@@ -1,0 +1,238 @@
+{
+  "benchmark": "20261203_0818",
+  "issues": [
+    {
+      "issue_id": "V81-02",
+      "title": "Decision boundary overruns and capture latency outlier",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Cavebots",
+      "evidence": "The run recorded 75 missed decision boundaries and one screenshot-capture latency sample exceeding 0.500 seconds. The supplied evidence does not attribute each missed boundary to a cause.",
+      "source": "ABTI checks R-01 and R-04; run 20261203_0818",
+      "root_cause": "Unresolved. The evidence identifies timing failures but does not establish whether capture, scheduling, inference, or another factor caused them.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "medium",
+      "investigation_question": "Can each missed boundary and the capture outlier be attributed from timing records, and do they reproduce?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The run recorded 75 missed decision boundaries and one screenshot-capture latency sample exceeding 0.500 seconds. The supplied evidence does not attribute each missed boundary to a cause.",
+      "classification_source": "ABTI checks R-01 and R-04; run 20261203_0818",
+      "classification_root_cause": "Unresolved. The evidence identifies timing failures but does not establish whether capture, scheduling, inference, or another factor caused them.",
+      "registered_issue_evidence": "## V81-02 · Decision boundary overruns\n\nThe Cavebots event `22ce91f4f6b24054804ac1df53825c72` records five missed\nboundaries after the initial 1.099712 s capture. Cavebots missed 64 boundaries\nand Asteroid Capitalist missed one. V81-04 is an alias for the startup evidence.\nAcceptance requires a timing record or an explicit unresolved attribution for\neach skipped boundary and a demonstrated reduction before claiming a speedup.",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V81-03",
+      "title": "Gameplay score regressions",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots, Off Line",
+      "evidence": "Compared with the compatible V8.1b reference at 20261202_1214, all four game scores decreased; aggregate fell from 0.168956 to 0.07828. A separate compatible V8.1b reference at 20261203_0704 scored 0.00032, so the results vary substantially across runs.",
+      "source": "Read-only inspection of the 20261203_0818 run config, saved Blarglike and Off Line decision/trace evidence and screenshot, V8.1b reference results/configuration, `docs/abti-issues.md`, the relevant V8.1/V8.7 roadmap sections, and lifecycle handling in `harnesses/lifecycle.py`. No gameplay was run and no files were modified.",
+      "root_cause": "The traces support lifecycle handling as a plausible contributor: gameplay-looking or progressing episodes can remain classified as title/uncertain, and Off Line can become stuck in recovery exhaustion. They do not establish that this explains the four-game score change: the references are single-run observations, one reference is invalid, and the 0818 source/configuration differs. A strategic-planning cause or a causal link between the logged parse failures/missed boundaries and the score changes is unconfirmed.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "high",
+      "investigation_question": "Which behavioral differences explain the score changes, and do controlled repeated runs reproduce them?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.7"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Compared with the compatible V8.1b reference at 20261202_1214, all four game scores decreased; aggregate fell from 0.168956 to 0.07828. A separate compatible V8.1b reference at 20261203_0704 scored 0.00032, so the results vary substantially across runs.",
+      "classification_source": "Benchmark references and regressions for run 20261203_0818",
+      "classification_root_cause": "Unresolved. The comparisons show outcome differences but do not isolate their cause; this single run does not establish causality.",
+      "registered_issue_evidence": "## V81-03 · Score regressions\n\nAgainst V8.0-corrected, Asteroid Capitalist fell from 640 to 300 and Cavebots\nfrom 223 to 165. Acceptance requires matched trace intervals that explain the\nbehavioral differences and a regression test for any confirmed defect.",
+      "confirmed_evidence": "In run 20261203_0818, Blarglike’s opening screenshot shows the game scene with “ASCEND! DETONATE! BLOOM,” but the lifecycle classifier labeled it `title`, sent `r` once, then suppressed CPU play; evaluator score stayed at 1. Cavebots remained `uncertain` for the episode despite score progression from 0 to 152, indicating the agent played without lifecycle confirmation. Off Line began with a `Space` action, then spent 98.6% of observed episode time in `recovery_exhausted` with zero active gameplay time. The run also recorded 29 parse failures and 75 missed decision boundaries. The compatible V8.1b run from 20261202_1214 scored 0.168956; the 20261203_0704 reference is documented as invalid for comparison because episodes ended within 0.631–1.932 seconds with execution errors. The 0818 artifact used a dirty source tree and a different response contract from the V8.1b references.",
+      "confidence": "Medium that lifecycle handling impaired at least Blarglike and Off Line in 20261203_0818; low that it explains the benchmark regression or reproduces across controlled runs.",
+      "correction": "For a follow-up fix, preserve ordinary CPU decisions while lifecycle evidence is uncertain, require verified visual or public-instruction evidence before claiming a title/recovery state, and provide a bounded fallback after recovery attempts are exhausted. Add focused trace-replay regression coverage for the Blarglike scene misclassified as title and the Off Line transition into exhaustion. Treat strategic intervention changes as unconfirmed until trace evidence ties them to the regression.",
+      "test": "No tests or gameplay runs were performed, per the read-only investigation scope. The available evidence cannot answer whether controlled repeated runs reproduce the score changes. A future controlled comparison should hold code, response contract, model, seed, duration and environment fixed; repeat each profile at least five times; and compare per-game score distributions plus lifecycle-state duration, CPU suppression, parse failures and action-boundary misses.",
+      "acceptance": "Resolve the investigation when matched trace intervals identify the behavioral differences for all four games and at least five controlled repeats per profile establish whether the effects recur. If a lifecycle defect is confirmed, add replay tests showing the affected screenshots do not trigger unsupported title/recovery ownership, uncertainty permits CPU actions, and recovery exhaustion returns to CPU control; then verify the corrected behavior in matched repeated runs. Report score distributions and the cited trace metrics without treating a single run as causal evidence.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F8"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "V8.1",
+        "blocks_progression": false,
+        "justification": "The evidence shows candidate lifecycle behavior in this run but cannot identify a confirmed cause for the score changes or establish the V8.7 adaptive-strategy association. Preserve the current V8.1 investigation target; the authoritative roadmap does not support assigning this unresolved regression to another milestone."
+      },
+      "uncertainties": "The 20261203_0704 reference is not a valid completed benchmark. The compared V8.1b and V8.1d-run2 artifacts differ in source revision/tree state and response contract, and the available comparisons are not controlled repeats. Comparable behavioral trace intervals for all four games were not established, so the question of reproducibility remains open.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-05",
+      "title": "Lifecycle uncertainty and exhausted recovery",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "All four games, especially Blarglike, Cavebots, and Off Line",
+      "evidence": "Lifecycle state was uncertain for 99.55% of Blarglike, 100% of Cavebots, and 98.6% of Off Line. Active gameplay time was zero for those games; Off Line reached recovery_exhausted for 98.6% of sampled time. Asteroid Capitalist was uncertain for 42.13% of sampled time. The run had no action rejections.",
+      "source": "Read-only inspection of the V8.1d-run2 episode traces and screenshots, `harnesses/lifecycle.py` lifecycle state machine and limits, and the V8.1 acceptance criteria in `docs/roadmap.md`. No gameplay was run and no files were changed.",
+      "root_cause": "The classifier can confirm active gameplay when a sufficiently confident visual lifecycle match is supplied, as Asteroid Capitalist demonstrates. It did not obtain or accept equivalent active evidence for Off Line after the Space dispatch changed the screenshot from the title to gameplay. The lifecycle logic can then retain transition verification or exhausted recovery without confirming active state. The evidence identifies this recognition/confirmation gap, but does not establish whether missing visual matches, OCR state, or another upstream input caused it.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "high",
+      "investigation_question": "Do positive visual lifecycle cues produce confirmed active state, and does uncertainty permit ordinary CPU decisions while recovery remains bounded?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Lifecycle state was uncertain for 99.55% of Blarglike, 100% of Cavebots, and 98.6% of Off Line. Active gameplay time was zero for those games; Off Line reached recovery_exhausted for 98.6% of sampled time. Asteroid Capitalist was uncertain for 42.13% of sampled time. The run had no action rejections.",
+      "classification_source": "Per-game lifecycle and recovery metrics; ABTI E-01 and E-02; issue register V81-05",
+      "classification_root_cause": "Positive active-state evidence and bounded recovery are not reliably established in these episodes. The supplied evidence does not identify why recognition or recovery failed.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.\n\n\nImplementation and regression coverage were added in `harnesses/hybrid.py` and\n`harnesses/lifecycle.py`; focused tests cover saved Off Line startup/restart\nscreenshots, the Asteroid Capitalist active response, canonical lifecycle labels,\nrecovery arbitration and post-dispatch verification. The complete suite passed\n(439 passed, 1 existing Starlette deprecation warning). The authorized V8.1b run\n`20261203_0704` is not valid acceptance evidence: each episode stopped after\n0.631–1.932 seconds with an execution error and zero active-gameplay seconds.\nThe common `TypeError` was reproduced from saved decision inputs, traced to the\nnew rejection-attribution dictionary being initialized as a list, corrected,\nand replayed offline successfully. No gameplay rerun was made. ABTI's artifact\nanalysis was limited (about 284 seconds of investigation); exact usage is\nrecorded in the run's staged-investigation artifacts. This issue remains open\nuntil a successful benchmark demonstrates positive active evidence, bounded\nrecovery, and CPU fallback under uncertainty.",
+      "confirmed_evidence": "The saved V8.1d-run2 traces show three distinct outcomes. Asteroid Capitalist reached `active` at observation 625 after an agent-visible active finding matched with 0.98 confidence; its screenshot shows the ship, enemies, and score. Under uncertainty, Blarglike and Asteroid Capitalist continued selecting ordinary CPU actions, and Cavebots did too after its initial `null` decision. Off Line dispatched Space from a visible “press space to start” screen; observation 2 shows the game had started, but the lifecycle manager remained in `title`/transition verification and later spent 98.6% of sampled time in `recovery_exhausted`. The manager has a three-attempt limit and a five-second ownership watchdog; Off Line recorded three start attempts and one exhaustion, while later decisions still selected CPU actions. Thus recovery is bounded and uncertainty allows CPU decisions, but positive active evidence did not reliably confirm active state across games.",
+      "confidence": "High for the observed behavior and bounded fallback; medium for the mechanism behind the missing active finding. The trace and screenshots do not prove why active evidence was absent in Off Line or Cavebots.",
+      "correction": "Ensure a fresh post-dispatch screenshot is classified before continuing title/transition recovery. When that screenshot provides positive active evidence, transition to `active` and clear recovery ownership and exhaustion. Keep uncertain or exhausted states eligible for ordinary CPU decisions, with the existing retry and ownership bounds. Add focused regression cases using the saved Off Line title-to-gameplay frames and no-positive-evidence cases for Cavebots and Blarglike.",
+      "test": "Use offline trace/frame replay or deterministic fixtures: (1) Off Line title followed by its gameplay frame must become `active` after the dispatched Space action; (2) a frame without positive evidence must remain uncertain and allow a CPU action; (3) failed recovery must stop at at most three attempts, relinquish lifecycle ownership by five seconds, and permit CPU decisions. No tests or gameplay were run during this investigation.",
+      "acceptance": "For each tested episode, positive visible active evidence yields `active` on the next lifecycle evaluation; uncertainty produces ordinary CPU decisions with no lifecycle suppression; recovery attempts never exceed three per unchanged evidence key and lifecycle ownership never exceeds five seconds without returning control. Confirm all three behaviors in trace evidence for Off Line, Cavebots, and Blarglike before closing the blocker.",
+      "updated_classification": {
+        "category": "CAPABILITY_GAP",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.1",
+        "target_version": "V8.1",
+        "blocks_progression": true,
+        "justification": "V8.1 explicitly requires evidence-based lifecycle distinction, verified lifecycle actions, bounded recovery, and CPU play under uncertainty. The investigation confirms CPU fallback and bounded recovery, and confirms active recognition in Asteroid Capitalist, but does not confirm reliable active-state recognition in Off Line or Cavebots. This remains a progression blocker. This is a proposal only; the persistent register is unchanged."
+      },
+      "uncertainties": "The run evidence is sufficient to retain these partial findings but not to confirm active-state handling across the affected games or isolate why Off Line’s post-start gameplay frame did not produce an accepted active finding. The issue remains open.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-06",
+      "title": "Rejection-penalty effectiveness remains unverified",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "No rejection onsets recorded in this run; previously observed in Cavebots",
+      "evidence": "This run recorded zero action rejections. ABTI F9-04 and E-03 had no eligible evidence, so the runtime chain from rejection cue through attribution and penalty to changed candidate selection was not exercised. The register records prior Cavebots rejection matches without penalties.",
+      "source": "Historical trace and observations: `data/experiments/V8.1/20261201_2155/episodes/20261201_2155_r01_cavebots/trace.jsonl` (dispatch event `4a03834879c041f69bf7d2aa98a08141`) and screenshots `observation_001035.png`–`observation_001037.png`. Replay analysis: `abti/20261202_1214/improvements.md`, V81-06. Implementation: `harnesses/lifecycle.py` (`_dispatch_matches`, `causal_dispatched_actions`, `select_causal_dispatch`, `RejectionFeedback.action_identity`, `begin_frame`, `observe`, `penalties`) and `harnesses/hybrid.py` rejection penalty application. Current-run zero-onset evidence is supplied in the issue context. Roadmap acceptance: `docs/roadmap.md`, V8.1.",
+      "root_cause": "The historical attribution mismatch was that the visual hint used `click` while Cavebots dispatched `click_hold`. `RejectionFeedback.action_identity` canonicalizes these as the same click identity while retaining button and target region. Attribution requires a unique eligible physical dispatch; penalties are scoped by scene, action identity, and region. This explains the historical mismatch exercised by replay, but not all prior missing penalties or the absence of an onset in the current run.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "medium",
+      "investigation_question": "On a fresh, uniquely attributable rejection onset, is one target-specific penalty applied without affecting unrelated candidates or duplicating on persistent cues?",
+      "functions": [
+        "F2",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "This run recorded zero action rejections. ABTI F9-04 and E-03 had no eligible evidence, so the runtime chain from rejection cue through attribution and penalty to changed candidate selection was not exercised. The register records prior Cavebots rejection matches without penalties.",
+      "classification_source": "Per-game action-rejection metrics; ABTI F9-04 and E-03; issue register V81-06",
+      "classification_root_cause": "Unresolved. This run provides no rejection-onset evidence; the previously recorded attribution and penalty gap remains open.",
+      "registered_issue_evidence": "## V81-06 · Rejection attribution\n\nCavebots learned three invalid-dig signatures (including event\n`2fb153f41f2f4f55b5e818dff2ede419`), and 538 decision-level rejection matches\nwere logged. No penalties were recorded. Recorded action hints used `click`\nwhile the runtime adapts Cavebots clicks to `click_hold`. Those actions\nnow share an identity for attribution and penalties. Acceptance requires\nreplay of a fresh cue onset with a uniquely supported dispatch and suppression\nof that target without penalizing unrelated actions. The historical absence of\npenalties has additional possible causes and remains under investigation.\n\n\nThe implementation now collects all eligible preceding physical dispatches\nacross applicable hints and only attributes a cue when their union is unique.\nTrace records carry cue observation, physical dispatch, execution, action/target\nand penalty references. Focused regressions cover Cavebots observations\n1035–1037 and the competing-hints case (one ambiguous hint plus one singleton\nhint must remain unattributed); the full suite passed as recorded under V81-05.\nIn the partial V8.1b run `20261203_0704`, no rejection onset occurred, so the\nnormal runtime chain from cue through penalty to the next CPU selection was not\nobserved. The historical replay is offline evidence only. V81-06 remains open\nuntil a fresh runtime onset confirms one target-specific 0.8 penalty, no penalty\nfor unrelated candidates, no duplicate on a persistent cue, and changed next\neligible CPU selection.",
+      "confirmed_evidence": "The current V8.1d Cavebots episode recorded zero rejection onsets, so it cannot confirm fresh runtime behavior. The historical Cavebots trace and screenshots show no cue at observation 1035, “Error: can’t dig here” at 1036, and persistence at 1037. The recorded left-button click_hold at (800, 630) is uniquely supported before the onset; the later ArrowRight dispatch falls outside the attribution window. The saved offline replay reports one 0.8 penalty on the matching target, zero penalties for other targets, buttons, and ArrowRight, a changed controlled CPU selection, and no duplicate attribution for the persistent cue.",
+      "confidence": "High for target-specific, non-duplicated penalty behavior in the saved offline replay. Insufficient to confirm the normal runtime chain on a fresh onset; that remains unverified.",
+      "correction": "Retain the existing click/click_hold canonical identity keyed by button and target region, require exactly one eligible physical dispatch before attribution, and apply penalties only to candidates matching the same scene, action identity, and region. Preserve cue, dispatch, and penalty references through the next eligible CPU selection so a fresh runtime trace can establish the full chain. These behaviors are present in the inspected implementation; runtime confirmation is still needed.",
+      "test": "No tests or gameplay were run. Existing saved replay evidence and the documented replay regression are offline evidence only; they do not establish the normal hybrid runtime path on a fresh onset.",
+      "acceptance": "On at least one fresh Cavebots rejection onset in a normal runtime trace, record exactly one onset and one uniquely supported preceding dispatch; apply one initial 0.8 penalty to the matching same-scene, same-button, same-target candidate; give unrelated target, button, and keyboard candidates zero rejection penalty; show the matching candidate loses the next eligible CPU selection versus the same candidate state with feedback disabled; and show the persistent cue frame adds no attribution. Include cue, dispatch, penalty, and next-selection references in trace/ABTI evidence.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F4",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.1",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The authoritative roadmap makes rejection attribution and matching-action selection change a V8.1 progression gate. Offline replay supports the implementation, but the current run has no eligible onset and cannot establish fresh runtime effectiveness. V8.3 is a dependent milestone, not a supported reassignment. This is a proposed classification only; the persistent register is unchanged."
+      },
+      "uncertainties": "Fresh runtime confirmation is unavailable because the current Cavebots run recorded zero rejection onsets. The saved replay demonstrates the requested behavior under controlled offline replay, not through a fresh normal-runtime event chain. The causes of other historical misses remain unresolved.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "ABTI-NEW-01",
+      "title": "Inference or response-parsing failures at episode end",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Cavebots",
+      "evidence": "ABTI R-06 recorded multiple inference, unexpected-cancellation, or response-parsing failure events at 300.580 seconds in Asteroid Capitalist and 300.318 seconds in Cavebots. Episode scores were recorded and the run reported zero decision timeouts and execution errors.",
+      "source": "ABTI check R-06; run 20261203_0818",
+      "root_cause": "Unresolved. Events occurred after the configured 300-second episode duration, but the evidence does not distinguish expected shutdown cancellation from actionable inference or parsing failures.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Do these end-of-episode events represent expected cancellation during teardown, or failures that affect gameplay before episode expiry?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI R-06 recorded multiple inference, unexpected-cancellation, or response-parsing failure events at 300.580 seconds in Asteroid Capitalist and 300.318 seconds in Cavebots. Episode scores were recorded and the run reported zero decision timeouts and execution errors.",
+      "classification_source": "ABTI check R-06; run 20261203_0818",
+      "classification_root_cause": "Unresolved. Events occurred after the configured 300-second episode duration, but the evidence does not distinguish expected shutdown cancellation from actionable inference or parsing failures.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "ABTI-NEW-02",
+      "title": "Input ownership cleanup at trace end",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Unspecified in supplied evidence",
+      "evidence": "ABTI R-08 warned that inputs remained held at the end of the recorded trace. No episode, input, or cleanup details were supplied.",
+      "source": "Read-only inspection of the final input/cleanup interval in `data/experiments/V8.1d-run2/20261203_0818/episodes/20261203_0818_r01_off_line/trace.jsonl`; `gca/gga_benchmark.py` cleanup; `env/action_executor.py` release methods; `tools/abti/checks.py` R-08 logic; `docs/roadmap.md`. No screenshot was needed to resolve this input-lifecycle question.",
+      "root_cause": "The trace ends with ArrowDown logically held, and cleanup runs before episode end. The warning is consistent with an ABTI trace-accounting gap: cleanup does not emit per-key release outcomes and R-08 does not treat successful cleanup as closing the held-input set. Reliable physical release remains unconfirmed because release failures are swallowed by ActionExecutor.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which input remained held, and was it reliably released when the episode or trace ended?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI R-08 warned that inputs remained held at the end of the recorded trace. No episode, input, or cleanup details were supplied.",
+      "classification_source": "ABTI check R-08; run 20261203_0818",
+      "classification_root_cause": "Unresolved. The evidence does not establish whether this reflects unsafe cleanup, a trace-end timing artifact, or expected held-state updates.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The affected episode is `20261203_0818_r01_off_line`. Its last relevant input event is a `keydown` for `ArrowDown` at sequence 10010 (elapsed 300.004167 s). The trace records `runtime.input_cleanup` with status `complete` at sequence 10246 (300.333258 s), then `episode.ended` at sequence 10247 (300.576520 s). No matching `keyup` is recorded after that keydown. In `gca/gga_benchmark.py`, cleanup calls `ActionExecutor.release_all_inputs()`, then emits `complete` if the call returns. In `env/action_executor.py`, key release exceptions are suppressed and tracked keys are cleared regardless, so this status does not prove the browser accepted the release. The ABTI R-08 check tracks dispatched key events but does not reconcile the final held set against cleanup evidence; its warning can therefore persist after cleanup.",
+      "confidence": "High that ArrowDown was the held input and cleanup was invoked before episode end; low on whether the browser actually received its keyup, because the trace has no release event and the implementation suppresses release exceptions.",
+      "correction": "Instrument cleanup with per-input release success/failure evidence and preserve failures instead of marking cleanup complete when an individual keyup fails. Update R-08 to reconcile dispatched held inputs against those explicit cleanup outcomes, so a successful cleanup clears the trace-held set and failed or unobserved releases remain reportable.",
+      "test": "Offline trace fixtures: keydown followed by successful cleanup with the key listed as released yields PASS and no held-at-end entry; keydown followed by failed/unreported release remains WARNING or FAIL with the key identified; a keyup before cleanup yields PASS. No gameplay run was performed.",
+      "acceptance": "For each episode, every dispatched keydown/mousedown is matched by a corresponding release event or an explicit successful cleanup outcome before episode end; failed releases are surfaced and never reported as complete cleanup. R-08 reports zero held inputs after verified cleanup and identifies the exact input otherwise.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The evidence supports a current trace-accounting and cleanup-verification defect in F7. The authoritative roadmap does not associate this exact issue with a milestone; retain Unresolved rather than inferring a version association."
+      },
+      "uncertainties": "The available trace does not establish that the browser received ArrowDown's release. The implementation suppresses keyboard-up exceptions, and cleanup telemetry records only a generic complete status. Classification is a proposal only; no persistent register or roadmap was changed.",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

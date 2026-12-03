@@ -76,19 +76,21 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V8.1f | hybrid CPU explorer + gpt-6-luna / medium | 240.000 / 0.041667 | 3.000 / 0.002220 | 185.000 / 0.308333 | 25.000 / 0.032010 | 0.096057 | 0.096057 | 4/4 | 69.105 / 119.430 | 0.046 / 0.067 | 0.204 / 0.216 | 3.2817 | 121 | 1565231 | 0 errors / 0 timeouts |
 | V8.1b-control-run2 | hybrid CPU explorer + gpt-6-luna / medium | 490.000 / 0.085069 | 3.000 / 0.002220 | 274.000 / 0.456667 | 25.000 / 0.032010 | 0.143992 | 0.143992 | 4/4 | 67.702 / 115.370 | 0.046 / 0.067 | 0.203 / 0.214 | 3.1975 | 121 | 1481369 | 0 errors / 0 timeouts |
 | V8.1f-run2 | hybrid CPU explorer + gpt-6-luna / medium | 260.000 / 0.045139 | 2.000 / 0.001110 | 235.000 / 0.391667 | 25.000 / 0.032010 | 0.117481 | 0.117481 | 4/4 | 73.702 / 124.860 | 0.046 / 0.067 | 0.205 / 0.216 | 3.3742 | 120 | 1551692 | 0 errors / 0 timeouts |
+| V8.1d-run2 | hybrid CPU explorer + gpt-6-luna / medium | 160.000 / 0.027778 | 1.000 / 0.000000 | 152.000 / 0.253333 | 25.000 / 0.032010 | 0.078280 | 0.078280 | 4/4 | 68.733 / 118.259 | 0.047 / 0.069 | 0.203 / 0.217 | 3.2258 | 109 | 1287986 | 0 errors / 0 timeouts |
 
 Run `20261201_2155` tested the V8.1 lifecycle starvation correction. It restored
 3.3983 completed actions/s and raised the aggregate from 0.055141 to 0.086359.
 The [V8.1 experiment report](experiments/V8.1.md) documents the score shortfall,
 lifecycle evidence and the dispatch confirmation fix validated after launch.
 
-V8.1d/e/f were run once each against the same-revision V8.1b control
+V8.1d/e/f were first run against the same-revision V8.1b control
 (`20261202_1817`). V8.1d had the highest matched aggregate (0.130574) and used 17.0%
 fewer tokens than control; V8.1e reduced mean/p95 model latency to 4.729/6.469 s but
 scored 0.093948; V8.1f scored 0.096057 while recording 5,831 tactical-memory effect
-updates and 154 mechanic updates. These are single-seed exploratory results. V8.1d
-is the best candidate for additional shared-seed validation, not yet a validated
-replacement. Full comparisons and ABTI limitations are in the
+updates and 154 mechanic updates. These are single-seed exploratory results. The
+V8.1d repeat scored 0.078280, well below its first run, with zero macros compiled.
+Its two-run mean (0.104427) is below the two-run control mean (0.123850), so its first
+run's apparent advantage did not reproduce. Full comparisons and ABTI limitations are in the
 [V8.1d](experiments/V8.1d.md), [V8.1e](experiments/V8.1e.md), and
 [V8.1f](experiments/V8.1f.md) experiment records.
 
@@ -100,6 +102,13 @@ control and 0.106769 for V8.1f. The repeats are not independent-seed validation.
 See the [control run 2 report](experiments/V8.1b-control-run2.md) and updated
 [V8.1f report](experiments/V8.1f.md). The V8.1f-run2 ABTI analysis used GPT-6-Luna
 medium; ABTI defaults are now GPT-6-Luna medium.
+
+V8.2a (observe-only), V8.2b (CPU objective learning), and V8.2c
+(reward-aware coaching) are implemented experiment profiles using three repeated
+seed-67 runs. `V8.1b-repeat` is the matched three-run reference; additional
+shared-seed cohorts use seed-qualified version labels. No V8.2 gameplay run has
+completed, so no V8.2 score row or performance claim is present. Historical rows
+above remain unchanged.
 
 ## Metric definitions and historical availability
 

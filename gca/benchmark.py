@@ -481,6 +481,11 @@ def parser() -> argparse.ArgumentParser:
                         help="approximate V7 prompt context budget including image/output allowance")
     result.add_argument("--hybrid-response-mode", choices=("strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "native-qwen", "compact-structured", "v7-coaching", "v7.1-coaching", "v8.0-coaching"), default=None,
                         help="versioned hybrid response contract; v5-structured uses a dedicated schema tool response")
+    result.add_argument("--objective-reward-mode", choices=("disabled", "observe", "learn", "coach"),
+                        default=None, help="V8.2 objective reward capability mode")
+    result.add_argument("--objective-reward-weight", type=float, default=.35)
+    result.add_argument("--exploration-reward-weight", type=float, default=.40)
+    result.add_argument("--controllability-reward-weight", type=float, default=.25)
     result.add_argument("--controller-decision-budget-ms", type=float, default=150.0,
                         help="generated-controller compute deadline per 200 ms decision grid (maximum 200)")
     result.add_argument("--controller-max-lifetime-s", type=float, default=120.0,
@@ -530,6 +535,11 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--duration-s must be positive")
     if args.model_max_tokens is not None and args.model_max_tokens <= 0:
         raise SystemExit("--model-max-tokens must be positive")
+    reward_weights = (args.objective_reward_weight, args.exploration_reward_weight,
+                      args.controllability_reward_weight)
+    if (any(not 0 <= value <= 1 for value in reward_weights) or
+            abs(sum(reward_weights) - 1.0) > 1e-9):
+        raise SystemExit("objective, exploration, and controllability reward weights must be in [0,1] and sum to 1")
     if args.action_interval_s is not None and args.action_interval_s <= 0:
         raise SystemExit("--action-interval-s must be positive")
     if args.hybrid_guidance_max_age_s <= 0 or args.hybrid_immediate_max_age_s <= 0:

@@ -43,6 +43,10 @@ class ExplorerConfig:
     history_size: int = 8
     stagnation_window: int = 6
     require_verified_execution: bool = False
+    objective_reward_enabled: bool = False
+    objective_reward_weight: float = .35
+    exploration_reward_weight: float = .40
+    controllability_reward_weight: float = .25
 
     def __post_init__(self) -> None:
         if self.exploration_c < 0 or self.max_actions < 1 or self.max_keys_per_action < 1:
@@ -51,6 +55,10 @@ class ExplorerConfig:
             raise ValueError("durations_s must contain positive action-trial horizons")
         if self.history_size < 2 or self.stagnation_window < 1:
             raise ValueError("visual history must be >=2 and stagnation_window positive")
+        weights = (self.objective_reward_weight, self.exploration_reward_weight,
+                   self.controllability_reward_weight)
+        if any(not math.isfinite(value) or value < 0 or value > 1 for value in weights) or not math.isclose(sum(weights), 1.0):
+            raise ValueError("objective, exploration, and controllability reward weights must be in [0,1] and sum to 1")
 
 
 class AdaptiveExplorer:
@@ -88,6 +96,8 @@ class AdaptiveExplorer:
         self.last_guidance_effect: dict[str, Any] = {}
         self.last_penalty_effect: dict[str, Any] = {}
         self._action_penalties: dict[str, float] = {}
+        self._objective_reward_event_ids: set[str] = set()
+        self.objective_reward_updates: list[dict[str, Any]] = []
 
     @staticmethod
     def parse_objectives(text: str) -> tuple[str, ...]:
@@ -177,6 +187,8 @@ class AdaptiveExplorer:
         self._active_trial_remaining = 0
         self._guidance = None
         self._action_penalties.clear()
+        self._objective_reward_event_ids.clear()
+        self.objective_reward_updates.clear()
         self._guidance_signature = None
         self._episode_id = None
         self._scene_generation = 0
@@ -250,7 +262,10 @@ class AdaptiveExplorer:
                 change = max(0.0, features.difference - before * 0.5)
                 novelty = features.novelty
                 controllability = min(1.0, change / 0.08)
-                reward = 0.55 * min(1.0, change / 0.25) + 0.25 * novelty + 0.20 * controllability
+                reward = (self.config.exploration_reward_weight * novelty +
+                    self.config.controllability_reward_weight * controllability
+                    if self.config.objective_reward_enabled else
+                    0.55 * min(1.0, change / 0.25) + 0.25 * novelty + 0.20 * controllability)
                 if signal.stagnated:
                     reward *= 0.25
                 values = self.stats.setdefault((context_key, action_id), [0.0, 0.0])
@@ -295,6 +310,36 @@ class AdaptiveExplorer:
         return self._select_from_assessment(
             observation, signal, features, context_key, recovering, started,
             count_decision=True)
+
+    def apply_objective_reward(self, *, event_id: str, candidate_id: str | None,
+                               context_key: str | None, reward: float,
+                               confidence: float, source_observation_id: str) -> bool:
+        """Add one attributed progress component to an existing candidate estimate."""
+        if (not self.config.objective_reward_enabled or not candidate_id or
+                confidence < .65 or not math.isfinite(reward) or reward == 0 or
+                event_id in self._objective_reward_event_ids):
+            return False
+        candidate_exists = any(self._action_id(index, action) == candidate_id
+                               for index, action in enumerate(self.candidates))
+        if not candidate_exists:
+            return False
+        context = context_key or "unknown"
+        values = self.stats.setdefault((context, candidate_id), [0.0, 0.0])
+        weight = self.config.objective_reward_weight
+        values[0] += weight * max(-1.0, min(1.0, reward))
+        values[1] += weight
+        self._objective_reward_event_ids.add(event_id)
+        if len(self._objective_reward_event_ids) > 4096:
+            self._objective_reward_event_ids = set(list(self._objective_reward_event_ids)[-2048:])
+        record = {"event_id": event_id, "candidate_id": candidate_id,
+            "context_key": context, "reward": reward,
+            "weighted_component": weight * reward,
+            "confidence": confidence, "source_observation_id": source_observation_id,
+            "applied_once": True}
+        self.objective_reward_updates.append(record)
+        self.last_reward_updates.append({**record, "reward_scope": "objective progress from attributed physical execution"})
+        self._update_duration_level(candidate_id, reward, reward < 0)
+        return True
 
     def select_from_assessment(self, observation: HarnessObservation) -> ControllerProposal:
         """Select CPU fallback using the already-computed current visual assessment."""

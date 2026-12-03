@@ -87,7 +87,22 @@ eligible CPU selection.
 
 ## Roadmap boundaries
 
-F2/F3 reusable perception and structured world modelling (V8.2), F4/F6 comprehensive
-mechanics discovery and reusable controllers (V9), and F8 objective-aligned
-reward extraction (V10) belong to their roadmap milestones. The run does not
-establish a distinct defect for each planned capability.
+The roadmap revision 2.0 assigns objective-aligned reward extraction to V8.2,
+context-specific ineffective-action learning to V8.3, sustained objective
+programs to V8.4, and independent objective evaluation to V8.5. Active mechanics
+experimentation is V8.6, adaptive strategic planning V8.7, controller selection
+V8.8, reusable visual/world modelling V9, and reusable mechanics/controllers
+V10. Preserve existing issue IDs and target current-version defects to their
+correction milestone; broader capability work remains associated with its
+roadmap milestone.
+
+## V8.2 implementation status
+
+The objective reward pipeline and three ablation profiles are implemented with
+focused fixture coverage. ABTI now has V82-01–V82-10 checks, including an
+evaluator-only offline directional alignment diagnostic. There is not yet a
+V8.2 gameplay benchmark, labelled per-game extraction set, or evidence of score
+improvement. This is a capability validation status, not a new confirmed issue;
+do not mark V8.2 experimentally validated until the planned matched benchmark
+cohort and ABTI runs complete. Existing V81-05 and V81-06 remain open as
+recorded above.

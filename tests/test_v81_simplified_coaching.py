@@ -204,6 +204,22 @@ def test_all_v81_minimal_profiles_route_unconfirmed_lifecycle_and_rejection(mode
     assert harness._select_v81c_request_type(None) == "rejection_investigation"
 
 
+def test_v82_indicator_discovery_is_a_bounded_focused_request_and_schemas_validate():
+    from harnesses.rewards import INDICATOR_SCHEMA
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
+        objective_reward_mode="observe")
+    harness.lifecycle_manager.state = "active"
+    harness.strategic_state["objective_model"] = {"primary": {"text": "Collect resources"},
+        "intermediate": [], "current_id": ""}
+    assert harness._select_v81c_request_type(None) == "indicator_discovery"
+    version = V81C_RESPONSE_SCHEMA_VERSION + ":indicator_discovery"
+    schema = structured_response_schema(version, {"move"})
+    assert schema["properties"]["progress_indicators"]["maxItems"] == 8
+    assert schema["properties"]["progress_indicators"]["items"] == INDICATOR_SCHEMA
+    response = {"progress_indicators": []}
+    assert adapt_v81_minimal_response(response, "indicator_discovery", {"move"})["objective"]
+
+
 def test_lifecycle_labels_are_canonical_and_evidence_schema_limits_match_adapter():
     schema = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":lifecycle_recovery", set())
     assert schema["properties"]["state"]["enum"] == [
@@ -268,6 +284,7 @@ def test_v81_profiles_resolve_to_shared_runtime_without_changing_v81():
                                    ("V8.1b-control", "v8.1b-coaching"),
                                    ("V8.1b-control-run2", "v8.1b-coaching"),
                                    ("V8.1d", "v8.1d-coaching"),
+                                   ("V8.1d-run2", "v8.1d-coaching"),
                                    ("V8.1f", "v8.1f-coaching"),
                                    ("V8.1f-run2", "v8.1f-coaching"),
                                    ("V8.1", "v8.1-coaching")):
@@ -283,6 +300,56 @@ def test_v81_profiles_resolve_to_shared_runtime_without_changing_v81():
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
     assert args.hybrid_response_mode == "v8.1b-coaching"
     assert args.model_thinking == "low"
+
+
+@pytest.mark.parametrize(("version", "mode"), [("V8.2a", "observe"),
+    ("V8.2b", "learn"), ("V8.2c", "coach")])
+def test_v82_profiles_isolate_reward_modes_and_require_three_repetitions(version, mode):
+    from gca.benchmark import parser
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_benchmark import _resolve_version_execution_profile
+    args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+        "--benchmark-version", version, "--model", "gpt-6-luna", "--reasoning-effort", "medium"])
+    assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=3, base_seed=67) == "V8.1"
+    assert args.objective_reward_mode == mode
+    assert args.hybrid_response_mode == "v8.1b-coaching"
+    with pytest.raises(SystemExit, match=r"3 run\(s\)"):
+        _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+            duration_s=300, run_count=1, base_seed=67)
+
+
+def test_v82_shared_seed_validation_profile_is_explicit_and_reproducible():
+    from gca.benchmark import parser
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_benchmark import _resolve_version_execution_profile
+    args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+        "--benchmark-version", "V8.2b-seed73", "--model", "gpt-6-luna",
+        "--reasoning-effort", "medium"])
+    assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=4, base_seed=73) == "V8.1"
+    with pytest.raises(SystemExit, match="label requires --seed 73"):
+        _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+            duration_s=300, run_count=3, base_seed=67)
+    args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+        "--benchmark-version", "V8.2a", "--objective-reward-mode", "coach",
+        "--model", "gpt-6-luna", "--reasoning-effort", "medium"])
+    with pytest.raises(SystemExit, match="requires objective_reward_mode=observe"):
+        _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+            duration_s=300, run_count=3, base_seed=67)
+
+
+def test_v82_has_a_matched_three_run_v81b_reference_profile():
+    from gca.benchmark import parser
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_benchmark import _resolve_version_execution_profile
+    args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+        "--benchmark-version", "V8.1b-repeat", "--model", "gpt-6-luna",
+        "--reasoning-effort", "medium"])
+    assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=3, base_seed=67) == "V8.1"
+    assert args.hybrid_response_mode == "v8.1b-coaching"
+    assert args.objective_reward_mode == "disabled"
 
 
 def test_v81b_proposal_uses_cpu_guidance_and_typed_macro_compiler(tmp_path):

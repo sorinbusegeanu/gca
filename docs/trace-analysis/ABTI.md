@@ -17,9 +17,15 @@ The run writes `benchmark-report.md`, `trace-analysis.md`, and `improvements.md`
 
 ## Deterministic checks
 
-The 19 checks are `B-01`–`B-04` (configuration, game coverage, scoring and reference compatibility), `T-01`–`T-03` (trace schema, event identity/order and persistence), and `R-01`–`R-12` (capture/decision/action latency, missed boundaries, execution errors/timeouts, inference/parsing, lifecycle reconciliation, input ownership and cleanup, starvation, lifecycle ownership, telemetry coverage, and action accounting). Checks distinguish correctness failures from latency or runtime warnings and return insufficient evidence when the artifacts cannot support a conclusion. Latency thresholds default to 0.5 seconds for screenshot capture and 2 seconds for decision and observation-to-action latency; configuration can override them through the analysis API.
+The registry contains 42 deterministic checks: `B-01`–`B-04` (benchmark configuration, coverage, score calculation and reference compatibility), `T-01`–`T-03` (trace schema, event integrity and persistence), `R-01`–`R-12` (runtime, model, lifecycle and action integrity), five targeted F/M/E checks for freshness, macro horizon, dispatch, rejection attribution and inference latency, plus `V82-01`–`V82-10` for objective reward discovery, extraction, temporal consistency, semantics, attribution, learning, isolation, runtime and offline score alignment. Checks distinguish correctness failures from anomalies and return insufficient evidence when deterministic verification is unavailable. Runtime thresholds can be overridden through the analysis API.
 
 ABTI extracts official per-game scores and aggregate, evaluator score progression for diagnosis only, action counts/durations, model calls/tokens, latency metrics, errors and timeouts. Reference comparison checks protocol compatibility and labels incompatible runs as contextual. It does not estimate missing measurements.
+
+For repeated-run artifacts, B-03 validates each run's raw-to-normalized scores
+and official aggregate independently, then validates the benchmark aggregate as
+the mean of run aggregates. `benchmark-report.md` and `analysis.json` include
+per-game raw/normalized and aggregate score distributions (n, mean, median, min,
+max and sample standard deviation where defined).
 
 The default starvation and ownership thresholds are eight seconds. Checks use consecutive decisions with a valid CPU action opportunity and compare their timestamps with physical dispatches. Recorded intentional waits, turns that are not ready, held inputs and running programs exclude an interval from starvation detection. Historical traces may lack these fields. Lifecycle state and ownership durations are sampled between decisions, with no extrapolation beyond the last sample. Executor completions count high-level actions, while physical dispatch counts count browser input events. A held-key update or wait can complete successfully without a new browser input.
 
@@ -44,20 +50,32 @@ deterministic reports from being generated.
 
 Add a deterministic predicate only when the trace or benchmark artifact makes its result reproducible; test valid, violating and missing evidence. Keep semantic gameplay diagnosis in Codex investigation. Prefer adding essential telemetry to the existing trace writer rather than building a second retrieval/indexing subsystem. Keep evaluator-side score events outside agent observations.
 
-## Original checklist coverage
+## V8.2 objective reward checks
 
-The trace analysis report and its JSON artifact map all 100 original requirements
-to current checks where available. Partial coverage means the check evaluates a
-narrower rule. Missing evidence means the run could not establish the rule.
-Unimplemented requirements do not contribute to the deterministic check count.
+The reward checks examine agent-side discovery and measurements, stable
+observation-linked reward changes, bounded outcome labels, attribution to
+physical dispatch records, and unique learning updates. `V82-08` recursively
+checks reward payloads for evaluator-only fields. `V82-09` reports asynchronous
+processing latency. `V82-10` aligns each beneficial/detrimental reward event to
+its source observation and the next evaluator score sample within a configurable
+15-second horizon. It reports directional agreement only when at least three
+events can be paired; otherwise it returns insufficient evidence. This is an
+offline correlation, not a causal claim, and evaluator samples never enter the
+gameplay reward engine. Threshold defaults are defined in
+`tools/abti/checks.py` and can be overridden through the analysis API.
 
-Five checks cover capture completion to decision start, recorded proposal age
-budgets, adapted macro command durations, command to physical input correlation
-for supported commands, and rejection evidence tied to preceding input. Dispatch
-checks verify matching input types and keyboard keys. They do not fully compare
-pointer coordinates, held states, or key sequences. Rejection checks verify logged
-causal evidence and do not independently interpret the visual cue. Older artifacts
-may lack the necessary timestamps or identifiers.
+The reward engine and its trace events never accept evaluator data. Labelled
+screenshot/action fixtures are still required to establish extraction precision,
+recall and value error. See `docs/experiments/V8.2.md` and its per-variant
+records for the observe-only, CPU-learning and reward-aware coaching profiles.
+
+## Additional runtime evidence
+
+Targeted checks cover capture completion to decision start, proposal age budgets,
+adapted macro command durations, command-to-input correlation, and rejection
+evidence tied to preceding input. Dispatch checks do not fully compare pointer
+coordinates, held states, or key sequences. Older artifacts may lack the required
+timestamps or identifiers.
 
 The registry also checks macro rejection reasons (F6-04), inference latency
 (M-05), screenshot decoding (F2-01), and committed primary objective

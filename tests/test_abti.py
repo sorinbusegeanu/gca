@@ -39,11 +39,91 @@ def events(*rows):
         for i,(kind,payload) in enumerate(rows,1)]}
 
 
-def test_registry_contains_twenty_eight_stable_checks():
-    assert len(CHECKS)==32
+def test_registry_contains_stable_checks_including_v82_reward_lifecycle():
+    assert len(CHECKS)==42
     assert [c.check_id for c in CHECKS]==["B-01","B-02","B-03","B-04","T-01","T-02","T-03",
         "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08","R-09","R-10","R-11","R-12",
-        "F2-02","F5-03","F6-03","F7-07","F9-04","F6-04","M-05","F2-01","F1-01","E-01","E-02","E-03","E-04"]
+        "F2-02","F5-03","F6-03","F7-07","F9-04","F6-04","M-05","F2-01","F1-01","E-01","E-02","E-03","E-04",
+        "V82-01","V82-02","V82-03","V82-04","V82-05","V82-06","V82-07","V82-08","V82-09","V82-10"]
+
+
+def test_v82_checks_reconcile_indicator_reward_dispatch_and_learning():
+    config = standard_config() | {"objective_reward_mode": "learn"}
+    result = standard_results(config)
+    reward = {"reward_event_id": "r-1", "indicator_id": "score", "objective_id": "primary",
+        "classification": "beneficial", "reward": .35, "source_observation_id": "obs-2",
+        "previous_observation_id": "obs-1", "attributed_execution_ids": ["exec-1"],
+        "candidate_id": "candidate-1", "applied_to_learning": True}
+    trace = events(
+        ("reward.indicators_discovered", {"source_observation_id": "obs-1", "indicators": [
+            {"objective_id": "primary", "region": [0, 0, 1, .1], "source_observation_id": "obs-1"}]}),
+        ("reward.indicator_measurement", {"indicator_id": "score", "observation_id": "obs-2",
+            "confidence": .9, "source_region": [0, 0, 10, 10], "captured_at_monotonic_s": 2.0}),
+        ("input.dispatched", {"execution_id": "exec-1", "event_id": "dispatch-1"}),
+        ("reward.objective_event", reward),
+        ("learning.objective_reward", reward),
+        ("agent.decision", {"hybrid": {"objective_reward_metrics": {"processing_latency_s": [.003, .004]}}}),
+    )
+    checks = {row["check_id"]: row for row in run_checks(trace, config=config,
+        results=result, references=[])}
+    for ident in ("V82-01", "V82-02", "V82-03", "V82-04", "V82-05", "V82-06", "V82-07", "V82-08", "V82-09"):
+        assert checks[ident]["status"] == "PASS", (ident, checks[ident])
+    assert checks["V82-10"]["status"] == "INSUFFICIENT_EVIDENCE"
+
+
+def test_v82_checks_are_not_applicable_when_capability_is_disabled():
+    result = standard_results()
+    checks = {row["check_id"]: row for row in run_checks({}, config=standard_config(),
+        results=result, references=[])}
+    assert all(checks[f"V82-{i:02d}"]["status"] == "NOT_APPLICABLE" for i in range(1, 11))
+
+
+def test_v82_offline_alignment_uses_evaluator_only_score_samples():
+    episode = "sample_r01_off_line"
+    trace = [
+        {"event_type": "observation.available", "episode_id": episode,
+         "payload": {"observation_id": "o1", "elapsed_s": 1}},
+        {"event_type": "observation.available", "episode_id": episode,
+         "payload": {"observation_id": "o2", "elapsed_s": 3}},
+        {"event_type": "observation.available", "episode_id": episode,
+         "payload": {"observation_id": "o3", "elapsed_s": 5}},
+        *[{"event_type": "evaluator.score", "episode_id": episode,
+           "elapsed_gameplay_s": t, "payload": {"reading": {"value": score}}}
+          for t, score in ((0, 0), (2, 2), (4, 1), (6, 3))],
+        *[{"event_type": "reward.objective_event", "episode_id": episode,
+           "payload": {"source_observation_id": oid, "classification": kind, "reward": value}}
+          for oid, kind, value in (("o1", "beneficial", .4), ("o2", "detrimental", -.3),
+                                   ("o3", "beneficial", .5))],
+    ]
+    config = standard_config() | {"objective_reward_mode": "observe"}
+    rows = run_checks(trace, config=config, results=standard_results(config), references=[])
+    check = next(row for row in rows if row["check_id"] == "V82-10")
+    assert check["status"] == "PASS"
+    assert check["observed"]["pairs"] == 3
+    assert check["observed"]["directional_agreement"] == 1.0
+
+
+def test_v82_abti_accepts_minimum_repetitions_and_shared_validation_seed():
+    config = standard_config() | {"benchmark_version": "V8.2b-seed73", "runs": 4,
+        "seed": 73, "objective_reward_mode": "learn", "hybrid_config": "V8.1",
+        "hybrid_response_mode": "v8.1b-coaching",
+        "response_contract_version": "gca-v8.1b-minimal-v1",
+        "repeat_seed_policy": "same base seed for every repetition"}
+    result = standard_results(config)
+    checks = {row["check_id"]: row for row in run_checks([], config=config,
+        results=result, references=[])}
+    assert checks["B-01"]["status"] == "PASS"
+
+
+def test_v81b_repeat_reference_is_accepted_as_three_run_control():
+    config = standard_config() | {"benchmark_version": "V8.1b-repeat", "runs": 3,
+        "hybrid_config": "V8.1", "hybrid_response_mode": "v8.1b-coaching",
+        "response_contract_version": "gca-v8.1b-minimal-v1",
+        "objective_reward_mode": "disabled",
+        "repeat_seed_policy": "same base seed for every repetition"}
+    checks = {row["check_id"]: row for row in run_checks([], config=config,
+        results=standard_results(config), references=[])}
+    assert checks["B-01"]["status"] == "PASS"
 
 
 def _investigation_fixture(tmp_path, monkeypatch):
@@ -164,7 +244,7 @@ def test_codex_investigation_partial_status_records_coverage_and_limits(tmp_path
 def test_standard_configuration_and_scores_pass():
     result=standard_results()
     rows=run_checks({},config=result["config"],results=result,references=[],malformed=[])
-    assert len(rows)==32
+    assert len(rows)==42
     assert {r["check_id"]:r["status"] for r in rows}["B-01"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-02"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-03"]=="PASS"
@@ -281,6 +361,35 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     assert "Original 100-check coverage" in report
     assert len(structured["original_checklist_coverage"]) == 100
     assert "| F2-02 | Screenshot freshness at decision time | Missing evidence |" in report
+
+
+def test_abti_score_distributions_preserve_per_game_repetition_statistics():
+    result = standard_results()
+    second = json.loads(json.dumps(result["runs"][0]))
+    second["aggregate_score"] = .35
+    for game in second["games"]:
+        game["normalized_score"] = min(1.0, game["normalized_score"] + .1)
+        game["raw_score"] += 10
+    result["runs"].append(second)
+    distribution = analysis._score_distributions(result)
+    assert distribution["Aggregate"]["normalized"] == {
+        "n": 2, "mean": round((result["runs"][0]["aggregate_score"] + .35) / 2, 6),
+        "median": round((result["runs"][0]["aggregate_score"] + .35) / 2, 6),
+        "min": min(result["runs"][0]["aggregate_score"], .35), "max": .35,
+        "stdev": round(abs(.35 - result["runs"][0]["aggregate_score"]) / 2**.5, 6)}
+    assert distribution["off_line"]["normalized_score"]["n"] == 2
+
+
+def test_benchmark_score_check_validates_every_repeated_run_independently():
+    result = standard_results()
+    second = json.loads(json.dumps(result["runs"][0]))
+    second["run_id"] = "sample-run_r02"
+    result["runs"].append(second)
+    rows = run_checks([], config=standard_config(), results=result, references=[])
+    assert next(row for row in rows if row["check_id"] == "B-03")["status"] == "PASS"
+    result["runs"][1]["games"][0]["normalized_score"] += .05
+    rows = run_checks([], config=standard_config(), results=result, references=[])
+    assert next(row for row in rows if row["check_id"] == "B-03")["status"] == "FAIL"
 
 
 def test_old_reports_are_archived_before_replacement(tmp_path, monkeypatch):

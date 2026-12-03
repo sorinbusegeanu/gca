@@ -290,6 +290,19 @@ V7 event cooldown, periodic review and approximate context budget are configurab
 `--strategic-context-token-budget`. See [`docs/experiments/V7.md`](docs/experiments/V7.md)
 for validation evidence, results and remaining limitations.
 
+V8.2 adds objective-linked visual progress indicators with three isolated
+benchmark profiles: `V8.2a` records indicator evidence only, `V8.2b` adds CPU
+learning, and `V8.2c` also supplies compact reward context to coaching. Each
+profile uses the corrected V8.1b runtime and GPT-6-Luna medium, four official
+games, three 300-second repetitions at seed 67. The matched baseline is
+`V8.1b-repeat`. Run profiles separately with
+`--benchmark-version V8.2a`, `V8.2b`, or `V8.2c`; seed-qualified labels such as
+`V8.2b-seed73` define additional shared-seed cohorts. ABTI's V82 checks inspect
+the reward lifecycle and compare reward direction with evaluator progress only
+offline. No V8.2 gameplay result has been recorded yet. See
+[`docs/experiments/V8.2.md`](docs/experiments/V8.2.md) and the linked per-profile
+experiment records.
+
 ## Project layout
 
 - `agents/`, `harnesses/`, `env/`, `catalog/`, and selected `tools/` contain the vendored

@@ -59,7 +59,7 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | ABTI | Post-V7.1 evaluation workflow | Mandatory benchmark, deterministic analysis, read-only investigation and owner-reviewed improvement recommendations. |
 | V8.0 | Structured objective understanding | Implemented; aggregates 0.080851, 0.150060 and corrected 0.124728, all 4/4 at 300 seconds. |
 | V8.1 | Visual lifecycle and rejection feedback | Implemented; two completed four-game runs scored 0.055141 and 0.086359. Lifecycle confirmation and rejection effectiveness remain ABTI issues. |
-| V8.2 | Objective-aligned reward extraction | Planned; F8/F9. |
+| V8.2 | Objective-aligned reward extraction | Implemented with observe/learn/coach profiles and focused validation; gameplay and ABTI benchmark acceptance pending. |
 | V8.3 | Context-specific learning from ineffective actions | Planned; F4/F9, building on V8.1–V8.2. |
 | V8.4 | Sustained objective-oriented macros and controllers | Planned; F6/F7, building on V8.0, V8.2 and existing macro/controller runtimes. |
 | V8.5 | Independent evaluation of structured objectives | Planned; F1/F5, builds on V8.0. |
@@ -236,9 +236,11 @@ For planned capabilities, each initiative must additionally:
 
 ### V8.2 — Objective-aligned reward extraction (F8/F9)
 
-- **Scope:** Discover visible score, health, resource, progress and penalty indicators; associate them with structured objectives; extract values/changes and classify benefit, detriment or neutrality. Combine objective rewards with visual exploration rewards, attribute them to actual inputs/controller trials, handle delay/conflict/uncertainty, adapt CPU selection and expose evidence to strategy. Compare with evaluator-side progress only in offline diagnostics.
+- **Scope:** VLM-discover bounded visible progress indicators tied to V8.0 objectives; extract numeric OCR, color fill, connected components, region changes, spatial measurements and learned visual states asynchronously; retain episode-local temporal evidence and classify bounded progress as beneficial, detrimental, neutral or uncertain. Attribute only to recorded physical executions, optionally update CPU contextual estimates, and expose compact reward context to coaching. Evaluator values are used only in ABTI offline diagnostics.
 - **Dependencies:** V8.0 objective schema; V8.1 visual signatures and actual-input correlation; V5/V5.1 action-effect history. Do not consume evaluator state in gameplay.
-- **Acceptance:** Labelled screenshot fixtures produce indicator identity/value/change with documented precision, recall and calibration; uncertain/conflicting evidence emits bounded low-confidence/no reward; delayed reward attribution points to actual executions; paired offline diagnostics report reward/progress alignment without leaking score. Full tests and standard ABTI pass.
+- **Implementation:** `harnesses/rewards.py`, `harnesses/hybrid.py`, and `harnesses/cpu/adaptive_explorer.py`; ABTI checks V82-01–V82-10. V8.2a is observation-only, V8.2b adds objective-weighted CPU learning, and V8.2c adds compact reward-aware coaching. All retain the corrected V8.1b runtime and default weights objective .35, exploration .40, controllability .25. `V8.1b-repeat` supplies a matched three-run baseline.
+- **Status and evidence:** Code and focused tests implemented; full unit suite status is recorded in `experiments/V8.2.md`. No gameplay benchmark has been run for V8.2, so extraction accuracy on the four games and gameplay benefit are not established. See `experiments/V8.2a.md`, `V8.2b.md`, and `V8.2c.md` for the frozen evaluation protocol and pending results.
+- **Acceptance:** Labelled screenshot/action fixtures establish extraction precision, recall and calibration; uncertainty and scene resets are handled; attribution is supported by actual dispatch records; objective rewards measurably affect applicable CPU estimates without duplicate credit; ABTI's offline alignment uses evaluator values only after gameplay. A matched repeated benchmark demonstrates any claimed gameplay improvement. Passing code/tests alone is not gameplay validation.
 
 ### V8.3 — Context-specific learning from ineffective actions (F4/F9)
 

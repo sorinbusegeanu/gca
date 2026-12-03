@@ -42,6 +42,8 @@ from harnesses.generated_controller import (DECISION_BUDGET_S, GeneratedControll
     IsolatedControllerRuntime, validate_controller_source)
 from harnesses.strategy import StrategicEventDetector, StrategyTrial, assess_trial_outcome
 from harnesses.objectives import OBJECTIVE_SCHEMA, validate_objective_model, merge_objectives
+from harnesses.rewards import (INDICATOR_SCHEMA, ObjectiveRewardEngine,
+    ProgressIndicator, RewardEvent)
 from harnesses.lifecycle import (VisualLifecycleManager, RejectionFeedback,
     VisualKnowledgeMemory, causal_dispatched_actions, collect_eligible_dispatches,
     select_causal_dispatch, normalize_lifecycle_label, LIFECYCLE_LABELS)
@@ -224,6 +226,7 @@ V81C_PROMPTS = {
     "lifecycle_recovery": "Examine the current screenshot and recent recovery attempts. Identify the current game state and determine the action required to enter or resume active gameplay. If a previous recovery action failed, recommend an alternative supported by the visible screen and available controls. Return the lifecycle state, concise visible evidence and the recommended recovery macro.",
     "rejection_investigation": "Inspect the current screenshot and recent physically executed actions with their observed effects. Identify only explicit visible indicators that an action was rejected. For each indicator, report its localized screen region, meaning, and the associated action only when evidence supports attribution. Do not infer rejection from lack of progress alone. Return visual findings; do not recommend or execute actions.",
     "objective_understanding": "Determine the game's primary objective from the public instructions and current screenshot. Identify the most important intermediate objectives, relevant resources, constraints, success conditions and observable progress indicators. Select the intermediate objective that is currently most useful. Ground objective claims in supplied public instructions or visible evidence. Preserve previously established objective identities when applicable. Return the structured objective model.",
+    "indicator_discovery": "Use the accepted structured objectives, public instructions and current screenshot to identify visible indicators that show objective progress, setbacks or terminal outcomes. Return only localized visible indicators with stable IDs, objective association, category, value type, extraction method, reward direction, importance, confidence, applicability and evidence. Never use evaluator scores. Prefer indicators that can be measured repeatedly by CPU screenshot analysis.",
     "mechanics_discovery": "Examine the current screen and recent action outcomes. Identify one game mechanic or interaction that could explain the current difficulty. Determine which action or short action sequence would test or exploit this mechanic. Prefer a different approach when recent actions have repeatedly been ineffective. Return a concise mechanics finding and actionable recommendation.",
     "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. Ground the program in the current screenshot, available controls and established action effects. Use the supplied execution API and command definitions. Return the execution program and expected observable outcome.",
     "strategy_reassessment": "Assess whether the previous gameplay approach is advancing the current objective. Continue an effective approach. Adjust or replace an ineffective approach using the observed screen and action outcomes. Identify the next immediate goal and recommend a concrete alternative when necessary. Return a concise coaching recommendation.",
@@ -534,6 +537,12 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
         source = {"situation": "Objective understanding", "goal": model.get("primary", {}).get("text", ""),
                   "preferred_actions": [], "ineffective_actions": [], "macro": [],
                   "objective_model": model, "addressed_objective_id": model.get("current_id", "")}
+    elif request_type == "indicator_discovery":
+        indicators = raw.get("progress_indicators", [])
+        source = {"situation": "Discovering visible objective progress evidence",
+                  "goal": "Track objective-related visible indicators",
+                  "preferred_actions": [], "ineffective_actions": [], "macro": [],
+                  "progress_indicators": indicators}
     elif request_type == "mechanics_discovery":
         source = {"situation": "Testing a possible game mechanic", "goal": "Test the proposed interaction",
                   **raw}
@@ -666,6 +675,11 @@ def _cached_structured_schema(
             return {"type": "object", "additionalProperties": False,
                 "properties": {"objective_model": copy.deepcopy(OBJECTIVE_SCHEMA)},
                 "required": ["objective_model"]}
+        if request_type == "indicator_discovery":
+            return {"type": "object", "additionalProperties": False,
+                "properties": {"progress_indicators": {"type": "array", "maxItems": 8,
+                    "items": copy.deepcopy(INDICATOR_SCHEMA)}},
+                "required": ["progress_indicators"]}
         if request_type == "mechanics_discovery":
             return {"type": "object", "additionalProperties": False,
                 "properties": {"mechanics": {"type": "array", "maxItems": 1,
@@ -1442,7 +1456,11 @@ class HybridHarness:
                  strategic_periodic_s: float = 60.0,
                  strategic_context_token_budget: int = 32768,
                  lifecycle_enabled: bool = False,
-                 action_rejection_enabled: bool = False):
+                 action_rejection_enabled: bool = False,
+                 objective_reward_mode: str = "disabled",
+                 objective_reward_weight: float = .35,
+                 exploration_reward_weight: float = .40,
+                 controllability_reward_weight: float = .25):
         if guidance_max_age_s <= 0 or immediate_max_age_s <= 0:
             raise ValueError("proposal ages must be positive")
         if not 0 < macro_horizon_s <= 5.0:
@@ -1471,6 +1489,20 @@ class HybridHarness:
         self.macro_execution_enabled = macro_execution_enabled
         self.lifecycle_enabled = bool(lifecycle_enabled)
         self.action_rejection_enabled = bool(action_rejection_enabled)
+        if objective_reward_mode not in {"disabled", "observe", "learn", "coach"}:
+            raise ValueError("objective_reward_mode must be disabled, observe, learn, or coach")
+        self.objective_reward_mode = objective_reward_mode
+        explorer_config = explorer_config or ExplorerConfig()
+        if objective_reward_mode != "disabled":
+            explorer_config = replace(explorer_config,
+                objective_reward_enabled=objective_reward_mode in {"learn", "coach"},
+                objective_reward_weight=objective_reward_weight,
+                exploration_reward_weight=exploration_reward_weight,
+                controllability_reward_weight=controllability_reward_weight)
+        self.objective_reward_engine = ObjectiveRewardEngine(
+            enabled=objective_reward_mode != "disabled", mode=objective_reward_mode)
+        self._reward_discovery_last_request_s = 0.0
+        self._last_reward_events: list[RewardEvent] = []
         self.lifecycle_manager = VisualLifecycleManager(enabled=self.lifecycle_enabled)
         self.rejection_feedback = RejectionFeedback(enabled=self.action_rejection_enabled)
         self.visual_knowledge = VisualKnowledgeMemory()
@@ -1576,6 +1608,13 @@ class HybridHarness:
         self._contract = ActionContract(max_actions=1, duration_policy="optional")
         self._closed = False
         self.metrics: dict[str, Any] = self._new_metrics()
+        self.metrics["objective_reward_config"] = {
+            "mode": self.objective_reward_mode,
+            "weights": {"objective": self.explorer.config.objective_reward_weight,
+                "exploration": self.explorer.config.exploration_reward_weight,
+                "controllability": self.explorer.config.controllability_reward_weight},
+            "evaluator_data_available_to_agent": False,
+        }
         self.last_trace: dict[str, Any] = {}
         self.scene_id = "episode:0"
         self.rejection_reasons: dict[str, int] = {}
@@ -1650,6 +1689,10 @@ class HybridHarness:
             "context_text_chars": [], "temporal_memory_bytes": [],
             "strategic_objective_updates": 0, "same_objective_continuations": 0,
             "objective_validation_errors": [],
+            "indicator_validation_errors": [], "objective_reward_events": [],
+            "objective_reward_measurements": [], "objective_reward_learning_updates": [],
+            "objective_reward_execution_feedback": [],
+            "objective_reward_config": {},
             "action_effect_samples": 0, "unchanged_action_effects": 0,
             "repeated_ineffective_action_effects": 0,
             "strategic_updates_accepted": 0, "strategic_updates_rejected": 0,
@@ -1736,6 +1779,13 @@ class HybridHarness:
             return "rejection_investigation"
         if self.lifecycle_manager.state == "active" and not self.strategic_state.get("objective_model"):
             return "objective_understanding"
+        if self.objective_reward_mode != "disabled":
+            engine = self.objective_reward_engine
+            no_measurements = engine.metrics["scheduled"] >= 4 and engine.metrics["valid_measurements"] == 0
+            missing_or_stale = not engine.indicators or no_measurements
+            if (missing_or_stale and
+                    time.monotonic() - self._reward_discovery_last_request_s >= 30.0):
+                return "indicator_discovery"
         if self._strategy_last_outcome in {"failed", "regressed", "stagnated"} and self._strategy_version > 0:
             return "strategy_reassessment"
         if kinds & {"action_loop", "stagnation", "mechanic_candidate", "action_rejection"}:
@@ -1817,6 +1867,26 @@ class HybridHarness:
         if self._last_minimal_coaching:
             entries.append(ContextEntry(type="text", role="user", field="previous_coaching",
                 text="Previous accepted coaching recommendation: " + json.dumps(self._last_minimal_coaching, ensure_ascii=False, separators=(",", ":"))))
+        if request_type == "indicator_discovery":
+            entries.append(ContextEntry(type="text", role="user", field="objective_indicator_context",
+                text="Accepted structured objective and discovered indicators: " + json.dumps({
+                    "objective_model": self.strategic_state.get("objective_model"),
+                    "indicators": [asdict(item) for item in self.objective_reward_engine.indicators.values()]},
+                    ensure_ascii=False, separators=(",", ":"))))
+        if request_type == "minimal_coaching" and self.objective_reward_mode == "coach":
+            recent = [asdict(item) for item in list(self.objective_reward_engine.events)[-6:]]
+            beneficial = [item for item in recent if item["classification"] == "beneficial"][-3:]
+            detrimental = [item for item in recent if item["classification"] == "detrimental"][-3:]
+            progress = "increasing" if beneficial and len(beneficial) > len(detrimental) else (
+                "regressing" if detrimental and len(detrimental) > len(beneficial) else "uncertain")
+            entries.append(ContextEntry(type="text", role="user", field="objective_reward_context",
+                text="Recent objective progress evidence (unattributed outcomes are not action claims): " +
+                    json.dumps({"objective": self.strategic_state.get("scene_state", {}).get("sub_objective") or
+                                (self._last_minimal_coaching or {}).get("goal"),
+                        "progress": progress, "events": recent,
+                        "successful_actions": beneficial, "ineffective_actions": detrimental,
+                        "uncertainties": [item for item in recent if item["classification"] == "uncertain"][-3:]},
+                        ensure_ascii=False, default=str, separators=(",", ":"))))
         if self.response_mode == "v8.1f-coaching":
             features = self.explorer.assessor.last_features
             tactical_context = (self.explorer._context_key(features) if features is not None else None)
@@ -1890,9 +1960,19 @@ class HybridHarness:
         self._task = None
         self._task_request_id = None
         self.metrics = self._new_metrics()
+        self.metrics["objective_reward_config"] = {
+            "mode": self.objective_reward_mode,
+            "weights": {"objective": self.explorer.config.objective_reward_weight,
+                "exploration": self.explorer.config.exploration_reward_weight,
+                "controllability": self.explorer.config.controllability_reward_weight},
+            "evaluator_data_available_to_agent": False,
+        }
         self.scene_id = "episode:0"
         self.rejection_reasons = {}
         self.temporal_memory.clear()
+        self.objective_reward_engine.reset()
+        self._reward_discovery_last_request_s = 0.0
+        self._last_reward_events = []
         self._stagnation_by_action: dict[str, int] = {}
         self.strategic_state = {}
         self._last_minimal_coaching = None
@@ -1972,6 +2052,81 @@ class HybridHarness:
             self.scene_id = scene_id
             if scene_id != previous_scene_id and self.strategic_state.get("scene_state"):
                 self.strategic_state["scene_state"] = {}
+            if self.objective_reward_mode != "disabled":
+                features = self.explorer.assessor.last_features
+                context_key = self.explorer._context_key(features) if features is not None else "unknown"
+                self.objective_reward_engine.record_executions(
+                    observation, scene_id=scene_id, context_key=context_key)
+                objective_model = self.strategic_state.get("objective_model") or {}
+                objective_ids = {"primary", str(objective_model.get("current_id") or "")}
+                objective_ids.update(str(item.get("id")) for item in objective_model.get("intermediate", ())
+                                     if isinstance(item, dict))
+                reward_events = self.objective_reward_engine.observe(
+                    observation, scene_id=scene_id, objective_ids=objective_ids,
+                    lifecycle_state=self.lifecycle_manager.recovery_context_state if self.lifecycle_enabled else None)
+                self._last_reward_events = reward_events
+                writer = getattr(self, "trace_writer", None)
+                for measurement in self.objective_reward_engine.last_measurements:
+                    record = asdict(measurement)
+                    self.metrics["objective_reward_measurements"].append(record)
+                    if writer is not None:
+                        writer.emit("reward.indicator_measurement", record,
+                            elapsed_s=observation.t,
+                            correlations={"observation_id": measurement.observation_id,
+                                "indicator_id": measurement.indicator_id})
+                for event in reward_events:
+                    applied = False
+                    if self.objective_reward_mode in {"learn", "coach"} and event.attributed_execution_ids:
+                        applied = self.explorer.apply_objective_reward(
+                            event_id=event.reward_event_id, candidate_id=event.candidate_id,
+                            context_key=event.context_key, reward=event.reward,
+                            confidence=event.confidence * event.attribution_confidence,
+                            source_observation_id=event.source_observation_id)
+                    if applied:
+                        event = replace(event, applied_to_learning=True)
+                        self.objective_reward_engine.events = type(self.objective_reward_engine.events)(
+                            (event if item.reward_event_id == event.reward_event_id else item
+                             for item in self.objective_reward_engine.events), maxlen=256)
+                        self.objective_reward_engine.metrics["applied_learning_updates"] += 1
+                        self.metrics["objective_reward_learning_updates"].append({
+                            "reward_event_id": event.reward_event_id,
+                            "candidate_id": event.candidate_id,
+                            "execution_ids": list(event.attributed_execution_ids),
+                            "weighted_reward": self.explorer.config.objective_reward_weight * event.reward,
+                            "source_observation_id": event.source_observation_id})
+                    event_record = asdict(event)
+                    self.metrics["objective_reward_events"].append(event_record)
+                    if event.attributed_execution_ids:
+                        feedback = {"reward_event_id": event.reward_event_id,
+                            "objective_id": event.objective_id,
+                            "classification": event.classification, "reward": event.reward,
+                            "components": event.components, "confidence": event.confidence,
+                            "execution_id": event.attributed_execution_ids[0],
+                            "physical_dispatch_ids": list(event.attributed_dispatch_ids),
+                            "execution_type": event.execution_type,
+                            "execution_elapsed_s": event.execution_elapsed_s,
+                            "terminal_state": event.execution_terminal_state,
+                            "source_observation_id": event.source_observation_id}
+                        self.metrics["objective_reward_execution_feedback"].append(feedback)
+                        if writer is not None:
+                            writer.emit("reward.execution_feedback", feedback,
+                                elapsed_s=observation.t,
+                                correlations={"reward_event_id": event.reward_event_id,
+                                    "execution_id": event.attributed_execution_ids[0],
+                                    **({"physical_dispatch_id": event.attributed_dispatch_ids[0]}
+                                       if event.attributed_dispatch_ids else {})})
+                    if writer is not None:
+                        writer.emit("learning.objective_reward" if applied else "reward.objective_event",
+                            event_record, elapsed_s=observation.t,
+                            correlations={"observation_id": event.source_observation_id,
+                                "reward_event_id": event.reward_event_id,
+                                "indicator_id": event.indicator_id,
+                                **({"execution_id": event.attributed_execution_ids[0]}
+                                   if event.attributed_execution_ids else {})}, critical=applied)
+                    if (self.objective_reward_mode == "coach" and event.confidence >= .65 and
+                            event.classification in {"beneficial", "detrimental"}):
+                        self._emit_v81_event("objective_progress" if event.reward > 0 else "objective_regression",
+                            observation, scene_id, (event.evidence,))
             candidate = self._proposal
             guidance = None
             if self.action_effect_adaptation_enabled:
@@ -2847,6 +3002,8 @@ class HybridHarness:
                 "evidence": list(lifecycle_decision.evidence)},
             "action_rejections": copy.deepcopy(self.learned_rejections[-8:]),
             "recognized_visual_signatures": visual_matches,
+            "objective_reward_events": [asdict(item) for item in self._last_reward_events],
+            "objective_reward_metrics": dict(self.objective_reward_engine.metrics),
         }
         if self.response_mode in V7_RESPONSE_MODES:
             self._observe_strategic_events(observation, current_scene_id, new_effects)
@@ -3389,6 +3546,27 @@ class HybridHarness:
                                 "scene_state": scene_state}
         if next_model is not None:
             self.strategic_state["objective_model"] = next_model
+        if update.get("progress_indicators"):
+            parsed = []
+            for row in update["progress_indicators"]:
+                try:
+                    parsed.append(ProgressIndicator(**row))
+                except (TypeError, ValueError):
+                    continue
+            accepted = self.objective_reward_engine.register(parsed)
+            self.metrics.setdefault("progress_indicators_registered", 0)
+            self.metrics["progress_indicators_registered"] = len(self.objective_reward_engine.indicators)
+            self.strategic_state["progress_indicators"] = [
+                asdict(item) for item in self.objective_reward_engine.indicators.values()]
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("reward.indicators_discovered", {
+                    "indicator_ids": accepted,
+                    "indicators": [asdict(self.objective_reward_engine.indicators[key])
+                                   for key in accepted],
+                    "source_observation_id": source_observation,
+                }, correlations={"proposal_id": proposal.proposal_id,
+                    "observation_id": source_observation}, critical=True)
         self._strategic_state_owner_proposal_id = proposal.proposal_id
         self._learn_visual_findings(proposal)
         self.metrics["strategic_updates_accepted"] += 1
@@ -3887,6 +4065,8 @@ class HybridHarness:
             lifecycle_evidence_key=self.lifecycle_manager._evidence_key if self.lifecycle_enabled else None,
             request_type=request_type,
         )
+        if request_type == "indicator_discovery":
+            self._reward_discovery_last_request_s = time.monotonic()
         self.metrics.setdefault("request_types", {}).setdefault(request_type, 0)
         self.metrics["request_types"][request_type] += 1
         self.metrics["context_assembly_s"].append(time.monotonic() - source_time)
@@ -4073,6 +4253,7 @@ class HybridHarness:
         objective_model = None
         addressed_objective_id = ""
         visual_findings: list[dict[str, Any]] = []
+        progress_indicators: list[ProgressIndicator] = []
         try:
             response_mode, response_reason = "strategic", None
             self.metrics["macro_generation_attempts"] += int(self.response_mode in {"macro-first", "v5-structured", "v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES})
@@ -4098,6 +4279,26 @@ class HybridHarness:
                         effective_objective_model = self.strategic_state.get("objective_model")
                         if self.response_mode in {"v8.0-coaching", "v8.1-coaching", *V81_MINIMAL_MODES}:
                             raw_v7 = dict(raw_v7) if isinstance(raw_v7, dict) else {}
+                            if request.request_type == "indicator_discovery":
+                                raw_indicators = raw_v7.pop("progress_indicators", [])
+                                if not isinstance(raw_indicators, list):
+                                    raw_indicators = []
+                                model = self.strategic_state.get("objective_model") or {}
+                                objective_ids = {"primary", str(model.get("current_id") or "")}
+                                objective_ids.update(str(item.get("id")) for item in model.get("intermediate", ())
+                                                     if isinstance(item, dict))
+                                for index, raw_indicator in enumerate(raw_indicators[:8]):
+                                    try:
+                                        indicator = ProgressIndicator.from_mapping(raw_indicator,
+                                            observation_id=request.observation_id,
+                                            screenshot_path=request.source_screenshot_path or "")
+                                        if indicator.objective_id not in objective_ids:
+                                            raise ValueError("objective_id must reference the accepted primary or intermediate objective")
+                                        progress_indicators.append(indicator)
+                                    except (TypeError, ValueError) as exc:
+                                        self.metrics.setdefault("indicator_validation_errors", []).append({
+                                            "request_id": request.request_id, "indicator_index": index,
+                                            "reason": str(exc)[:200]})
                             if self.response_mode == "v8.1-coaching" or (self.response_mode in V81_MINIMAL_MODES and request.request_type in {"lifecycle_recovery", "rejection_investigation"}):
                                 raw_visual_findings = raw_v7.pop("visual_findings", [])
                                 public_controls = getattr(getattr(self._game, "player", None), "controls", None)
@@ -4292,6 +4493,8 @@ class HybridHarness:
                     staged_update["scene_state"]["addressed_objective_id"] = addressed_objective_id or "primary"
                 if (self.response_mode == "v8.1-coaching" or self.response_mode in V81_MINIMAL_MODES) and visual_findings:
                     staged_update["visual_findings"] = visual_findings
+                if progress_indicators:
+                    staged_update["progress_indicators"] = [asdict(item) for item in progress_indicators]
                 if self.response_mode == "v5-structured":
                     # Preserve the historical V5 configuration exactly; V5.1 stages
                     # this update until proposal arbitration accepts it.

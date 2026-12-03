@@ -1,0 +1,232 @@
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image, ImageDraw
+
+from harnesses.base import ActionOutcome, HarnessObservation
+from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
+from harnesses.rewards import (ObjectiveRewardEngine, ProgressIndicator,
+    assess_change, extract_indicator)
+
+
+def indicator(**updates):
+    value = {
+        "indicator_id": "resources", "objective_id": "primary",
+        "label": "Resource counter", "category": "resource",
+        "value_type": "proportional", "region": [0, 0, 1, 1],
+        "extraction_method": "color_fill", "reward_direction": "increase",
+        "importance": .8, "confidence": .95,
+        "applicability": "active gameplay",
+        "evidence": "Public task asks the player to collect resources",
+    }
+    value.update(updates)
+    return value
+
+
+def frame(path: Path, red_width: int) -> None:
+    image = Image.new("RGB", (100, 50), "black")
+    ImageDraw.Draw(image).rectangle((0, 0, red_width - 1, 20), fill="red")
+    image.save(path)
+
+
+def test_indicator_definition_validates_identity_semantics_and_regions(tmp_path):
+    path = tmp_path / "screen.png"
+    frame(path, 10)
+    parsed = ProgressIndicator.from_mapping(indicator(), observation_id="obs-1",
+                                             screenshot_path=str(path))
+    assert parsed.source_observation_id == "obs-1"
+    assert parsed.screenshot_provenance == str(path)
+    with pytest.raises(ValueError, match="region"):
+        ProgressIndicator.from_mapping(indicator(region=[.9, .9, .2, .2]),
+                                       observation_id="obs-1", screenshot_path=str(path))
+    with pytest.raises(ValueError, match="category"):
+        ProgressIndicator.from_mapping(indicator(category="evaluator_score"),
+                                       observation_id="obs-1", screenshot_path=str(path))
+
+
+def test_cpu_color_extractor_returns_value_confidence_timestamp_region(tmp_path):
+    path = tmp_path / "screen.png"
+    frame(path, 20)
+    definition = ProgressIndicator.from_mapping(indicator(), observation_id="discovery",
+                                                 screenshot_path=str(path))
+    result = extract_indicator(definition, path, observation_id="obs-2",
+                               captured_at_monotonic_s=12.5, episode_id="ep", scene_id="ep:0")
+    assert result.valid
+    assert result.value > 0
+    assert result.confidence > 0
+    assert result.captured_at_monotonic_s == 12.5
+    assert result.source_region == (0, 0, 100, 50)
+    assert result.scene_id == "ep:0"
+
+
+def test_visual_template_extraction_compares_with_discovery_screenshot(tmp_path):
+    source, same, changed = (tmp_path / name for name in ("source.png", "same.png", "changed.png"))
+    frame(source, 20); frame(same, 20); frame(changed, 75)
+    definition = ProgressIndicator.from_mapping(indicator(extraction_method="visual_template"),
+        observation_id="discovery", screenshot_path=str(source))
+    matched = extract_indicator(definition, same, observation_id="same",
+        captured_at_monotonic_s=1.0)
+    different = extract_indicator(definition, changed, observation_id="changed",
+        captured_at_monotonic_s=2.0)
+    assert matched.valid and matched.value == pytest.approx(1.0)
+    assert different.valid and different.value < matched.value
+
+
+@pytest.mark.parametrize("direction,previous,current,target,rng,expected", [
+    ("increase", 10, 11, None, None, "beneficial"),
+    ("decrease", 10, 9, None, None, "beneficial"),
+    ("target", 3, 4, 5, None, "beneficial"),
+    ("target_range", 1, 4, None, (3, 5), "beneficial"),
+    ("state_transition", "alive", "dead", None, None, "uncertain"),
+    ("event_occurrence", False, True, None, None, "beneficial"),
+])
+def test_reward_semantics_cover_direction_target_and_uncertainty(
+        direction, previous, current, target, rng, expected):
+    raw = indicator(reward_direction=direction, target_value=target, target_range=rng)
+    definition = ProgressIndicator.from_mapping(raw, observation_id="obs", screenshot_path="screen.png")
+    classification, reward, confidence, components = assess_change(
+        definition, previous, current, extraction_confidence=.9, objective_relevance=1)
+    assert classification == expected
+    assert -1 <= reward <= 1
+    assert 0 <= confidence <= 1
+    assert components
+
+
+def test_temporal_tracking_attributes_one_change_to_physical_dispatch_and_deduplicates(tmp_path):
+    async def run():
+        engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)
+        path0, path1 = tmp_path / "f0.png", tmp_path / "f1.png"
+        path2, path3 = tmp_path / "f2.png", tmp_path / "f3.png"
+        for path, width in ((path0, 10), (path1, 10), (path2, 25), (path3, 25)):
+            frame(path, width)
+        definition = ProgressIndicator.from_mapping(indicator(), observation_id="discovery",
+                                                     screenshot_path=str(path0))
+        engine.register([definition])
+        origin = time.monotonic()
+
+        def observation(step, path, capture, outcome=None):
+            return HarnessObservation(step, capture - origin, screenshot_path=path,
+                episode_id="ep", observation_id=f"obs-{step}",
+                captured_at_monotonic_s=capture, action_outcome=outcome)
+
+        outputs = []
+        for step, path in enumerate((path0, path1, path2, path3, path3)):
+            capture = origin + step * .2
+            outcome = None
+            if step == 2:
+                outcome = ActionOutcome(actions=({"action": "click"},),
+                    execution_events=({"execution_id": "exec-1", "candidate_id": "candidate-1",
+                                       "state": "completed"},),
+                    input_events=({"execution_id": "exec-1", "action_index": 0,
+                                   "source_observation_id": "obs-2",
+                                   "input_dispatch_monotonic_s": origin + .3},))
+            obs = observation(step, path, capture, outcome)
+            engine.record_executions(obs, scene_id="ep:0", context_key="scene:quiet")
+            outputs.extend(engine.observe(obs, scene_id="ep:0", objective_ids={"primary"},
+                                          lifecycle_state="active"))
+            await asyncio.sleep(.04)
+        assert len(outputs) == 1
+        event = outputs[0]
+        assert event.classification == "beneficial"
+        assert event.attributed_execution_ids == ("exec-1",)
+        assert event.attributed_dispatch_ids == ("exec-1:obs-2:action:0",)
+        assert event.execution_type == "cpu_action"
+        assert event.execution_elapsed_s is not None and event.execution_elapsed_s >= 0
+        assert event.execution_terminal_state == "completed"
+        assert event.candidate_id == "candidate-1"
+        assert event.previous_observation_id is not None
+        assert event.reward_event_id
+        assert len(engine.events) == 1
+
+    asyncio.run(run())
+
+
+def test_reward_remains_unattributed_when_two_physical_actions_are_eligible(tmp_path):
+    async def run():
+        engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)
+        paths = [tmp_path / f"ambiguous-{index}.png" for index in range(5)]
+        for path, width in zip(paths, (10, 10, 25, 25, 25)):
+            frame(path, width)
+        definition = ProgressIndicator.from_mapping(indicator(), observation_id="discovery",
+            screenshot_path=str(paths[0]))
+        engine.register([definition])
+        origin = time.monotonic()
+        def obs(step, capture, outcome=None):
+            return HarnessObservation(step, capture-origin, screenshot_path=paths[step],
+                episode_id="ep", observation_id=f"obs-{step}", captured_at_monotonic_s=capture,
+                action_outcome=outcome)
+        emitted = []
+        for step in range(5):
+            capture = origin + step * .2
+            outcome = None
+            if step == 2:
+                outcome = ActionOutcome(actions=({"action": "click"}, {"action": "press_key"}),
+                    execution_events=({"execution_id": "exec", "state": "completed"},),
+                    input_events=({"execution_id": "exec", "action_index": 0,
+                        "event_id": "d1", "candidate_id": "click-candidate",
+                        "input_dispatch_monotonic_s": origin + .31},
+                        {"execution_id": "exec", "action_index": 1,
+                         "event_id": "d2", "candidate_id": "key-candidate",
+                         "input_dispatch_monotonic_s": origin + .32}))
+            current = obs(step, capture, outcome)
+            engine.record_executions(current, scene_id="ep:0")
+            emitted.extend(engine.observe(current, scene_id="ep:0", lifecycle_state="active"))
+            await asyncio.sleep(.04)
+        assert len(emitted) == 1
+        assert emitted[0].attributed_execution_ids == ()
+        assert emitted[0].candidate_id is None
+        assert emitted[0].attribution_confidence == 0
+    asyncio.run(run())
+
+
+def test_scene_transition_resets_indicator_baseline_without_reward(tmp_path):
+    async def run():
+        engine = ObjectiveRewardEngine(enabled=True)
+        one, two = tmp_path / "one.png", tmp_path / "two.png"
+        frame(one, 10); frame(two, 30)
+        definition = ProgressIndicator.from_mapping(indicator(), observation_id="d",
+                                                     screenshot_path=str(one))
+        engine.register([definition])
+        now = time.monotonic()
+        for step, (path, scene) in enumerate(((one, "s1"), (two, "s2"), (two, "s2"))):
+            obs = HarnessObservation(step, step * .2, screenshot_path=path,
+                episode_id="ep", observation_id=f"o{step}",
+                captured_at_monotonic_s=now + step * .2)
+            result = engine.observe(obs, scene_id=scene, lifecycle_state="active")
+            await asyncio.sleep(.04)
+            assert not result
+        assert not engine.events
+    asyncio.run(run())
+
+
+def test_cpu_learning_applies_objective_component_once_and_changes_preferences():
+    explorer = AdaptiveExplorer(ExplorerConfig(objective_reward_enabled=True))
+    explorer.candidates = [
+        {"action": "left"}, {"action": "right"},
+    ]
+    first = explorer._action_id(0, explorer.candidates[0])
+    second = explorer._action_id(1, explorer.candidates[1])
+    explorer.stats[("scene", first)] = [.5, 1]
+    explorer.stats[("scene", second)] = [.5, 1]
+    explorer.rng.seed(1)
+    baseline, _ = explorer._select("scene", force_explore=False)
+    baseline_id = explorer._action_id(baseline, explorer.candidates[baseline])
+    assert explorer.apply_objective_reward(event_id="reward-1", candidate_id=baseline_id,
+        context_key="scene", reward=-1, confidence=.9, source_observation_id="obs-2")
+    assert not explorer.apply_objective_reward(event_id="reward-1", candidate_id=baseline_id,
+        context_key="scene", reward=-1, confidence=.9, source_observation_id="obs-2")
+    explorer.rng.seed(1)
+    selected, _ = explorer._select("scene", force_explore=False)
+    assert selected != baseline
+    assert len(explorer.objective_reward_updates) == 1
+
+
+def test_reward_pipeline_has_no_evaluator_state_interface():
+    observation_fields = set(HarnessObservation.__dataclass_fields__)
+    assert "evaluator_score" not in observation_fields
+    assert "score_reader" not in ObjectiveRewardEngine.__init__.__code__.co_varnames

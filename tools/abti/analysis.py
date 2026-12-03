@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import statistics
@@ -157,6 +158,30 @@ def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malform
     return {"episodes": len(events_by_episode), "events": total, "malformed_lines": malformed}, games
 
 
+def _score_distributions(results: dict[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
+    runs = [row for row in results.get("runs", []) if isinstance(row, dict)]
+    def summarize(values: list[float]) -> dict[str, Any]:
+        if not values:
+            return {"n": 0, "mean": None, "median": None, "min": None, "max": None, "stdev": None}
+        return {"n": len(values), "mean": round(statistics.fmean(values), 6),
+            "median": round(statistics.median(values), 6), "min": round(min(values), 6),
+            "max": round(max(values), 6),
+            "stdev": round(statistics.stdev(values), 6) if len(values) > 1 else None}
+    result: dict[str, dict[str, dict[str, Any]]] = {"Aggregate": {}}
+    aggregate_values = [float(run["aggregate_score"]) for run in runs
+        if isinstance(run.get("aggregate_score"), (int, float)) and math.isfinite(run["aggregate_score"])]
+    result["Aggregate"]["normalized"] = summarize(aggregate_values)
+    for game in OFFICIAL_GAME_ORDER:
+        game_runs = [item for run in runs for item in run.get("games", [])
+                     if isinstance(item, dict) and item.get("game_id") == game]
+        result[game] = {}
+        for metric in ("raw_score", "normalized_score"):
+            values = [float(item[metric]) for item in game_runs
+                if isinstance(item.get(metric), (int, float)) and math.isfinite(item[metric])]
+            result[game][metric] = summarize(values)
+    return result
+
+
 def _benchmark_report(data: dict[str, Any]) -> str:
     benchmark, config, metrics = data["benchmark"], data["benchmark"]["config"], data["benchmark"]["metrics"]
     lines = ["# Benchmark Report", "", "## Configuration", "", f"- Validity: **{data['configuration_validity']}**",
@@ -169,6 +194,14 @@ def _benchmark_report(data: dict[str, Any]) -> str:
     for game in OFFICIAL_GAME_ORDER:
         row = benchmark["games"].get(game,{})
         lines.append(f"| {game} | {row.get('status','missing')} | {row.get('raw_score','N/A')} | {row.get('normalized_score','N/A')} | {row.get('duration_s','N/A')} | {row.get('model_calls','N/A')} | {row.get('execution_errors',0)} | {row.get('decision_timeouts',0)} |")
+    distributions = data.get("score_distributions") or {}
+    if distributions:
+        lines += ["", "## Repeated-run score distributions", "",
+            "Scores are calculated independently for each run; standard deviation is sample SD and is N/A for one run.", "",
+            "| Scope | Metric | n | Mean | Median | Min | Max | Sample SD |", "|---|---|---:|---:|---:|---:|---:|---:|"]
+        for scope, metrics_by_name in distributions.items():
+            for metric, stats in metrics_by_name.items():
+                lines.append(f"| {scope} | {metric} | {stats['n']} | {stats['mean']} | {stats['median']} | {stats['min']} | {stats['max']} | {stats['stdev']} |")
     lines += ["", "## Visual lifecycle and action execution", ""]
     for game, row in data.get("per_game", {}).items():
         lines.append(f"### {game}")
@@ -695,6 +728,7 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
     checks=run_checks(events_by_episode,config=config,results=results,references=refs,malformed=malformed,thresholds=thresholds,episode_paths=episode_paths)
     trace_summary, per_game = _summarize_trace(events_by_episode, malformed)
     games=_result_games(results)
+    score_distributions = _score_distributions(results)
     for game,row in games.items():
         summary = per_game.setdefault(game, {})
         hybrid = row.get("hybrid") or {}
@@ -712,6 +746,7 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
     data={"schema_version":2,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"artifact_directory":str(root),
         "source_revision":config.get("source_revision"),"benchmark":benchmark,"configuration_validity":"invalid" if checks[0]["status"]=="FAIL" else "valid",
         "checks":checks,"original_checklist_coverage":original_coverage(checks),"references":refs,"trace_summary":trace_summary,"per_game":per_game}
+    data["score_distributions"] = score_distributions
     # Save deterministic evidence before any external investigation starts.
     evidence_dir = root / "abti"
     if report_label:
