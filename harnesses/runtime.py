@@ -30,6 +30,7 @@ class ControllerProposal:
     # Stable candidate identity selected by a CPU controller. This is copied into
     # executor events so visual outcomes can be attributed only to dispatched input.
     candidate_id: str | None = None
+    candidate_trial_id: str | None = None
     release_inputs: bool = False
 
     def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:

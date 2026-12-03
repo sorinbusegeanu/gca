@@ -261,6 +261,7 @@ class RewardEvent:
     semantic_confidence: float = 0.0
     objective_relevance: float = 0.0
     learning_eligible: bool = False
+    parent_program_id: str | None = None
 
 
 def _crop_box(image: Image.Image, region: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
@@ -780,7 +781,8 @@ class ObjectiveRewardEngine:
                     execution_type=str(winner.get("execution_type") or winner.get("program_type") or
                         ("generated_controller" if winner.get("controller_id") not in {None, "hybrid-cpu-explorer-async-vlm-v3"} else "cpu_action")),
                     execution_elapsed_s=max(0.0, measurement.captured_at_monotonic_s - float(started_at)),
-                    execution_terminal_state=str(winner.get("state") or "unknown"))
+                    execution_terminal_state=str(winner.get("state") or "unknown"),
+                    parent_program_id=str(winner.get("macro_id") or winner.get("controller_id") or "") or None)
             self.events.append(event); emitted.append(event); self.metrics["events"] += 1
             self.metrics["attributed" if winner else "unattributed"] += 1
         # Never enqueue duplicate work for an indicator or retain a backlog of screenshots.

@@ -1311,3 +1311,17 @@ def test_macro_generated_during_controller_ownership_is_terminally_suppressed(tm
         await harness.explorer.close()
 
     asyncio.run(run())
+
+
+def test_generated_controller_vision_api_exposes_bounded_follow_path_step():
+    from harnesses.generated_controller_worker import _VisionAPI
+
+    step = _VisionAPI.follow_path_step((0, 0), [(100, 0)],
+        controls={"right": "d", "left": "a", "up": "w", "down": "s"},
+        max_waypoints=10000)
+    assert step["action"] == {"action": "press_key", "keys": ["d"]}
+    assert step["target"] == (100, 0)
+    assert not step["complete"]
+    done = _VisionAPI.follow_path_step((95, 0), [(100, 0)],
+        controls={"right": "d", "left": "a", "up": "w", "down": "s"})
+    assert done["complete"]

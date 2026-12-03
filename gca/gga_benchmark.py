@@ -796,6 +796,7 @@ async def _execute_program(
     execution_id: str | None = None,
     controller_id: str | None = None,
     candidate_id: str | None = None,
+    trial_id: str | None = None,
     source_observation_id: str | None = None,
     execution_events: list[dict[str, Any]] | None = None,
     execution_context: dict[str, Any] | None = None,
@@ -806,6 +807,7 @@ async def _execute_program(
         event_base = {"execution_id": action_execution_id,
                       "parent_execution_id": execution_id,
                       "controller_id": controller_id, "candidate_id": candidate_id,
+                      "trial_id": trial_id,
                       "source_observation_id": source_observation_id,
                       "action": action, "scheduled_at_monotonic_s": action_started_at,
                       "observation_to_action_latency_s": (
@@ -886,6 +888,7 @@ async def _replace_program(
     execution_id: str | None = None,
     controller_id: str | None = None,
     candidate_id: str | None = None,
+    trial_id: str | None = None,
     source_observation_id: str | None = None,
     execution_events: list[dict[str, Any]] | None = None,
     execution_context: dict[str, Any] | None = None,
@@ -902,6 +905,7 @@ async def _replace_program(
         executor, actions, execution_metrics, observation_capture_started_at,
         action_events_path, decision_index, execution_id=execution_id,
         controller_id=controller_id, candidate_id=candidate_id,
+        trial_id=trial_id,
         source_observation_id=source_observation_id, execution_events=execution_events,
         execution_context=execution_context,
     ))
@@ -1930,6 +1934,8 @@ async def _run_game(
                             "execution_id": execution_id,
                             "controller_id": selected_controller_id,
                             "candidate_id": selected_candidate_id,
+                            "trial_id": (getattr(proposal, "candidate_trial_id", None)
+                                         if proposal is not None else None),
                             "source_observation_id": observation.observation_id,
                             "actions": executed_actions,
                         })
@@ -1941,6 +1947,8 @@ async def _run_game(
                         execution_id=execution_id,
                         controller_id=selected_controller_id,
                         candidate_id=selected_candidate_id,
+                        trial_id=(getattr(proposal, "candidate_trial_id", None)
+                                  if proposal is not None and macro_proposal is None else None),
                         source_observation_id=observation.observation_id,
                         execution_events=execution_events_since_observation,
                         execution_context=execution_context,

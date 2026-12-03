@@ -8,6 +8,7 @@ import json
 import math
 import re
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -17,6 +18,7 @@ from harnesses.base import Decision, HarnessContext, HarnessObservation
 from harnesses.runtime import AssessmentSignal, ControllerProposal, StrategicGuidance
 
 from .visual import VisualPerformanceAssessor
+from .tracking import SurvivalAssessor, VisualTrack
 
 
 _OBJECTIVES = {
@@ -89,12 +91,19 @@ class AdaptiveExplorer:
         self._last_features = None
         self._last_signal: AssessmentSignal | None = None
         self.objective_categories: tuple[str, ...] = ()
+        self._base_candidates: list[dict[str, Any]] = []
+        self._semantic_context: tuple[str, ...] = ()
+        self._allowed_keys: set[str] = set()
+        self._allow_mouse = False
+        self.survival_assessor = SurvivalAssessor()
+        self.last_survival_signal = None
         self.public_brief = ""
         self.viewport = (1280, 720)
         self._decision_index = 0
         self.recovery_count = 0
         self._active_trial_action: int | None = None
         self._active_trial_remaining = 0
+        self._active_trial_id: str | None = None
         self.last_trial_horizon_s = 0.2
         self._guidance: StrategicGuidance | None = None
         self._guidance_signature: tuple[Any, ...] | None = None
@@ -197,12 +206,16 @@ class AdaptiveExplorer:
         self.recovery_count = 0
         self._active_trial_action = None
         self._active_trial_remaining = 0
+        self._active_trial_id = None
         self._guidance = None
         self._action_penalties.clear()
         self._objective_reward_event_ids.clear()
         self.objective_reward_updates.clear()
         self._guidance_signature = None
         self._episode_id = None
+        self._semantic_context = ()
+        self.survival_assessor.reset()
+        self.last_survival_signal = None
         self._scene_generation = 0
         self.scene_id = "episode:0"
         self.last_guidance_effect = {}
@@ -218,10 +231,85 @@ class AdaptiveExplorer:
         self.viewport = (int(getattr(definition, "width", 1280)),
                          int(getattr(definition, "height", 720)))
         self.objective_categories = self.parse_objectives(self.public_brief)
-        self.candidates = self.build_action_space(controls, " ".join((definition.game_rules, notes)),
+        self._allowed_keys = {normalize_key(key) for key in (getattr(controls, "allowed_keys", ()) or ())}
+        self._allow_mouse = bool(getattr(controls, "allow_clicks", True))
+        self._base_candidates = self.build_action_space(controls, " ".join((definition.game_rules, notes)),
                                                   max_actions=self.config.max_actions,
                                                   max_keys_per_action=self.config.max_keys_per_action)
+        self.candidates = list(self._base_candidates)
         self.assessor.reset()
+
+    def update_visual_candidates(self, entities: list[dict[str, Any]], *,
+                                 player_position: tuple[float, float] | None = None,
+                                 objective_region: tuple[float, float, float, float] | None = None,
+                                 max_dynamic: int = 8,
+                                 lifecycle_state: str = "active",
+                                 health_value: float | None = None,
+                                 timestamp_s: float | None = None) -> None:
+        """Refresh bounded action candidates from already recognized entities.
+
+        Input positions are source-viewport pixels. Entity descriptions and
+        recognition remain outside the learner; evaluator state is not accepted.
+        """
+        dynamic: list[dict[str, Any]] = []
+        roles = set()
+        threat_tracks = []
+        width, height = self.viewport
+        for entity in entities:
+            role = str(entity.get("semantic_role", "entity"))
+            entity_type = str(entity.get("entity_type", role))
+            track_id = str(entity.get("track_id", entity_type))
+            center = entity.get("centroid")
+            if not isinstance(center, (list, tuple)) or len(center) != 2:
+                continue
+            x, y = float(center[0]), float(center[1])
+            if not (0 <= x < width and 0 <= y < height):
+                continue
+            roles.add(role)
+            if role == "threat":
+                threat_tracks.append(VisualTrack(track_id, entity_type, role,
+                    tuple(entity.get("bbox", (round(x), round(y), round(x) + 1, round(y) + 1))),
+                    (x, y), tuple(entity.get("velocity", (0.0, 0.0))),
+                    float(entity.get("confidence", .5)), str(entity.get("observation_id", "")),
+                    float(timestamp_s or time.monotonic())))
+            stable = f"{role}:{entity_type}:{track_id}"
+            if role in {"target", "resource", "interactable"} and self._allow_mouse:
+                dynamic.append({"_candidate_key": f"click:{stable}", "action": "click",
+                    "x": x / width, "y": y / height, "coordinate_space": "normalized"})
+            if player_position is not None and role in {"target", "resource", "threat"}:
+                dx, dy = x - player_position[0], y - player_position[1]
+                toward = role != "threat"
+                if not toward:
+                    dx, dy = -dx, -dy
+                candidates = []
+                if abs(dx) > 2:
+                    candidates.append(("right" if dx > 0 else "left", abs(dx)))
+                if abs(dy) > 2:
+                    candidates.append(("down" if dy > 0 else "up", abs(dy)))
+                if candidates:
+                    direction = max(candidates, key=lambda item: item[1])[0]
+                    key = {"left": "ArrowLeft", "right": "ArrowRight",
+                           "up": "ArrowUp", "down": "ArrowDown"}[direction]
+                    if key in self._allowed_keys:
+                        dynamic.append({"_candidate_key": f"{('avoid' if role == 'threat' else 'approach')}:{stable}",
+                            "action": "press_key", "key": key})
+        if objective_region and player_position:
+            x, y, width, height = objective_region
+            target = (x + width / 2, y + height / 2)
+            dynamic.append({"_candidate_key": "objective-region", "action": "click",
+                "x": target[0], "y": target[1], "coordinate_space": "normalized"})
+            roles.add("objective-region")
+        dynamic = dynamic[:max(0, min(max_dynamic, self.config.max_actions))]
+        self.candidates = [*self._base_candidates[:max(0, self.config.max_actions - len(dynamic))], *dynamic]
+        self.last_survival_signal = self.survival_assessor.observe(
+            episode_id=self._episode_id or "episode", timestamp_s=float(timestamp_s or time.monotonic()),
+            lifecycle_state=lifecycle_state, health_value=health_value,
+            player_position=player_position, threats=threat_tracks)
+        if self.last_survival_signal.health_loss:
+            roles.add("health-loss")
+        if self.last_survival_signal.threat_closing:
+            roles.add("threat-closing")
+        self._semantic_context = tuple(sorted(roles))[:4]
 
     async def decide(
         self, observation: HarnessObservation,
@@ -248,6 +336,7 @@ class AdaptiveExplorer:
             self._pending = None
             self._active_trial_action = None
             self._active_trial_remaining = 0
+            self._active_trial_id = None
         has_outcome = observation.action_outcome is not None
         pending_items = [(None, self._pending), *self._deferred_pending.items()]
         for deferred_id, pending in pending_items:
@@ -418,6 +507,7 @@ class AdaptiveExplorer:
                 # counterfactual from consuming the live controller's randomness.
                 self.rng.setstate(guided_rng_after)
             self._active_trial_action = action_index
+            self._active_trial_id = uuid.uuid4().hex
             self.last_penalty_effect = {"selection_changed": False,
                 "selected_action_id": self._action_id(action_index, self.candidates[action_index]),
                 "counterfactual_action_id": None,
@@ -475,6 +565,7 @@ class AdaptiveExplorer:
             }
             self._active_trial_remaining = max(0, round(self.last_trial_horizon_s / 0.2) - 1)
         action = dict(self.candidates[action_index])
+        action.pop("_candidate_key", None)
         if action.get("action") in {"click", "click_hold", "mouse_move"}:
             action["coordinate_space"] = "pixels"
             action["x"] = float(action["x"]) * self.viewport[0]
@@ -505,6 +596,7 @@ class AdaptiveExplorer:
             priority=0,
             max_observation_age_s=1.0,
             candidate_id=action_id,
+            candidate_trial_id=self._active_trial_id,
         )
         self._last_observation = observation
         self._last_features = features
@@ -523,6 +615,7 @@ class AdaptiveExplorer:
         if signature != self._guidance_signature:
             self._active_trial_action = None
             self._active_trial_remaining = 0
+            self._active_trial_id = None
         self._guidance = guidance
         self._guidance_signature = signature
 
@@ -539,9 +632,11 @@ class AdaptiveExplorer:
             if self._action_penalties.get(active_id, 0.0) >= 0.75:
                 self._active_trial_action = None
                 self._active_trial_remaining = 0
+                self._active_trial_id = None
 
     def action_candidates(self) -> tuple[dict[str, Any], ...]:
-        return tuple({"id": self._action_id(index, action), "action": dict(action)}
+        return tuple({"id": self._action_id(index, action), "action": {
+                         key: value for key, value in action.items() if key != "_candidate_key"}}
                      for index, action in enumerate(self.candidates))
 
     def defer_pending_outcome(self, execution_id: str, candidate_id: str) -> None:
@@ -555,7 +650,7 @@ class AdaptiveExplorer:
         self._pending = None
 
     def _select(self, context: str, *, force_explore: bool) -> tuple[int, str]:
-        counts = [self.stats.get((context, self._action_id(index, action)), [0.0, 0.0])[1]
+        counts = [self._trial_stat(context, self._action_id(index, action))[1]
                   for index, action in enumerate(self.candidates)]
         if force_explore:
             eligible = [index for index in range(len(self.candidates))
@@ -586,8 +681,9 @@ class AdaptiveExplorer:
         scores = []
         for index, action in enumerate(self.candidates):
             action_id = self._action_id(index, action)
-            reward, count = self.stats.get((context, action_id), [0.0, 0.0])
-            key = (context, action_id)
+            reward, count = self._trial_stat(context, action_id)
+            stat_context = self._stat_context(context, action_id)
+            key = (stat_context, action_id)
             if self.config.objective_reward_enabled and count > 0:
                 objective_sum, objective_weight, _ = self.objective_reward_stats.get(key, [0.0, 0.0, 0.0])
                 objective_mean = objective_sum / objective_weight if objective_weight > 0 else 0.0
@@ -630,19 +726,52 @@ class AdaptiveExplorer:
 
     @staticmethod
     def _action_id(index: int, action: dict[str, Any]) -> str:
+        if action.get("_candidate_key"):
+            return f"action:semantic:{action['_candidate_key']}"
         canonical = json.dumps({key: value for key, value in action.items()
-                                if key != "coordinate_space"}, sort_keys=True, separators=(",", ":"),
+                                if key not in {"coordinate_space", "_candidate_key"}}, sort_keys=True, separators=(",", ":"),
                                 ensure_ascii=True)
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
         return f"action:{digest}"
 
-    @staticmethod
-    def _context_key(features: Any) -> str:
+    def _context_chain(self, context: str) -> tuple[str, ...]:
+        parts = context.split(":roles=", 1)
+        base = parts[0]
+        values = [context, base]
+        pieces = base.split(":")
+        while len(pieces) > 2:
+            pieces.pop()
+            values.append(":".join(pieces))
+        if "initial" not in values:
+            values.append("initial")
+        return tuple(dict.fromkeys(values))
+
+    def _stat_context(self, context: str, action_id: str) -> str:
+        return next((key for key in self._context_chain(context)
+                     if (key, action_id) in self.stats or
+                     (key, action_id) in self.objective_reward_stats), context)
+
+    def _trial_stat(self, context: str, action_id: str) -> list[float]:
+        for key in self._context_chain(context):
+            value = self.stats.get((key, action_id))
+            if value is not None:
+                return value
+        return [0.0, 0.0]
+
+    def _context_key(self, features: Any) -> str:
         if features is None:
-            return "initial"
-        motion = "moving" if features.difference > 0.03 else "quiet"
-        novelty = "novel" if features.novelty > 0.2 else "familiar"
-        return f"{motion}:{novelty}"
+            base = "initial"
+        else:
+            motion = "moving" if features.difference > 0.03 else "quiet"
+            novelty = "novel" if features.novelty > 0.2 else "familiar"
+            motion_x = float(getattr(features, "motion_x", 0.0))
+            motion_y = float(getattr(features, "motion_y", 0.0))
+            horizontal = "right" if motion_x > 0 else "left" if motion_x < 0 else "stillx"
+            vertical = "down" if motion_y > 0 else "up" if motion_y < 0 else "stilly"
+            base = f"{motion}:{novelty}:{horizontal}:{vertical}"
+        if self._semantic_context:
+            return base + ":roles=" + ",".join(self._semantic_context)
+        return base
 
     async def interrupt(self, reason: str) -> None:
         self._pending = None

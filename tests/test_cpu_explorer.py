@@ -314,3 +314,32 @@ def test_cancelled_action_program_releases_input_authority(tmp_path: Path) -> No
     assert event["status"] == "cancelled"
     assert event["decision_index"] == 7
 
+
+
+def test_visual_entity_candidates_have_stable_semantic_ids_and_hierarchical_context():
+    explorer = AdaptiveExplorer(ExplorerConfig())
+    explorer.viewport = (800, 600)
+    explorer._base_candidates = [{"action": "wait", "duration": .2}]
+    explorer.candidates = list(explorer._base_candidates)
+    explorer._allowed_keys = {"ArrowRight", "ArrowLeft"}
+    explorer._allow_mouse = True
+    explorer.update_visual_candidates([
+        {"track_id": "entity:7", "entity_type": "coin", "semantic_role": "resource",
+         "centroid": (600, 300)}], player_position=(200, 300), health_value=1.0,
+        timestamp_s=1.0)
+    first = {item["id"]: item["action"] for item in explorer.action_candidates()}
+    assert any(action["action"] == "click" for action in first.values())
+    click_id = next(key for key, action in first.items() if action["action"] == "click")
+    approach_id = next(key for key, action in first.items() if action.get("key") == "ArrowRight")
+    explorer.stats[("moving:novel", approach_id)] = [1.0, 2.0]
+    explorer.update_visual_candidates([
+        {"track_id": "entity:7", "entity_type": "coin", "semantic_role": "resource",
+         "centroid": (640, 300)}], player_position=(200, 300), health_value=.8,
+        timestamp_s=2.0)
+    second = {item["id"]: item["action"] for item in explorer.action_candidates()}
+    assert click_id in second
+    assert approach_id in second
+    assert second[click_id]["x"] != first[click_id]["x"]
+    assert explorer._trial_stat("moving:novel:right:stilly:roles=resource", approach_id)[1] == 2
+    assert explorer.last_survival_signal.health_loss
+    assert "health-loss" in explorer._semantic_context

@@ -69,6 +69,12 @@ screenshot/action fixtures are still required to establish extraction precision,
 recall and value error. See `docs/experiments/V8.2.md` and its per-variant
 records for the observe-only, CPU-learning and reward-aware coaching profiles.
 
+ABTI also derives offline gameplay diagnostics from evaluator-side score samples
+and agent-side lifecycle/reward traces: time to active play, active duration,
+deaths, recovery latency, score resets, score gained per active second, and
+objective rewards by execution type. These are diagnostic correlations; they do
+not enter gameplay observations or reward learning.
+
 ## Additional runtime evidence
 
 Targeted checks cover capture completion to decision start, proposal age budgets,

@@ -208,6 +208,9 @@ def _benchmark_report(data: dict[str, Any]) -> str:
         for key in ("lifecycle_state_seconds", "lifecycle_state_percent", "lifecycle_transitions",
                     "active_gameplay_s", "lifecycle_owned_s", "longest_lifecycle_without_input_s",
                     "cpu_suppressed_by_lifecycle", "recovery", "recognized_signatures", "action_rejections",
+                    "time_to_first_active_s", "death_count", "restart_latency_mean_s", "restart_count",
+                    "score_reset_count", "score_resets", "score_gained_per_active_second",
+                    "objective_rewards_by_execution_type",
                     "physical_inputs", "dispatch_rate_hz", "dispatched_actions", "completed_actions",
                     "request_payload_bytes_median", "request_component_bytes_median"):
             value = row.get(key)

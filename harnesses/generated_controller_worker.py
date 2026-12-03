@@ -10,6 +10,18 @@ import traceback
 import contextlib
 from typing import Any
 from PIL import Image
+try:
+    from harnesses.cpu.behaviors import FollowPathConfig, follow_path_step
+except ModuleNotFoundError:  # isolated runtime mounts only the approved pure helper
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("gca_controller_behaviors", "/opt/gca/behaviors.py")
+    if _spec is None or _spec.loader is None:
+        raise RuntimeError("approved controller behavior helpers are unavailable")
+    _module = importlib.util.module_from_spec(_spec)
+    sys.modules[_spec.name] = _module
+    _spec.loader.exec_module(_module)
+    FollowPathConfig = _module.FollowPathConfig
+    follow_path_step = _module.follow_path_step
 
 
 ALLOWED_IMPORTS = {"math", "statistics", "random", "collections", "itertools", "PIL", "vision", "numpy", "cv2"}
@@ -37,15 +49,29 @@ SAFE_BUILTINS = {
 }
 
 
+def _follow_path_step(player, path, *, controls, lookahead_px=48.0,
+                     completion_radius_px=18.0, max_waypoints=128):
+    """Return a JSON-compatible next action from a bounded pixel path."""
+    result = follow_path_step(player, path, FollowPathConfig(
+        controls=dict(controls), lookahead_px=float(lookahead_px),
+        completion_radius_px=float(completion_radius_px),
+        max_waypoints=max(1, min(128, int(max_waypoints)))))
+    return {"action": result.action, "target": result.target,
+            "complete": result.complete, "reason": result.reason}
+
+
 class _Vision:
     @staticmethod
     def open_png(encoded: str):
         """Decode the public screenshot payload as a detached PIL image."""
         return Image.open(io.BytesIO(base64.b64decode(encoded))).convert("RGB")
 
+    follow_path_step = staticmethod(_follow_path_step)
+
 
 class _VisionAPI:
     open_png = staticmethod(_Vision.open_png)
+    follow_path_step = staticmethod(_follow_path_step)
 
 
 def reply(payload: dict[str, Any]) -> None:

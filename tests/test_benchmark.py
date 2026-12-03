@@ -55,6 +55,21 @@ def test_execution_context_cleared_and_release_owned(outcome):
         assert released == [{"controller_id": "cpu", "execution_id": "old", "state": "releasing"}]
         assert context == {}
     asyncio.run(run())
+
+
+def test_program_execution_events_keep_candidate_trial_identity():
+    async def run():
+        events = []
+        class Executor:
+            async def execute(self, action):
+                return None
+        await _execute_program(Executor(), [{"action": "press_key", "key": "a"}], {}, 0,
+            execution_id="physical-parent", controller_id="cpu", candidate_id="candidate-a",
+            trial_id="trial-a", execution_events=events)
+        assert events[0]["trial_id"] == "trial-a"
+        assert events[1]["trial_id"] == "trial-a"
+        assert events[0]["candidate_id"] == "candidate-a"
+    asyncio.run(run())
 from tools.session_runner.automated import AutomatedTrajectoryRecorder
 from tools.session_runner import runner as session_runner_module
 from tools.session_runner.runner import SessionConfig, SessionRunner

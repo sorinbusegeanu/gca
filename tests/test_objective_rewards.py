@@ -122,10 +122,15 @@ def test_temporal_tracking_attributes_one_change_to_physical_dispatch_and_dedupl
             if step == 2:
                 outcome = ActionOutcome(actions=({"action": "click"},),
                     execution_events=({"execution_id": "exec-1", "candidate_id": "candidate-1",
-                                       "state": "completed"},),
+                                       "trial_id": "trial-1", "state": "completed"},
+                                      {"execution_id": "exec-2", "candidate_id": "candidate-1",
+                                       "trial_id": "trial-1", "state": "completed"}),
                     input_events=({"execution_id": "exec-1", "action_index": 0,
                                    "source_observation_id": "obs-2",
-                                   "input_dispatch_monotonic_s": origin + .3},))
+                                   "input_dispatch_monotonic_s": origin + .3},
+                                  {"execution_id": "exec-2", "action_index": 0,
+                                   "source_observation_id": "obs-2",
+                                   "input_dispatch_monotonic_s": origin + .31}))
             obs = observation(step, path, capture, outcome)
             engine.record_executions(obs, scene_id="ep:0", context_key="scene:quiet")
             outputs.extend(engine.observe(obs, scene_id="ep:0", objective_ids={"primary"},
@@ -134,8 +139,8 @@ def test_temporal_tracking_attributes_one_change_to_physical_dispatch_and_dedupl
         assert len(outputs) == 1
         event = outputs[0]
         assert event.classification == "beneficial"
-        assert event.attributed_execution_ids == ("exec-1",)
-        assert event.attributed_dispatch_ids == ("exec-1:obs-2:action:0",)
+        assert event.attributed_execution_ids == ("exec-1", "exec-2")
+        assert event.attributed_dispatch_ids == ("exec-1:obs-2:action:0", "exec-2:obs-2:action:0")
         assert event.execution_type == "cpu_action"
         assert event.execution_elapsed_s is not None and event.execution_elapsed_s >= 0
         assert event.execution_terminal_state == "completed"

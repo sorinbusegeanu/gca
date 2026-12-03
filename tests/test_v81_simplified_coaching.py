@@ -559,3 +559,26 @@ def test_inference_failure_statuses_distinguish_expected_cancellation_and_failur
     assert classify_inference_failure(state="timed_out", reason="provider timeout") == "inference_timeout"
     assert classify_inference_failure(state="failed", reason="HTTP error") == "provider_failure"
     assert classify_inference_failure(state="parsing_failed", reason="invalid JSON") == "response_parsing_failure"
+
+
+def test_mechanics_discovery_returns_testable_hypothesis_bound_to_candidate():
+    from harnesses.hybrid import adapt_v81_minimal_response, structured_response_schema
+    schema = structured_response_schema("gca-v8.1c-request-v1:mechanics_discovery",
+        {"candidate:right"}, MacroRuntimeConstraints())
+    hypothesis_schema = schema["properties"]["mechanics_hypotheses"]["items"]
+    assert hypothesis_schema["properties"]["action_candidate_id"]["enum"] == ["candidate:right"]
+    response = adapt_v81_minimal_response({
+        "mechanics_hypotheses": [{"hypothesis_id": "jump-over-gap",
+            "claim": "Jump clears one tile gaps", "action_candidate_id": "candidate:right",
+            "applicable_context": "platforming scene", "expected_outcome": "Player lands on far side",
+            "objective_relevance": .8}],
+        "ineffective_actions": [], "macro": []}, "mechanics_discovery",
+        {"candidate:right"})
+    assert response["preferred_actions"] == ["candidate:right"]
+    assert response["mechanics_hypotheses"][0]["expected_outcome"] == "Player lands on far side"
+    with pytest.raises(ValueError, match="invalid evidence or candidate reference"):
+        adapt_v81_minimal_response({
+            "mechanics_hypotheses": [{"hypothesis_id": "bad", "claim": "claim",
+                "action_candidate_id": "unlisted", "applicable_context": "scene",
+                "expected_outcome": "outcome", "objective_relevance": .8}],
+            "ineffective_actions": [], "macro": []}, "mechanics_discovery", {"candidate:right"})

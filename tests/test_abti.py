@@ -696,3 +696,30 @@ def test_persisted_investigations_regenerate_identical_reports(tmp_path, monkeyp
     assert 'V81-05' in report.read_text()
     assert (tmp_path/'abti'/'sample-run'/'replay'/'proposed-issue-register-updates.json').exists() or \
            (tmp_path/'abti'/'run'/'replay'/'proposed-issue-register-updates.json').exists()
+
+
+def test_episode_runtime_reports_survival_score_and_reward_diagnostics():
+    from tools.abti.runtime_evidence import episode_runtime
+
+    states = ["title", "active", "active", "failure", "active"]
+    events = [{"event_type": "agent.decision", "elapsed_gameplay_s": float(index),
+        "payload": {"observation_id": f"o{index}", "hybrid": {
+            "lifecycle": {"state": state}, "cpu_action": {"action": "press_key"}}}}
+        for index, state in enumerate(states)]
+    events += [
+        {"event_type": "evaluator.score", "elapsed_gameplay_s": 1.0,
+         "payload": {"reading": {"value": 3}}},
+        {"event_type": "evaluator.score", "elapsed_gameplay_s": 2.0,
+         "payload": {"reading": {"value": 0}}},
+        {"event_type": "evaluator.score", "elapsed_gameplay_s": 4.0,
+         "payload": {"reading": {"value": 4}}},
+        {"event_type": "reward.execution_feedback", "elapsed_gameplay_s": 2.5,
+         "payload": {"execution_type": "cpu_action", "classification": "beneficial", "reward": .4}},
+    ]
+    result = episode_runtime(events)
+    assert result["time_to_first_active_s"] == 1.0
+    assert result["death_count"] == 1
+    assert result["restart_latency_mean_s"] == 1.0
+    assert result["score_reset_count"] == 1
+    assert result["score_gained_per_active_second"] == .5
+    assert result["objective_rewards_by_execution_type"]["cpu_action"]["beneficial"] == 1

@@ -6,6 +6,8 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
     decisions = []
     inputs = []
     actions = []
+    score_samples = []
+    reward_by_execution_type = {}
     for event in events:
         kind = event.get("event_type")
         payload = event.get("payload") or {}
@@ -16,11 +18,28 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
             inputs.append((elapsed, payload))
         elif kind in {"action.execution", "legacy.actions"}:
             actions.append(payload)
+        elif kind == "evaluator.score":
+            reading = payload.get("reading") if isinstance(payload.get("reading"), dict) else {}
+            value = reading.get("value", payload.get("best"))
+            if isinstance(elapsed, (int, float)) and isinstance(value, (int, float)):
+                score_samples.append((float(elapsed), float(value)))
+        elif kind == "reward.execution_feedback":
+            execution_type = str(payload.get("execution_type") or "unknown")
+            bucket = reward_by_execution_type.setdefault(execution_type,
+                {"events": 0, "beneficial": 0, "detrimental": 0, "reward_sum": 0.0})
+            bucket["events"] += 1
+            classification = payload.get("classification")
+            if classification in {"beneficial", "detrimental"}:
+                bucket[classification] += 1
+            reward_value = payload.get("reward")
+            if isinstance(reward_value, (int, float)):
+                bucket["reward_sum"] += float(reward_value)
     decisions.sort(key=lambda row: row[0])
     timed_inputs = sorted((t, i) for i, (t, _) in enumerate(inputs) if isinstance(t, (int, float)))
     state_seconds = Counter()
     transitions = owned = suppressed = opportunities = samples = selected = recognized = 0
     last_state = None
+    lifecycle_timeline = []
     recovery = None
     rejections = set()
     gaps = []
@@ -53,6 +72,7 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
             state_seconds[state] += dt
             transitions += int(bool(lifecycle.get("transition")) or last_state is not None and last_state != state)
             last_state = state
+            lifecycle_timeline.append((t, state))
         owner = bool(hybrid.get("execution_lifecycle_owner"))
         owned += dt if owner else 0
         candidate = hybrid.get("cpu_action")
@@ -89,6 +109,25 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
     completed = [a for a in actions if a.get("state") == "completed" or a.get("status") == "complete"]
     dispatched = {p["execution_id"] for _, p in inputs if p.get("execution_id") and
                   p.get("event") in {"keydown", "mousedown", "mousemove", "wheel"}}
+    lifecycle_timeline.sort()
+    first_active = next((t for t, state in lifecycle_timeline if state == "active"), None)
+    death_count = sum(1 for (_, before), (_, after) in zip(lifecycle_timeline, lifecycle_timeline[1:])
+                      if before == "active" and after == "failure")
+    restart_delays = []
+    for index, (t, state) in enumerate(lifecycle_timeline):
+        if state == "failure":
+            resumed = next((next_t for next_t, next_state in lifecycle_timeline[index + 1:]
+                            if next_state == "active"), None)
+            if resumed is not None:
+                restart_delays.append(resumed - t)
+    score_samples.sort()
+    score_resets = [{"time_s": t, "from": before, "to": current}
+                    for (_, before), (t, current) in zip(score_samples, score_samples[1:])
+                    if current < before]
+    score_delta = score_samples[-1][1] - score_samples[0][1] if len(score_samples) >= 2 else None
+    for bucket in reward_by_execution_type.values():
+        bucket["mean_reward"] = bucket["reward_sum"] / bucket["events"] if bucket["events"] else None
+        del bucket["reward_sum"]
     return {
         "decision_count": len(decisions), "lifecycle_samples": samples,
         "lifecycle_state_seconds": dict(state_seconds) if samples else None,
@@ -107,5 +146,13 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
         "completed_actions": len(completed) if actions else None,
         "completed_without_physical_dispatch": sum(
             a.get("execution_id") not in dispatched for a in completed if a.get("execution_id")) if inputs else None,
+        "time_to_first_active_s": first_active,
+        "death_count": death_count if samples else None,
+        "restart_latency_mean_s": sum(restart_delays) / len(restart_delays) if restart_delays else None,
+        "restart_count": len(restart_delays),
+        "score_reset_count": len(score_resets), "score_resets": score_resets,
+        "score_gained_per_active_second": score_delta / state_seconds["active"]
+            if score_delta is not None and state_seconds["active"] > 0 else None,
+        "objective_rewards_by_execution_type": reward_by_execution_type,
         "starvation_intervals": gaps,
     }
