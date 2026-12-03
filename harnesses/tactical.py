@@ -275,10 +275,13 @@ class TacticalWorker:
         self.metrics: dict[str, Any] = {
             "requests": 0, "valid": 0, "invalid": 0, "expired": 0,
             "abstained": 0, "errors": 0, "latency_s": [],
+            "submitted": 0, "skipped": 0, "health_checks": 0, "recoveries": 0,
             "text_input_tokens": 0, "image_tokens": 0, "image_tokens_available": False,
             "output_tokens": 0, "recommendation_age_s": [],
             "reported_input_tokens": 0,
             "cpu_agreement": 0, "accepted": 0, "selected": 0, "dispatched": 0, "events": [],
+            "recommendation_event_count": 0, "selection_event_count": 0,
+            "dispatch_event_count": 0,
         }
         self._task: asyncio.Task | None = None
         self._latest_pending: tuple[Any, ...] | None = None
@@ -319,6 +322,8 @@ class TacticalWorker:
         return {"latency_s": time.monotonic() - started, "response": text.strip()}
 
     def reset_episode(self, episode_id: str | None = None) -> None:
+        if self._task is not None and not self._task.done():
+            raise RuntimeError("finish tactical episode before resetting its worker")
         self._generation += 1
         self._latest_pending = None
         self.recommendation = None
@@ -331,11 +336,14 @@ class TacticalWorker:
         self.metrics = {
             "requests": 0, "valid": 0, "invalid": 0, "expired": 0,
             "abstained": 0, "errors": 0, "latency_s": [],
+            "submitted": 0, "skipped": 0, "health_checks": 0, "recoveries": 0,
             "text_input_tokens": 0, "image_tokens": 0, "image_tokens_available": False,
             "output_tokens": 0, "recommendation_age_s": [],
             "reported_input_tokens": 0,
             "cpu_agreement": 0, "accepted": 0, "selected": 0, "dispatched": 0,
             "events": [],
+            "recommendation_event_count": 0, "selection_event_count": 0,
+            "dispatch_event_count": 0,
         }
 
     def submit(self, observation: Any, *, objective: str, objective_id: str | None = None,
@@ -372,6 +380,8 @@ class TacticalWorker:
             (generation, request_id, episode_id, observation_id, frame_id, capture_s,
              timestamp_uncertain, scene_id, objective, text, mapping, frame, cpu_id) = item
             started = time.monotonic()
+            recovery_pending = False
+            http_task: asyncio.Task | None = None
             event_record = {
                 "request_id": request_id, "state": "sent", "episode_id": episode_id,
                 "observation_id": observation_id, "source_frame_id": frame_id,
@@ -383,35 +393,49 @@ class TacticalWorker:
                 "candidate_mapping": [{"alias": alias, "candidate_id": candidate_id,
                     "action": dict(action)} for alias, candidate_id, action in mapping],
             }
-            if request_id not in self._recorded_request_ids:
-                self._recorded_request_ids.add(request_id)
-                self.metrics["events"].append(event_record)
-                if len(self.metrics["events"]) > 64:
-                    del self.metrics["events"][:-64]
-                self._emit_event("tactical.request", event_record)
             try:
                 if not self.available:
                     if time.monotonic() < self._health_check_after_s:
+                        self.metrics["skipped"] += 1
+                        self._emit_event("tactical.request.skipped", {
+                            **event_record, "state": "skipped",
+                            "reason": self.unavailable_reason or "health_check_cooldown"})
                         continue
                     health_check = getattr(self.client, "health_check", None)
+                    health_started = time.monotonic()
+                    self.metrics["health_checks"] += 1
                     healthy = (await asyncio.to_thread(health_check, 1.0)
                                if callable(health_check) else False)
                     self._health_check_after_s = time.monotonic() + 1.0
+                    self._emit_event("tactical.health_check", {
+                        "episode_id": episode_id, "request_id": request_id,
+                        "state": "healthy" if healthy else "unavailable",
+                        "latency_s": time.monotonic() - health_started})
                     if not healthy:
-                        event_record.update({"state": "endpoint_unavailable",
-                                             "error": self.unavailable_reason})
-                        if request_id not in self._recorded_response_ids:
-                            self._recorded_response_ids.add(request_id)
-                            self._emit_event("tactical.response", event_record)
+                        self.metrics["skipped"] += 1
+                        self._emit_event("tactical.request.skipped", {
+                            **event_record, "state": "skipped",
+                            "reason": self.unavailable_reason or "endpoint_unavailable"})
                         continue
+                    recovery_pending = True
                     self.set_available(True)
                 cached = self._last_frame_encoded
                 if cached is None or cached[0] != episode_id or cached[1] != frame_id:
-                    data_url, size = await asyncio.to_thread(encode_tactical_image,
-                        frame.rgb_image(), max_size=self.config.max_image_size)
+                    def prepare_image() -> tuple[str, tuple[int, int]]:
+                        return encode_tactical_image(frame.rgb_image(),
+                            max_size=self.config.max_image_size)
+                    data_url, size = await asyncio.to_thread(prepare_image)
                     self._last_frame_encoded = (episode_id, frame_id, data_url)
                 else:
                     data_url = cached[2]
+                if request_id not in self._recorded_request_ids:
+                    self._recorded_request_ids.add(request_id)
+                    event_record["state"] = "submitted"
+                    self.metrics["submitted"] += 1
+                    self.metrics["events"].append(event_record)
+                    if len(self.metrics["events"]) > 64:
+                        del self.metrics["events"][:-64]
+                    self._emit_event("tactical.request", event_record)
                 http_task = asyncio.create_task(asyncio.to_thread(
                     self.client.request, text=text, image_data_url=data_url,
                     candidate_count=len(mapping)))
@@ -428,6 +452,11 @@ class TacticalWorker:
                 completed = time.monotonic()
                 if generation != self._generation:
                     continue
+                if recovery_pending:
+                    self.metrics["recoveries"] += 1
+                    self._emit_event("tactical.endpoint_recovered", {
+                        "episode_id": episode_id, "request_id": request_id,
+                        "state": "inference_succeeded"})
                 candidate_id = next((candidate_id for candidate_alias, candidate_id, _ in mapping
                                      if candidate_alias == alias), None)
                 action = next((dict(candidate_action) for candidate_alias, _, candidate_action in mapping
@@ -443,8 +472,6 @@ class TacticalWorker:
                 self.metrics["requests"] += 1
                 self.metrics["valid"] += 1
                 self.metrics["latency_s"].append(completed - started)
-                if len(self.metrics["latency_s"]) > 256:
-                    del self.metrics["latency_s"][:-256]
                 input_tokens = int(usage.get("prompt_tokens", usage.get("input_tokens", 0)) or 0)
                 if image_tokens is not None:
                     self.metrics["text_input_tokens"] += max(0, input_tokens - int(image_tokens))
@@ -469,8 +496,16 @@ class TacticalWorker:
                 })
                 if request_id not in self._recorded_response_ids:
                     self._recorded_response_ids.add(request_id)
+                    event_record["state"] = "completed"
                     self._emit_event("tactical.response", event_record)
             except asyncio.CancelledError:
+                if http_task is not None and not http_task.done():
+                    with contextlib.suppress(Exception, asyncio.CancelledError):
+                        await asyncio.shield(http_task)
+                if request_id in self._recorded_request_ids and request_id not in self._recorded_response_ids:
+                    self._recorded_response_ids.add(request_id)
+                    self._emit_event("tactical.response", {**event_record, "state": "cancelled",
+                        "error": "tactical worker cancelled"})
                 return
             except Exception as exc:
                 if generation != self._generation:
@@ -484,7 +519,13 @@ class TacticalWorker:
                 event_record.update({"state": "failed",
                     "error": f"{type(exc).__name__}: {exc}"[:300],
                     "latency_s": time.monotonic() - started})
-                self._emit_event("tactical.response", event_record)
+                if request_id in self._recorded_request_ids and request_id not in self._recorded_response_ids:
+                    self._recorded_response_ids.add(request_id)
+                    self._emit_event("tactical.response", event_record)
+                elif request_id not in self._recorded_request_ids:
+                    self.metrics["skipped"] += 1
+                    self._emit_event("tactical.request.skipped", {**event_record,
+                        "state": "skipped", "reason": "image_preparation_failed"})
 
     def take_valid(self, observation: Any, *, scene_id: str, objective: str,
                    current_candidates: tuple[dict[str, Any], ...],
@@ -517,16 +558,30 @@ class TacticalWorker:
         self.metrics["accepted"] += 1
         return replace(rec, action=MappingProxyType(dict(current["action"])))
 
-    async def close(self) -> None:
-        self._closed = True
-        self._latest_pending = None
+    async def finish_episode(self) -> None:
+        """Drain the in-flight HTTP request before its trace sink can be replaced."""
+        pending, self._latest_pending = self._latest_pending, None
+        if pending is not None:
+            _generation, request_id, episode_id, observation_id, frame_id, capture_s, *_ = pending
+            self.metrics["skipped"] += 1
+            self._emit_event("tactical.request.skipped", {
+                "request_id": request_id, "episode_id": episode_id,
+                "observation_id": observation_id, "source_frame_id": frame_id,
+                "source_capture_s": capture_s, "state": "skipped",
+                "reason": "episode_finished_before_submission"})
         if self._task is not None and not self._task.done():
             try:
                 await asyncio.wait_for(asyncio.shield(self._task),
-                    timeout=self.config.timeout_s + .5)
-            except (asyncio.CancelledError, TimeoutError):
-                self._task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await self._task
+                    timeout=self.config.timeout_s + 2.0)
+            except TimeoutError:
+                # The HTTP client has its own bounded socket timeout. Keep the task
+                # owned by this episode until its worker thread returns.
+                await asyncio.shield(self._task)
+        self._generation += 1
+        self._task = None
+
+    async def close(self) -> None:
+        self._closed = True
+        await self.finish_episode()
         self.client.close()
 

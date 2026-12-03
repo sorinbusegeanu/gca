@@ -13,12 +13,14 @@ import re
 import shutil
 import csv
 import hashlib
+import heapq
+import itertools
 import sys
 import time
 import tempfile
 import traceback
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -70,36 +72,168 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.8.1"
+DEFAULT_CURRENT_VERSION = "V8.8.2"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
 class _RamScreenshotStore:
-    """Bounded tmpfs image leases for path-only consumers; never a run artifact."""
-    def __init__(self, episode_id: str, *, capacity: int = 128):
+    """Bounded RAM frame store; files are materialized only for path consumers."""
+    def __init__(self, episode_id: str, *, capacity: int = 512,
+                 max_bytes: int = 128 * 1024 * 1024):
+        import threading
         root = Path("/dev/shm")
         if not root.is_dir() or not os.access(root, os.W_OK):
             root = Path(tempfile.gettempdir())
         self.directory = root / f"gca-v88-{os.getpid()}" / _slug(episode_id)
-        self.directory.mkdir(parents=True, exist_ok=True)
+        self.episode_id = episode_id
         self.capacity = max(8, capacity)
-        self.paths: deque[Path] = deque()
+        self.max_bytes = max(1, int(max_bytes))
+        self._entries: OrderedDict[Path, dict[str, Any]] = OrderedDict()
+        self._owners: dict[str, set[Path]] = {}
+        self._bytes = 0
+        self._lock = threading.RLock()
+        self.last_materialization_s = 0.0
+        self.metrics = {"frames_registered": 0, "bytes_retained": 0,
+            "materializations": 0, "materialization_s": 0.0,
+            "materialization_failures": 0, "evictions": 0}
 
     def store(self, frame_id: int, data: bytes, suffix: str) -> Path:
         target = self.directory / f"frame_{int(frame_id):08d}{suffix}"
-        target.write_bytes(data)
-        if target not in self.paths:
-            self.paths.append(target)
-        while len(self.paths) > self.capacity:
-            expired = self.paths.popleft()
-            if expired != target:
-                with contextlib.suppress(OSError):
-                    expired.unlink()
+        blob = bytes(data)
+        with self._lock:
+            if target in self._entries:
+                self._entries.move_to_end(target)
+                return target
+            while (len(self._entries) >= self.capacity or self._bytes + len(blob) > self.max_bytes):
+                expired = next((path for path, entry in self._entries.items()
+                                if not entry["owners"]), None)
+                if expired is None:
+                    raise BufferError("all RAM screenshots are leased; frame capacity exhausted")
+                entry = self._entries.pop(expired)
+                self._bytes -= entry["size"]
+                self.metrics["evictions"] += 1
+                if entry["materialized"]:
+                    with contextlib.suppress(OSError):
+                        expired.unlink()
+            self._entries[target] = {"data": blob, "size": len(blob), "owners": set(),
+                                     "materialized": False, "frame_id": int(frame_id)}
+            self._bytes += len(blob)
+            self.metrics["frames_registered"] += 1
+            self.metrics["bytes_retained"] = self._bytes
         return target
 
+    def has(self, path: Path) -> bool:
+        with self._lock:
+            return path in self._entries
+
+    def pin(self, paths: tuple[Path, ...] | list[Path], owner: str) -> None:
+        with self._lock:
+            owned = self._owners.setdefault(owner, set())
+            for path in paths:
+                entry = self._entries.get(Path(path))
+                if entry is not None:
+                    entry["owners"].add(owner)
+                    owned.add(Path(path))
+
+    def release(self, owner: str) -> None:
+        with self._lock:
+            for path in self._owners.pop(owner, set()):
+                entry = self._entries.get(path)
+                if entry is not None:
+                    entry["owners"].discard(owner)
+
+    def _materialize(self, paths: tuple[Path, ...]) -> tuple[Path, ...]:
+        ready = []
+        for path in paths:
+            with self._lock:
+                entry = self._entries.get(Path(path))
+                if entry is None:
+                    if Path(path).is_file():
+                        ready.append(Path(path))
+                    continue
+                if not entry["materialized"]:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(entry["data"])
+                    entry["materialized"] = True
+                self._entries.move_to_end(path)
+                ready.append(path)
+        return tuple(ready)
+
+    async def materialize_paths(self, paths: tuple[Path, ...] | list[Path]) -> bool:
+        started = time.perf_counter()
+        try:
+            ready = await asyncio.to_thread(self._materialize, tuple(Path(path) for path in paths))
+        except OSError:
+            self.metrics["materialization_failures"] += 1
+            raise
+        finally:
+            self.last_materialization_s = time.perf_counter() - started
+            self.metrics["materializations"] += 1
+            self.metrics["materialization_s"] += self.last_materialization_s
+        required = [Path(path) for path in paths if Path(path).parent == self.directory]
+        return all(path in ready for path in required)
+
     def close(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._owners.clear()
+            self._bytes = 0
+            self.metrics["bytes_retained"] = 0
         with contextlib.suppress(OSError):
             shutil.rmtree(self.directory)
+
+
+def _episode_image_reference(path: Path, episode_dir: Path, *, frame_id: int | None = None) -> str:
+    try:
+        return str(path.relative_to(episode_dir))
+    except ValueError:
+        return f"ram://{frame_id if frame_id is not None else path.stem}"
+
+
+def _evidence_priority(reason: str, capture: Any, observation_id: str) -> int:
+    if reason == "final_state":
+        return 110
+    if reason == "initial_state":
+        return 100
+    if any(token in reason for token in ("failure", "timeout", "rejection", "regression", "death")):
+        return 90
+    if reason in {"lifecycle_transition", "objective_reward", "objective_completion"}:
+        return 70
+    if reason == "controller_failure_or_handoff":
+        return 80
+    return 10
+
+
+def _evidence_victim(evidence: Mapping[int, Mapping[str, Any]], incoming_priority: int) -> int | None:
+    """Choose only lower-value retained evidence for priority replacement."""
+    victim = min(evidence, key=lambda ident: evidence[ident]["priority"], default=None)
+    return victim if victim is not None and evidence[victim]["priority"] < incoming_priority else None
+
+
+def _record_tactical_physical_dispatch(harness: HybridHarness, dispatched: dict[str, Any],
+        event: dict[str, Any], *, event_at: float, episode_started: float,
+        seen_execution_ids: set[str], trace_writer: TraceWriter) -> bool:
+    request_id = dispatched.get("tactical_request_id")
+    if not request_id or event.get("event") not in {"keydown", "mousedown", "input_dispatched"}:
+        return False
+    execution_id = str(dispatched.get("execution_id") or dispatched.get("parent_execution_id") or "")
+    if not execution_id or execution_id in seen_execution_ids:
+        return False
+    seen_execution_ids.add(execution_id)
+    record = {"request_id": request_id, "candidate_id": dispatched.get("candidate_id"),
+        "execution_id": execution_id,
+        "parent_execution_id": dispatched.get("parent_execution_id"),
+        "observation_id": dispatched.get("source_observation_id"),
+        "input_event_id": dispatched.get("event_id"), "input_event": event.get("event"),
+        "action": dispatched.get("action"), "input_dispatch_monotonic_s": event_at}
+    metrics = harness.metrics.get("tactical") or {}
+    metrics["dispatched"] = int(metrics.get("dispatched", 0)) + 1
+    metrics["dispatch_event_count"] = int(metrics.get("dispatch_event_count", 0)) + 1
+    trace_writer.emit("tactical.action_dispatch", record,
+        elapsed_s=max(0.0, event_at - episode_started),
+        correlations={key: record[key] for key in
+            ("request_id", "execution_id", "observation_id") if record.get(key)}, critical=True)
+    return True
 
 _VERSION_EXECUTION_PROFILES = {
     "V8.1b-control": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
@@ -221,6 +355,16 @@ _VERSION_EXECUTION_PROFILES = {
             "mechanics_experiments": True, "continuous_capture": True,
             "tactical_vlm": True}},
     "V8.8.1": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid", "tactical_vlm": True, "artifact_profile": "lean",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True,
+            "tactical_vlm": True}},
+    "V8.8.2": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "model_thinking": "medium",
         "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
         "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
@@ -436,6 +580,7 @@ SCORE_READ_SCRIPT = r"""({gameId, elapsed}) => {
 def _write_jsonl(path: Path, event: dict[str, Any]) -> None:
     writer = _TRACE_WRITERS.get(path.parent)
     if writer is not None and writer.artifact_profile == "lean":
+        instrumentation_started = time.perf_counter()
         kind = path.stem
         event_type = {
             "observations": "observation.available", "decisions": "agent.decision",
@@ -460,19 +605,25 @@ def _write_jsonl(path: Path, event: dict[str, Any]) -> None:
                 "decision_completed_monotonic_s", "inference_latency_s", "decision_latency_s",
                 "screenshot_capture_latency_s", "action", "observation_id", "source_frame_id",
                 "executed_actions", "usage", "finish_reason", "controller_id", "proposal_valid",
-                "assessment", "macro_runtime", "timeout", "error", "selected_execution_mode"}
+                "assessment", "macro_runtime", "timeout", "error", "selected_execution_mode",
+                "decision_phase_latency_s", "observation_processing_s", "materialization_latency_s",
+                "decision_phase_monotonic_s", "execution_latency_s", "phase_attribution"}
             payload = {key: value for key, value in event.items() if key in keep}
             hybrid = event.get("hybrid") or {}
             if isinstance(hybrid, dict):
                 payload["hybrid"] = {key: hybrid.get(key) for key in (
                     "scene_id", "selected_execution_mode", "lifecycle", "objective_reward_events",
-                    "action_effects", "guidance_effect", "tactical_recommendation",
+                    "action_effects", "internal_reward_updates", "guidance_effect", "tactical_recommendation",
                     "generated_controller_id", "generated_controller_result",
-                    "execution_lifecycle_owner") if hybrid.get(key) is not None}
+                    "execution_lifecycle_owner", "decision_phase_latency_s",
+                    "decision_phase_monotonic_s")
+                    if hybrid.get(key) is not None}
             explorer = event.get("explorer") or {}
             if isinstance(explorer, dict):
                 payload["explorer"] = {key: explorer.get(key) for key in (
-                    "trial_horizon_s", "selected_action_index") if explorer.get(key) is not None}
+                    "trial_horizon_s", "selected_action_index", "internal_reward_updates",
+                    "recovery_count") if explorer.get(key) is not None}
+        writer.record_producer_overhead(time.perf_counter() - instrumentation_started)
         writer.emit(event_type, payload, elapsed_s=event.get("elapsed_s", event.get("t")),
                     correlations=correlations,
                     critical=event_type in {"input.dispatched", "evaluator.score", "action.execution"})
@@ -899,8 +1050,7 @@ async def _sample_frames(
                 timestamp_uncertain = True
             suffix = capture_result.path.suffix or ".png"
             if ram_store is not None:
-                target = await asyncio.to_thread(ram_store.store,
-                    int(capture_metadata.get("frame_id", counter[0])),
+                target = ram_store.store(int(capture_metadata.get("frame_id", counter[0])),
                     capture_result.compressed_data, suffix)
             else:
                 target = output / "frames" / f"frame_{counter[0]:08d}{suffix}"
@@ -989,6 +1139,7 @@ async def _execute_program(
     context_key: str | None = None,
     scene_id: str | None = None,
     source_observation_id: str | None = None,
+    tactical_request_id: str | None = None,
     execution_events: list[dict[str, Any]] | None = None,
     execution_context: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
@@ -1002,6 +1153,7 @@ async def _execute_program(
                       "context_key": context_key,
                       "scene_id": scene_id,
                       "source_observation_id": source_observation_id,
+                      "tactical_request_id": tactical_request_id,
                       "action": action, "scheduled_at_monotonic_s": action_started_at,
                       "observation_to_action_latency_s": (
                           max(0.0, action_started_at - observation_capture_started_at)
@@ -1085,6 +1237,7 @@ async def _replace_program(
     context_key: str | None = None,
     scene_id: str | None = None,
     source_observation_id: str | None = None,
+    tactical_request_id: str | None = None,
     execution_events: list[dict[str, Any]] | None = None,
     execution_context: dict[str, Any] | None = None,
     release_owner: dict[str, Any] | None = None,
@@ -1103,7 +1256,9 @@ async def _replace_program(
         trial_id=trial_id,
         context_key=context_key,
         scene_id=scene_id,
-        source_observation_id=source_observation_id, execution_events=execution_events,
+        source_observation_id=source_observation_id,
+        tactical_request_id=tactical_request_id,
+        execution_events=execution_events,
         execution_context=execution_context,
     ))
 
@@ -1143,7 +1298,11 @@ async def _run_game(
         _TRACE_WRITERS[output] = trace_writer
     ram_store = _RamScreenshotStore(episode_id) if artifact_profile == "lean" else None
     evidence_frame_ids: set[int] = set()
-    evidence_tasks: set[asyncio.Task] = set()
+    evidence_pending_ids: set[int] = set()
+    evidence_meta: dict[int, dict[str, Any]] = {}
+    evidence_queue: list[tuple[int, int, Any, str, str]] = []
+    evidence_sequence = itertools.count()
+    evidence_worker_task: asyncio.Task | None = None
     latest_capture_result = None
     episode_result: dict[str, Any] | None = None
     trace_metrics: dict[str, Any] = {}
@@ -1152,19 +1311,23 @@ async def _run_game(
         if capture is None or not capture.compressed_data:
             return
         frame_id = int(capture.metadata.get("frame_id", -1))
-        priority = reason in {"initial_state", "final_state", "decision_timeout",
-            "decision_or_controller_failure", "action_rejection_or_learning",
-            "objective_reward", "controller_failure_or_handoff", "lifecycle_transition"}
-        cap = 100 if priority else 90
-        if frame_id < 0 or frame_id in evidence_frame_ids or len(evidence_frame_ids) >= cap:
-            if frame_id >= 0 and len(evidence_frame_ids) >= cap:
+        priority = _evidence_priority(reason, capture, observation_id)
+        if frame_id < 0 or frame_id in evidence_frame_ids or frame_id in evidence_pending_ids:
+            return
+        victim = None
+        if len(evidence_frame_ids) >= 100:
+            victim = _evidence_victim(evidence_meta, priority)
+            if victim is None:
                 trace_writer.emit("evidence.screenshot_dropped", {
                     "frame_id": frame_id, "observation_id": observation_id,
-                    "reason": "episode_evidence_limit", "priority": reason},
+                    "reason": "episode_evidence_limit", "priority": priority},
                     correlations={"observation_id": observation_id}, critical=True)
-            return
-        evidence_frame_ids.add(frame_id)
+                return
+        evidence_pending_ids.add(frame_id)
         def encode_jpeg() -> bytes:
+            suffix = str(getattr(capture, "path", "")).lower()
+            if suffix.endswith((".jpg", ".jpeg")) and bytes(capture.compressed_data).startswith(b"\xff\xd8"):
+                return bytes(capture.compressed_data)
             from PIL import Image
             from io import BytesIO
             with Image.open(BytesIO(capture.compressed_data)) as image:
@@ -1181,6 +1344,7 @@ async def _run_game(
                     "reason": "archive_queue_full", "priority": reason},
                     correlations={"observation_id": observation_id}, critical=True)
                 evidence_frame_ids.discard(frame_id)
+                evidence_pending_ids.discard(frame_id)
                 return
             persisted = await manager.await_screenshot_paths((target,))
             if not persisted or not target.is_file():
@@ -1189,7 +1353,21 @@ async def _run_game(
                     "reason": "archive_write_failed", "priority": reason},
                     correlations={"observation_id": observation_id}, critical=True)
                 evidence_frame_ids.discard(frame_id)
+                evidence_pending_ids.discard(frame_id)
                 return
+            if victim is not None and victim in evidence_meta:
+                victim_meta = evidence_meta.pop(victim)
+                evidence_frame_ids.discard(victim)
+                victim_path = episode_dir / victim_meta["path"]
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(victim_path.unlink)
+                trace_writer.emit("evidence.screenshot_evicted", {
+                    "frame_id": victim, "path": victim_meta["path"],
+                    "reason": "replaced_by_higher_priority_evidence",
+                    "replacement_frame_id": frame_id}, critical=True)
+            evidence_pending_ids.discard(frame_id)
+            evidence_frame_ids.add(frame_id)
+            evidence_meta[frame_id] = {"priority": priority, "path": relative, "reason": reason}
             trace_writer.emit("evidence.screenshot_retained", {
                 "frame_id": frame_id, "observation_id": observation_id,
                 "path": relative, "reason": reason},
@@ -1200,11 +1378,41 @@ async def _run_game(
                 "reason": f"encode_failed:{type(exc).__name__}", "priority": reason},
                 correlations={"observation_id": observation_id}, critical=True)
             evidence_frame_ids.discard(frame_id)
+            evidence_pending_ids.discard(frame_id)
 
     def queue_evidence(capture, observation_id: str, reason: str) -> None:
-        task = asyncio.create_task(retain_evidence(capture, observation_id, reason))
-        evidence_tasks.add(task)
-        task.add_done_callback(evidence_tasks.discard)
+        nonlocal evidence_worker_task
+        if capture is None or not capture.compressed_data:
+            return
+        frame_id = int(capture.metadata.get("frame_id", -1))
+        if frame_id < 0 or frame_id in evidence_frame_ids or frame_id in evidence_pending_ids:
+            return
+        rank = _evidence_priority(reason, capture, observation_id)
+        if len(evidence_queue) >= 16:
+            worst = max(range(len(evidence_queue)), key=lambda idx: evidence_queue[idx][0])
+            if evidence_queue[worst][0] <= -rank:
+                trace_writer.emit("evidence.screenshot_dropped", {
+                    "frame_id": frame_id, "observation_id": observation_id,
+                    "reason": "bounded_evidence_queue_priority", "priority": rank}, critical=True)
+                return
+            dropped = evidence_queue.pop(worst)
+            heapq.heapify(evidence_queue)
+            dropped_id = int(dropped[2].metadata.get("frame_id", -1))
+            evidence_pending_ids.discard(dropped_id)
+            trace_writer.emit("evidence.screenshot_dropped", {
+                "frame_id": dropped_id, "observation_id": dropped[3],
+                "reason": "replaced_in_bounded_evidence_queue", "priority": -dropped[0]},
+                critical=True)
+        evidence_pending_ids.add(frame_id)
+        heapq.heappush(evidence_queue, (-rank, next(evidence_sequence), capture,
+                                       observation_id, reason))
+        if evidence_worker_task is None or evidence_worker_task.done():
+            async def drain_evidence() -> None:
+                while evidence_queue:
+                    _rank, _seq, item, obs_id, item_reason = heapq.heappop(evidence_queue)
+                    evidence_pending_ids.discard(int(item.metadata.get("frame_id", -1)))
+                    await retain_evidence(item, obs_id, item_reason)
+            evidence_worker_task = asyncio.create_task(drain_evidence())
     trace_writer.emit("episode.started", {"seed": seed, "duration_s": duration_s}, critical=True)
     if artifact_profile == "diagnostic":
         (episode_dir / "inputs.jsonl").touch()
@@ -1261,6 +1469,7 @@ async def _run_game(
     running_execution_contexts: dict[str, dict[str, Any]] = {}
     execution_context: dict[str, Any] = {}
     response_dispatches: dict[str, tuple[str, str, str]] = {}
+    tactical_dispatch_identities: set[str] = set()
     generated_input_time = GeneratedInputTimeTracker()
     held_execution: dict[str, Any] = {}
     frames: deque[ObservationFrame] = deque(maxlen=8)
@@ -1268,6 +1477,7 @@ async def _run_game(
     latest_observation_updated = asyncio.Event()
     capture_in_progress = False
     last_macro_action_completed_at: float | None = None
+    previous_processing_phases: dict[str, float] = {}
     frame_counter = [0]
     try:
         if isinstance(harness, HybridHarness):
@@ -1288,7 +1498,11 @@ async def _run_game(
                           harness.capabilities.continuous_capture else "periodic"),
         ))
         if isinstance(harness, HybridHarness):
-            harness._materialize_screenshot_paths = manager.await_screenshot_paths
+            if ram_store is not None:
+                harness._materialize_screenshot_paths = ram_store.materialize_paths
+                harness._ram_screenshot_store = ram_store
+            else:
+                harness._materialize_screenshot_paths = manager.await_screenshot_paths
         await manager.start(wait_actionable=False)
         if isinstance(harness, HybridHarness):
             for worker in harness.enable_visual_workers():
@@ -1353,6 +1567,11 @@ async def _run_game(
             if len(actual_inputs_since_observation) > 128:
                 del actual_inputs_since_observation[:-128]
             event_at = time.monotonic()
+            if isinstance(harness, HybridHarness):
+                _record_tactical_physical_dispatch(harness, dispatched, event,
+                    event_at=event_at, episode_started=started,
+                    seen_execution_ids=tactical_dispatch_identities,
+                    trace_writer=trace_writer)
             generated_input_time.record(dispatched, event_at)
             _write_jsonl(episode_dir / "inputs.jsonl", {
                 "t": round(event_at - started, 6),
@@ -1636,6 +1855,7 @@ async def _run_game(
                         "first_skipped_deadline_monotonic_s": started + (previous_tick + 1) * GGA_DECISION_INTERVAL_S,
                         "loop_started_monotonic_s": loop_started_at,
                         "capture_started_monotonic_s": capture_start,
+                        "previous_decision_processing_phases_s": dict(previous_processing_phases),
                         "boundary_lateness_s": round(
                             capture_start - (started + tick * GGA_DECISION_INTERVAL_S), 6),
                         "attribution": "see runtime.observation_timing events for adjacent observations",
@@ -1673,7 +1893,7 @@ async def _run_game(
             observation_id = f"{episode_id}:{observations}"
             if artifact_profile == "lean" and ram_store is not None:
                 source_frame_id = int(capture_metadata.get("frame_id", observations))
-                agent_shot = await asyncio.to_thread(ram_store.store, source_frame_id,
+                agent_shot = ram_store.store(source_frame_id,
                     capture_result.compressed_data, image_suffix)
                 saved_shot = agent_shot
                 screenshot_alias = agent_shot
@@ -1772,8 +1992,9 @@ async def _run_game(
                 "episode_id": episode_id,
                 "elapsed_s": round(obs_t, 4),
                 "remaining_s": round(remaining, 4),
-                "screenshot": (str(screenshot_alias.relative_to(episode_dir))
-                               if artifact_profile == "diagnostic" else None),
+                "screenshot": (_episode_image_reference(screenshot_alias, episode_dir,
+                    frame_id=capture_metadata.get("frame_id"))
+                    if artifact_profile == "diagnostic" else None),
                 "history_frames": len(observation.frame_history),
                 "screenshot_capture_latency_s": round(screenshot_latency, 6),
                 "capture_started_monotonic_s": capture_start,
@@ -1901,7 +2122,8 @@ async def _run_game(
                             "request_payload": request_payload, "image_parts": image_parts,
                             "model_id": config.get("model"),
                             "request_attempts": interaction.get("request_attempts"),
-                            "screenshot_references": [{"path": str(screenshot_alias.relative_to(episode_dir)),
+                            "screenshot_references": [{"path": _episode_image_reference(
+                                screenshot_alias, episode_dir, frame_id=capture_metadata.get("frame_id")),
                                 "role": "current", "captured_at_gameplay_s": obs_t}]}
                         if harness.request_capture is None:
                             _write_jsonl(episode_dir / "model_requests.jsonl", request_record)
@@ -1928,6 +2150,13 @@ async def _run_game(
                 stop_sampling.set()
                 await sampler
                 completed_at = decision_completed_at or time.monotonic()
+            if isinstance(harness, HybridHarness):
+                previous_processing_phases = dict(
+                    harness.last_trace.get("decision_phase_latency_s") or {})
+                previous_processing_phases["observation_processing"] = max(
+                    0.0, call_started - capture_completed)
+                previous_processing_phases["decision_to_completion"] = max(
+                    0.0, completed_at - call_started)
                 if artifact_profile == "diagnostic":
                     trace_writer.emit("runtime.decision_timing", {
                     "observation_id": observation.observation_id,
@@ -2036,6 +2265,31 @@ async def _run_game(
                 if isinstance(harness, HybridHarness):
                     harness.metrics["proposal_execution_failures"] += 1
                 previous_result = {"actions": [], "errors": [{"reason": f"action validation: {exc}"}]}
+            if artifact_profile == "lean" and isinstance(harness, HybridHarness):
+                live_trace = harness.last_trace
+                hybrid_record = {key: live_trace.get(key) for key in (
+                    "scene_id", "selected_execution_mode", "lifecycle", "objective_reward_events",
+                    "action_effects", "internal_reward_updates", "guidance_effect",
+                    "tactical_recommendation", "generated_controller_id",
+                    "generated_controller_result", "execution_lifecycle_owner",
+                    "decision_phase_latency_s", "decision_phase_monotonic_s")
+                    if live_trace.get(key) is not None}
+                explorer_record = {
+                    "internal_reward_updates": list(harness.last_reward_updates),
+                    "recovery_count": harness.recovery_count,
+                    "trial_horizon_s": harness.last_trial_horizon_s,
+                    "selected_action_index": harness._decision_index - 1,
+                }
+            else:
+                hybrid_record = dict(harness.last_trace) if isinstance(harness, HybridHarness) else None
+                explorer_record = ({"action_effectiveness": {
+                    f"{context}:{action}": values for (context, action), values in harness.stats.items()},
+                    "internal_reward_updates": list(harness.last_reward_updates),
+                    "recovery_count": harness.recovery_count,
+                    "objectives": list(harness.objective_categories),
+                    "trial_horizon_s": harness.last_trial_horizon_s,
+                    "selected_action_index": harness._decision_index - 1}
+                    if cpu_controller else None)
             _write_jsonl(trace_path, {
                 "step": decisions - 1,
                 "source_frame_id": capture_metadata.get("frame_id"),
@@ -2045,6 +2299,15 @@ async def _run_game(
                 "inference_latency_s": round(inference_s, 6),
                 "decision_latency_s": round(inference_s, 6),
                 "screenshot_capture_latency_s": round(screenshot_latency, 6),
+                "observation_processing_s": round(max(0.0, call_started - capture_completed), 6),
+                "materialization_latency_s": (round(float(getattr(
+                    getattr(harness, "_ram_screenshot_store", None), "last_materialization_s", 0.0)), 6)
+                    if isinstance(harness, HybridHarness) else 0.0),
+                "execution_latency_s": round(max(0.0, time.monotonic() - call_started), 6),
+                "phase_attribution": (dict(harness.last_trace.get("decision_phase_latency_s") or {})
+                    if isinstance(harness, HybridHarness) else {}),
+                "decision_phase_monotonic_s": (dict(harness.last_trace.get(
+                    "decision_phase_monotonic_s") or {}) if isinstance(harness, HybridHarness) else {}),
                 "action": action,
                 "observation_id": observation.observation_id,
                 "held_state": observation.held_state,
@@ -2064,16 +2327,8 @@ async def _run_game(
                         "confidence": harness._last_signal.confidence,
                     } if cpu_controller and harness._last_signal else None
                 ),
-                "explorer": (
-                    {"action_effectiveness": {f"{context}:{action}": values
-                                              for (context, action), values in harness.stats.items()},
-                     "internal_reward_updates": list(harness.last_reward_updates),
-                     "recovery_count": harness.recovery_count,
-                     "objectives": list(harness.objective_categories),
-                     "trial_horizon_s": harness.last_trial_horizon_s,
-                     "selected_action_index": harness._decision_index - 1} if cpu_controller else None
-                ),
-                "hybrid": (dict(harness.last_trace) if isinstance(harness, HybridHarness) else None),
+                "explorer": explorer_record,
+                "hybrid": hybrid_record,
                 "macro_runtime": ({
                     "active": active_macro is not None,
                     "source": active_macro.source if active_macro else None,
@@ -2304,6 +2559,11 @@ async def _run_game(
                              harness.last_trace.get("immediate_proposal_used")) and
                         macro_proposal is None else None
                     )
+                    tactical_recommendation = ((harness.last_trace.get("tactical_recommendation") or {})
+                        if isinstance(harness, HybridHarness) else {})
+                    tactical_request_id = (tactical_recommendation.get("request_id")
+                        if tactical_recommendation.get("selected") and selected_candidate_id and
+                           tactical_recommendation.get("candidate_id") == selected_candidate_id else None)
                     if len(executed_actions) == 1 and executed_actions[0].get("action") == "set_keys":
                         held_execution.clear()
                         held_execution.update({
@@ -2317,6 +2577,7 @@ async def _run_game(
                             "scene_id": (getattr(proposal, "candidate_scene_id", None)
                                          if proposal is not None else None),
                             "source_observation_id": observation.observation_id,
+                            "tactical_request_id": tactical_request_id,
                             "actions": executed_actions,
                         })
                     elif held_execution:
@@ -2334,33 +2595,11 @@ async def _run_game(
                         scene_id=(getattr(proposal, "candidate_scene_id", None)
                                   if proposal is not None and macro_proposal is None else None),
                         source_observation_id=observation.observation_id,
+                        tactical_request_id=tactical_request_id,
                         execution_events=execution_events_since_observation,
                         execution_context=execution_context,
                         release_owner=release_owner,
                     )
-                    tactical_recommendation = ((harness.last_trace.get("tactical_recommendation") or {})
-                        if isinstance(harness, HybridHarness) else {})
-                    if (isinstance(harness, HybridHarness) and selected_candidate_id and
-                            tactical_recommendation.get("selected") and
-                            tactical_recommendation.get("candidate_id") == selected_candidate_id and
-                            any(event.get("event") in {"keydown", "mousedown", "input_dispatched"}
-                                for event in execution_events_since_observation)):
-                        tactical_metrics = harness.metrics.get("tactical") or {}
-                        tactical_metrics["dispatched"] = int(tactical_metrics.get("dispatched", 0)) + 1
-                        tactical_event = {
-                            "request_id": tactical_recommendation.get("request_id"),
-                            "candidate_id": selected_candidate_id,
-                            "execution_id": execution_id,
-                            "observation_id": observation.observation_id,
-                            "actions": executed_actions,
-                        }
-                        tactical_metrics.setdefault("dispatch_events", []).append(tactical_event)
-                        trace_writer.emit("tactical.action_dispatch", tactical_event,
-                            elapsed_s=max(0.0, time.monotonic() - started),
-                            correlations={key: value for key, value in (
-                                ("request_id", tactical_event["request_id"]),
-                                ("execution_id", execution_id),
-                                ("observation_id", observation.observation_id)) if value})
                     held_buttons.clear()
                     program_started_at = time.monotonic()
                     program_duration_s = sum(
@@ -2499,9 +2738,12 @@ async def _run_game(
         hybrid_episode_metrics = dict(harness.metrics) if isinstance(harness, HybridHarness) else None
         if artifact_profile == "lean" and isinstance(hybrid_episode_metrics, dict):
             tactical = dict(hybrid_episode_metrics.get("tactical") or {})
-            tactical["request_event_count"] = len(tactical.get("events", ()))
-            tactical["dispatch_event_count"] = len(tactical.get("dispatch_events", ()))
-            tactical["selection_event_count"] = len(tactical.get("selection_events", ()))
+            tactical["request_event_count"] = int(tactical.get(
+                "submitted", len(tactical.get("events", ()))))
+            tactical["dispatch_event_count"] = int(tactical.get(
+                "dispatch_event_count", len(tactical.get("dispatch_events", ()))))
+            tactical["selection_event_count"] = int(tactical.get(
+                "selection_event_count", len(tactical.get("selection_events", ()))))
             for key in ("events", "dispatch_events", "selection_events"):
                 tactical.pop(key, None)
             hybrid_episode_metrics["tactical"] = tactical
@@ -2623,8 +2865,11 @@ async def _run_game(
                     if latest_capture_result is not None:
                         queue_evidence(latest_capture_result,
                             f"{episode_id}:{max(0, observations - 1)}", "final_state")
-                    if evidence_tasks:
-                        await asyncio.gather(*tuple(evidence_tasks), return_exceptions=True)
+                    if evidence_worker_task is not None:
+                        await asyncio.gather(evidence_worker_task, return_exceptions=True)
+                    while evidence_queue:
+                        _rank, _seq, queued_capture, queued_observation, queued_reason = heapq.heappop(evidence_queue)
+                        await retain_evidence(queued_capture, queued_observation, queued_reason)
                 await manager.close()
                 screenshotter = manager._screenshotter
                 trace_writer.emit("runtime.screenshot_archival", {
@@ -2661,6 +2906,8 @@ async def _run_game(
         if ram_store is not None:
             # finish_episode has already drained strategic/controller consumers;
             # release this episode's temporary frame storage before the next game.
+            trace_writer.emit("runtime.ram_screenshot_store", dict(ram_store.metrics),
+                critical=True)
             ram_store.close()
     if episode_result is not None:
         episode_result["artifact_profile"] = artifact_profile

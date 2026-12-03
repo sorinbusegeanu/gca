@@ -17,21 +17,21 @@ from harnesses.tactical import (
 )
 
 
-def test_tactical_profile_is_sglang_bf16_and_v881_is_canonical():
+def test_tactical_profile_is_sglang_bf16_and_v882_is_canonical():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V8.8.1"
-    profile_config = _version_execution_profile("V8.8.1")
+    assert DEFAULT_CURRENT_VERSION == "V8.8.2"
+    profile_config = _version_execution_profile("V8.8.2")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True
     assert _version_execution_profile("V8.7")["capabilities"]["tactical_vlm"] is True
 
 
-def test_current_profile_uses_v881_all_four_games_300s_seed67_and_lean():
-    profile = _version_execution_profile("V8.8.1")
+def test_current_profile_uses_v882_all_four_games_300s_seed67_and_lean():
+    profile = _version_execution_profile("V8.8.2")
     assert profile["duration_s_per_game"] == 300 and profile["runs"] == 1
     assert profile["repeat_same_seed"] is True
     assert profile["artifact_profile"] == "lean" and profile["tactical_vlm"] is True
@@ -63,7 +63,7 @@ def test_abti_accepts_recorded_v87_dual_model_configuration():
 def test_abti_accepts_v881_lean_configuration():
     from tools.abti.checks import _profile_mismatches
     config = {
-        "benchmark_version": "V8.8.1", "games": ["asteroid_capitalist", "blarglike", "cavebots", "off_line"],
+        "benchmark_version": "V8.8.2", "games": ["asteroid_capitalist", "blarglike", "cavebots", "off_line"],
         "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna",
         "agent": "hybrid", "hybrid_config": "V8.1", "hybrid_response_mode": "v8.1b-coaching",
         "response_contract_version": "gca-v8.1b-minimal-v1", "objective_reward_mode": "coach",
@@ -216,11 +216,10 @@ def test_unavailable_tactical_endpoint_has_terminal_request_record_without_stati
         worker.submit(observation, objective="collect", candidates=(
             ("left", {"action": "press_key", "key": "ArrowLeft"}),))
         await worker._task
-        request = next(payload for kind, payload in events if kind == "tactical.request")
-        response = next(payload for kind, payload in events if kind == "tactical.response")
-        assert request["request_id"] == response["request_id"]
-        assert response["state"] == "endpoint_unavailable"
-        assert "system_prompt" not in request
+        skipped = next(payload for kind, payload in events if kind == "tactical.request.skipped")
+        assert skipped["state"] == "skipped"
+        assert not any(kind == "tactical.request" for kind, _ in events)
+        assert "system_prompt" not in skipped
         assert client.calls == []
         await worker.close()
     asyncio.run(scenario())
@@ -268,6 +267,8 @@ def test_worker_failure_keeps_cpu_path_unblocked_and_episode_reset_isolated():
             await worker._task
         await worker._task
         assert worker.recommendation.episode_id == "episode-new"
+        assert worker.metrics["recoveries"] == 1
+        assert worker.metrics["submitted"] == 1
         await worker.close()
     asyncio.run(scenario())
 
@@ -280,6 +281,40 @@ def test_tactical_disabled_worker_never_sends_requests():
             candidates=(("left", {"action": "press_key", "key": "ArrowLeft"}),))
         await asyncio.sleep(0)
         assert not client.calls
+        await worker.close()
+    asyncio.run(scenario())
+
+
+def test_episode_finish_records_queued_observation_as_skipped_before_trace_reset():
+    async def scenario():
+        worker = TacticalWorker(TacticalConfig(enabled=True), _FakeClient())
+        events = []
+        worker.event_sink = lambda kind, payload: events.append((kind, payload))
+        worker._latest_pending = (0, "request-pending", "episode-old", "obs-old", 7,
+            10.0, False, "scene", "goal", "text", (), _observation().visual_frame, None)
+        await worker.finish_episode()
+        assert events == [("tactical.request.skipped", {
+            "request_id": "request-pending", "episode_id": "episode-old",
+            "observation_id": "obs-old", "source_frame_id": 7,
+            "source_capture_s": 10.0, "state": "skipped",
+            "reason": "episode_finished_before_submission"})]
+        assert worker.metrics["skipped"] == 1
+        await worker.close()
+    asyncio.run(scenario())
+
+
+def test_tactical_latency_distribution_retains_complete_episode_samples():
+    async def scenario():
+        client = _FakeClient(response="1")
+        worker = TacticalWorker(TacticalConfig(enabled=True), client)
+        observation = _observation()
+        for _ in range(70):
+            worker.submit(observation, objective="goal", candidates=(
+                ("left", {"action": "press_key", "key": "ArrowLeft"}),))
+            await worker._task
+        assert worker.metrics["submitted"] == 70
+        assert len(worker.metrics["latency_s"]) == 70
+        assert len(worker.metrics["events"]) == 64
         await worker.close()
     asyncio.run(scenario())
 

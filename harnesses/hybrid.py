@@ -1856,6 +1856,7 @@ class HybridHarness:
         self._task: asyncio.Task | None = None
         self._task_request_id: str | None = None
         self._proposal: StrategicProposal | None = None
+        self._screenshot_lease_owners: dict[str, str] = {}
         self._last_minimal_coaching: dict[str, Any] | None = None
         self.tactical_memory = _TacticalMemory()
         self._accepted_guidance_ids: set[str] = set()
@@ -1899,6 +1900,7 @@ class HybridHarness:
         self._active_generated_started_s: float | None = None
         self._active_generated_scene_id: str | None = None
         self._active_generated_proposal: StrategicProposal | None = None
+        self._active_controller_screenshot_owner: str | None = None
         self._pending_runtime_cleanup: list[IsolatedControllerRuntime] = []
         self._cleanup_tasks: set[asyncio.Task] = set()
         self._cleanup_runtimes: set[IsolatedControllerRuntime] = set()
@@ -2370,6 +2372,7 @@ class HybridHarness:
         await self._discard_pending_activation("episode_reactivated")
         await self._drain_runtime_cleanup()
         await self.explorer.activate(context)
+        await self.tactical_worker.finish_episode()
         self.tactical_worker.reset_episode()
         self._harness_context = context
         await self.vlm.reset(context)
@@ -2594,7 +2597,7 @@ class HybridHarness:
                     self.metrics["tactical"] = self.tactical_worker.metrics
                     self.metrics["tactical"]["recommendation_events"] = self.metrics["tactical"].get(
                         "recommendation_events", [])
-                    self.metrics["tactical"]["recommendation_events"].append({
+                    recommendation_event = {
                         "request_id": tactical_recommendation.request_id,
                         "source_frame_id": tactical_recommendation.frame_id,
                         "candidate_id": tactical_recommendation.candidate_id,
@@ -2602,7 +2605,17 @@ class HybridHarness:
                         "observation_id": observation.observation_id,
                         "recommendation_age_s": max(0.0, time.monotonic() -
                             tactical_recommendation.source_capture_s),
-                    })
+                    }
+                    tactical_metrics = self.metrics["tactical"]
+                    tactical_metrics["recommendation_event_count"] = int(
+                        tactical_metrics.get("recommendation_event_count", 0)) + 1
+                    tactical_metrics["recommendation_events"].append(recommendation_event)
+                    del tactical_metrics["recommendation_events"][:-64]
+                    writer = getattr(self, "trace_writer", None)
+                    if writer is not None:
+                        writer.emit("tactical.recommendation", recommendation_event,
+                            correlations={"request_id": tactical_recommendation.request_id,
+                                          "observation_id": observation.observation_id})
                 else:
                     self.explorer.set_tactical_recommendation(None)
                 self.explorer.set_mechanics_preferences(confirmed_mechanics)
@@ -2895,6 +2908,7 @@ class HybridHarness:
                         "state": ("guidance_expired_or_invalid" if request_already_accepted
                                   else "expired_or_invalid"),
                     })
+                    self._release_screenshot_lease(candidate.proposal_id)
                     self._proposal = None
             self.explorer.set_guidance(
                 guidance if self.strategic_guidance_enabled else None)
@@ -2914,13 +2928,24 @@ class HybridHarness:
             if self._tactical_candidate_id:
                 selected_tactical = cpu.candidate_id == self._tactical_candidate_id
                 self.metrics["tactical"]["selected"] += int(selected_tactical)
-                self.metrics["tactical"].setdefault("selection_events", []).append({
+                selection_event = {
                     "request_id": self._tactical_recommendation_id,
                     "candidate_id": self._tactical_candidate_id,
                     "selected": selected_tactical,
                     "cpu_candidate_id": cpu.candidate_id,
                     "observation_id": observation.observation_id,
-                })
+                }
+                tactical_metrics = self.metrics["tactical"]
+                tactical_metrics["selection_event_count"] = int(
+                    tactical_metrics.get("selection_event_count", 0)) + 1
+                selection_events = tactical_metrics.setdefault("selection_events", [])
+                selection_events.append(selection_event)
+                del selection_events[:-64]
+                writer = getattr(self, "trace_writer", None)
+                if writer is not None:
+                    writer.emit("tactical.recommendation_selection", selection_event,
+                        correlations={key: selection_event[key] for key in
+                            ("request_id", "observation_id") if selection_event.get(key)})
                 if selected_tactical:
                     self._selected_execution_mechanism = "tactical_vlm"
         cpu_completed = time.monotonic()
@@ -3410,19 +3435,32 @@ class HybridHarness:
                 try:
                     generated_started = time.monotonic()
                     materialize = getattr(self, "_materialize_screenshot_paths", None)
+                    screenshot_store = getattr(self, "_ram_screenshot_store", None)
+                    screenshot_owner = f"controller:{active_runtime.controller_id}:{observation.observation_id}"
+                    image_paths: list[Path] = []
                     if materialize is not None:
                         current_path = observation.screenshot_path or observation.screenshot_archive_path
                         image_paths = [Path(current_path)] if current_path else []
                         optional_paths = [Path(entry.image_path) for entry in observation.memory_context
                             if getattr(entry, "type", None) == "image" and getattr(entry, "image_path", None)]
                         optional_paths.extend(Path(path) for _, path in observation.frame_history)
-                        image_paths.extend(path for path in optional_paths if path.is_file())
+                        optional_paths = [path for path in optional_paths if path.is_file() or
+                            (screenshot_store is not None and screenshot_store.has(path))]
+                        image_paths.extend(optional_paths)
+                        if screenshot_store is not None:
+                            screenshot_store.pin(tuple(image_paths), screenshot_owner)
                         if not image_paths or not await materialize(tuple(dict.fromkeys(image_paths))):
+                            if screenshot_store is not None:
+                                screenshot_store.release(screenshot_owner)
                             raise RuntimeError("controller observation images were not archived")
-                    generated = await active_runtime.decide(
-                        observation,
-                        deadline_monotonic_s=(observation.public_info or {}).get(
-                            "decision_deadline_monotonic_s"))
+                    try:
+                        generated = await active_runtime.decide(
+                            observation,
+                            deadline_monotonic_s=(observation.public_info or {}).get(
+                                "decision_deadline_monotonic_s"))
+                    finally:
+                        if screenshot_store is not None:
+                            screenshot_store.release(screenshot_owner)
                     if (self._active_generated_runtime is not active_runtime or
                             active_runtime._closed):
                         raise RuntimeError("controller ownership changed during its decision")
@@ -3869,21 +3907,39 @@ class HybridHarness:
         """Publish a compact latest-frame request without waiting on inference."""
         if not self.capabilities.tactical_vlm or observation.visual_frame is None:
             return
+        from harnesses.tactical import describe_action
         model = self.strategic_state.get("objective_model") or {}
         objective_id = str(model.get("current_id") or "primary")
         objective = next((item for item in model.get("intermediate", ())
                           if isinstance(item, dict) and str(item.get("id")) == objective_id), {})
-        objective_text = str(objective.get("description") or objective.get("goal") or
-                              objective.get("title") or model.get("primary_objective") or
-                              model.get("primary") or objective_id)
+        intermediate_claim = objective.get("claim") or {}
+        primary_claim = model.get("primary") or {}
+        task = getattr(getattr(self, "_harness_context", None), "task", None)
+        public_goal = getattr(task, "task_prompt", "")
+        objective_text = str(intermediate_claim.get("text") or
+            primary_claim.get("text") or
+            (self._proposal.guidance.immediate_objective if self._proposal and
+             self._proposal.guidance else "") or public_goal or "make useful gameplay progress")
         guidance = ""
         if self._proposal and self._proposal.guidance:
             current = self._proposal.guidance
             if self._proposal.is_guidance_valid_for(observation, time.monotonic(),
                     scene_changed=False, scene_id=scene_id):
                 guidance = str(current.immediate_objective or current.rationale or "")
-        mechanics = tuple(item.claim for item in self.mechanics_memory.hypotheses.values()
-            if item.confidence >= .7 and item.confirmations > item.contradictions)[:3]
+        context_features = self.explorer.assessor.last_features
+        context_key = (self.explorer._context_key(context_features)
+                       if context_features is not None else "")
+        mechanics_context = f"{scene_id}|{context_key}"
+        relevant_mechanics = [item for item in self.mechanics_memory.prioritize(context=scene_id)
+            if item.confidence >= .7 and item.confirmations > item.contradictions and
+            self.mechanics_memory.applicable(item, mechanics_context)]
+        objective_terms = {term.casefold() for term in objective_text.split() if len(term) > 3}
+        mechanic_text = lambda item: (", ".join(item.action_sequence) + ": " +
+                                      item.expected_outcome).strip(": ")
+        relevant_mechanics.sort(key=lambda item: (
+            bool(objective_terms.intersection(mechanic_text(item).casefold().split())),
+            item.objective_relevance, item.confidence), reverse=True)
+        mechanics = tuple(mechanic_text(item) for item in relevant_mechanics[:3])
         tracks = self._current_entity_evidence()
         player = next((item for item in tracks if str(item.get("semantic_role", "")).casefold()
                        in {"player", "avatar"}), None)
@@ -3903,10 +3959,16 @@ class HybridHarness:
         recent = []
         for effect in (self.last_trace.get("action_effects") or ())[-5:]:
             if isinstance(effect, dict):
-                action = effect.get("action") or {}
-                name = str(effect.get("candidate_id") or action.get("key") or action.get("action") or "action")
-                outcome = str(effect.get("assessment") or effect.get("effect") or "uncertain")
-                recent.append(f"{name}={outcome}")
+                actions = effect.get("actions") or ()
+                name = ", ".join(describe_action(action) for action in actions
+                                 if isinstance(action, dict)) or "action"
+                outcome = str(effect.get("objective_progress") or effect.get("assessment") or
+                              effect.get("program_reason") or "uncertain")
+                if effect.get("errors"):
+                    outcome = "failed: " + "; ".join(map(str, effect["errors"][:2]))
+                elif effect.get("completed") is False:
+                    outcome = "not completed: " + outcome
+                recent.append(f"{name} -> {outcome[:70]}")
         candidates = list(self.explorer.action_candidates())
         by_id = {str(item["id"]): dict(item["action"]) for item in candidates}
         ordered: list[str] = []
@@ -3930,6 +3992,26 @@ class HybridHarness:
             recent=tuple(recent), candidates=selected,
             cpu_candidate_id=cpu.candidate_id, scene_id=scene_id)
         self.metrics["tactical"] = self.tactical_worker.metrics
+
+    def _release_screenshot_lease(self, proposal_id: str | None) -> None:
+        if not proposal_id:
+            return
+        owner = self._screenshot_lease_owners.pop(proposal_id, None)
+        store = getattr(self, "_ram_screenshot_store", None)
+        if owner and store is not None:
+            store.release(owner)
+
+    def _pin_proposal_screenshot(self, proposal: StrategicProposal) -> None:
+        store = getattr(self, "_ram_screenshot_store", None)
+        source = proposal.request.source_screenshot_path
+        if store is None or not source:
+            return
+        path = Path(source)
+        if not store.has(path):
+            return
+        owner = f"proposal:{proposal.proposal_id}"
+        store.pin((path,), owner)
+        self._screenshot_lease_owners[proposal.proposal_id] = owner
 
     def _collect_completed(self) -> StrategicProposal | None:
         task = self._task
@@ -3986,7 +4068,10 @@ class HybridHarness:
             return None
         self.metrics["proposal_events"].append({"proposal_id": proposal.proposal_id,
             "request_id": proposal.request.request_id, "state": "produced"})
+        if self._proposal is not None:
+            self._release_screenshot_lease(self._proposal.proposal_id)
         self._proposal = proposal
+        self._pin_proposal_screenshot(proposal)
         return proposal
 
     def _emit_v81_event(self, kind: str, observation: HarnessObservation,
@@ -5811,20 +5896,53 @@ class HybridHarness:
         previous_capture_type = getattr(self.vlm, "capture_request_type", None)
         self.vlm.capture_request_id = request.request_id
         self.vlm.capture_request_type = request.request_type
+        screenshot_store = getattr(self, "_ram_screenshot_store", None)
+        screenshot_owner = f"strategic:{request.request_id}"
         try:
             try:
                 async with asyncio.timeout(timeout_s):
                     materialize = getattr(self, "_materialize_screenshot_paths", None)
+                    vlm_observation = observation
                     if materialize is not None:
-                        paths = [observation.screenshot_path] if observation.screenshot_path else []
+                        backend = getattr(getattr(self.vlm, "profile", None), "backend", None)
+                        current_path = Path(observation.screenshot_path) if observation.screenshot_path else None
+                        current_requires_path = backend != "http_chat"
+                        paths = ([current_path] if current_requires_path and current_path else [])
                         optional_paths = [Path(entry.image_path) for entry in observation.memory_context
                             if getattr(entry, "type", None) == "image" and getattr(entry, "image_path", None)]
                         optional_paths.extend(Path(path) for _, path in observation.frame_history)
-                        paths.extend(path for path in optional_paths if path.is_file())
-                        if not paths or not await materialize(tuple(dict.fromkeys(paths))):
+                        memory = getattr(self.vlm, "_memory", None)
+                        entries = getattr(memory, "entries", None)
+                        if callable(entries):
+                            optional_paths.extend(Path(entry.image_path) for entry in entries()
+                                if getattr(entry, "type", None) == "image" and
+                                   getattr(entry, "image_path", None))
+                        optional_paths = list(dict.fromkeys(path for path in optional_paths
+                            if path.is_file() or (screenshot_store is not None and screenshot_store.has(path))))
+                        paths.extend(optional_paths)
+                        if screenshot_store is not None:
+                            screenshot_store.pin(tuple(paths), screenshot_owner)
+                        if (current_requires_path and not current_path) or (
+                                paths and not await materialize(tuple(dict.fromkeys(paths)))):
                             raise RuntimeError("queued observation screenshots were not archived before VLM use")
-                    decision = await self.vlm.step(observation)
+                        if current_requires_path and current_path is not None and not current_path.is_file():
+                            raise RuntimeError("current screenshot is unavailable to path-based inference")
+                        if screenshot_store is not None:
+                            available = lambda path: Path(path).is_file()
+                            memory_context = tuple(entry for entry in observation.memory_context
+                                if getattr(entry, "type", None) != "image" or
+                                (getattr(entry, "image_path", None) and available(entry.image_path)))
+                            frame_history = tuple((t, path) for t, path in observation.frame_history
+                                                  if available(path))
+                            recent = tuple(frame for frame in observation.recent_observations
+                                           if frame.screenshot_path == observation.screenshot_path or
+                                           available(frame.screenshot_path))
+                            vlm_observation = replace(observation, memory_context=memory_context,
+                                frame_history=frame_history, recent_observations=recent)
+                    decision = await self.vlm.step(vlm_observation)
             finally:
+                if screenshot_store is not None:
+                    screenshot_store.release(screenshot_owner)
                 self.vlm.capture_request_id = previous_capture_id
                 self.vlm.capture_request_type = previous_capture_type
         except TimeoutError:
@@ -6674,6 +6792,10 @@ class HybridHarness:
         self._active_generated_started_s = None
         self._active_generated_scene_id = None
         self._active_generated_proposal = None
+        store = getattr(self, "_ram_screenshot_store", None)
+        if store is not None and self._active_controller_screenshot_owner:
+            store.release(self._active_controller_screenshot_owner)
+        self._active_controller_screenshot_owner = None
         await runtime.close(reason)
         ended = runtime.terminated_at_monotonic_s or time.monotonic()
         owned = max(0.0, ended - started) if started is not None else 0.0
@@ -6780,6 +6902,12 @@ class HybridHarness:
         self._active_generated_started_s = time.monotonic()
         self._active_generated_scene_id = scene_id
         self._active_generated_proposal = proposal
+        screenshot_store = getattr(self, "_ram_screenshot_store", None)
+        source_screenshot = proposal.request.source_screenshot_path
+        if screenshot_store is not None and source_screenshot and screenshot_store.has(Path(source_screenshot)):
+            owner = f"controller:{runtime.controller_id}"
+            screenshot_store.pin((Path(source_screenshot),), owner)
+            self._active_controller_screenshot_owner = owner
         definition = (proposal.staged_strategic_update or {}).get("program_definition", {})
         self.execution_progress_tracker.start(runtime.controller_id,
             execution_type="generated_controller",
@@ -6852,6 +6980,8 @@ class HybridHarness:
 
     async def finish_episode(self) -> None:
         """Cancel unfinished reasoning at the episode boundary and reconcile IDs."""
+        await self.tactical_worker.finish_episode()
+        self.metrics["tactical"] = self.tactical_worker.metrics
         task = self._task
         request_id = self._task_request_id
         if task is not None and task.done():
@@ -6887,6 +7017,11 @@ class HybridHarness:
         await self._discard_pending_activation("episode_end")
         await self._stop_generated_controller("episode_end")
         await self._drain_runtime_cleanup()
+        if self._proposal is not None:
+            self._release_screenshot_lease(self._proposal.proposal_id)
+            self._proposal = None
+        for proposal_id in tuple(self._screenshot_lease_owners):
+            self._release_screenshot_lease(proposal_id)
 
         macro_terminal = MACRO_TERMINAL_STATES
         macro_ids = {event.get("macro_id") for event in self.metrics["macro_events"]

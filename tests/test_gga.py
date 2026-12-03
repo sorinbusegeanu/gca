@@ -27,6 +27,7 @@ from gca.gga import (
 )
 from gca.gga_benchmark import (
     GeneratedInputTimeTracker,
+    _RamScreenshotStore,
     _json_compatible,
     same_owned_held_action,
     _adapt_gga_actions,
@@ -37,6 +38,61 @@ from gca.gga_benchmark import (
     _decision_tick,
     _duration_override_s,
 )
+
+
+def test_ram_screenshot_store_is_write_on_demand_pinned_and_thread_safe():
+    async def scenario():
+        store = _RamScreenshotStore("episode-test", capacity=8)
+        try:
+            frame = store.store(7, b"frame-data", ".jpg")
+            assert not frame.exists()
+            store.pin((frame,), "model-request")
+            await asyncio.gather(*(store.materialize_paths((frame,)) for _ in range(4)))
+            assert frame.read_bytes() == b"frame-data"
+            stamp = frame.stat().st_mtime_ns
+            await store.materialize_paths((frame,))
+            assert frame.stat().st_mtime_ns == stamp
+            for frame_id in range(8, 15):
+                store.store(frame_id, f"{frame_id}".encode(), ".jpg")
+            assert store.has(frame) and frame.exists()
+            store.release("model-request")
+            store.store(15, b"new-frame", ".jpg")
+            assert not store.has(frame)
+        finally:
+            store.close()
+    asyncio.run(scenario())
+
+
+def test_priority_evidence_victim_and_physical_tactical_dispatch_deduplication():
+    from types import SimpleNamespace
+    from gca.gga_benchmark import _evidence_victim, _record_tactical_physical_dispatch
+
+    evidence = {index: {"priority": 10 if index < 99 else 90} for index in range(100)}
+    assert _evidence_victim(evidence, 110) == 0
+    assert _evidence_victim(evidence, 90) == 0
+    assert _evidence_victim(evidence, 10) is None
+
+    class Sink:
+        def __init__(self):
+            self.events = []
+        def emit(self, kind, payload, **kwargs):
+            self.events.append((kind, payload, kwargs))
+
+    harness = SimpleNamespace(metrics={"tactical": {"dispatched": 0,
+        "dispatch_event_count": 0}})
+    sink, seen = Sink(), set()
+    context = {"tactical_request_id": "req-1", "candidate_id": "candidate-2",
+        "execution_id": "child-1", "parent_execution_id": "program-1",
+        "source_observation_id": "episode:4", "action": {"key": "ArrowRight"}}
+    event = {"event": "keydown", "key": "ArrowRight"}
+    assert _record_tactical_physical_dispatch(harness, context, event, event_at=5,
+        episode_started=1, seen_execution_ids=seen, trace_writer=sink)
+    assert not _record_tactical_physical_dispatch(harness, context, event, event_at=5.1,
+        episode_started=1, seen_execution_ids=seen, trace_writer=sink)
+    assert _record_tactical_physical_dispatch(harness, {**context, "execution_id": "child-2"},
+        event, event_at=5.2, episode_started=1, seen_execution_ids=seen, trace_writer=sink)
+    assert harness.metrics["tactical"]["dispatched"] == 2
+    assert [row[1]["execution_id"] for row in sink.events] == ["child-1", "child-2"]
 
 
 def test_benchmark_result_telemetry_normalizes_nested_sets_and_dataclasses():
@@ -91,7 +147,7 @@ def test_unversioned_standard_gga_dry_run_resolves_canonical_v88(tmp_path, capsy
         "--output", str(tmp_path / "default-v88")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.8.1"
+    assert config["benchmark_version"] == "V8.8.2"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300

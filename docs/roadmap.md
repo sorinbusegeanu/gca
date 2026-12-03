@@ -19,6 +19,7 @@
 | 2.7 | 2026-12-03 | Adds V8.7 fast tactical VLM and dual-model arbitration, with independent local inference, source-frame recommendations and CPU fallback; makes V8.7 canonical. |
 | 2.8 | 2026-12-03 | Adds lean/diagnostic benchmark artifact profiles, RAM-first gameplay screenshots, selective asynchronous visual evidence and compact authoritative traces; makes V8.8 canonical. |
 | 2.9 | 2026-12-03 | Corrects tactical endpoint fallback, image ownership, request deduplication and lean trace retention; makes V8.8.1 canonical. |
+| 2.10 | 2026-12-03 | Corrects tactical objective context, RAM screenshot ownership, physical dispatch accounting, inference lifecycle and prioritized evidence; makes V8.8.2 canonical. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -80,6 +81,7 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.7 | Fast tactical VLM and dual-model arbitration | Implemented with mocked multimodal backend and deterministic tests; SGLang/model compatibility and gameplay effectiveness await live validation. |
 | V8.8 | Lightweight benchmark instrumentation and evidence retention | Implemented and unit-tested; storage reduction and gameplay-thread overhead await measurement in a standard benchmark. |
 | V8.8.1 | Runtime reliability and instrumentation corrections | Implemented with mocked regression tests; SGLang compatibility, gameplay storage and latency targets await runtime validation. |
+| V8.8.2 | Remaining tactical and lean-runtime corrections | Implemented with deterministic unit coverage; storage, instrumentation overhead and live model behavior await the next authorized benchmark. |
 | V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
 | V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
 | V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
@@ -349,6 +351,15 @@ For planned capabilities, each initiative must additionally:
 - **Evidence:** Lean strategic screenshot references point to frame/observation identities instead of writing a second copy. Selected screenshot retention reports success only after the asynchronous archive confirms the file exists, and reserves part of the 100-image budget for prioritized events.
 - **Validation:** Mock tests cover profile selection, tactical disabled/failure/recovery state, interpreter override, in-memory HTTP image encoding, capture-path ownership, lean record deduplication and payload snapshots. Runtime SGLang compatibility, actual tactical dispatch effectiveness, slow-storage behavior, and storage/overhead targets remain for a later authorized benchmark.
 
+### V8.8.2 — Remaining tactical and lean-runtime corrections (F1/F2/F5/F7/F8/F9)
+
+- **Status:** Implemented with deterministic unit coverage; no gameplay benchmark, ABTI run or live inference was performed.
+- **Tactical context:** Prompts read objective text from the validated objective schema, use strategic/public-goal fallbacks, describe actions and observed outcomes in natural language, and include only confirmed mechanics relevant to the current scene and objective.
+- **Image ownership:** Lean observations retain compressed frames in a bounded RAM store. Active VLM requests, proposals and controllers lease required frames; path-only consumers materialize on demand. Missing optional history is filtered before inference, and virtual screenshot paths no longer assume membership under the episode artifact directory.
+- **Dispatch and inference:** Tactical dispatch metrics originate in the authoritative physical-input callback and deduplicate per child execution. Submitted requests receive terminal records; unavailable endpoint probes and skipped work have distinct events, and episode cleanup drains active inference before reset.
+- **Lean instrumentation and evidence:** Lean decision records retain phase and image-materialization timing without copying cumulative snapshots. The evidence queue remains bounded and allows higher-priority final/failure evidence to replace lower-value images while keeping published references tied to successful files.
+- **Validation:** Full unit suite recorded in `docs/experiments/V8.8.2.md`. SGLang compatibility, multi-game gameplay behavior, storage reduction, and measured instrumentation targets require later authorized runtime evaluation.
+
 ### V9 — Spatial understanding and world modelling (F2/F3)
 
 - **Scope:** Build game-independent image algorithms for interface/object detection, position, movement, appearance and state; track multiple entities; model spatial relationships, obstacles and navigable regions; maintain confidence/provenance-aware episode-local world state; update from screenshots and actual action effects; discover and reuse visual algorithms across games.
@@ -417,7 +428,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. New canonical development uses V8.8.1; ABTI's default version follows the central benchmark profile constant.
+Completed run labels and experiment identities remain immutable. New canonical development uses V8.8.2; ABTI's default version follows the central benchmark profile constant.
 
 ## Roadmap-aware ABTI and progression
 

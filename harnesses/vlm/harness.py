@@ -166,12 +166,23 @@ class VLMHarness:
             raise RuntimeError("vlm requires a screenshot observation.")
 
         if self.config.minimal_context:
-            context_entries = list(observation.memory_context)
+            context_entries = [entry for entry in observation.memory_context
+                if getattr(entry, "type", None) != "image" or
+                (getattr(entry, "image_path", None) and Path(entry.image_path).is_file())]
             request_deadline = None
             try:
                 await self._capture_prepared_request(observation, screenshot, context_entries)
-                actions = await asyncio.to_thread(
-                    self._client.get_actions, screenshot, context_entries, request_deadline)
+                memory_image = None
+                if (getattr(self.profile, "backend", None) == "http_chat" and
+                        observation.visual_frame is not None):
+                    memory_image = observation.visual_frame.compressed_rgb
+                if memory_image is None:
+                    actions = await asyncio.to_thread(
+                        self._client.get_actions, screenshot, context_entries, request_deadline)
+                else:
+                    actions = await asyncio.to_thread(self._client.get_actions,
+                        screenshot, context_entries, request_deadline,
+                        screenshot_bytes=memory_image)
                 trace = self._client.pop_logged_interaction() or {}
                 structured = trace.get("structured_response")
                 return Decision(
@@ -281,6 +292,11 @@ class VLMHarness:
         if feedback and not any(entry.field == "feedback" and entry.text == feedback
                                 for entry in context_entries):
             context_entries.append(ContextEntry(type="text", role="user", text=feedback, field="feedback"))
+        # Historical images are optional. A bounded frame store may have evicted
+        # an unleased frame since it entered this context; omit it rather than
+        # failing or handing a stale temporary path to the provider.
+        context_entries = [entry for entry in context_entries
+            if entry.type != "image" or (entry.image_path and Path(entry.image_path).is_file())]
         review = self._review_due()
         # After the cached history, so neither moves the request prefix.
         if self._notes is not None:

@@ -64,6 +64,7 @@ class TraceWriter:
         self._counts = {"events": 0, "written": 0, "dropped": 0,
                         "dropped_essential": 0, "saturation": 0, "write_errors": 0}
         self._overhead_s = 0.0
+        self._producer_overhead_s = 0.0
         self._serialization_s = 0.0
         self._writer_busy_s = 0.0
         self._bytes_written = 0
@@ -75,17 +76,16 @@ class TraceWriter:
              critical: bool = False) -> dict[str, Any]:
         before = time.perf_counter()
         now = time.monotonic()
-        # Snapshot nested data before it crosses the async boundary; producers
-        # commonly reuse and mutate metric dictionaries after publication.
-        clean_payload = copy.deepcopy(payload or {})
+        # Project verbose payloads before copying them across the async boundary.
+        # Producers often hold base64 images, full prompts and cumulative metrics.
+        source_payload = payload or {}
         if self.artifact_profile == "lean" and str(event_type).startswith("model."):
-            request_context = clean_payload.pop("request_payload", None)
-            clean_payload.pop("serialized_request", None)
-            clean_payload.pop("image_parts", None)
-            clean_payload.pop("screenshot_data", None)
-            clean_payload.pop("image_base64", None)
-            clean_payload.pop("system_prompt", None)
-            screenshot_references = clean_payload.pop("screenshot_references", None)
+            omit = {"request_payload", "serialized_request", "image_parts", "screenshot_data",
+                    "image_base64", "system_prompt", "prompt", "context_entries",
+                    "screenshot_references"}
+            clean_payload = {key: value for key, value in source_payload.items() if key not in omit}
+            request_context = source_payload.get("request_payload")
+            screenshot_references = source_payload.get("screenshot_references")
             if isinstance(screenshot_references, list):
                 clean_payload["screenshot_frame_ids"] = [item.get("frame_id") for item in
                     screenshot_references if isinstance(item, dict) and item.get("frame_id") is not None]
@@ -94,6 +94,9 @@ class TraceWriter:
             for key in ("raw_response", "response"):
                 if isinstance(clean_payload.get(key), str):
                     clean_payload[key] = clean_payload[key][:1000]
+            clean_payload = copy.deepcopy(clean_payload)
+        else:
+            clean_payload = copy.deepcopy(source_payload)
         correlation_snapshot = copy.deepcopy(correlations or {})
         if self.artifact_profile == "lean" and event_type in {"model.request", "model.response"}:
             request_id = correlation_snapshot.get("request_id") or clean_payload.get("request_id")
@@ -140,6 +143,11 @@ class TraceWriter:
                 self._condition.notify()
         self._overhead_s += time.perf_counter() - before
         return event
+
+    def record_producer_overhead(self, duration_s: float) -> None:
+        """Include lean event projection cost in instrumentation accounting."""
+        with self._condition:
+            self._producer_overhead_s += max(0.0, float(duration_s))
 
     def archive_screenshot(self, source: Path, *, name: str | None = None) -> str:
         """Create a local hardlink alias (copy fallback) without duplicating bytes."""
@@ -243,6 +251,8 @@ class TraceWriter:
             self._thread.join(timeout=2.0)
         metrics = {**self._counts, "queue_capacity": self.capacity,
                    "instrumentation_overhead_s": self._overhead_s,
+                   "producer_overhead_s": self._producer_overhead_s,
+                   "total_instrumentation_overhead_s": self._overhead_s + self._producer_overhead_s,
                    "serialization_s": self._serialization_s,
                    "writer_busy_s": self._writer_busy_s,
                    "queue_occupancy": len(self._queue), "queue_peak": self._queue_peak,
