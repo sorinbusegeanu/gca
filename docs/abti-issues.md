@@ -12,6 +12,11 @@ structured analysis. Integrate updates here after review.
 | V81-03 · Score regressions | INVESTIGATION / medium | F5, F8 | 20261201_2155 / 20261201_2155 | Asteroid Capitalist, Cavebots | V8.1 / V8.1 | investigating | No |
 | V81-05 · Missing positive lifecycle confirmation and exhausted recovery | CAPABILITY_GAP / high | F2, F7 | 20261201_2155 / 20261203_0704 | All four games, especially Off Line | V8.1 / V8.1 | investigating | Yes |
 | V81-06 · Recognized rejection cues do not yield penalties | DEFECT / high | F2, F4, F8, F9 | 20261201_2155 / 20261203_0704 | Cavebots | V8.1 / V8.1 | investigating | Yes |
+| V883-01 · Objective and indicator discovery starvation/validation | DEFECT / high | F1, F8, F9 | 20261203_1738 / 20261203_1738 | All four games | V8.8.3 / V8.8.3 | implemented; benchmark verification pending | Yes |
+| V883-02 · Stale lifecycle OCR accepted across episodes | DEFECT / high | F2, F7 | 20261203_1738 / 20261203_1738 | Off Line; cross-game runtime | V8.8.3 / V8.8.3 | implemented; benchmark verification pending | Yes |
+| V883-03 · Managed Qwen server warm-up cannot find ninja | DEFECT / high | F7 | 20261203_1738 / 20261203_1738 | All four games | V8.8.3 / V8.8.3 | fixed; local backend smoke passed | No |
+| V883-04 · Cavebots missed-boundary cause unmeasured | INVESTIGATION / high | F7 | 20261203_1738 / 20261203_1738 | Cavebots | V8.8.3 / V8.8.3 | investigating | Yes |
+| V883-05 · Persistent rejection cues can be re-credited | DEFECT / medium | F4, F9 | 20261203_1738 / 20261203_1738 | Cavebots | V8.8.3 / V8.8.3 | implemented; benchmark verification pending | No |
 
 ## V81-01 · Coaching duration omission
 
@@ -106,6 +111,42 @@ improvement. This is a capability validation status, not a new confirmed issue;
 do not mark V8.2 experimentally validated until the planned matched benchmark
 cohort and ABTI runs complete. Existing V81-05 and V81-06 remain open as
 recorded above.
+
+## V8.8.3 corrections and open validation
+
+The V8.8.1 run `20261203_1738` showed objective responses with screenshot-backed
+claims that omitted observation provenance; strict validation discarded the whole
+objective model, preventing indicator registration and downstream reward events.
+V883-01 records the implementation: bind omitted screenshot provenance to the
+request's current observation, retain rejection of explicit stale references, route
+objective initialization and indicator discovery ahead of non-urgent investigations,
+and feed bounded validation/extraction errors into retries. Correlated route and
+validation events now expose each request and failure stage. This is offline
+implementation evidence only; keep the issue open pending a complete benchmark
+showing valid objective commit, tracked indicators, reward attribution and learning.
+
+The retained Off Line active screenshot showed `SCORE 2` on an active playfield,
+although lifecycle state remained title/recovery-exhausted. Fresh numeric HUD OCR
+can now confirm active play; OCR source records include the episode and are rejected
+when stale or from a previous episode. Regression images from the V8.8.1 four-game
+run are stored under `tests/fixtures/lifecycle/v8_8_1_20261203_1738/`. V883-02 and
+V81-05 remain open until live runs verify lifecycle transitions and CPU fallback.
+
+The managed SGLang environment loaded Qwen3.5-0.8B but FlashInfer warm-up failed
+because the isolated interpreter's `bin/` directory was absent from the server
+child `PATH`, leaving `ninja` undiscoverable. The server launcher now prepends that
+directory. A local BF16 multimodal request using the actual tactical prompt and
+regex-constrained action ID succeeded; the server was left running at the project
+owner's request. This validates backend readiness, not gameplay effectiveness.
+
+Cavebots' 73 missed decision boundaries in `20261203_1738` are not attributable to
+a phase from the saved trace: its decision events contain no phase spans. Current
+hybrid decision trace records now include CPU selection, signature recognition,
+action-effect, lifecycle/rejection, arbitration and controller timings. V883-04
+remains an investigation until a benchmark records those spans and identifies the
+dominant cause. V883-05 deduplicates one cue/physical-dispatch pair; V81-06 remains
+open until a newly observed cue confirms the expected target penalty and changed
+next CPU choice.
 
 ## Offline correction batch (2026-12-03)
 

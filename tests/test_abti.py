@@ -451,6 +451,33 @@ def test_abti_benchmark_report_includes_artifacts_tactical_and_request_counts():
         assert term in report
 
 
+def test_incomplete_reference_is_not_classified_as_controlled_comparison(tmp_path):
+    capabilities = {name: True for name in ("entity_discovery", "entity_tracking",
+        "dynamic_cpu_candidates", "semantic_learning", "reusable_behaviors",
+        "productive_persistence", "mechanics_experiments", "continuous_capture",
+        "tactical_vlm")}
+    config = {"benchmark_version": "V8.8.3", "run_id": "current", "games": list(OFFICIAL_GAME_ORDER),
+        "duration_s_per_game": 300, "runs": 1, "seed": 67, "headless": True,
+        "model": "gpt-6-luna", "agent": "hybrid", "hybrid_config": "V8.1",
+        "hybrid_response_mode": "v8.1b-coaching",
+        "response_contract_version": "gca-v8.1b-minimal-v1",
+        "objective_reward_mode": "coach", "backend": "codex_cli",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "repeat_seed_policy": "same base seed for every repetition",
+        "capabilities": capabilities, "artifact_profile": "lean",
+        "tactical_vlm": {"enabled": True, "warmup": {"status": "complete"}}}
+    complete = standard_results(config)
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    incomplete = json.loads(json.dumps(complete))
+    incomplete["status"] = "partial"
+    incomplete["runs"][0]["games"].pop()
+    (reference / "results.json").write_text(json.dumps(incomplete))
+    comparison = analysis._reference_info(complete, config, [reference])[0]
+    assert not comparison["compatible"]
+    assert comparison["classification"] == "incomplete_reference"
+
+
 def test_benchmark_score_check_validates_every_repeated_run_independently():
     result = standard_results()
     second = json.loads(json.dumps(result["runs"][0]))

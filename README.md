@@ -307,8 +307,9 @@ repetitions and `--no-tactical-vlm` for a controlled ablation. Start the local
 tactical server with `.venv/bin/python -m tools.serve_model --model
 qwen3.5-0.8b-tactical --port 30001`, or configure `GCA_TACTICAL_ENDPOINT` / the
 `--tactical-endpoint` benchmark option. The benchmark warms the endpoint before
-timed games. Installed SGLang multimodal-template compatibility still needs live
-verification; a warm-up failure is recorded and the CPU agent continues. V8.2a/b/c
+timed games. The isolated SGLang/Qwen environment passed a local multimodal request
+and constrained numeric-response smoke; this verifies backend compatibility, not
+in-game effectiveness. A warm-up failure is recorded and the CPU agent continues. V8.2a/b/c
 remain optional reward ablations (observe, learn, coach). ABTI reports tactical
 latency, request validity, recommendation age, token usage and dispatched actions
 when present. `--artifact-profile diagnostic` enables recordings, full model records and detailed visual evidence; `--artifact-profile lean` is the default. Lean runs retain up to 100 event-selected screenshots per episode and render timelines on demand with `python -m tools.trace.render`. No canonical V8.8.3 gameplay result has been recorded. See
