@@ -424,9 +424,23 @@ SCORE_READ_SCRIPT = r"""({gameId, elapsed}) => {
 
 
 def _write_jsonl(path: Path, event: dict[str, Any]) -> None:
+    writer = _TRACE_WRITERS.get(path.parent)
+    if writer is not None and writer.artifact_profile == "lean":
+        kind = path.stem
+        event_type = {
+            "observations": "observation.available", "decisions": "agent.decision",
+            "actions": "action.execution", "inputs": "input.dispatched",
+            "states": "evaluator.score", "macros": "macro.lifecycle",
+        }.get(kind, f"artifact.{kind}")
+        correlations = {key: event.get(key) for key in (
+            "request_id", "proposal_id", "controller_id", "macro_id", "execution_id",
+            "observation_id", "decision_index", "step") if event.get(key) is not None}
+        writer.emit(event_type, event, elapsed_s=event.get("elapsed_s", event.get("t")),
+                    correlations=correlations,
+                    critical=event_type in {"input.dispatched", "evaluator.score", "action.execution"})
+        return
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
-    writer = _TRACE_WRITERS.get(path.parent)
     if writer is not None and path.name not in {"trace.jsonl", "model_requests.jsonl", "model_responses.jsonl"}:
         kind = path.stem
         event_type = {
@@ -1059,12 +1073,13 @@ async def _run_game(
     output: Path,
     run_id: str,
     game_index: int,
+    artifact_profile: str = "lean",
 ) -> dict[str, Any]:
     episode_id = f"{run_id}_{game.game_id}"
     episode_dir = output / "episodes" / episode_id
     episode_dir.mkdir(parents=True, exist_ok=True)
     trace_writer = TraceWriter(episode_dir, run_id=run_id, game_id=game.game_id,
-                               episode_id=episode_id)
+                               episode_id=episode_id, artifact_profile=artifact_profile)
     setattr(harness, "trace_writer", trace_writer)
     if os.environ.get("GCA_DATASET_CAPTURE") == "1":
         from tools.prompt_eval.dataset_capture import EpisodeRequestJournal
@@ -1075,9 +1090,11 @@ async def _run_game(
             harness.request_capture = request_journal.record_prepared_request
     _TRACE_WRITERS[episode_dir] = trace_writer
     trace_writer.emit("episode.started", {"seed": seed, "duration_s": duration_s}, critical=True)
-    (episode_dir / "inputs.jsonl").touch()
+    if artifact_profile == "diagnostic":
+        (episode_dir / "inputs.jsonl").touch()
     video_dir = episode_dir / "video_tmp"
-    video_dir.mkdir()
+    if artifact_profile == "diagnostic":
+        video_dir.mkdir()
     served_dir = _prepare_game_directory(game.game_id, game.directory)
     launcher = GameLauncher(
         game_name=served_dir.name,
@@ -1148,8 +1165,9 @@ async def _run_game(
             speed_multiplier=1.0,
             random_seed=seed,
             block_external_network=True,
-            record_video_dir=video_dir,
-            record_video_size=(game.width, game.height),
+            record_video_dir=video_dir if artifact_profile == "diagnostic" else None,
+            record_video_size=(game.width, game.height) if artifact_profile == "diagnostic" else None,
+            persist_screenshots=artifact_profile == "diagnostic",
             capture_mode=("screencast" if isinstance(harness, HybridHarness) and
                           harness.capabilities.continuous_capture else "periodic"),
         ))
@@ -2598,6 +2616,10 @@ async def run_gga_benchmark(args) -> int:
     if getattr(args, "benchmark_version", None) is None and benchmark_version is not None:
         args.benchmark_version = benchmark_version
     execution_profile = _version_execution_profile(benchmark_version)
+    artifact_profile = getattr(args, "artifact_profile", None) or execution_profile.get(
+        "artifact_profile", "lean")
+    if artifact_profile not in {"lean", "diagnostic"}:
+        raise SystemExit("artifact profile must be lean or diagnostic")
     duration_s = float(args.duration_s or execution_profile.get("duration_s_per_game") or GGA_DEFAULT_DURATION_S)
     run_count = int(args.runs or 1)
     base_seed = int(args.seed)
@@ -2773,6 +2795,7 @@ async def run_gga_benchmark(args) -> int:
             "agent": agent_kind,
             "benchmark_version": benchmark_version,
             "headless": True,
+            "artifact_profile": artifact_profile,
             "capabilities": {name.replace("-", "_"): bool(getattr(args,
                 name.replace("-", "_"), False)) for name in (
                     "entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
@@ -2832,6 +2855,7 @@ async def run_gga_benchmark(args) -> int:
         "run_id": run_id,
         "games": list(selected_ids),
         "duration_s_per_game": duration_s,
+        "artifact_profile": artifact_profile,
         "duration_override_s": _duration_override_s(duration_s, execution_profile),
         "runs": run_count,
         "seed": base_seed,
