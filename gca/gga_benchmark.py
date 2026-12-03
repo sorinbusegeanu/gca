@@ -68,7 +68,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.6.1"
+DEFAULT_CURRENT_VERSION = "V8.7"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 _VERSION_EXECUTION_PROFILES = {
@@ -160,6 +160,25 @@ _VERSION_EXECUTION_PROFILES = {
             "dynamic_cpu_candidates": True, "semantic_learning": True,
             "reusable_behaviors": True, "productive_persistence": True,
             "mechanics_experiments": True, "continuous_capture": True}},
+    "V8.6.2": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True}},
+    "V8.7": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid", "tactical_vlm": True,
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True,
+            "tactical_vlm": True}},
     "V8.2a": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.1b-coaching",
         "objective_reward_mode": "observe", "duration_s_per_game": 300.0,
@@ -772,7 +791,6 @@ async def _sample_frames(
             break
         try:
             capture_result = await manager.capture_screenshot_with_metadata(f"gga_frame_{counter[0]:08d}.png")
-            path = capture_result.path
             capture_completed = time.monotonic()
             capture_metadata = capture_result.metadata
             source_capture_time = capture_metadata.get("captured_at_monotonic_s")
@@ -782,9 +800,10 @@ async def _sample_frames(
             timestamp_uncertain = bool(capture_metadata.get("timestamp_uncertain", False))
             if not isinstance(source_capture_time, (int, float)) or source_capture_time > capture_completed:
                 timestamp_uncertain = True
-            target = output / "frames" / f"frame_{counter[0]:08d}{path.suffix}"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            await asyncio.to_thread(shutil.copyfile, path, target)
+            suffix = capture_result.path.suffix or ".png"
+            target = output / "frames" / f"frame_{counter[0]:08d}{suffix}"
+            if not manager.archive_screenshot(capture_result, (target,)):
+                LOGGER.warning("Frame archive queue full; retained in-memory frame %s", target)
             result.append(ObservationFrame(t=capture_started - started, screenshot_path=target,
                 captured_at_monotonic_s=capture_started,
                 capture_completed_monotonic_s=capture_completed,
@@ -1479,9 +1498,16 @@ async def _run_game(
             # remain complete and reviewable after a long sequential run.
             agent_shot = episode_dir / "agent_observations" / saved_shot.name
             screenshot_alias = episode_dir / "screenshots" / saved_shot.name
-            manager.archive_screenshot(capture_result,
+            archive_queued = manager.archive_screenshot(capture_result,
                 (saved_shot, agent_shot, screenshot_alias))
             archive_enqueued_at = time.monotonic()
+            if not archive_queued:
+                trace_writer.emit("runtime.screenshot_archive_deferred", {
+                    "observation_id": f"{episode_id}:{observations}",
+                    "paths": [str(saved_shot), str(agent_shot), str(screenshot_alias)],
+                    "reason": "archive_queue_full; bounded RAM fallback retained",
+                }, elapsed_s=capture_start - started,
+                    correlations={"observation_id": f"{episode_id}:{observations}"})
             obs_t = time.monotonic() - started
             screenshot_latency = time.monotonic() - capture_start
             observation_latency.append(screenshot_latency)
@@ -1582,6 +1608,7 @@ async def _run_game(
                 "capture_completed_monotonic_s": capture_completed,
                 "archive_enqueued_monotonic_s": archive_enqueued_at,
                 "capture_provenance": capture_metadata,
+                "archive_queue_accepted": archive_queued,
                 "screenshot_capture_latency_s": round(screenshot_latency, 6),
                 "scheduled_boundary_monotonic_s": started + tick * GGA_DECISION_INTERVAL_S,
                 "boundary_lateness_s": round(
@@ -2087,6 +2114,26 @@ async def _run_game(
                         execution_context=execution_context,
                         release_owner=release_owner,
                     )
+                    if (isinstance(harness, HybridHarness) and selected_candidate_id and
+                            harness.last_trace.get("tactical_recommendation", {}).get("selected") and
+                            harness.last_trace.get("tactical_recommendation", {}).get("candidate_id") == selected_candidate_id and
+                            len(executed_actions) > 0):
+                        tactical_metrics = harness.metrics.get("tactical") or {}
+                        tactical_metrics["dispatched"] = int(tactical_metrics.get("dispatched", 0)) + 1
+                        tactical_event = {
+                            "request_id": harness.last_trace.get("tactical_recommendation", {}).get("request_id"),
+                            "candidate_id": selected_candidate_id,
+                            "execution_id": execution_id,
+                            "observation_id": observation.observation_id,
+                            "actions": executed_actions,
+                        }
+                        tactical_metrics.setdefault("dispatch_events", []).append(tactical_event)
+                        trace_writer.emit("tactical.action_dispatch", tactical_event,
+                            elapsed_s=max(0.0, time.monotonic() - started),
+                            correlations={key: value for key, value in (
+                                ("request_id", tactical_event["request_id"]),
+                                ("execution_id", execution_id),
+                                ("observation_id", observation.observation_id)) if value})
                     held_buttons.clear()
                     program_started_at = time.monotonic()
                     program_duration_s = sum(
@@ -2411,6 +2458,42 @@ def _latency_distribution(values: list[float]) -> dict[str, float | int | None]:
     }
 
 
+def _aggregate_tactical_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    per_game = {str(row.get("game_id")): dict((row.get("hybrid") or {}).get("tactical") or {})
+                for row in rows if (row.get("hybrid") or {}).get("tactical") is not None}
+    latency = [float(value) for metrics in per_game.values()
+               for value in metrics.get("latency_s", [])]
+    ages = [float(value) for metrics in per_game.values()
+            for value in metrics.get("recommendation_age_s", [])]
+    events = [event for metrics in per_game.values() for event in metrics.get("events", [])]
+    dispatches = [event for metrics in per_game.values()
+                  for event in metrics.get("dispatch_events", [])]
+    return {
+        "requests": sum(int(item.get("requests", 0)) for item in per_game.values()),
+        "valid": sum(int(item.get("valid", 0)) for item in per_game.values()),
+        "invalid": sum(int(item.get("invalid", 0)) for item in per_game.values()),
+        "expired": sum(int(item.get("expired", 0)) for item in per_game.values()),
+        "abstained": sum(int(item.get("abstained", 0)) for item in per_game.values()),
+        "errors": sum(int(item.get("errors", 0)) for item in per_game.values()),
+        "accepted": sum(int(item.get("accepted", 0)) for item in per_game.values()),
+        "selected": sum(int(item.get("selected", 0)) for item in per_game.values()),
+        "dispatched": len(dispatches),
+        "cpu_agreement": sum(int(item.get("cpu_agreement", 0)) for item in per_game.values()),
+        "latency_s": {**_latency_distribution(latency),
+                      "p99": _percentile(latency, .99)},
+        "recommendation_age_s": _latency_distribution(ages),
+        "text_input_tokens": sum(int(item.get("text_input_tokens", 0)) for item in per_game.values()),
+        "reported_input_tokens": sum(int(item.get("reported_input_tokens", 0)) for item in per_game.values()),
+        "image_tokens": (sum(int(item.get("image_tokens", 0)) for item in per_game.values())
+                         if any(item.get("image_tokens_available") for item in per_game.values()) else None),
+        "output_tokens": sum(int(item.get("output_tokens", 0)) for item in per_game.values()),
+        "gpu_telemetry_available": bool(per_game),
+        "dispatch_events": dispatches,
+        "request_events": events,
+        "per_game": per_game,
+    }
+
+
 async def _sample_gpu(stop: asyncio.Event, samples: list[dict[str, Any]],
                       interval_s: float = 2.0) -> None:
     """Sample local NVIDIA memory and utilization without blocking game decisions."""
@@ -2650,7 +2733,7 @@ async def run_gga_benchmark(args) -> int:
                 name.replace("-", "_"), False)) for name in (
                     "entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
                     "semantic-learning", "reusable-behaviors", "productive-persistence",
-                    "mechanics-experiments", "continuous-capture")},
+                    "mechanics-experiments", "continuous-capture", "tactical-vlm")},
             "output": str(output),
         }, indent=2))
         return 0
@@ -2662,6 +2745,11 @@ async def run_gga_benchmark(args) -> int:
                                getattr(args, "model_max_tokens", None))
                if agent_kind == "hybrid" else _model_profile(args.model, args.reasoning_effort))
     resolved_profile = load_model(str(model_profile_path)) if agent_kind == "hybrid" else None
+    tactical_profile = load_model(getattr(args, "tactical_model", "qwen3.5-0.8b-tactical"))
+    tactical_endpoint = (getattr(args, "tactical_endpoint", None) or
+        os.environ.get("GCA_TACTICAL_ENDPOINT") or tactical_profile.endpoint or
+        tactical_profile.base_url or "http://127.0.0.1:30001/v1")
+    tactical_enabled = bool(agent_kind == "hybrid" and getattr(args, "tactical_vlm", False))
     git_status = subprocess.run(["git", "status", "--porcelain"], cwd=PROJECT_ROOT,
         capture_output=True, text=True, check=False).stdout.splitlines()
     git_diff = subprocess.run(["git", "diff", "--binary", "HEAD"], cwd=PROJECT_ROOT,
@@ -2689,6 +2777,17 @@ async def run_gga_benchmark(args) -> int:
         "model_profile_path": str(model_profile_path) if agent_kind == "hybrid" else None,
         "model_endpoint": ((resolved_profile.endpoint or resolved_profile.base_url)
                            if resolved_profile else getattr(args, "model_endpoint", None)),
+        "tactical_vlm": {
+            "enabled": tactical_enabled,
+            "profile": getattr(args, "tactical_model", "qwen3.5-0.8b-tactical"),
+            "model": tactical_profile.model,
+            "backend": tactical_profile.backend,
+            "endpoint": tactical_endpoint,
+            "precision": "bfloat16", "thinking": "off",
+            "timeout_s": float(getattr(args, "tactical_timeout_s", 2.5)),
+            "max_image_size": [int(getattr(args, "tactical_max_image", 384))] * 2,
+            "warmup": "pending" if tactical_enabled else "disabled",
+        },
         "model_max_tokens": resolved_profile.max_tokens if resolved_profile else None,
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
         "hybrid_immediate_max_age_s": args.hybrid_immediate_max_age_s,
@@ -2701,7 +2800,7 @@ async def run_gga_benchmark(args) -> int:
         "capabilities": {name.replace("-", "_"): bool(getattr(args, name.replace("-", "_"), False))
             for name in ("entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
                          "semantic-learning", "reusable-behaviors", "productive-persistence",
-                         "mechanics-experiments", "continuous-capture")},
+                         "mechanics-experiments", "continuous-capture", "tactical-vlm")},
         "objective_reward_weights": {"objective": getattr(args, "objective_reward_weight", .35),
             "exploration": getattr(args, "exploration_reward_weight", .40),
             "controllability": getattr(args, "controllability_reward_weight", .25)},
@@ -2767,7 +2866,8 @@ async def run_gga_benchmark(args) -> int:
         "source_tree_dirty": bool(git_status),
         "source_tree_status": git_status,
         "source_diff_sha256": hashlib.sha256(git_diff).hexdigest() if git_diff else None,
-        "model_profile_sha256": hashlib.sha256(profile.read_bytes()).hexdigest() if profile.is_file() else None,
+        "model_profile_sha256": (hashlib.sha256(model_profile_path.read_bytes()).hexdigest()
+                                  if model_profile_path.is_file() else None),
         "enabled_capabilities": {
             "agent": agent_kind, "hybrid_config": hybrid_config,
             "v51_features": _v51_features(args),
@@ -2806,7 +2906,7 @@ async def run_gga_benchmark(args) -> int:
     gpu_stop = asyncio.Event()
     gpu_sampler = None
     if (agent_kind == "hybrid" and resolved_profile and resolved_profile.serve and
-            resolved_profile.serve.engine == "sglang"):
+            resolved_profile.serve.engine == "sglang") or tactical_enabled:
         config["gpu_telemetry"] = "nvidia-smi sampled every 2 seconds when available"
         gpu_sampler = asyncio.create_task(_sample_gpu(gpu_stop, gpu_samples))
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
@@ -2816,7 +2916,7 @@ async def run_gga_benchmark(args) -> int:
         current_seed = base_seed if repeat_same_seed else base_seed + run_index
         current_run_id = f"{run_id}_r{run_index + 1:02d}"
         harness = (HybridHarness(
-            model_id=str(profile),
+            model_id=str(model_profile_path),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images,
                              thinking=selected_thinking),
             explorer_config=ExplorerConfig(seed=current_seed),
@@ -2849,10 +2949,28 @@ async def run_gga_benchmark(args) -> int:
             exploration_reward_weight=getattr(args, "exploration_reward_weight", .40),
             controllability_reward_weight=getattr(args, "controllability_reward_weight", .25),
             capabilities=config["capabilities"],
+            tactical_config={
+                "enabled": tactical_enabled,
+                "model": tactical_profile.model,
+                "endpoint": tactical_endpoint,
+                "timeout_s": float(getattr(args, "tactical_timeout_s", 2.5)),
+                "max_image_size": (int(getattr(args, "tactical_max_image", 384)),
+                                    int(getattr(args, "tactical_max_image", 384))),
+            },
         ) if agent_kind == "hybrid" else VLMHarness(
-            model_id=str(profile),
+            model_id=str(model_profile_path),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images),
         ) if agent_kind == "vlm" else AdaptiveExplorer(ExplorerConfig(seed=current_seed)))
+        if tactical_enabled:
+            try:
+                warmup = await harness.tactical_worker.warmup()
+                warmup["status"] = "complete"
+            except Exception as exc:
+                warmup = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"[:300]}
+                print("Tactical VLM warm-up failed; CPU gameplay will continue and tactical requests will retry: "
+                      + warmup["error"], flush=True)
+            config["tactical_vlm"]["warmup"] = warmup
+            (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         game_results = []
         for index, game_id in enumerate(selected_ids):
             game = games[game_id]
@@ -2970,6 +3088,7 @@ async def run_gga_benchmark(args) -> int:
                 int(row.get("tactical_memory_mechanic_updates", 0)) for row in hybrid_rows),
             "tactical_memory_by_game": {str(row.get("game_id")): (row.get("hybrid") or {}).get(
                 "tactical_memory_summary", {}) for row in rows},
+            "tactical_vlm": _aggregate_tactical_metrics(hybrid_rows),
             "immediate_overrides": sum(int(row.get("immediate_overrides", 0)) for row in hybrid_rows),
             "immediate_rejections": sum(int(row.get("immediate_rejections", 0)) for row in hybrid_rows),
             "native_actions_proposed": sum(int(row.get("native_actions_proposed", 0)) for row in hybrid_rows),
@@ -2983,6 +3102,7 @@ async def run_gga_benchmark(args) -> int:
                                           if row.get("model_response_artifact")],
             "cpu_decisions_influenced": sum(int(row.get("decisions_influenced", 0)) for row in hybrid_rows),
             "background_inference_latency_s": _latency_distribution(strategic_latencies),
+            "tactical_vlm": _aggregate_tactical_metrics(hybrid_rows),
             "macros_generated": sum(int(row.get("macros_generated", 0)) for row in hybrid_rows),
             "macros_accepted": sum(int(row.get("macros_accepted", 0)) for row in hybrid_rows),
             "macros_completed": sum(int(row.get("macros_completed", 0)) for row in hybrid_rows),
@@ -3117,6 +3237,7 @@ async def run_gga_benchmark(args) -> int:
             "repeated_ineffective_action_effects": sum(
                 int(row.get("repeated_ineffective_action_effects", 0)) for row in hybrid_rows),
         }
+        results["hybrid_metrics"]["tactical_vlm"]["gpu_telemetry_available"] = gpu_telemetry is not None
     results = _json_compatible(results)
     (output / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     lines = [

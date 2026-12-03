@@ -201,6 +201,8 @@ class AssessmentSignal:
     stagnated: bool | None = None
     evidence: tuple[str, ...] = ()
     confidence: float = 1.0
+    source_frame_id: int | None = None
+    new_evidence: bool = True
 
 
 @dataclass(frozen=True, slots=True)

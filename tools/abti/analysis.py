@@ -222,6 +222,13 @@ def _benchmark_report(data: dict[str, Any]) -> str:
         "## Performance and inference", "", "| Metric | Value |", "|---|---|"]
     for key in ("latency_s","effective_actions","effective_actions_per_s","model_calls","tokens","execution_errors","decision_timeouts","episodes","duration_s"):
         if key in metrics: lines.append(f"| {key} | `{json.dumps(metrics[key],sort_keys=True) if isinstance(metrics[key],(dict,list)) else metrics[key]}` |")
+    tactical = (benchmark.get("hybrid_metrics") or {}).get("tactical_vlm")
+    if tactical:
+        lines += ["", "## Tactical VLM", "",
+            f"Requests `{tactical.get('requests')}`; valid / invalid / expired / abstained `{tactical.get('valid')}` / `{tactical.get('invalid')}` / `{tactical.get('expired')}` / `{tactical.get('abstained')}`; errors `{tactical.get('errors')}`.",
+            f"Latency mean / p95 / p99 `{(tactical.get('latency_s') or {}).get('mean')}` / `{(tactical.get('latency_s') or {}).get('p95')}` / `{(tactical.get('latency_s') or {}).get('p99')}` seconds; recommendation age mean / p95 `{(tactical.get('recommendation_age_s') or {}).get('mean')}` / `{(tactical.get('recommendation_age_s') or {}).get('p95')}` seconds.",
+            f"CPU agreement `{tactical.get('cpu_agreement')}`; accepted / selected / dispatched `{tactical.get('accepted')}` / `{tactical.get('selected')}` / `{tactical.get('dispatched')}`; text / image / output tokens `{tactical.get('text_input_tokens')}` / `{tactical.get('image_tokens')}` / `{tactical.get('output_tokens')}`.",
+            f"GPU telemetry available: `{tactical.get('gpu_telemetry_available')}`."]
     lines += ["", "## Historical comparisons", "", "| Reference | Current duration (s) | Reference duration (s) | Classification | Compatible | Aggregate | Delta |", "|---|---:|---:|---|---:|---:|---:|"]
     for ref in data["references"]:
         lines.append(f"| {ref['reference_label']} | {ref.get('current_duration_s_per_game','N/A')} | {ref.get('reference_duration_s_per_game','N/A')} | {ref['classification']} | {ref['compatible']} | {ref.get('aggregate_score','N/A')} | {ref.get('aggregate_delta','N/A')} |")

@@ -46,6 +46,7 @@ measured results from the previous baseline.
 | V8.5 | Adaptive strategy and controller selection (F5, F6, F8, F9) | Implemented and unit-tested; gameplay validation remains pending. See [`docs/experiments/V8.5.md`](docs/experiments/V8.5.md). |
 | V8.6 | Real-time event-driven visual processing (F2, F3, F7) | Implemented with bounded frame processing and dual representations; runtime performance awaits benchmark validation. See [`docs/experiments/V8.6.md`](docs/experiments/V8.6.md). |
 | V8.6.1 | Correct event-driven visual processing | Frame-consistent RAM observations, asynchronous archival, screencast fallback processing and independent visual workers; full unit suite passed. |
+| V8.6.2 | Event-driven runtime corrections | Correct asynchronous archive fallback, source-frame evidence gating, fresh entity snapshots and reusable worker lifecycle. |
 | V9 | Spatial understanding and world modelling (F2, F3) | Planned |
 | V10 | Persistent skills and cross-game reuse (F4, F6, F9) | Planned |
 | V11 | Performance and policy optimization (F5, F8, F9) | Planned |
@@ -289,20 +290,20 @@ V7 event cooldown, periodic review and approximate context budget are configurab
 `--strategic-context-token-budget`. See [`docs/experiments/V7.md`](docs/experiments/V7.md)
 for validation evidence, results and remaining limitations.
 
-V8.6.1 is the canonical complete-system profile: all implemented entity discovery,
+V8.6.2 is the canonical complete-system profile: all implemented entity discovery,
 tracking, dynamic CPU candidates, semantic learning, reusable behaviours,
 productive persistence, mechanics experiments, continuous capture and objective
 reward/coaching capabilities are enabled. It uses the corrected V8.1b coaching
 contract, GPT-6-Luna medium, four official games, one 300-second run per game,
 seed 67, and headless execution. Both
 `.venv/bin/python -m tools.abti.cli benchmark` and
-`.venv/bin/python -m tools.abti.cli benchmark --version V8.6.1` select this same
+`.venv/bin/python -m tools.abti.cli benchmark --version V8.6.2` select this same
 profile. Use `--runs N` for explicit repetitions. V8.2a/b/c remain optional
 reward ablations (observe, learn, coach); individual capability switches can
 also be disabled for targeted ablations. ABTI's V82 checks inspect the reward
 lifecycle and compare reward direction with evaluator progress only offline. No
-canonical V8.6.1 gameplay result has been recorded. See
-[`docs/experiments/V8.6.1.md`](docs/experiments/V8.6.1.md) and its foundation
+canonical V8.6.2 gameplay result has been recorded. See
+[`docs/experiments/V8.6.2.md`](docs/experiments/V8.6.2.md) and its foundation
 [`docs/experiments/V8.6.md`](docs/experiments/V8.6.md), the historical
 [`docs/experiments/V8.5.md`](docs/experiments/V8.5.md),
 [`docs/experiments/V8.3.md`](docs/experiments/V8.3.md),

@@ -83,23 +83,87 @@ def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
-def test_unversioned_standard_gga_dry_run_resolves_canonical_v861(tmp_path, capsys):
+def test_unversioned_standard_gga_dry_run_resolves_canonical_v862(tmp_path, capsys):
     import asyncio
     import json
     from gca.gga_benchmark import run_gga_benchmark
     args = parser().parse_args(["--suite", "gga-practice", "--dry-run",
-        "--output", str(tmp_path / "default-v861")])
+        "--output", str(tmp_path / "default-v862")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.6.1"
+    assert config["benchmark_version"] == "V8.6.2"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300
     assert config["runs"] == 1 and config["seed"] == 67 and config["headless"]
     assert config["agent"] == "hybrid" and config["hybrid_config"] == "V8.1"
     assert config["model"] == "gpt-6-luna" and config["reasoning_effort"] == "medium"
     assert config["hybrid_response_mode"] == "v8.1b-coaching"
+
+
+def test_v86_profile_setup_uses_model_profile_path_before_gameplay(tmp_path, monkeypatch):
+    """Exercise non-dry-run profile construction without starting any episodes."""
+    import asyncio
+    import hashlib
+    import json
+    from pathlib import Path
+    import gca.gga_benchmark as runner
+
+    async def stop_before_gameplay(**kwargs):
+        game = kwargs["game"]
+        return {"game_id": game.game_id, "title": game.title, "status": "complete",
+            "normalized_score": 0.0, "score_estimated": False, "model_calls": 0,
+            "tokens": {}, "duration_s": 0.0, "execution_errors": 0,
+            "decision_timeouts": 0, "effective_actions": 0, "latency_samples": {},
+            "hybrid": {}}
+
+    monkeypatch.setattr(runner, "_run_game", stop_before_gameplay)
+    monkeypatch.setattr(runner, "append_gga_run_result_row", lambda *args, **kwargs: "test-run")
+    args = parser().parse_args([
+        "--suite", "gga-practice", "--benchmark-version", "V8.6",
+        "--output", str(tmp_path / "run"), "--run-id", "profile-check",
+    ])
+    assert asyncio.run(runner.run_gga_benchmark(args)) == 0
+    config = json.loads((tmp_path / "run" / "config.json").read_text())
+    profile_path = Path(config["model_profile_path"])
+    assert profile_path.is_file()
+    assert config["model_profile_sha256"] == hashlib.sha256(profile_path.read_bytes()).hexdigest()
     assert config["objective_reward_mode"] == "coach"
     assert all(config["capabilities"].values())
+
+
+def test_sample_frames_archives_capture_bytes_without_waiting_for_capture_path(tmp_path):
+    import asyncio
+    import time
+    from collections import deque
+    from pathlib import Path
+    from types import SimpleNamespace
+    from gca.gga_benchmark import _sample_frames
+
+    payload = b"original-compressed-frame"
+    captured_at = time.monotonic()
+    stop = asyncio.Event()
+    archived = []
+    class Manager:
+        page = object()
+        async def capture_screenshot_with_metadata(self, name):
+            return SimpleNamespace(path=tmp_path / "not-yet-written.jpg",
+                metadata={"captured_at_monotonic_s": captured_at,
+                          "timestamp_uncertain": False}, compressed_data=payload)
+        def archive_screenshot(self, capture, paths):
+            archived.append((capture.compressed_data, tuple(paths)))
+            for path in paths:
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                Path(path).write_bytes(capture.compressed_data)
+            stop.set()
+            return True
+
+    async def run():
+        frames = deque()
+        await _sample_frames(Manager(), started=captured_at - 1, output=tmp_path,
+            counter=[0], result=frames, stop=stop)
+        assert archived and archived[0][0] == payload
+        assert frames and frames[0].screenshot_path.read_bytes() == payload
+    asyncio.run(run())
 
 
 def test_canonical_profile_dry_run_accepts_600_second_override(tmp_path, capsys):

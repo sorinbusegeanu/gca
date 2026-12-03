@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.4
+# GCA Development Roadmap — Revision 2.6
 
 **Revision date:** 2026-12-03
 **Status:** Authoritative development roadmap  
@@ -15,6 +15,7 @@
 | 2.3 | 2026-12-03 | Makes V8.5 canonical; enables strategy reassessment, intermediate objective selection and contextual execution-mechanism recommendations in the default coaching profile. |
 | 2.4 | 2026-12-03 | Adds V8.6 real-time event-driven visual processing, bounded continuous frame capture, shared dual representations and independent preprocessing; makes V8.6 canonical. |
 | 2.5 | 2026-12-03 | Adds V8.6.1 corrections for immutable frame consistency, RAM-first observations, asynchronous screenshot archival, periodic fallback preprocessing and independent visual consumers. |
+| 2.6 | 2026-12-03 | Adds V8.6.2 corrections for asynchronous archive fallback, source-frame evidence consistency, fresh entity snapshots and worker reuse across sequential games. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -72,6 +73,7 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.5 | Adaptive strategy and controller selection | Implemented and unit-tested; gameplay effectiveness remains unmeasured. |
 | V8.6 | Real-time event-driven visual processing | Implemented; capture cadence and latency targets require benchmark measurement. |
 | V8.6.1 | Correct event-driven visual processing | Implemented and unit-tested; runtime performance awaits benchmark validation. |
+| V8.6.2 | Event-driven runtime corrections | Implemented and unit-tested; runtime performance awaits benchmark validation. |
 | V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
 | V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
 | V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
@@ -297,6 +299,16 @@ For planned capabilities, each initiative must additionally:
 - **Validation:** Deterministic tests cover source-frame identity and timestamps, delayed preprocessing, stale frames, periodic fallback, slow archival, in-memory processing, episode isolation and worker shutdown.
 - **Dependencies:** V8.6 frame structures, preprocessing and worker primitives; existing benchmark archive layout and hybrid action arbitration.
 - **Acceptance:** No observation combines metadata and pixels from different frames; gameplay capture does not wait for disk; async analysis results preserve source identity and freshness; screenshots and references are materialized by episode completion; all unit tests pass. Capture FPS and latency targets require later benchmark validation.
+
+### V8.6.2 — Event-driven runtime corrections (F2/F3/F7)
+
+- **Status:** Implemented with deterministic regression coverage; benchmark performance remains unmeasured.
+- **Scope:** Archive from immutable compressed frame bytes and retain bounded RAM fallback for queue overflow or transient write failure. Materialize files asynchronously when VLM or controller interfaces require paths.
+- **Evidence consistency:** Tag visual assessments with source frame identity, consume duplicate worker results once, clear stale features and gate scene/stagnation/learning updates on new evidence. Use the source capture timestamp when correlating action evidence.
+- **Entity freshness:** Copy published entity rows before viewport conversion. Use fresh episode/scene-specific worker snapshots for mechanics, behavior and candidate logic; expire dynamic candidates when results are stale or unavailable.
+- **Worker ownership:** Browser managers own capture and preprocessing workers; the harness owns subscribed visual workers. Episode reset clears worker queues/results, and dead workers are recreated before reuse.
+- **Validation:** Focused synthetic tests cover duplicate visual results, archive overflow fallback and sequential episode processing with the same worker instances. The complete unit suite validates integration.
+- **Acceptance:** Four sequential games can use one harness without terminated or cross-episode workers; gameplay does not wait for disk; stale evidence cannot alter learning or candidate state; archive failures remain visible and path consumers either receive complete files or an explicit failure.
 - **Dependencies:** V8.0 structured objectives, V8.2 rewards, V8.3 learning/mechanics, V8.4 execution, V7 asynchronous event-driven coaching.
 - **Acceptance:** Paired ablations report objective correctness and initialization/churn metrics, strategy intervention latency and inference cost, controller selection quality, switch cost, reliability and gameplay scores. Request and proposal lifecycles are trace-reconciled; CPU cadence, single input ownership and evaluator isolation do not regress.
 
@@ -368,7 +380,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. New canonical development uses V8.6.1; ABTI's default version follows the central benchmark profile constant.
+Completed run labels and experiment identities remain immutable. New canonical development uses V8.6.2; ABTI's default version follows the central benchmark profile constant.
 
 ## Roadmap-aware ABTI and progression
 

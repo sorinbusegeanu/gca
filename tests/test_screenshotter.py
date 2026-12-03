@@ -181,3 +181,32 @@ def test_capture_returns_while_slow_archive_is_pending(tmp_path, monkeypatch):
         release.set()
         await screenshotter.close()
     asyncio.run(run())
+
+
+def test_archive_queue_overflow_materializes_from_bounded_memory_fallback(tmp_path, monkeypatch):
+    image = Image.new("RGB", (8, 8), "white")
+    buffer = BytesIO(); image.save(buffer, format="PNG")
+    entered, release = threading.Event(), threading.Event()
+    original_write = Path.write_bytes
+    def slow_write(path, data):
+        if path.name == "first.png":
+            entered.set(); release.wait(2)
+        return original_write(path, data)
+    monkeypatch.setattr(Path, "write_bytes", slow_write)
+    async def run():
+        from env.browser_manager import ScreenshotCapture
+        screenshotter = CDPScreenshotter(ScreenshotConfig(8, 8, tmp_path))
+        first = ScreenshotCapture(tmp_path / "source.png", {}, compressed_data=buffer.getvalue())
+        screenshotter._archive_queue.maxsize = 1
+        assert screenshotter.schedule_archive(first.compressed_data, (tmp_path / "first.png",))
+        assert entered.wait(1)
+        occupied = tmp_path / "queued.png"
+        assert screenshotter.schedule_archive(first.compressed_data, (occupied,))
+        second = tmp_path / "second.png"
+        assert not screenshotter.schedule_archive(first.compressed_data, (second,))
+        release.set()
+        assert await screenshotter.await_archives((tmp_path / "first.png", occupied, second))
+        assert (tmp_path / "first.png").is_file() and occupied.is_file() and second.is_file()
+        assert screenshotter.dropped_archive_requests >= 1
+        await screenshotter.close()
+    asyncio.run(run())

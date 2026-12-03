@@ -14,6 +14,7 @@ class CapabilityConfig:
     productive_persistence: bool = True
     mechanics_experiments: bool = True
     continuous_capture: bool = True
+    tactical_vlm: bool = False
 
     def __post_init__(self):
         if any(not isinstance(getattr(self, name), bool) for name in self.__dataclass_fields__):

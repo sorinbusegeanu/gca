@@ -51,6 +51,7 @@ from harnesses.cpu.programs import (ActionSequenceMemory, ExecutionProgressTrack
     MechanicsHypothesis, MechanicsMemory, validate_program_definition)
 from harnesses.cpu.behaviors import validate_reusable_behavior
 from harnesses.capabilities import CapabilityConfig
+from harnesses.tactical import TacticalConfig, TacticalWorker
 from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
 from harnesses.lifecycle import (VisualLifecycleManager, RejectionFeedback,
     VisualKnowledgeMemory, causal_dispatched_actions, collect_eligible_dispatches,
@@ -1673,7 +1674,9 @@ class HybridHarness:
                  objective_reward_weight: float = .35,
                  exploration_reward_weight: float = .40,
                  controllability_reward_weight: float = .25,
-                 capabilities: CapabilityConfig | dict[str, bool] | None = None):
+                 capabilities: CapabilityConfig | dict[str, bool] | None = None,
+                 tactical_config: TacticalConfig | dict[str, Any] | None = None,
+                 tactical_client: Any | None = None):
         if guidance_max_age_s <= 0 or immediate_max_age_s <= 0:
             raise ValueError("proposal ages must be positive")
         if not 0 < macro_horizon_s <= 5.0:
@@ -1696,6 +1699,17 @@ class HybridHarness:
             raise ValueError("controller sandbox limits are invalid")
         self.response_mode = response_mode
         self.capabilities = CapabilityConfig.from_mapping(capabilities)
+        if isinstance(tactical_config, dict):
+            tactical_config = TacticalConfig(**tactical_config)
+        if tactical_config is None:
+            import os
+            tactical_config = TacticalConfig(enabled=self.capabilities.tactical_vlm,
+                endpoint=os.environ.get("GCA_TACTICAL_ENDPOINT", "http://127.0.0.1:30001/v1"))
+        elif tactical_config.enabled != self.capabilities.tactical_vlm:
+            tactical_config = replace(tactical_config, enabled=self.capabilities.tactical_vlm)
+        self.tactical_worker = TacticalWorker(tactical_config, client=tactical_client)
+        self._tactical_candidate_id: str | None = None
+        self._tactical_recommendation_id: str | None = None
         self.visual_entity_tracking_enabled = self.capabilities.entity_tracking
         self.temporal_memory_enabled = temporal_memory_enabled
         self.strategic_context_enabled = strategic_context_enabled
@@ -2227,13 +2241,11 @@ class HybridHarness:
                     "extraction_health": self.objective_reward_engine.rediscovery_diagnostics()},
                     ensure_ascii=False, separators=(",", ":"))))
         if request_type == "entity_discovery":
-            entity_health = [{"entity_type": entity_type,
-                "active_tracks": sum(track.missed_observations == 0 and track.confidence >= .45
-                    for track in tracker.tracks.values()),
-                "missed_tracks": sum(track.missed_observations > 0
-                    for track in tracker.tracks.values()),
+            evidence = self._current_entity_evidence()
+            entity_health = [{"entity_type": item.entity_type,
+                "active_tracks": sum(row.get("entity_type") == item.entity_type for row in evidence),
                 "registered": True}
-                for entity_type, tracker in self.visual_entity_trackers.items()]
+                for item in self.visual_entity_descriptions]
             entries.append(ContextEntry(type="text", role="user", field="visual_entity_context",
                 text="Previously validated entity descriptions and recognition health: " + json.dumps({
                     "descriptions": [asdict(item) for item in self.visual_entity_descriptions],
@@ -2358,6 +2370,7 @@ class HybridHarness:
         await self._discard_pending_activation("episode_reactivated")
         await self._drain_runtime_cleanup()
         await self.explorer.activate(context)
+        self.tactical_worker.reset_episode()
         self._harness_context = context
         await self.vlm.reset(context)
         self._episode_id = None
@@ -2387,6 +2400,7 @@ class HybridHarness:
                 "controllability": self.explorer.config.controllability_reward_weight},
             "evaluator_data_available_to_agent": False,
         }
+        self.metrics["tactical"] = self.tactical_worker.metrics
         self.scene_id = "episode:0"
         self.rejection_reasons = {}
         self.temporal_memory.clear()
@@ -2486,6 +2500,9 @@ class HybridHarness:
             raise RuntimeError("hybrid harness is closed")
         if self._episode_id is None:
             self._episode_id = observation.episode_id
+        self._latest_observation_capture_time = (observation.captured_at_monotonic_s or observation.t)
+        self._tactical_candidate_id = None
+        self._tactical_recommendation_id = None
         completed = self._collect_completed()
         if completed is None and self.capabilities.productive_persistence:
             completed = self._build_productive_repeat(observation)
@@ -2515,29 +2532,28 @@ class HybridHarness:
             # here, before it reconciles outcomes or chooses the next action.
             self._update_visual_entity_candidates(observation, scene_id,
                 visual_matches=current_visual_matches)
-            for tracker in self.visual_entity_trackers.values():
-                for track in tracker.tracks.values():
-                    key = (scene_id, track.track_id)
-                    if (track.confidence >= .7 and track.missed_observations == 0 and
-                            key not in self._strategy_entity_seen):
-                        self._strategy_entity_seen.add(key)
-                        role = str(track.semantic_role).casefold()
-                        if any(term in role for term in ("resource", "goal", "objective", "target")):
-                            self._emit_v81_event("opportunity_discovered", observation,
-                                scene_id, (f"entity_type={track.entity_type}",
-                                           f"semantic_role={track.semantic_role}"))
-                        elif any(term in role for term in ("threat", "enemy", "hazard")):
-                            self._emit_v81_event("threat_change", observation, scene_id,
-                                (f"entity_type={track.entity_type}",
-                                 f"semantic_role={track.semantic_role}"))
-                    if (track.confidence >= .7 and track.missed_observations == 0 and
-                            key not in self._mechanics_entity_seen):
-                        self._mechanics_entity_seen.add(key)
-                        if self.capabilities.mechanics_experiments:
-                            self._emit_v81_event("entity_discovered", observation, scene_id,
-                                (f"entity_type={track.entity_type}",
-                                 f"semantic_role={track.semantic_role}",
-                                 f"track_id={track.track_id}"))
+            for track in self._current_entity_evidence():
+                key = (scene_id, track["track_id"])
+                if (track["confidence"] >= .7 and track.get("missed_observations", 0) == 0 and
+                        key not in self._strategy_entity_seen):
+                    self._strategy_entity_seen.add(key)
+                    role = str(track["semantic_role"]).casefold()
+                    if any(term in role for term in ("resource", "goal", "objective", "target")):
+                        self._emit_v81_event("opportunity_discovered", observation,
+                            scene_id, (f"entity_type={track['entity_type']}",
+                                       f"semantic_role={track['semantic_role']}"))
+                    elif any(term in role for term in ("threat", "enemy", "hazard")):
+                        self._emit_v81_event("threat_change", observation, scene_id,
+                            (f"entity_type={track['entity_type']}",
+                             f"semantic_role={track['semantic_role']}"))
+                if (track["confidence"] >= .7 and track.get("missed_observations", 0) == 0 and
+                        key not in self._mechanics_entity_seen):
+                    self._mechanics_entity_seen.add(key)
+                    if self.capabilities.mechanics_experiments:
+                        self._emit_v81_event("entity_discovered", observation, scene_id,
+                            (f"entity_type={track['entity_type']}",
+                             f"semantic_role={track['semantic_role']}",
+                             f"track_id={track['track_id']}"))
             objective_model = self.strategic_state.get("objective_model") or {}
             objective_id = str(objective_model.get("current_id") or "primary")
             context_features = self.explorer.assessor.last_features
@@ -2562,6 +2578,33 @@ class HybridHarness:
                             min(.5, max(.15, hypothesis.objective_relevance *
                                 (1.0 - hypothesis.confidence))))
             self.explorer.set_mechanics_preferences(confirmed_mechanics)
+            tactical_recommendation = None
+            if self.capabilities.tactical_vlm:
+                objective_id = str(objective_model.get("current_id") or "primary")
+                current_candidates = self.explorer.action_candidates()
+                tactical_recommendation = self.tactical_worker.take_valid(
+                    observation, scene_id=scene_id, objective=objective_id,
+                    current_candidates=current_candidates)
+                self._tactical_candidate_id = None
+                self._tactical_recommendation_id = None
+                if tactical_recommendation is not None:
+                    self._tactical_candidate_id = tactical_recommendation.candidate_id
+                    self._tactical_recommendation_id = tactical_recommendation.request_id
+                    confirmed_mechanics[tactical_recommendation.candidate_id] = max(
+                        confirmed_mechanics.get(tactical_recommendation.candidate_id, 0.0), .5)
+                    self.metrics["tactical"] = self.tactical_worker.metrics
+                    self.metrics["tactical"]["recommendation_events"] = self.metrics["tactical"].get(
+                        "recommendation_events", [])
+                    self.metrics["tactical"]["recommendation_events"].append({
+                        "request_id": tactical_recommendation.request_id,
+                        "source_frame_id": tactical_recommendation.frame_id,
+                        "candidate_id": tactical_recommendation.candidate_id,
+                        "selected_alias": tactical_recommendation.selected_alias,
+                        "observation_id": observation.observation_id,
+                        "recommendation_age_s": max(0.0, time.monotonic() -
+                            tactical_recommendation.source_capture_s),
+                    })
+                self.explorer.set_mechanics_preferences(confirmed_mechanics)
             self.explorer.set_sequence_preferences(
                 self.action_sequence_memory.action_preferences(
                     context_key=sequence_context, objective_id=objective_id,
@@ -2865,6 +2908,20 @@ class HybridHarness:
             select_action=not controller_owned_at_observation)
         if not controller_owned_at_observation:
             self._schedule_mechanics_experiment(observation, current_scene_id)
+        if self.capabilities.tactical_vlm:
+            self._submit_tactical_request(observation, cpu, current_scene_id)
+            if self._tactical_candidate_id:
+                selected_tactical = cpu.candidate_id == self._tactical_candidate_id
+                self.metrics["tactical"]["selected"] += int(selected_tactical)
+                self.metrics["tactical"].setdefault("selection_events", []).append({
+                    "request_id": self._tactical_recommendation_id,
+                    "candidate_id": self._tactical_candidate_id,
+                    "selected": selected_tactical,
+                    "cpu_candidate_id": cpu.candidate_id,
+                    "observation_id": observation.observation_id,
+                })
+                if selected_tactical:
+                    self._selected_execution_mechanism = "tactical_vlm"
         cpu_completed = time.monotonic()
         cpu_decision_latency_s = cpu_completed - cpu_started
         penalty_effect = dict(self.explorer.last_penalty_effect)
@@ -3351,6 +3408,15 @@ class HybridHarness:
             elif not (observation.program_left_s and observation.program_left_s > 0):
                 try:
                     generated_started = time.monotonic()
+                    materialize = getattr(self, "_materialize_screenshot_paths", None)
+                    if materialize is not None:
+                        image_paths = [observation.screenshot_path or observation.screenshot_archive_path]
+                        image_paths.extend(Path(entry.image_path) for entry in observation.memory_context
+                            if getattr(entry, "type", None) == "image" and getattr(entry, "image_path", None))
+                        image_paths.extend(Path(path) for _, path in observation.frame_history)
+                        image_paths = [Path(path) for path in image_paths if path]
+                        if not await materialize(tuple(dict.fromkeys(image_paths))):
+                            raise RuntimeError("controller observation images were not archived")
                     generated = await active_runtime.decide(
                         observation,
                         deadline_monotonic_s=(observation.public_info or {}).get(
@@ -3765,6 +3831,12 @@ class HybridHarness:
             "recognized_visual_signatures": visual_matches,
             "objective_reward_events": [asdict(item) for item in self._last_reward_events],
             "objective_reward_metrics": dict(self.objective_reward_engine.metrics),
+            "tactical_recommendation": ({
+                "request_id": self._tactical_recommendation_id,
+                "candidate_id": self._tactical_candidate_id,
+                "selected": bool(self._tactical_candidate_id and
+                    cpu.candidate_id == self._tactical_candidate_id),
+            } if self._tactical_candidate_id else None),
         }
         self._observe_strategic_events(observation, current_scene_id, new_effects)
         if self._task is None and (self.response_mode not in V7_RESPONSE_MODES or
@@ -3789,6 +3861,73 @@ class HybridHarness:
             "hybrid_total": round(time.monotonic() - decision_started, 6),
         }
         return result
+
+    def _submit_tactical_request(self, observation: HarnessObservation,
+                                  cpu: ControllerProposal, scene_id: str) -> None:
+        """Publish a compact latest-frame request without waiting on inference."""
+        if not self.capabilities.tactical_vlm or observation.visual_frame is None:
+            return
+        model = self.strategic_state.get("objective_model") or {}
+        objective_id = str(model.get("current_id") or "primary")
+        objective = next((item for item in model.get("intermediate", ())
+                          if isinstance(item, dict) and str(item.get("id")) == objective_id), {})
+        objective_text = str(objective.get("description") or objective.get("goal") or
+                              objective.get("title") or model.get("primary_objective") or
+                              model.get("primary") or objective_id)
+        guidance = ""
+        if self._proposal and self._proposal.guidance:
+            current = self._proposal.guidance
+            if self._proposal.is_guidance_valid_for(observation, time.monotonic(),
+                    scene_changed=False, scene_id=scene_id):
+                guidance = str(current.immediate_objective or current.rationale or "")
+        mechanics = tuple(item.claim for item in self.mechanics_memory.hypotheses.values()
+            if item.confidence >= .7 and item.confirmations > item.contradictions)[:3]
+        tracks = self._current_entity_evidence()
+        player = next((item for item in tracks if str(item.get("semantic_role", "")).casefold()
+                       in {"player", "avatar"}), None)
+        def position_text(item: dict[str, Any]) -> str:
+            x, y = item.get("centroid", (None, None))
+            role = str(item.get("semantic_role") or item.get("entity_type") or "entity")
+            if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+                return f"{role} at {float(x):.2f},{float(y):.2f}"
+            return role
+        player_text = position_text(player) if player else None
+        targets = tuple(position_text(item) for item in tracks
+            if any(word in str(item.get("semantic_role", "")).casefold()
+                   for word in ("target", "resource", "objective", "interactable")))[:3]
+        threats = tuple(position_text(item) for item in tracks
+            if any(word in str(item.get("semantic_role", "")).casefold()
+                   for word in ("threat", "enemy", "hazard")))[:3]
+        recent = []
+        for effect in (self.last_trace.get("action_effects") or ())[-5:]:
+            if isinstance(effect, dict):
+                action = effect.get("action") or {}
+                name = str(effect.get("candidate_id") or action.get("key") or action.get("action") or "action")
+                outcome = str(effect.get("assessment") or effect.get("effect") or "uncertain")
+                recent.append(f"{name}={outcome}")
+        candidates = list(self.explorer.action_candidates())
+        by_id = {str(item["id"]): dict(item["action"]) for item in candidates}
+        ordered: list[str] = []
+        if cpu.candidate_id in by_id:
+            ordered.append(str(cpu.candidate_id))
+        if self._proposal and self._proposal.guidance:
+            for candidate_id in self._proposal.guidance.preferred_actions:
+                if candidate_id in by_id and candidate_id not in ordered:
+                    ordered.append(candidate_id)
+        # Preserve useful action diversity before filling by explorer ordering.
+        for item in candidates:
+            candidate_id = str(item["id"])
+            action = item["action"]
+            kind = str(action.get("action", ""))
+            if kind in {"press_key", "press_keys", "set_keys", "click", "click_hold"} and candidate_id not in ordered:
+                ordered.append(candidate_id)
+        selected = tuple((candidate_id, by_id[candidate_id]) for candidate_id in ordered[:12])
+        self.tactical_worker.submit(observation, objective=objective_text,
+            objective_id=objective_id, guidance=guidance, mechanics=mechanics,
+            player=player_text, targets=targets, threats=threats,
+            recent=tuple(recent), candidates=selected,
+            cpu_candidate_id=cpu.candidate_id, scene_id=scene_id)
+        self.metrics["tactical"] = self.tactical_worker.metrics
 
     def _collect_completed(self) -> StrategicProposal | None:
         task = self._task
@@ -4561,12 +4700,9 @@ class HybridHarness:
     def _visual_entity_refinement_due(self) -> bool:
         if not self.visual_entity_descriptions:
             return True
-        for description in self.visual_entity_descriptions:
-            tracker = self.visual_entity_trackers.get(description.entity_type)
-            tracks = getattr(tracker, "tracks", {}) if tracker else {}
-            if not tracks or all(track.missed_observations >= 2 for track in tracks.values()):
-                return True
-        return False
+        evidence = self._current_entity_evidence()
+        return any(not any(row.get("entity_type") == item.entity_type for row in evidence)
+                   for item in self.visual_entity_descriptions)
 
     def _validate_visual_entity_discovery(self, raw_entities: Any, *,
             observation_id: str, source_screenshot: str,
@@ -4704,17 +4840,24 @@ class HybridHarness:
                                          visual_matches: list[dict[str, Any]] | None = None) -> None:
         if (not getattr(self.capabilities, "entity_tracking", True) or
                 (not observation.screenshot_path and observation.visual_frame is None)):
+            self.explorer.update_visual_candidates([], timestamp_s=observation.captured_at_monotonic_s or observation.t,
+                generate_candidates=self.capabilities.dynamic_cpu_candidates,
+                semantic_learning=self.capabilities.semantic_learning)
             return
         entities = None
         if getattr(self, "_entity_worker_enabled", False) and observation.visual_frame is not None:
-            result = (self.entity_worker.latest(episode_id=observation.episode_id, max_age_s=.35)
+            result = (self.entity_worker.latest(episode_id=observation.episode_id, max_age_s=.35,
+                        not_after_monotonic_s=observation.captured_at_monotonic_s or observation.t)
                       if self.entity_worker else None)
-            if result is not None:
-                entities = list(result.payload) if isinstance(result.payload, list) else []
+            if (result is not None and result.episode_id == observation.episode_id and
+                    isinstance(result.payload, list) and
+                    result.captured_at_monotonic_s <= (observation.captured_at_monotonic_s or observation.t) + .001):
+                entities = [dict(row) for row in result.payload
+                            if isinstance(row, dict) and row.get("scene_id") == scene_id]
+            else:
+                entities = []
         if entities is None and getattr(self, "_entity_worker_enabled", False):
-            # Recognition may lag the 5 Hz decision loop; keep CPU fallback
-            # active and wait for a fresh worker result on the next boundary.
-            return
+            entities = []
         if entities is None:
             frame = observation.visual_frame
             if frame is None and observation.screenshot_path:
@@ -4768,7 +4911,8 @@ class HybridHarness:
             semantic_learning=self.capabilities.semantic_learning,
             reusable_behavior=(getattr(self, "_active_reusable_behavior", None)
                 if getattr(self.capabilities, "reusable_behaviors", True) else None),
-            screenshot_path=observation.screenshot_path)
+            screenshot_path=str(observation.screenshot_path) if observation.screenshot_path else None,
+            visual_frame=observation.visual_frame)
 
     def _process_visual_entity_frame(self, frame: VisualFrame) -> tuple[list[dict[str, Any]], float]:
         from harnesses.cpu.perception import OBSERVATION_IMAGE_CACHE
@@ -4780,6 +4924,10 @@ class HybridHarness:
                                   max(1, round(image.height * scale))), Image.Resampling.BILINEAR)
         entities = []
         with getattr(self, "_entity_worker_lock", contextlib.nullcontext()):
+            worker = getattr(self, "entity_worker", None)
+            if worker is not None and worker.episode_id != frame.episode_id:
+                return [], 0.0
+            scene_id = getattr(self, "scene_id", None)
             for description in tuple(self.visual_entity_descriptions[:8]):
                 tracker = self.visual_entity_trackers.get(description.entity_type)
                 if tracker is None:
@@ -4793,33 +4941,51 @@ class HybridHarness:
                                   if description.max_area is not None else None))
                 for track in tracker.update(image, scaled_description,
                         observation_id=f"frame:{frame.episode_id}:{frame.frame_id}",
-                        timestamp_s=frame.captured_at_monotonic_s, scene_id=None):
+                        timestamp_s=frame.captured_at_monotonic_s, scene_id=scene_id):
                     if track.missed_observations == 0 and track.confidence >= .45:
                         entities.append({"track_id": track.track_id, "entity_type": track.entity_type,
                             "semantic_role": track.semantic_role, "bbox": track.bbox,
                             "centroid": track.centroid, "velocity": track.velocity,
                             "confidence": track.confidence, "observation_id": f"frame:{frame.episode_id}:{frame.frame_id}",
+                            "frame_id": frame.frame_id,
+                            "captured_at_monotonic_s": frame.captured_at_monotonic_s,
                             "missed_observations": track.missed_observations,
                             "track_timestamp_s": track.last_timestamp_s,
-                            "freshness_s": 0.0})
+                            "freshness_s": 0.0, "episode_id": frame.episode_id,
+                            "scene_id": scene_id})
         return entities, 1.0 if entities else .5
 
     def enable_visual_workers(self) -> tuple[VisualAlgorithmWorker, ...]:
-        if self.explorer.assessor.worker is None:
+        if self.explorer.assessor.worker is None or not self.explorer.assessor.worker.is_alive:
             self.explorer.assessor.enable_async_worker()
-        if self.entity_worker is None:
+        if self.entity_worker is None or not self.entity_worker.is_alive:
             self.entity_worker = VisualAlgorithmWorker("entity_recognition",
                 self._process_visual_entity_frame, frequency_hz=20.0, input_capacity=3)
         self._entity_worker_enabled = True
         return (self.explorer.assessor.worker, self.entity_worker)
 
     def _current_entity_evidence(self) -> list[dict[str, Any]]:
-        return [{"entity_type": track.entity_type, "semantic_role": track.semantic_role,
-                 "track_id": track.track_id, "centroid": track.centroid,
-                 "confidence": track.confidence}
-                for tracker in self.visual_entity_trackers.values()
-                for track in tracker.tracks.values()
-                if track.confidence >= .5 and track.missed_observations == 0]
+        worker = self.entity_worker
+        episode_id = self._episode_id
+        if worker is None or not episode_id or not worker.is_alive:
+            return []
+        result = worker.latest(episode_id=episode_id, max_age_s=.35,
+            not_after_monotonic_s=getattr(self, "_latest_observation_capture_time", None))
+        if result is None or not isinstance(result.payload, list):
+            return []
+        now = time.monotonic()
+        lifecycle = normalize_lifecycle_label(self.lifecycle_manager.state)
+        descriptions = {item.entity_type: item for item in self.visual_entity_descriptions}
+        return [dict(row, freshness_s=max(0.0, now - result.captured_at_monotonic_s),
+                     observation_id=f"frame:{result.episode_id}:{result.frame_id}")
+                for row in result.payload if isinstance(row, dict) and
+                row.get("episode_id") == episode_id and row.get("scene_id") == self.scene_id and
+                (not descriptions.get(row.get("entity_type")) or
+                 not descriptions[row.get("entity_type")].applicable_lifecycle_states or
+                 lifecycle in descriptions[row.get("entity_type")].applicable_lifecycle_states) and
+                float(row.get("confidence", 0.0)) >= .5 and
+                int(row.get("missed_observations", 0)) == 0 and
+                now - result.captured_at_monotonic_s <= .35]
 
     def _schedule_mechanics_experiment(self, observation: HarnessObservation,
                                        scene_id: str | None) -> None:
@@ -6737,6 +6903,7 @@ class HybridHarness:
         await self.explorer.close()
         if self.entity_worker is not None:
             self.entity_worker.close()
+        await self.tactical_worker.close()
 
 
 __all__ = ["HybridHarness", "parse_guidance", "GUIDANCE_MAX_AGE_S", "IMMEDIATE_MAX_AGE_S",

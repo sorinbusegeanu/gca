@@ -29,3 +29,17 @@ def test_benchmark_cli_enables_capabilities_by_default_and_accepts_ablation():
     assert default.mechanics_experiments and default.continuous_capture
     ablated = parser().parse_args(["--suite", "gga-practice", "--no-continuous-capture"])
     assert not ablated.continuous_capture
+
+
+def test_v87_profile_enables_tactical_vlm_and_allows_explicit_ablation():
+    from gca.benchmark import parser
+    from gca.gga_benchmark import DEFAULT_CURRENT_VERSION, _version_execution_profile
+    assert DEFAULT_CURRENT_VERSION == "V8.7"
+    profile = _version_execution_profile("V8.7")
+    assert profile["model"] == "gpt-6-luna"
+    assert profile["reasoning_effort"] == "medium"
+    assert profile["response_mode"] == "v8.1b-coaching"
+    assert profile["objective_reward_mode"] == "coach"
+    assert all(profile["capabilities"].values())
+    assert parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.7"]).tactical_vlm is None
+    assert parser().parse_args(["--suite", "gga-practice", "--no-tactical-vlm"]).tactical_vlm is False

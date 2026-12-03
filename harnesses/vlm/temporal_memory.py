@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path

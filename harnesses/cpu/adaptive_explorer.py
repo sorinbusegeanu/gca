@@ -9,7 +9,7 @@ import math
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -273,7 +273,8 @@ class AdaptiveExplorer:
                                  generate_candidates: bool = True,
                                  semantic_learning: bool = True,
                                  reusable_behavior: dict[str, Any] | None = None,
-                                 screenshot_path: str | None = None) -> None:
+                                 screenshot_path: str | None = None,
+                                 visual_frame: Any | None = None) -> None:
         """Refresh bounded action candidates from already recognized entities.
 
         Input positions are source-viewport pixels. Entity descriptions and
@@ -373,10 +374,12 @@ class AdaptiveExplorer:
                 if key:
                     controls[direction] = key
             params = dict(reusable_behavior.get("parameters", {}))
-            if reusable_behavior.get("behavior_type") == "follow_path" and screenshot_path:
+            if reusable_behavior.get("behavior_type") == "follow_path" and (screenshot_path or visual_frame is not None):
                 from .perception import OBSERVATION_IMAGE_CACHE
-                params["image"] = OBSERVATION_IMAGE_CACHE.load(screenshot_path)
-            action = reusable_behavior_step(reusable_behavior, entities=entities,
+                params["image"] = OBSERVATION_IMAGE_CACHE.load(
+                    visual_frame if visual_frame is not None else screenshot_path)
+            behavior_for_step = {**reusable_behavior, "parameters": params}
+            action = reusable_behavior_step(behavior_for_step, entities=entities,
                 player=player_position, controls=controls, allowed_keys=self._allowed_keys,
                 allow_mouse=self._allow_mouse, viewport=self.viewport, state=self._behavior_state)
             if action is not None:
@@ -429,6 +432,20 @@ class AdaptiveExplorer:
         self.last_reward_updates = []
         signal = await self.assessor.assess(self._last_observation, observation)
         features = self.assessor.last_features
+        if not signal.new_evidence:
+            features = None
+        source_time = signal.measured_at_monotonic_s
+        outcome = observation.action_outcome
+        if outcome is not None and signal.new_evidence and source_time > 0:
+            def before_source(event: dict[str, Any]) -> bool:
+                timestamp = next((event.get(key) for key in (
+                    "input_dispatch_monotonic_s", "dispatch_monotonic_s", "dispatched_at_monotonic_s",
+                    "started_at_monotonic_s", "observed_at_monotonic_s")
+                    if isinstance(event.get(key), (int, float))), None)
+                return timestamp is None or float(timestamp) <= source_time
+            outcome = replace(outcome,
+                input_events=tuple(event for event in outcome.input_events if before_source(event)),
+                execution_events=tuple(event for event in outcome.execution_events if before_source(event)))
         if features and features.scene_change:
             self._scene_generation += 1
         self.scene_id = f"{observation.episode_id or self._episode_id or 'episode'}:{self._scene_generation}"
@@ -450,14 +467,13 @@ class AdaptiveExplorer:
             self._active_trial_remaining = 0
             self._active_trial_id = None
             self._active_trial_context_key = None
-        has_outcome = observation.action_outcome is not None
+        has_outcome = outcome is not None and bool(outcome.input_events or outcome.execution_events)
         pending_items = [(None, self._pending), *self._deferred_pending.items()]
         for deferred_id, pending in pending_items:
             if pending is None or features is None or not (
                 not self.config.require_verified_execution or has_outcome):
                 continue
             action_id, context_key, before = pending
-            outcome = observation.action_outcome
             # A proposal is not evidence that the browser received input. Learn only
             # when an executor record for this exact candidate/controller confirms a
             # dispatched input in the interval (or a persistent held input).

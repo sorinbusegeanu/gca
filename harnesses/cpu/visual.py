@@ -122,10 +122,11 @@ class VisualPerformanceAssessor:
         self._last_worker_frame_id: tuple[str, int] | None = None
         self._worker_enabled = False
         self._worker_episode_id: str | None = None
+        self._assessment_episode_id: str | None = None
         self.worker: VisualAlgorithmWorker | None = None
 
     def enable_async_worker(self) -> VisualAlgorithmWorker:
-        if self.worker is None:
+        if self.worker is None or not self.worker.is_alive:
             self.worker = VisualAlgorithmWorker("visual_assessment", self._process_frame,
                                                 frequency_hz=20.0, input_capacity=3)
         self._worker_enabled = True
@@ -142,6 +143,7 @@ class VisualPerformanceAssessor:
         self._low_change.clear()
         self.last_features = None
         self._last_worker_frame_id = None
+        self._assessment_episode_id = None
 
     def close(self) -> None:
         if self.worker is not None:
@@ -149,6 +151,11 @@ class VisualPerformanceAssessor:
 
     async def assess(self, previous: HarnessObservation | None,
                      current: HarnessObservation) -> AssessmentSignal:
+        if current.episode_id != self._assessment_episode_id:
+            self._low_change.clear()
+            self._last_worker_frame_id = None
+            self.last_features = None
+            self._assessment_episode_id = current.episode_id
         if current.screenshot_path is None and current.visual_frame is None:
             self.last_features = None
             return AssessmentSignal(current.observation_id or str(current.step_index),
@@ -156,8 +163,11 @@ class VisualPerformanceAssessor:
                                     stagnated=None, evidence=("screenshot unavailable",), confidence=0.0)
         try:
             if current.visual_frame is not None and self._worker_enabled:
-                result = self.worker.latest(episode_id=current.episode_id, max_age_s=.25) if self.worker else None
+                result = (self.worker.latest(episode_id=current.episode_id, max_age_s=.25,
+                    not_after_monotonic_s=current.visual_frame.captured_at_monotonic_s)
+                    if self.worker else None)
                 if result is None:
+                    self.last_features = None
                     return AssessmentSignal(current.observation_id or str(current.step_index),
                         current.captured_at_monotonic_s or 0.0, stagnated=None,
                         evidence=("visual assessment pending",), confidence=0.0)
@@ -175,9 +185,16 @@ class VisualPerformanceAssessor:
                                     stagnated=None,
                                     evidence=("screenshot missing or invalid; no visual evidence",),
                                     confidence=0.0)
-        self.last_features = features
         worker_frame_key = ((result.episode_id, result.frame_id)
             if current.visual_frame is not None and self._worker_enabled and result is not None else None)
+        if worker_frame_key is not None and worker_frame_key == self._last_worker_frame_id:
+            self.last_features = None
+            return AssessmentSignal(
+                observation_id=f"{result.episode_id}:{result.frame_id}",
+                measured_at_monotonic_s=result.captured_at_monotonic_s,
+                stagnated=None, evidence=("duplicate visual result",), confidence=0.0,
+                source_frame_id=result.frame_id, new_evidence=False)
+        self.last_features = features
         if worker_frame_key is None or worker_frame_key != self._last_worker_frame_id:
             self._low_change.append(features.static)
         if worker_frame_key is not None:
@@ -204,4 +221,7 @@ class VisualPerformanceAssessor:
             stagnated=stagnant or features.repetitive,
             evidence=tuple(evidence),
             confidence=0.8 if previous is not None else 0.4,
+            source_frame_id=(result.frame_id if worker_frame_key is not None else
+                             current.visual_frame.frame_id if current.visual_frame else None),
+            new_evidence=True,
         )

@@ -1,0 +1,19 @@
+model_name: qwen3.5-0.8b-tactical
+backend: http_chat
+codec: qwen
+model: Qwen/Qwen3.5-0.8B
+base_url: http://127.0.0.1:30001/v1
+max_tokens: 16
+context_capacity: 8192
+request_timeout: 2.5
+image_detail: low
+thinking:
+  off:
+    chat_template_kwargs:
+      enable_thinking: false
+serve:
+  engine: sglang
+  weights: Qwen/Qwen3.5-0.8B
+  args:
+    - --dtype
+    - bfloat16

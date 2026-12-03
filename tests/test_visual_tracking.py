@@ -178,3 +178,63 @@ def test_hybrid_configured_perception_feeds_cpu_candidates(tmp_path):
     HybridHarness.configure_visual_entities(harness, parsed)
     HybridHarness._update_visual_entity_candidates(harness, observation, "scene-1")
     assert any(item["action"]["action"] == "click" for item in explorer.action_candidates())
+
+
+def test_stale_entity_worker_result_expires_dynamic_cpu_candidates():
+    from io import BytesIO
+    from types import SimpleNamespace
+    from harnesses.base import HarnessObservation
+    from harnesses.cpu import AdaptiveExplorer
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.hybrid import HybridHarness
+
+    buffer = BytesIO()
+    Image.new("RGB", (320, 120), "black").save(buffer, format="PNG")
+    now = __import__("time").monotonic()
+    frame = preprocess_frame(CapturedFrame(51, "stale-ep", now, now,
+        buffer.getvalue(), source_format="png", source="test"))
+    explorer = AdaptiveExplorer()
+    explorer.viewport = (320, 120)
+    explorer._base_candidates = [{"_candidate_key": "static", "action": {"keys": ["Space"]}}]
+    explorer.candidates = [*explorer._base_candidates,
+        {"_candidate_key": "entity:old", "action": {"action": "click", "x": 3, "y": 4}}]
+    harness = SimpleNamespace(
+        capabilities=SimpleNamespace(entity_tracking=True, dynamic_cpu_candidates=True,
+            semantic_learning=True, reusable_behaviors=True),
+        explorer=explorer, _entity_worker_enabled=True,
+        entity_worker=SimpleNamespace(latest=lambda **kwargs: None),
+        visual_entity_descriptions=[], visual_entity_trackers={},
+        lifecycle_manager=SimpleNamespace(state="active"),
+        objective_reward_engine=SimpleNamespace(last_measurements=[], indicators={}),
+        strategic_state={}, _active_reusable_behavior=None)
+    observation = HarnessObservation(step_index=1, t=1.0, visual_frame=frame,
+        episode_id="stale-ep", captured_at_monotonic_s=now)
+    HybridHarness._update_visual_entity_candidates(harness, observation, "scene-current")
+    assert [row["_candidate_key"] for row in explorer.candidates] == ["static"]
+
+
+def test_path_behavior_uses_in_memory_visual_frame_without_archive_path(monkeypatch):
+    from io import BytesIO
+    import time
+    from harnesses.cpu import AdaptiveExplorer
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    import harnesses.cpu.behaviors as behaviors
+
+    buffer = BytesIO()
+    Image.new("RGB", (80, 40), "green").save(buffer, format="PNG")
+    now = time.monotonic()
+    frame = preprocess_frame(CapturedFrame(3, "path-ep", now, now, buffer.getvalue(),
+        source_format="png", source="test"))
+    seen = {}
+    def fake_step(definition, **kwargs):
+        seen.update(definition["parameters"])
+        return {"keys": ["ArrowRight"]}
+    monkeypatch.setattr(behaviors, "reusable_behavior_step", fake_step)
+    explorer = AdaptiveExplorer()
+    explorer._allowed_keys = {"ArrowRight"}
+    explorer._base_candidates = []
+    explorer.update_visual_candidates([], player_position=(10, 10), visual_frame=frame,
+        screenshot_path=None, reusable_behavior={"behavior_type": "follow_path",
+            "parameters": {"path_color_ranges": [{"lower": [0, 0, 0], "upper": [1, 1, 1]}]},
+            "target_entity_type": None, "target_region": None})
+    assert seen["image"].size == (80, 40)

@@ -272,13 +272,19 @@ class VisualAlgorithmWorker:
             except queue.Full:
                 self.dropped += 1
 
-    def latest(self, *, episode_id: str | None = None, max_age_s: float = .5) -> VisualProcessingResult | None:
-        result = self.output.latest()
-        if result is None or (episode_id is not None and result.episode_id != episode_id):
-            return None
-        if time.monotonic() - result.captured_at_monotonic_s > max_age_s:
-            return None
-        return result
+    @property
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def latest(self, *, episode_id: str | None = None, max_age_s: float = .5,
+               not_after_monotonic_s: float | None = None) -> VisualProcessingResult | None:
+        now = time.monotonic()
+        candidates = [result for result in self.output.snapshot()
+            if (episode_id is None or result.episode_id == episode_id) and
+            now - result.captured_at_monotonic_s <= max_age_s and
+            (not_after_monotonic_s is None or
+             result.captured_at_monotonic_s <= not_after_monotonic_s + .001)]
+        return max(candidates, key=lambda result: result.captured_at_monotonic_s, default=None)
 
     def reset_episode(self, episode_id: str) -> None:
         self.episode_id = episode_id

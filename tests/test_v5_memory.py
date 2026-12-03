@@ -51,6 +51,25 @@ def test_temporal_memory_is_episode_resettable(tmp_path):
     }
 
 
+def test_temporal_memory_fingerprints_ram_only_visual_frame():
+    from io import BytesIO
+    import time
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+
+    buffer = BytesIO()
+    Image.new("RGB", (48, 32), (12, 34, 56)).save(buffer, format="PNG")
+    now = time.monotonic()
+    frame = preprocess_frame(CapturedFrame(7, "ram-ep", now, now, buffer.getvalue(),
+        source_format="png", source="test"))
+    memory = TemporalVisualMemory()
+    effect = memory.observe(HarnessObservation(step_index=0, t=0,
+        episode_id="ram-ep", observation_id="ram-ep:0", visual_frame=frame))
+    assert effect is None
+    assert len(memory._recent) == 1
+    assert memory._recent[0].fingerprint
+    assert memory._recent[0].fingerprint != "missing"
+
+
 def test_action_effect_history_marks_repeated_no_change_as_stagnant(tmp_path):
     memory = TemporalVisualMemory(recent_limit=4, representative_limit=2)
     path = tmp_path / "unchanged.png"

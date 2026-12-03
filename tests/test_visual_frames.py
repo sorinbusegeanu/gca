@@ -122,8 +122,52 @@ def test_visual_assessment_worker_accepts_ram_only_frame_and_tracks_source():
         assert assessor.last_features is not None
         assert signal.observation_id == "ram-episode:19"
         assert signal.measured_at_monotonic_s == frame.captured_at_monotonic_s
+        assert signal.source_frame_id == 19 and signal.new_evidence
+        duplicate = asyncio.run(assessor.assess(None, observation))
+        assert not duplicate.new_evidence
+        assert duplicate.source_frame_id == 19 and assessor.last_features is None
     finally:
         processor.close()
         worker.close()
+
+
+def test_reused_visual_workers_reset_cleanly_between_game_episodes():
+    from harnesses.hybrid import HybridHarness
+    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
+    workers = harness.enable_visual_workers()
+    first = FramePreprocessor()
+    second = FramePreprocessor()
+    try:
+        for worker in workers:
+            first.subscribe(worker)
+        first.reset_episode("game-one")
+        first.submit(_packet(41, episode="game-one"))
+        deadline = time.monotonic() + 2
+        while workers[0].latest(episode_id="game-one") is None and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert workers[0].latest(episode_id="game-one") is not None
+        first.close()
+        # Closing the browser-owned preprocessor must not close harness-owned workers.
+        assert all(worker.is_alive for worker in workers)
+        for worker in workers:
+            second.subscribe(worker)
+        second.reset_episode("game-two")
+        assert all(worker.latest(episode_id="game-one") is None for worker in workers)
+        second.submit(_packet(42, episode="game-two"))
+        deadline = time.monotonic() + 2
+        while workers[0].latest(episode_id="game-two") is None and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert workers[0].latest(episode_id="game-two") is not None
+        assert all(worker.is_alive for worker in workers)
+        for worker in workers:
+            worker.close()
+        restarted = harness.enable_visual_workers()
+        assert all(worker.is_alive for worker in restarted)
+        assert all(old is not new for old, new in zip(workers, restarted))
+        workers = restarted
+    finally:
+        first.close(); second.close()
+        for worker in workers:
+            worker.close()
 
 

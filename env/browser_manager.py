@@ -15,7 +15,7 @@ import shutil
 import sys
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -205,6 +205,9 @@ class CDPScreenshotter:
         self._archive_queue: queue.Queue[tuple[bytes, tuple[Path, ...], threading.Event] | None] = queue.Queue(maxsize=64)
         self._archive_events: dict[str, threading.Event] = {}
         self._archive_lock = threading.Lock()
+        self._archive_fallback: OrderedDict[str, bytes] = OrderedDict()
+        self._archive_fallback_bytes = 0
+        self._archive_fallback_limit_bytes = 64 * 1024 * 1024
         self.archive_failures = 0
         self.dropped_archive_requests = 0
         self.archive_written_requests = 0
@@ -222,6 +225,16 @@ class CDPScreenshotter:
         with self._archive_lock:
             for path in targets:
                 self._archive_events[str(path)] = done
+                key = str(path)
+                prior = self._archive_fallback.pop(key, None)
+                if prior is not None:
+                    self._archive_fallback_bytes -= len(prior)
+                self._archive_fallback[key] = bytes(data)
+                self._archive_fallback_bytes += len(data)
+            while self._archive_fallback_bytes > self._archive_fallback_limit_bytes and self._archive_fallback:
+                _, expired = self._archive_fallback.popitem(last=False)
+                self._archive_fallback_bytes -= len(expired)
+                self.dropped_archive_requests += 1
         try:
             self._archive_queue.put_nowait((bytes(data), targets, done))
             return True
@@ -247,6 +260,10 @@ class CDPScreenshotter:
                     try:
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_bytes(data)
+                        with self._archive_lock:
+                            cached = self._archive_fallback.pop(str(path), None)
+                            if cached is not None:
+                                self._archive_fallback_bytes -= len(cached)
                     except OSError:
                         success = False
                         self.archive_failures += 1
@@ -274,10 +291,48 @@ class CDPScreenshotter:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not await asyncio.to_thread(event.wait, remaining):
                 return False
+        # Queue overflow or a transient write error must not leave a path-only
+        # inference consumer with a missing image. Materialize from the bounded
+        # in-memory fallback off the gameplay decision thread.
+        for path in paths:
+            target = Path(path)
+            if target.is_file():
+                continue
+            with self._archive_lock:
+                payload = self._archive_fallback.get(str(target))
+            if payload is None:
+                continue
+            try:
+                await asyncio.to_thread(self._write_archive_file, target, payload)
+            except OSError:
+                self.archive_failures += 1
+                LOGGER.warning("Screenshot archival fallback failed: %s", target, exc_info=True)
+                return False
+            with self._archive_lock:
+                cached = self._archive_fallback.pop(str(target), None)
+                if cached is not None:
+                    self._archive_fallback_bytes -= len(cached)
         return all(Path(path).is_file() for path in paths)
+
+    @staticmethod
+    def _write_archive_file(path: Path, data: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
 
     async def flush_archives(self) -> None:
         await asyncio.to_thread(self._archive_queue.join)
+        with self._archive_lock:
+            pending = tuple((Path(path), data) for path, data in self._archive_fallback.items())
+        for path, data in pending:
+            try:
+                await asyncio.to_thread(self._write_archive_file, path, data)
+                with self._archive_lock:
+                    cached = self._archive_fallback.pop(str(path), None)
+                    if cached is not None:
+                        self._archive_fallback_bytes -= len(cached)
+            except OSError:
+                self.archive_failures += 1
+                LOGGER.warning("Screenshot archival flush failed: %s", path, exc_info=True)
 
     async def start_screencast(self, *, context: BrowserContext | None,
                                page: Page | None,
@@ -546,8 +601,6 @@ class CDPScreenshotter:
             finally:
                 self._cdp_session = None
         self.frame_preprocessor.close()
-        for worker in tuple(self.frame_preprocessor._subscribers):
-            worker.close()
         try:
             self._archive_queue.put_nowait(None)
         except queue.Full:

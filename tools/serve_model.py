@@ -17,7 +17,8 @@ from catalog.models import load_model
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=("game2player-4b", "game2player-9b"), required=True)
+    parser.add_argument("--model", choices=("game2player-4b", "game2player-9b",
+        "qwen3.5-0.8b-tactical"), required=True)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=30000)
     parser.add_argument("--context-length", type=int,
