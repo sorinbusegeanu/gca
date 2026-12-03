@@ -14,7 +14,10 @@ from harnesses.hybrid import (
     _TacticalMemory,
     adapt_v81_minimal_response,
     structured_response_schema,
+    validate_visual_findings,
 )
+from harnesses.lifecycle import (collect_eligible_dispatches,
+    RejectionFeedback)
 from harnesses.macros import MacroRuntimeConstraints, macro_command_reference
 from tests.test_generated_controller import _context
 
@@ -174,13 +177,86 @@ def test_lifecycle_and_controller_responses_enforce_mode_contracts():
         "visual_findings": [], "macro": [{"command": "tap", "key": "Space",
             "count": 1, "interval_ms": 50}]}, "lifecycle_recovery", set())
     assert lifecycle["execution_mode"] == "macro"
-    with pytest.raises(ValueError, match="lifecycle findings only"):
-        adapt_v81_minimal_response({"state": "title", "evidence": "Start visible.",
-            "visual_findings": [{"kind": "rejection"}], "macro": []},
-            "lifecycle_recovery", set())
+    independent = adapt_v81_minimal_response({"state": "Active gameplay", "evidence": "Start visible.",
+        "visual_findings": [{"kind": "rejection"}], "macro": []},
+        "lifecycle_recovery", set())
+    assert independent["objective"] == "Enter or resume gameplay from active state"
+    assert independent["visual_findings"] == [{"kind": "rejection"}]
     with pytest.raises(ValueError, match="nonempty macro"):
         adapt_v81_minimal_response({"execution_mode": "macro", "expected_outcome": "move",
             "macro": [], "controller": None}, "controller_development", set())
+
+
+@pytest.mark.parametrize("mode", [
+    "v8.1b-coaching", "v8.1c-coaching", "v8.1d-coaching",
+    "v8.1e-coaching", "v8.1f-coaching",
+])
+def test_all_v81_minimal_profiles_route_unconfirmed_lifecycle_and_rejection(mode):
+    harness = HybridHarness(model_id="codex-player", response_mode=mode,
+                            lifecycle_enabled=True, action_rejection_enabled=True)
+    for state in ("unknown", "uncertain", "title", "recovery_exhausted"):
+        harness.lifecycle_manager.state = state
+        if state == "recovery_exhausted":
+            harness.lifecycle_manager._unresolved_state = "uncertain"
+        assert harness._select_v81c_request_type(None) == "lifecycle_recovery"
+    harness.lifecycle_manager.state = "active"
+    harness._v7_trigger_events = ({"kind": "action_rejection"},)
+    assert harness._select_v81c_request_type(None) == "rejection_investigation"
+
+
+def test_lifecycle_labels_are_canonical_and_evidence_schema_limits_match_adapter():
+    schema = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":lifecycle_recovery", set())
+    assert schema["properties"]["state"]["enum"] == [
+        "title", "overlay", "loading", "active", "failure", "success", "recovery", "uncertain"]
+    evidence = "visible " * 36
+    adapted = adapt_v81_minimal_response({"state": "Active gameplay", "evidence": evidence,
+        "visual_findings": [], "macro": []}, "lifecycle_recovery", set())
+    assert adapted["objective"] == "Enter or resume gameplay from active state"
+    assert len(evidence) <= schema["properties"]["evidence"]["maxLength"]
+    with pytest.raises(ValueError, match="300 characters"):
+        adapt_v81_minimal_response({"state": "active", "evidence": "x" * 301,
+            "visual_findings": [], "macro": []}, "lifecycle_recovery", set())
+    valid = validate_visual_findings([{"kind": "lifecycle", "label": "Active gameplay",
+        "meaning": "visible HUD", "region": [0, 0, .2, .2], "visual_anchor": "score text",
+        "confidence": .9}], allowed_keys=set())
+    assert valid[0]["label"] == "active" and valid[0]["associated_action"] is None
+
+
+def test_v81d_uses_lifecycle_prompt_for_focused_lifecycle_requests():
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1d-coaching")
+    prompt = harness._minimal_system_prompt("lifecycle_recovery", candidate_ids=set())
+    assert "current game state" in prompt
+    assert prompt != V81D_COACHING_PROMPT
+
+
+def test_competing_rejection_hints_union_all_physical_dispatches_before_attribution():
+    capture = 10.0
+    actions = [
+        {"action": "click_hold", "x": 800, "y": 630, "coordinate_space": "pixels",
+         "button": "left", "execution_id": "macro", "action_index": i,
+         "physical_dispatch_id": f"macro:obs:{i}", "dispatch_monotonic_s": capture - .1 - i*.1,
+         "scene_id": "scene", "target_region": "25:35",
+         "identity": "spatial:click:left", "dispatches": []}
+        for i in (1, 2)]
+    hints = [
+        {"associated_action": {"action": "click"}},
+        {"associated_action": {"action": "click", "x": 800, "y": 630,
+            "coordinate_space": "pixels", "button": "left"}},
+    ]
+    eligible = {}
+    for hint in hints:
+        for dispatch in collect_eligible_dispatches(actions,
+                captured_at_monotonic_s=capture, scene_id="scene", visual_rejection=hint,
+                viewport=(1600, 900)):
+            eligible[dispatch["physical_dispatch_id"]] = dispatch
+    assert len(eligible) == 2
+    feedback = RejectionFeedback(enabled=True)
+    assert feedback.observe("invalid dig", None, scene_id="scene", now=1,
+        confirmed_dispatch=False, cue_onset=True) is None
+    assert feedback.penalties(scene_id="scene", now=2, candidates=[
+        {"id": "target", "action": actions[0]},
+        {"id": "unrelated", "action": {"action": "press_key", "key": "ArrowRight"}},
+    ], viewport=(1600, 900)) == {}
 
 
 def test_v81_profiles_resolve_to_shared_runtime_without_changing_v81():
@@ -190,8 +266,10 @@ def test_v81_profiles_resolve_to_shared_runtime_without_changing_v81():
     for version, response_mode in (("V8.1b", "v8.1b-coaching"),
                                    ("V8.1c", "v8.1c-coaching"),
                                    ("V8.1b-control", "v8.1b-coaching"),
+                                   ("V8.1b-control-run2", "v8.1b-coaching"),
                                    ("V8.1d", "v8.1d-coaching"),
                                    ("V8.1f", "v8.1f-coaching"),
+                                   ("V8.1f-run2", "v8.1f-coaching"),
                                    ("V8.1", "v8.1-coaching")):
         args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
             "--benchmark-version", version, "--model", "gpt-6-luna", "--reasoning-effort", "medium"])

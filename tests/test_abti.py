@@ -360,7 +360,7 @@ def test_abti_cli_passes_investigation_model_and_reasoning(tmp_path, monkeypatch
         argv.extend([prefix + "model", "gpt-6-luna", prefix + "reasoning", "high"])
     assert abti_cli.main(argv) == 0
     assert (captured["model"], captured["reasoning"]) == (
-        ("gpt-6-luna", "high") if override else ("gpt-6.2-sol", "medium")
+        ("gpt-6-luna", "high") if override else ("gpt-6-luna", "medium")
     )
 
 

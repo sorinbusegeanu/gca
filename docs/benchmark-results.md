@@ -74,6 +74,8 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V8.1d | hybrid CPU explorer + gpt-6-luna / medium | 440.000 / 0.076389 | 4.000 / 0.003330 | 211.000 / 0.351667 | 71.000 / 0.090909 | 0.130574 | 0.130574 | 4/4 | 66.066 / 117.557 | 0.045 / 0.067 | 0.204 / 0.216 | 3.3958 | 121 | 1294650 | 0 errors / 0 timeouts |
 | V8.1e | hybrid CPU explorer + gpt-6-luna / low | 340.000 / 0.059028 | 6.000 / 0.005549 | 156.000 / 0.260000 | 40.000 / 0.051216 | 0.093948 | 0.093948 | 4/4 | 69.590 / 122.762 | 0.046 / 0.067 | 0.203 / 0.211 | 3.1383 | 121 | 1558988 | 0 errors / 0 timeouts |
 | V8.1f | hybrid CPU explorer + gpt-6-luna / medium | 240.000 / 0.041667 | 3.000 / 0.002220 | 185.000 / 0.308333 | 25.000 / 0.032010 | 0.096057 | 0.096057 | 4/4 | 69.105 / 119.430 | 0.046 / 0.067 | 0.204 / 0.216 | 3.2817 | 121 | 1565231 | 0 errors / 0 timeouts |
+| V8.1b-control-run2 | hybrid CPU explorer + gpt-6-luna / medium | 490.000 / 0.085069 | 3.000 / 0.002220 | 274.000 / 0.456667 | 25.000 / 0.032010 | 0.143992 | 0.143992 | 4/4 | 67.702 / 115.370 | 0.046 / 0.067 | 0.203 / 0.214 | 3.1975 | 121 | 1481369 | 0 errors / 0 timeouts |
+| V8.1f-run2 | hybrid CPU explorer + gpt-6-luna / medium | 260.000 / 0.045139 | 2.000 / 0.001110 | 235.000 / 0.391667 | 25.000 / 0.032010 | 0.117481 | 0.117481 | 4/4 | 73.702 / 124.860 | 0.046 / 0.067 | 0.205 / 0.216 | 3.3742 | 120 | 1551692 | 0 errors / 0 timeouts |
 
 Run `20261201_2155` tested the V8.1 lifecycle starvation correction. It restored
 3.3983 completed actions/s and raised the aggregate from 0.055141 to 0.086359.
@@ -89,6 +91,15 @@ is the best candidate for additional shared-seed validation, not yet a validated
 replacement. Full comparisons and ABTI limitations are in the
 [V8.1d](experiments/V8.1d.md), [V8.1e](experiments/V8.1e.md), and
 [V8.1f](experiments/V8.1f.md) experiment records.
+
+The second matched pair (`V8.1b-control-run2`, `20261203_0540`; `V8.1f-run2`,
+`20261203_0617`) scored 0.143992 and 0.117481 respectively. V8.1f had higher action
+throughput (3.3742 vs 3.1975 actions/s) but lower aggregate and token efficiency.
+Across two seed-67 runs per profile, mean aggregates were 0.123850 for the V8.1b
+control and 0.106769 for V8.1f. The repeats are not independent-seed validation.
+See the [control run 2 report](experiments/V8.1b-control-run2.md) and updated
+[V8.1f report](experiments/V8.1f.md). The V8.1f-run2 ABTI analysis used GPT-6-Luna
+medium; ABTI defaults are now GPT-6-Luna medium.
 
 ## Metric definitions and historical availability
 

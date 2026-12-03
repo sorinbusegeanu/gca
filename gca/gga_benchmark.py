@@ -71,6 +71,9 @@ _VERSION_EXECUTION_PROFILES = {
     "V8.1b-control": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "model_thinking": "medium",
         "response_mode": "v8.1b-coaching", "duration_s_per_game": 300.0, "agent": "hybrid"},
+    "V8.1b-control-run2": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "duration_s_per_game": 300.0, "agent": "hybrid"},
     "V8.1b": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "model_thinking": "medium", "response_mode": "v8.1b-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},
@@ -84,6 +87,9 @@ _VERSION_EXECUTION_PROFILES = {
         "reasoning_effort": "low", "model_thinking": "low", "response_mode": "v8.1b-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},
     "V8.1f": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium", "response_mode": "v8.1f-coaching",
+        "duration_s_per_game": 300.0, "agent": "hybrid"},
+    "V8.1f-run2": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "model_thinking": "medium", "response_mode": "v8.1f-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},
     "V8.1": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
@@ -2552,10 +2558,10 @@ async def run_gga_benchmark(args) -> int:
             strategic_context_token_budget=int(getattr(args, "strategic_context_token_budget", 32768)),
             lifecycle_enabled=(getattr(args, "v81_lifecycle", None)
                                if getattr(args, "v81_lifecycle", None) is not None
-                               else hybrid_config == "V8.1"),
+                               else str(hybrid_config).startswith("V8.1")),
             action_rejection_enabled=(getattr(args, "v81_action_rejection", None)
                                       if getattr(args, "v81_action_rejection", None) is not None
-                                      else hybrid_config == "V8.1"),
+                                      else str(hybrid_config).startswith("V8.1")),
         ) if agent_kind == "hybrid" else VLMHarness(
             model_id=str(profile),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images),

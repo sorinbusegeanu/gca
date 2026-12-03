@@ -19,7 +19,7 @@ from .runtime_evidence import episode_runtime
 from . import staged
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ANALYSIS_MODEL = "gpt-6.2-sol"
+DEFAULT_ANALYSIS_MODEL = "gpt-6-luna"
 DEFAULT_ANALYSIS_REASONING = "medium"
 
 

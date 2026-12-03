@@ -29,6 +29,17 @@ _REJECTION = re.compile(r"\b(can't|cannot|invalid|not allowed|can't use|cannot u
 _PRESS_KEY = re.compile(r"\bpress\s+(space(?:bar)?|enter|return|escape|esc|[a-z])\b", re.I)
 _KEY_START = re.compile(_PRESS_KEY.pattern + r"\s+to\s+(?:start|begin|play)\b", re.I)
 _CLICK_START = re.compile(r"\b(click|tap)\b.{0,30}\b(start|begin|play|continue)\b", re.I)
+LIFECYCLE_LABELS = ("title", "overlay", "loading", "active", "failure", "success", "recovery", "uncertain")
+LIFECYCLE_ALIASES = {"active gameplay": "active", "active_gameplay": "active",
+                     "in game": "active", "gameplay": "active"}
+
+
+def normalize_lifecycle_label(label: Any) -> str | None:
+    if not isinstance(label, str):
+        return None
+    normalized = re.sub(r"[\s_-]+", " ", label.strip().casefold())
+    normalized = LIFECYCLE_ALIASES.get(normalized, normalized)
+    return normalized if normalized in LIFECYCLE_LABELS else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,10 +187,46 @@ class VisualKnowledgeMemory:
             quality = sum(ImageStat.Stat(color_crop).stddev) / 3.0
             return gray_crop.tobytes(), color_crop.tobytes(), quality
 
+    @staticmethod
+    def _localized_active_region(path: Path, region: tuple[float, float, float, float]):
+        """Choose a compact high-detail patch when a finding covers most of the screen."""
+        x, y, width, height = region
+        if width * height <= 0.25:
+            return region
+        with Image.open(path) as source:
+            image = source.convert("RGB")
+            bounds = (round(x * image.width), round(y * image.height),
+                      round((x + width) * image.width), round((y + height) * image.height))
+            bounds = (max(0, bounds[0]), max(0, bounds[1]),
+                      min(image.width, bounds[2]), min(image.height, bounds[3]))
+            source_width, source_height = bounds[2] - bounds[0], bounds[3] - bounds[1]
+            patch_w = max(24, min(source_width, round(image.width * 0.20)))
+            patch_h = max(24, min(source_height, round(image.height * 0.20)))
+            stride_x, stride_y = max(8, patch_w // 4), max(8, patch_h // 4)
+            candidates = []
+            last_x, last_y = max(bounds[0], bounds[2] - patch_w), max(bounds[1], bounds[3] - patch_h)
+            for py in range(bounds[1], last_y + 1, stride_y):
+                for px in range(bounds[0], last_x + 1, stride_x):
+                    box = (px, py, min(bounds[2], px + patch_w), min(bounds[3], py + patch_h))
+                    crop = image.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
+                    detail = sum(ImageStat.Stat(crop).stddev) / 3.0
+                    candidates.append((detail, box))
+            if not candidates:
+                return region
+            _, box = max(candidates, key=lambda item: item[0])
+            return (box[0] / image.width, box[1] / image.height,
+                    (box[2] - box[0]) / image.width, (box[3] - box[1]) / image.height)
+
     def learn(self, path: Path | str, finding: dict[str, Any], *,
               observation_id: str, scene_id: str | None) -> VisualSignature | None:
         try:
+            label = (normalize_lifecycle_label(finding.get("label"))
+                     if finding.get("kind") == "lifecycle" else finding.get("label"))
+            if not isinstance(label, str):
+                return None
             region = tuple(float(item) for item in finding["region"])
+            if finding.get("kind") == "lifecycle" and normalize_lifecycle_label(finding.get("label")) == "active":
+                region = self._localized_active_region(Path(path), region)
             if float(finding["confidence"]) < self.minimum_confidence:
                 return None
             template, color_template, quality = self._templates(Path(path), region)
@@ -189,7 +236,7 @@ class VisualKnowledgeMemory:
             return None
         signature_id = hashlib.sha256((observation_id + repr(finding) +
             hashlib.sha256(template).hexdigest()).encode()).hexdigest()[:16]
-        signature = VisualSignature(signature_id, finding["kind"], finding["label"],
+        signature = VisualSignature(signature_id, finding["kind"], label,
             finding["meaning"], region, finding["visual_anchor"],
             finding.get("associated_action"), observation_id, scene_id,
             float(finding["confidence"]), template, color_template, quality)
@@ -228,6 +275,12 @@ class VisualKnowledgeMemory:
                            round((x + w) * width), round((y + h) * height))
                     similarity = self._similarity(signature, image, color, box)
                     threshold = self.similarity_threshold
+                    if signature.kind == "lifecycle" and normalize_lifecycle_label(signature.label) == "active":
+                        # Broad active findings are localized when learned, but a
+                        # title/menu can still share a low-detail patch. Require a
+                        # stronger match for this label to avoid the known Off Line
+                        # whole-screen hash collision.
+                        threshold = max(threshold, 0.98)
                     if cross_scene and signature.kind == "rejection":
                         threshold = max(threshold, 0.97)
                     matched_region = signature.region
@@ -364,6 +417,7 @@ def causal_dispatched_actions(observation, *, viewport=(1280, 720)) -> list[dict
         key = (event.get("execution_id"), event.get("action_index"), event.get("source_observation_id"), action_kind)
         group = groups.setdefault(key, {"action": action_kind, "keys": [],
             "execution_id": event.get("parent_execution_id") or event.get("execution_id"),
+            "action_index": event.get("action_index"),
             "candidate_id": event.get("candidate_id"), "dispatches": [],
             "scene_id": event.get("source_scene_id"),
             "source_observation_id": event.get("source_observation_id")})
@@ -389,15 +443,24 @@ def causal_dispatched_actions(observation, *, viewport=(1280, 720)) -> list[dict
         action["dispatch_monotonic_s"] = max(float(item.get("input_dispatch_monotonic_s", 0))
             for item in action["dispatches"])
         action["identity"], action["target_region"] = RejectionFeedback.action_identity(action, viewport=viewport)
+        parent = action.get("execution_id") or "execution:unknown"
+        source = action.get("source_observation_id") or "observation:unknown"
+        index = action.get("action_index")
+        event_ids = sorted(str(item.get("event_id")) for item in action["dispatches"]
+                           if item.get("event_id"))
+        action["physical_dispatch_id"] = f"{parent}:{source}:action:{index}" if index is not None else (
+            f"{parent}:{source}:events:{','.join(event_ids)}")
     return sorted(actions, key=lambda item: item["dispatch_monotonic_s"])
 
 
-def select_causal_dispatch(actions: list[dict[str, Any]], *, captured_at_monotonic_s: float | None,
-                           max_age_s: float = 2.0, scene_id: str | None = None,
-                           visual_rejection: dict[str, Any] | None = None,
-                           viewport=(1280, 720)) -> tuple[dict[str, Any] | None, float]:
+def collect_eligible_dispatches(actions: list[dict[str, Any]], *,
+                                captured_at_monotonic_s: float | None,
+                                max_age_s: float = 2.0, scene_id: str | None = None,
+                                visual_rejection: dict[str, Any] | None = None,
+                                viewport=(1280, 720)) -> list[dict[str, Any]]:
+    """Return all physical actions compatible with the cue, including ambiguity."""
     if captured_at_monotonic_s is None:
-        return None, 0.0
+        return []
     eligible = [item for item in actions
                 if -1e-9 <= captured_at_monotonic_s - item["dispatch_monotonic_s"] <= max_age_s
                 and item.get("scene_id") in (None, scene_id)]
@@ -406,10 +469,19 @@ def select_causal_dispatch(actions: list[dict[str, Any]], *, captured_at_monoton
         identity, region = RejectionFeedback.action_identity(hint, viewport=viewport)
         eligible = [item for item in eligible if item["identity"] == identity and
                     (region in ("", "unknown") or item["target_region"] == region)]
+    return eligible
+
+
+def select_causal_dispatch(actions: list[dict[str, Any]], *, captured_at_monotonic_s: float | None,
+                           max_age_s: float = 2.0, scene_id: str | None = None,
+                           visual_rejection: dict[str, Any] | None = None,
+                           viewport=(1280, 720)) -> tuple[dict[str, Any] | None, float]:
+    eligible = collect_eligible_dispatches(actions,
+        captured_at_monotonic_s=captured_at_monotonic_s, max_age_s=max_age_s,
+        scene_id=scene_id, visual_rejection=visual_rejection, viewport=viewport)
     if not eligible:
         return None, 0.0
-    # Two executions at the same target are still causally ambiguous. Selecting
-    # the latest one merely because their identities match invents precision.
+    # A caller may select only one distinct physical dispatch.
     if len(eligible) != 1:
         return None, 0.0
     return eligible[0], 0.95
@@ -424,6 +496,7 @@ class VisualLifecycleManager:
     OCR_MAX_AGE_S = 2.0
     OWNERSHIP_LIMIT_S = 5.0
     DISPATCH_CONFIRMATION_S = 0.45
+    LIFECYCLE_CONFLICT_MARGIN = 0.035
     NON_GAMEPLAY = frozenset({"title", "overlay", "loading", "failure", "success",
                               "recovery", "recovery_exhausted", "uncertain", "unknown"})
 
@@ -449,6 +522,7 @@ class VisualLifecycleManager:
         self._last_dispatch_t: float | None = None
         self._strategic_alternatives = set()
         self._last_action: dict[str, Any] | None = None
+        self._unresolved_state: str | None = None
         self._evidence_key: tuple[Any, ...] | None = None
         self._last_t: float | None = None
         self._ownership_since: float | None = None
@@ -486,6 +560,7 @@ class VisualLifecycleManager:
         self._awaiting_transition = False
         self._last_dispatch_t = None
         self._last_action = None
+        self._unresolved_state = None
         self._strategic_alternatives.clear()
         self._evidence_key = None
         self._last_t = None
@@ -560,11 +635,10 @@ class VisualLifecycleManager:
             self._last_failed_t = float(observation.t)
             self.metrics["failed_lifecycle_dispatches"] += 1
         else:
-            self._attempts += 1
+            # The observation that closes a program is itself a post-dispatch
+            # verification frame. Start the transition grace from that evidence,
+            # while retaining the actual dispatch timestamp for latency metrics.
             self._last_dispatch_t = float(observation.t)
-            capture = observation.captured_at_monotonic_s
-            if completed_at is not None and capture is not None:
-                self._last_dispatch_t -= max(0.0, capture - completed_at)
         self._awaiting_transition = verify and program.first_dispatch is not None
 
     def _observe_recovery_program(self, observation) -> None:
@@ -576,19 +650,23 @@ class VisualLifecycleManager:
             timestamp = event.get("input_dispatch_monotonic_s")
             owner = event.get("parent_execution_id" if program.macro else "controller_id")
             if (owner != program.owner or timestamp is None or
-                    capture is not None and timestamp > capture or
+                    capture is None or timestamp > capture or
                     event.get("event") not in {"keydown", "mousedown", "mousemove"}):
                 continue
-            dispatch_id = event.get("execution_id") or event.get("event_id") or timestamp
+            action_index = event.get("action_index")
+            dispatch_id = (f"{program.owner}:{event.get('source_observation_id')}:{action_index}"
+                           if action_index is not None else
+                           event.get("event_id") or timestamp)
             if dispatch_id in program.dispatch_ids:
                 continue
             program.dispatch_ids.add(dispatch_id)
+            self._attempts += 1
             self.metrics["confirmed_lifecycle_dispatches"] += 1
             if program.first_dispatch is None:
                 program.first_dispatch = timestamp
                 self._last_dispatch_monotonic_s = timestamp
-                self.metrics["recovery_program_attempts"] += 1
-                self.metrics["start_attempts" if self.state == "title" else "restart_attempts"] += 1
+            self.metrics["recovery_program_attempts"] += 1
+            self.metrics["start_attempts" if self.state == "title" else "restart_attempts"] += 1
         outcome = observation.action_outcome
         if program.macro and outcome is not None:
             for event in outcome.execution_events:
@@ -608,10 +686,12 @@ class VisualLifecycleManager:
         if self._pending_action is None:
             return
         events = _dispatch_events(observation)
+        capture = observation.captured_at_monotonic_s
         matched = next((event for event in events
             if event.get("source_observation_id") == self._pending_observation_id and
-               _dispatch_matches(self._pending_action, event)), None)
-        capture = observation.captured_at_monotonic_s
+               _dispatch_matches(self._pending_action, event) and capture is not None and
+               event.get("input_dispatch_monotonic_s") is not None and
+               event.get("input_dispatch_monotonic_s") <= capture), None)
         if (matched is None and capture is not None and self._pending_capture_s is not None
                 and capture - self._pending_capture_s < self.DISPATCH_CONFIRMATION_S):
             # Dispatch on the next grid boundary can follow the next capture start.
@@ -695,15 +775,36 @@ class VisualLifecycleManager:
         text_state = self.classify_text(self._text)
         ranked = [item for item in visual_matches if item.get("kind") == "lifecycle" and
                   float(item.get("confidence", 0)) >= .75 and
-                  item.get("label") in {"title", "overlay", "loading", "active", "failure",
-                                        "success", "recovery", "uncertain"}]
-        ranked.sort(key=lambda item: float(item.get("similarity", 0)) * float(item.get("confidence", 0)),
-                    reverse=True)
-        visual = next((item for item in ranked if item.get("label") == "active"),
-                      ranked[0] if ranked else None)
+                  normalize_lifecycle_label(item.get("label")) is not None]
+        ranked = [{**item, "label": normalize_lifecycle_label(item.get("label")),
+                   "_evidence_score": float(item.get("similarity", 1.0)) *
+                                      float(item.get("confidence", 0.0))}
+                  for item in ranked]
+        ranked.sort(key=lambda item: item["_evidence_score"], reverse=True)
+        active = next((item for item in ranked if item["label"] == "active"), None)
+        other = next((item for item in ranked if item["label"] not in {"active", "uncertain"}), None)
+        visual = ranked[0] if ranked else None
+        if any(item["label"] == "uncertain" for item in ranked):
+            visual = next(item for item in ranked if item["label"] == "uncertain")
+        elif active is not None and other is not None:
+            difference = active["_evidence_score"] - other["_evidence_score"]
+            if abs(difference) < self.LIFECYCLE_CONFLICT_MARGIN:
+                visual = {**active, "label": "uncertain",
+                    "meaning": f"Conflicting active and {other['label']} visual evidence",
+                    "confidence": 0.0}
+            else:
+                visual = active if difference > 0 else other
+        if visual is not None:
+            visual.pop("_evidence_score", None)
         state = visual.get("label") if visual else text_state
         evidence: list[str] = []
-        if positive_gameplay_evidence:
+        capture = observation.captured_at_monotonic_s
+        pending_dispatch_is_future = bool(self._pending_action and capture is not None and any(
+            event.get("source_observation_id") == self._pending_observation_id and
+            _dispatch_matches(self._pending_action, event) and
+            event.get("input_dispatch_monotonic_s") is not None and
+            event["input_dispatch_monotonic_s"] > capture for event in _dispatch_events(observation)))
+        if positive_gameplay_evidence and not pending_dispatch_is_future:
             state = "active"
             evidence.append("explicit agent-visible gameplay confirmation")
         if text_state:
@@ -723,12 +824,17 @@ class VisualLifecycleManager:
         if state is None and (self.recovery_program_running or waiting):
             state = self.recovery_context_state
             evidence.append("bounded transition verification")
+        if state is None and self._pending_action is not None:
+            state = self.recovery_context_state
+            evidence.append("waiting for physical lifecycle dispatch confirmation")
         if self.state == "unknown" and bootstrap:
             self._initial_hash = getattr(features, "perceptual_hash", None)
-        startup_cue = (self._initial_hash is not None and
-                       self._initial_hash == getattr(features, "perceptual_hash", None))
-        if state is None and bootstrap and (self.state == "unknown" or
-                self.state == "title" and startup_cue and not self._ownership_timed_out):
+        if (state is None and bootstrap and self.state in {"unknown", "uncertain", "title"}
+                and self._initial_hash is not None and
+                getattr(features, "perceptual_hash", None) == self._initial_hash):
+            state = "title"
+            evidence.append("unchanged startup frame while lifecycle transition remains unconfirmed")
+        if state is None and bootstrap and self.state == "unknown":
             state = "title"
             evidence.append("explicit public start control at startup")
         if state is None and self.state == "recovery_exhausted":
@@ -752,6 +858,7 @@ class VisualLifecycleManager:
             self._attempts = self._failed_attempts = 0
             self._last_failed_t = None
             self._escalated_key = None
+            self._unresolved_state = None
         self._evidence_key = cue_key
         if state == "recovery_exhausted":
             state = self._unresolved_state
@@ -818,9 +925,12 @@ class VisualLifecycleManager:
         self._last_t = float(observation.t)
 
         if state == "active" and (previous_state != "active" or self._awaiting_transition):
+            recovery_confirmed = bool(self._last_dispatch_monotonic_s is not None and
+                observation.captured_at_monotonic_s is not None and
+                observation.captured_at_monotonic_s >= self._last_dispatch_monotonic_s)
             if self.recovery_program_running:
                 self.finish_recovery_program(observation)
-            self.metrics["successful_transitions"] += int(previous_state != "active")
+            self.metrics["successful_transitions"] += int(previous_state != "active" and recovery_confirmed)
             capture = observation.captured_at_monotonic_s
             dispatch = self._last_dispatch_monotonic_s
             if capture is not None and dispatch is not None and capture >= dispatch:
@@ -939,6 +1049,7 @@ class RejectionFeedback:
                 now: float, confirmed_dispatch: bool,
                 visual_rejection: dict[str, Any] | None = None,
                 observation_id: str | None = None, execution_id: str | None = None,
+                physical_dispatch_id: str | None = None,
                 certainty: float = 1.0, viewport=(1280, 720), cue_onset: bool | None = None) -> dict[str, Any] | None:
         cue_id, onset = self.begin_frame(text=text, visual_rejection=visual_rejection)
         if cue_onset is not None:
@@ -966,6 +1077,8 @@ class RejectionFeedback:
                      visual_rejection.get("meaning", text) if visual_rejection else text)[:240],
                  "signature_id": visual_rejection.get("signature_id") if visual_rejection else None,
                  "observation_id": observation_id, "execution_id": execution_id,
+                 "cue_observation_id": observation_id,
+                 "physical_dispatch_id": physical_dispatch_id,
                  "certainty": certainty, "cue_id": cue_id, "confirmed": True}
         self.events.append(event)
         return event

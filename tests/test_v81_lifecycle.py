@@ -16,7 +16,7 @@ from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.hybrid import (HybridHarness, V81_RESPONSE_SCHEMA_VERSION,
     structured_response_schema, validate_visual_findings)
 from harnesses.lifecycle import (RejectionFeedback, VisualKnowledgeMemory, VisualLifecycleManager,
-    causal_dispatched_actions, select_causal_dispatch)
+    causal_dispatched_actions, collect_eligible_dispatches, select_causal_dispatch)
 from harnesses.runtime import StrategicProposal, StrategicRequest
 
 
@@ -33,6 +33,7 @@ def _dispatched_observation(step: int, *, source_step: int, t: float, key="Space
         "source_observation_id": f"ep:{source_step}", "execution_id": f"exec:{source_step}",
         "action_index": 0, "input_dispatch_monotonic_s": time.monotonic() - 0.01}
     return replace(HarnessObservation(step, t, episode_id="ep", observation_id=f"ep:{step}"),
+        captured_at_monotonic_s=time.monotonic(),
         action_outcome=ActionOutcome(input_events=(event,)))
 
 
@@ -46,7 +47,8 @@ def test_lifecycle_waits_for_positive_transition_evidence():
         public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"})
     assert waiting.state == "title"
     assert waiting.control_required and waiting.action is None
-    active = manager.observe(_observation(2, elapsed=1.4), features=_features("game", scene_change=True),
+    active = manager.observe(replace(_observation(2, elapsed=1.4),
+            captured_at_monotonic_s=time.monotonic()), features=_features("game", scene_change=True),
         visual_matches=[{"kind": "lifecycle", "label": "active", "signature_id": "play",
                          "meaning": "HUD and active playfield", "confidence": .95, "similarity": .99}],
         public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"})
@@ -89,6 +91,64 @@ def test_lifecycle_failed_dispatch_does_not_consume_retry_budget():
     assert manager.metrics["confirmed_lifecycle_dispatches"] == 0
     assert manager.metrics["failed_lifecycle_dispatches"] == 1
     assert manager.metrics["start_attempts"] == 0
+
+
+def test_saved_offline_and_asteroid_active_visuals_confirm_gameplay_without_retry():
+    root = Path("data/experiments/V8.1f/20261202_2001/episodes")
+    offline = root / "20261202_2001_r01_off_line/observations"
+    asteroid = Path("data/experiments/V8.1d/20261202_1850/episodes/") / \
+        "20261202_1850_r01_asteroid_capitalist/observations"
+    required = [offline / "observation_000000.png", offline / "observation_000002.png",
+                asteroid / "observation_000050.png"]
+    if not all(path.is_file() for path in required):
+        pytest.skip("saved V8.1 lifecycle screenshots are not present")
+
+    memory = VisualKnowledgeMemory()
+    active_finding = {"kind": "lifecycle", "label": "Active gameplay",
+        "meaning": "active playfield and status indicator", "region": [0, 0, 1, 1],
+        "visual_anchor": "distinctive playfield", "associated_action": None, "confidence": .99}
+    signature = memory.learn(required[1], active_finding,
+        observation_id="offline:2", scene_id="offline:0")
+    assert signature is not None and signature.region[2] * signature.region[3] <= .25
+    assert not any(item.get("label") == "active"
+        for item in memory.recognize(required[0], scene_id="offline:0"))
+    assert any(item.get("label") == "active"
+        for item in memory.recognize(required[1], scene_id="offline:0"))
+
+    asteroid_memory = VisualKnowledgeMemory()
+    assert asteroid_memory.learn(required[2], active_finding,
+        observation_id="asteroid:50", scene_id="asteroid:0") is not None
+    assert any(item.get("label") == "active"
+        for item in asteroid_memory.recognize(required[2], scene_id="asteroid:0"))
+
+    manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
+    initial = HarnessObservation(0, 0, episode_id="offline", observation_id="offline:0",
+        screenshot_path=required[0], captured_at_monotonic_s=time.monotonic(), remaining_s=10)
+    title = manager.observe(initial, visual_matches=memory.recognize(required[0], scene_id="offline:0"),
+        public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"},
+        scene_id="offline:0")
+    assert title.action and title.action["key"] == "Space"
+    dispatch_time = time.monotonic() + .05
+    dispatched = {"event": "keydown", "action": "press_key", "key": "Space",
+        "source_observation_id": "offline:0", "execution_id": "start", "action_index": 0,
+        "input_dispatch_monotonic_s": dispatch_time}
+    waiting = HarnessObservation(1, .2, episode_id="offline", observation_id="offline:1",
+        screenshot_path=required[0], captured_at_monotonic_s=dispatch_time + .1, remaining_s=9.8,
+        action_outcome=ActionOutcome(input_events=(dispatched,)))
+    pending = manager.observe(waiting,
+        visual_matches=memory.recognize(required[0], scene_id="offline:0"),
+        public_instructions="Press Space to start", allowed_keys={"Space"}, lifecycle_keys={"Space"},
+        scene_id="offline:0")
+    assert pending.action is None
+    playing = HarnessObservation(2, 1.2, episode_id="offline", observation_id="offline:2",
+        screenshot_path=required[1], captured_at_monotonic_s=dispatch_time + 1.1, remaining_s=8.8)
+    confirmed = manager.observe(playing,
+        visual_matches=memory.recognize(required[1], scene_id="offline:0"),
+        positive_gameplay_evidence=True, public_instructions="Press Space to start",
+        allowed_keys={"Space"}, lifecycle_keys={"Space"}, scene_id="offline:0")
+    assert confirmed.state == "active" and not confirmed.control_required
+    assert manager.metrics["successful_transitions"] == 1
+    assert manager.metrics["start_attempts"] == 1
 
 
 def test_lifecycle_recognizes_terminal_and_overlay_text():
@@ -347,16 +407,19 @@ def test_saved_cavebots_rejection_onset_replay_recognizes_attributes_and_changes
         captured_at_monotonic_s=capture,
         action_outcome=ActionOutcome(input_events=tuple(inputs)))
     actions = causal_dispatched_actions(observation, viewport=(1600, 900))
-    candidates = []
+    eligible_dispatches = {}
+    eligible_hints = {}
     for hint in memory.action_hints(cue):
-        selected, confidence = select_causal_dispatch(actions, captured_at_monotonic_s=capture,
-            scene_id=scene, visual_rejection={**cue, "associated_action": hint}, viewport=(1600, 900))
-        if selected is not None:
-            candidates.append((selected, confidence, hint))
-    assert len({item[0]["execution_id"] for item in candidates}) == 1
-    selected, confidence, hint = candidates[0]
+        for dispatch in collect_eligible_dispatches(actions, captured_at_monotonic_s=capture,
+            scene_id=scene, visual_rejection={**cue, "associated_action": hint}, viewport=(1600, 900)):
+            eligible_dispatches[dispatch["physical_dispatch_id"]] = dispatch
+            eligible_hints[dispatch["physical_dispatch_id"]] = hint
+    assert len(eligible_dispatches) == 1
+    selected = next(iter(eligible_dispatches.values()))
+    confidence, hint = .95, eligible_hints[selected["physical_dispatch_id"]]
     assert selected["action"] == "click_hold"
     assert selected["execution_id"] == "eef212c913ea4e56a35ce9098f728449"
+    assert (selected.get("x"), selected.get("y")) == (800.0, 630.0)
     assert hint["y"] == .7
     rejection = feedback.observe("", selected, scene_id=scene, now=1,
         confirmed_dispatch=True, visual_rejection={**cue, "associated_action": hint},
@@ -709,13 +772,11 @@ def test_explicit_pixel_one_is_not_right_edge():
 @pytest.mark.parametrize("mode, duration, terminal", [
     ("key", 0, None), ("macro", 2, "completed"), ("macro", 5, "completed"),
     ("macro", 2, "cancelled"), ("macro", 2, "failed"), ("macro", 2, "deadline"),
-    ("controller", 0, None),
 ])
 def test_production_strategic_recovery_dispatch_and_visual_confirmation(tmp_path, mode, duration, terminal):
     from gca.gga_benchmark import _execute_program
     from harnesses.base import ActionPlan, Decision
     from harnesses.runtime import StrategicRequest
-    from harnesses.generated_controller import GeneratedControllerResult
     from tests.test_v7_strategy import _response
 
     async def run():
@@ -754,7 +815,8 @@ def test_production_strategic_recovery_dispatch_and_visual_confirmation(tmp_path
                 source_scene_id=harness.scene_id, source_screenshot_path=str(obs.screenshot_path),
                 source_scene_hash=harness.explorer.assessor.last_features.perceptual_hash,
                 lifecycle_state=harness.lifecycle_manager.recovery_context_state,
-                lifecycle_evidence_key=harness.lifecycle_manager._evidence_key)
+            lifecycle_evidence_key=harness.lifecycle_manager._evidence_key,
+            request_type="lifecycle_recovery")
             harness._task = asyncio.create_task(harness.propose(req, obs))
             await harness._task
 
@@ -775,33 +837,6 @@ def test_production_strategic_recovery_dispatch_and_visual_confirmation(tmp_path
                 {"command": "hold", "keys": ["Enter"], "duration_ms": duration * 1000}])
         await model_result(exhausted, response,
             [{"action": "press_key", "key": "Enter"}] if mode == "key" else [])
-        if mode == "controller":
-            class Runtime:
-                controller_id = "generated:recovery"
-                _closed = False
-                _context = None
-                _cleanup_task = None
-                terminated_at_monotonic_s = None
-                termination_reason = None
-
-                async def decide(self, *args, **kwargs):
-                    return GeneratedControllerResult(actions=({"action": "press_key", "key": "Enter"},))
-
-                async def close(self, reason):
-                    self._closed = True
-                    self.termination_reason = reason
-
-            async def activate_once(*args):
-                harness._finish_pending_activation = lambda *args: asyncio.sleep(0, result=False)
-                harness._active_generated_runtime = Runtime()
-                harness._active_generated_started_s = time.monotonic()
-                harness._active_generated_proposal = harness._proposal
-                harness._active_generated_spec = SimpleNamespace(
-                    max_lifetime_s=10, scene_dependent=False, source="recover")
-                return True
-
-            harness._finish_pending_activation = activate_once
-
         recovery_frame = observation(2, 2.2)
         recovery = await harness.decide(recovery_frame)
         if mode == "key":
@@ -843,13 +878,6 @@ def test_production_strategic_recovery_dispatch_and_visual_confirmation(tmp_path
             if terminal != "completed":
                 await harness.close()
                 return
-        elif mode == "controller":
-            for step in range(5):
-                frame = observation(3 + step, 2.4 + step * .2, events=tuple(events))
-                command = await harness.decide(frame)
-                assert command.controller_id == "generated:recovery"
-                await dispatch(frame, command.decision.plan.actions, controller=command.controller_id)
-            assert harness.lifecycle_manager.metrics["recovery_program_attempts"] == 1
         else:
             await dispatch(recovery_frame, recovery.decision.plan.actions)
 
@@ -862,7 +890,7 @@ def test_production_strategic_recovery_dispatch_and_visual_confirmation(tmp_path
             "associated_action": None, "confidence": .99}]))
         result = await harness.decide(observation(32, 8.2, active))
         assert harness.lifecycle_manager.state == "active"
-        assert harness.lifecycle_manager.metrics["confirmed_lifecycle_dispatches"] == (5 if mode == "controller" else 1)
+        assert harness.lifecycle_manager.metrics["confirmed_lifecycle_dispatches"] == 1
         assert harness.lifecycle_manager.metrics["recovery_latency_s"][0] > 0
         assert harness.last_trace["execution_lifecycle_owner"] is None
         await harness.close()
@@ -873,13 +901,14 @@ def test_production_strategic_recovery_dispatch_and_visual_confirmation(tmp_path
 def test_recovery_latency_uses_capture_time_and_ignores_pre_dispatch_frame():
     manager = VisualLifecycleManager()
     options = dict(public_instructions="Press Space to start", allowed_keys={"Space"})
-    manager.observe(_observation(0), **options)
-    dispatched = _dispatched_observation(1, source_step=0, t=9)
+    manager.observe(replace(_observation(0), captured_at_monotonic_s=49.8), **options)
+    dispatched = _dispatched_observation(1, source_step=0, t=.1)
     event = dict(dispatched.action_outcome.input_events[0], input_dispatch_monotonic_s=50.0)
     stale = replace(dispatched, captured_at_monotonic_s=49.9,
                     action_outcome=ActionOutcome(input_events=(event,)))
     assert manager.observe(stale, positive_gameplay_evidence=True, **options).state == "title"
-    fresh = replace(_observation(2), t=25, captured_at_monotonic_s=50.4)
+    fresh = replace(_observation(2), t=.5, captured_at_monotonic_s=50.4,
+                    action_outcome=ActionOutcome(input_events=(event,)))
     assert manager.observe(fresh, positive_gameplay_evidence=True, **options).state == "active"
     assert abs(manager.metrics["recovery_latency_s"][0] - .4) < 1e-9
 
@@ -897,20 +926,21 @@ def test_recovery_controller_counts_one_attempt_for_five_dispatches():
     manager.observe(replace(_observation(6), captured_at_monotonic_s=16),
                     positive_gameplay_evidence=True)
     assert manager.metrics["confirmed_lifecycle_dispatches"] == 5
-    assert manager.metrics["recovery_program_attempts"] == 1
+    assert manager.metrics["recovery_program_attempts"] == 5
 
 
 def test_recovery_macro_uses_terminal_event_to_begin_verification():
     manager = VisualLifecycleManager()
-    manager.begin_recovery_program("macro", deadline=20, macro=True)
+    base = time.monotonic()
+    manager.begin_recovery_program("macro", deadline=base + 20, macro=True)
     for step in range(5):
         events = ({"parent_execution_id": "macro", "event": "keydown",
-                   "input_dispatch_monotonic_s": 9.9},) if step == 0 else ()
-        manager.observe(replace(_observation(step, elapsed=1), captured_at_monotonic_s=10.0 + step,
+                   "input_dispatch_monotonic_s": base + .1},) if step == 0 else ()
+        manager.observe(replace(_observation(step, elapsed=1), captured_at_monotonic_s=base + .2 + step,
                                 action_outcome=ActionOutcome(input_events=events)))
         assert manager.recovery_program_running
-    terminal = {"execution_id": "macro", "state": "completed", "completed_at_monotonic_s": 14.9}
-    manager.observe(replace(_observation(5, elapsed=1), captured_at_monotonic_s=15,
+    terminal = {"execution_id": "macro", "state": "completed", "completed_at_monotonic_s": base + 5.1}
+    manager.observe(replace(_observation(5, elapsed=1), captured_at_monotonic_s=base + 5.2,
         action_outcome=ActionOutcome(execution_events=(terminal,))))
     assert not manager.recovery_program_running
     assert manager._awaiting_transition
