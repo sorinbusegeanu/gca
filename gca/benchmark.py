@@ -495,6 +495,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--tactical-model", default="qwen3.5-0.8b-tactical",
                         help="catalog profile for the fast tactical VLM")
     result.add_argument("--tactical-endpoint", help="OpenAI-compatible tactical endpoint; overrides profile/environment")
+    result.add_argument("--tactical-server-interpreter", default=None,
+                        help="Python interpreter used for benchmark-managed SGLang; defaults to the current interpreter")
     result.add_argument("--tactical-precision", choices=("auto", "bfloat16", "float16", "float32"),
                         default="bfloat16", help="dtype for a benchmark-managed tactical SGLang server")
     result.add_argument("--tactical-startup-timeout-s", type=float, default=600.0)

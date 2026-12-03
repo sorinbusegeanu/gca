@@ -175,12 +175,17 @@ aggregate, scoring coverage, screenshot-capture mean/p95, decision mean/p95,
 observation-to-action mean/p95, effective actions/second, model-call count, total
 tokens, and execution-error/decision-timeout counts. Record times in seconds except
 screenshot latency in milliseconds. Use `N/A` when historical or backend data is not
-available; do not estimate missing measurements. Keep per-game traces and recordings
-under `data/experiments/V1/<run-id>/`, preserve all prior table rows, and compare the
-new version with its predecessor.
+available; do not estimate missing measurements. Keep per-game traces and evidence
+under `data/experiments/<version>/<run-id>/`, preserve all prior table rows, and
+compare the new version with its predecessor. Benchmark artifact profile `lean` is
+the default: it writes one authoritative asynchronous trace and selected screenshots
+while keeping gameplay frames in a bounded RAM ring. `diagnostic` enables video,
+continuous screenshots, detailed sidecars and full request records. Optional lean
+artifacts must be marked intentionally omitted in ABTI; historical runs without a
+profile use diagnostic compatibility rules.
 
 Use the shared metric definitions: screenshot latency spans capture request through
-persisted agent-available image; decision latency spans agent decision start to
+agent-available image (RAM in lean mode); decision latency spans agent decision start to
 decision result; observation-to-action spans screenshot capture start to scheduling
 the first successful high-level action; effective actions/second counts successfully
 completed high-level action commands divided by episode duration. Skipped decisions

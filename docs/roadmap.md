@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.7
+# GCA Development Roadmap — Revision 2.9
 
 **Revision date:** 2026-12-03
 **Status:** Authoritative development roadmap  
@@ -17,6 +17,8 @@
 | 2.5 | 2026-12-03 | Adds V8.6.1 corrections for immutable frame consistency, RAM-first observations, asynchronous screenshot archival, periodic fallback preprocessing and independent visual consumers. |
 | 2.6 | 2026-12-03 | Adds V8.6.2 corrections for asynchronous archive fallback, source-frame evidence consistency, fresh entity snapshots and worker reuse across sequential games. |
 | 2.7 | 2026-12-03 | Adds V8.7 fast tactical VLM and dual-model arbitration, with independent local inference, source-frame recommendations and CPU fallback; makes V8.7 canonical. |
+| 2.8 | 2026-12-03 | Adds lean/diagnostic benchmark artifact profiles, RAM-first gameplay screenshots, selective asynchronous visual evidence and compact authoritative traces; makes V8.8 canonical. |
+| 2.9 | 2026-12-03 | Corrects tactical endpoint fallback, image ownership, request deduplication and lean trace retention; makes V8.8.1 canonical. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -76,6 +78,8 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.6.1 | Correct event-driven visual processing | Implemented and unit-tested; runtime performance awaits benchmark validation. |
 | V8.6.2 | Event-driven runtime corrections | Implemented and unit-tested; runtime performance awaits benchmark validation. |
 | V8.7 | Fast tactical VLM and dual-model arbitration | Implemented with mocked multimodal backend and deterministic tests; SGLang/model compatibility and gameplay effectiveness await live validation. |
+| V8.8 | Lightweight benchmark instrumentation and evidence retention | Implemented and unit-tested; storage reduction and gameplay-thread overhead await measurement in a standard benchmark. |
+| V8.8.1 | Runtime reliability and instrumentation corrections | Implemented with mocked regression tests; SGLang compatibility, gameplay storage and latency targets await runtime validation. |
 | V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
 | V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
 | V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
@@ -325,6 +329,26 @@ For planned capabilities, each initiative must additionally:
 - **Dependencies:** V8.6 immutable RGB frames; V8.3 contextual preferences; V8.4/V8.5 arbitration and execution persistence; existing `tools.serve_model` local serving command.
 - **Acceptance:** Matched enabled/disabled runs should report tactical latency, image/text tokens, actual dispatch contribution and per-game objective progress while preserving 200 ms boundaries and CPU fallback. Compare with V8.6.2 at equal model, duration, games and seeds before claiming gameplay benefit.
 
+### V8.8 — Lightweight benchmark instrumentation and evidence retention (F2/F7/F8)
+
+- **Status:** Implemented with deterministic tests; artifact size and gameplay overhead have not been benchmark-measured.
+- **Profiles:** `lean` is default; `diagnostic` restores detailed screenshot/video/model artifacts. Both benchmark CLIs accept `--artifact-profile lean|diagnostic`. Historical runs without a profile are treated as diagnostic.
+- **Gameplay images:** Lean capture avoids persistent screenshot writes. A bounded tmpfs ring supplies existing path-based consumers; tactical inference uses the immutable in-memory frame. At most 100 unique selected JPEGs per episode are retained for initial/final states, lifecycle changes, objective outcomes, failures and selected strategic decisions.
+- **Trace:** `trace.jsonl` is authoritative. Lean mode routes observations, decisions, evaluator samples, inputs, model lifecycle and capability events into bounded asynchronous batches, omits redundant JSONL sidecars and per-decision cumulative metric snapshots, and does not build a timeline automatically. `python -m tools.trace.render` can build the timeline on demand.
+- **Pressure and metrics:** Essential events can replace queued nonessential diagnostics; the gameplay thread never writes trace files synchronously. Trace metrics record enqueue overhead, serialization, writer utilization, queue peak, drop counts, bytes and flush status. Storage totals are reported by category after gameplay.
+- **Validation:** Tests cover lean/diagnostic ABTI inventory, no-persistence capture, bounded trace queuing, compact model events, JPEG evidence resolution and historical artifact access. No benchmark was run, so the 200 MiB, 90% reduction and <1 ms targets remain unverified.
+- **Dependencies:** V8.6 RAM frames and asynchronous archive writer; V8.7 tactical in-memory image input; ABTI trace-based checks.
+- **Acceptance:** Standard four-game results report storage and instrumentation overhead; target <200 MiB, >90% reduction from the 2.4 GiB baseline, <1 ms mean enqueue overhead per decision and zero essential event loss under normal load, without score or capability changes.
+
+### V8.8.1 — Runtime reliability and instrumentation corrections (F2/F5/F7/F8)
+
+- **Status:** Implemented with deterministic unit coverage; no gameplay or live inference was run.
+- **Tactical fallback:** Managed SGLang accepts an explicit Python interpreter. Failed startup/warm-up disables tactical requests while CPU/program/strategic paths continue; a bounded endpoint health check is required before recovery. Startup errors preserve interpreter, command and log location.
+- **Image lifecycle:** HTTP inference consumes the current immutable frame bytes directly. Missing optional historical screenshots no longer block inference, VLM history does not delete capture-store-owned paths, and per-episode RAM frame storage is released after episode consumers finish.
+- **Trace and model records:** Lean request/response identities are deduplicated, queued payloads are deep snapshots, write/flush failures and essential event loss are counted, tactical events enter the authoritative trace, and tactical metrics in benchmark results are bounded summaries.
+- **Evidence:** Lean strategic screenshot references point to frame/observation identities instead of writing a second copy. Selected screenshot retention reports success only after the asynchronous archive confirms the file exists, and reserves part of the 100-image budget for prioritized events.
+- **Validation:** Mock tests cover profile selection, tactical disabled/failure/recovery state, interpreter override, in-memory HTTP image encoding, capture-path ownership, lean record deduplication and payload snapshots. Runtime SGLang compatibility, actual tactical dispatch effectiveness, slow-storage behavior, and storage/overhead targets remain for a later authorized benchmark.
+
 ### V9 — Spatial understanding and world modelling (F2/F3)
 
 - **Scope:** Build game-independent image algorithms for interface/object detection, position, movement, appearance and state; track multiple entities; model spatial relationships, obstacles and navigable regions; maintain confidence/provenance-aware episode-local world state; update from screenshots and actual action effects; discover and reuse visual algorithms across games.
@@ -393,7 +417,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. New canonical development uses V8.6.2; ABTI's default version follows the central benchmark profile constant.
+Completed run labels and experiment identities remain immutable. New canonical development uses V8.8.1; ABTI's default version follows the central benchmark profile constant.
 
 ## Roadmap-aware ABTI and progression
 

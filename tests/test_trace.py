@@ -63,12 +63,27 @@ def test_lean_profile_uses_compact_authoritative_trace_without_sidecars(tmp_path
     metrics = writer.close()
     assert not (tmp_path / "model_requests.jsonl").exists()
     event = json.loads((tmp_path / "trace.jsonl").read_text().splitlines()[0])
-    assert event["event_type"] == "artifact.model_requests"
+    assert event["event_type"] == "model.request"
     assert event["correlations"]["request_id"] == "req"
     assert "image_base64" not in event["payload"]
     assert len(event["payload"]["context_summary"]) <= 2000
     assert metrics["bytes_written"] == (tmp_path / "trace.jsonl").stat().st_size
     assert metrics["serialization_s"] >= 0 and metrics["queue_peak"] >= 1
+
+
+def test_lean_trace_snapshots_payloads_and_deduplicates_request_lifecycle(tmp_path: Path):
+    writer = TraceWriter(tmp_path, run_id="r", game_id="g", episode_id="e",
+                         artifact_profile="lean")
+    payload = {"request_id": "req", "nested": {"value": 1}}
+    writer.emit("model.request", payload, correlations={"request_id": "req"})
+    payload["nested"]["value"] = 2
+    writer.append_artifact_jsonl("model_requests.jsonl", {
+        "request_id": "req", "nested": {"value": 3}})
+    metrics = writer.close()
+    rows = [json.loads(line) for line in writer.path.read_text().splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["payload"]["nested"]["value"] == 1
+    assert metrics["written"] == 1 and metrics["flush_complete"]
 
 
 def test_critical_trace_events_evict_diagnostic_events_without_sync_disk_fallback(tmp_path: Path):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from io import BytesIO
 from dataclasses import replace
 import json
 import logging
@@ -72,6 +73,14 @@ class CUAClient:
             data_url=f"data:{mime};base64,{encoded}",
             image_base64=encoded,
         )
+
+    @staticmethod
+    def _observation_bytes(path: Path, raw: bytes) -> Observation:
+        with Image.open(BytesIO(raw)) as image:
+            width, height = image.size
+            mime = Image.MIME.get(image.format, "image/jpeg")
+        encoded = base64.b64encode(raw).decode("ascii")
+        return Observation(path, width, height, f"data:{mime};base64,{encoded}", encoded)
 
     @classmethod
     def _plain(cls, value: Any, seen: set[int] | None = None) -> Any:
@@ -196,21 +205,24 @@ class CUAClient:
         screenshot_path: Path,
         context_entries: list[ContextEntry] | None = None,
         deadline_monotonic_s: float | None = None,
+        screenshot_bytes: bytes | None = None,
     ) -> list[Action]:
         # VLMHarness runs this blocking method in a worker thread. Cancelling the
         # coroutine cannot stop that thread, so serialize access to the per-episode
         # interaction trace until the provider call finishes or its transport timeout.
         with self._request_lock:
             return self._get_actions_locked(screenshot_path, context_entries,
-                                            deadline_monotonic_s)
+                                            deadline_monotonic_s, screenshot_bytes)
 
     def _get_actions_locked(
         self,
         screenshot_path: Path,
         context_entries: list[ContextEntry] | None = None,
         deadline_monotonic_s: float | None = None,
+        screenshot_bytes: bytes | None = None,
     ) -> list[Action]:
-        observation = self._observation(screenshot_path)
+        observation = (self._observation_bytes(screenshot_path, screenshot_bytes)
+                       if screenshot_bytes is not None else self._observation(screenshot_path))
         context = list(context_entries or [])
         attempt_events: list[dict[str, Any]] = []
         for attempt in range(1, 4):

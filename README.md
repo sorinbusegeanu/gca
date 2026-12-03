@@ -48,6 +48,8 @@ measured results from the previous baseline.
 | V8.6.1 | Correct event-driven visual processing | Frame-consistent RAM observations, asynchronous archival, screencast fallback processing and independent visual workers; full unit suite passed. |
 | V8.6.2 | Event-driven runtime corrections | Correct asynchronous archive fallback, source-frame evidence gating, fresh entity snapshots and reusable worker lifecycle. |
 | V8.7 | Fast tactical VLM and dual-model arbitration | Implemented with deterministic mocked-backend tests; local Qwen/SGLang compatibility and gameplay effect await live validation. See [`docs/experiments/V8.7.md`](docs/experiments/V8.7.md). |
+| V8.8 | Lightweight benchmark instrumentation and evidence retention | Lean and diagnostic profiles implemented and unit-tested; storage/overhead targets await benchmark measurement. See [`docs/experiments/V8.8.md`](docs/experiments/V8.8.md). |
+| V8.8.1 | Runtime reliability and instrumentation corrections | Tactical fallback, RAM-backed inference, selective evidence and compact tracing corrections; full runtime targets await benchmark validation. See [`docs/experiments/V8.8.1.md`](docs/experiments/V8.8.1.md). |
 | V9 | Spatial understanding and world modelling (F2, F3) | Planned |
 | V10 | Persistent skills and cross-game reuse (F4, F6, F9) | Planned |
 | V11 | Performance and policy optimization (F5, F8, F9) | Planned |
@@ -291,14 +293,14 @@ V7 event cooldown, periodic review and approximate context budget are configurab
 `--strategic-context-token-budget`. See [`docs/experiments/V7.md`](docs/experiments/V7.md)
 for validation evidence, results and remaining limitations.
 
-V8.7 is the canonical complete-system profile: all implemented entity discovery,
+V8.8.1 is the canonical complete-system profile: all implemented entity discovery,
 tracking, dynamic CPU candidates, semantic learning, reusable behaviours,
 productive persistence, mechanics experiments, continuous capture, objective
 reward/coaching and tactical inference are enabled. It uses the corrected V8.1b
 strategic coaching contract, GPT-6-Luna medium, a separate Qwen/Qwen3.5-0.8B
 tactical model, four official games, one 300-second run per game, seed 67 and
-headless execution. Both `.venv/bin/python -m tools.abti.cli benchmark` and the
-explicit `--version V8.7` command select this profile. Use `--runs N` for explicit
+headless execution, with lean artifact retention by default. Both `.venv/bin/python -m tools.abti.cli benchmark` and the
+explicit `--version V8.8.1` command select this profile. Use `--runs N` for explicit
 repetitions and `--no-tactical-vlm` for a controlled ablation. Start the local
 tactical server with `.venv/bin/python -m tools.serve_model --model
 qwen3.5-0.8b-tactical --port 30001`, or configure `GCA_TACTICAL_ENDPOINT` / the
@@ -307,7 +309,7 @@ timed games. Installed SGLang multimodal-template compatibility still needs live
 verification; a warm-up failure is recorded and the CPU agent continues. V8.2a/b/c
 remain optional reward ablations (observe, learn, coach). ABTI reports tactical
 latency, request validity, recommendation age, token usage and dispatched actions
-when present. No canonical V8.7 gameplay result has been recorded. See
+when present. `--artifact-profile diagnostic` enables recordings, full model records and detailed visual evidence; `--artifact-profile lean` is the default. Lean runs retain up to 100 event-selected screenshots per episode and render timelines on demand with `python -m tools.trace.render`. No canonical V8.8.1 gameplay result has been recorded. See
 [`docs/experiments/V8.7.md`](docs/experiments/V8.7.md), the V8.6.2 foundation
 [`docs/experiments/V8.6.2.md`](docs/experiments/V8.6.2.md),
 [`docs/experiments/V8.6.md`](docs/experiments/V8.6.md), the historical

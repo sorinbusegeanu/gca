@@ -91,7 +91,7 @@ def test_unversioned_standard_gga_dry_run_resolves_canonical_v88(tmp_path, capsy
         "--output", str(tmp_path / "default-v88")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.8"
+    assert config["benchmark_version"] == "V8.8.1"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300
@@ -132,6 +132,12 @@ def test_v86_profile_setup_uses_model_profile_path_before_gameplay(tmp_path, mon
     assert all(value for name, value in config["capabilities"].items()
                if name != "tactical_vlm")
     assert config["capabilities"]["tactical_vlm"] is False
+    # Exercise result aggregation as part of benchmark initialization. A prior
+    # V8.6 run reached this path but crashed because the tactical metrics
+    # aggregator had not been defined in the loaded runner revision.
+    results = json.loads((tmp_path / "run" / "results.json").read_text())
+    assert results["hybrid_metrics"]["tactical_vlm"]["requests"] == 0
+    assert results["hybrid_metrics"]["tactical_vlm"]["latency_s"]["count"] == 0
 
 
 def test_sample_frames_archives_capture_bytes_without_waiting_for_capture_path(tmp_path):

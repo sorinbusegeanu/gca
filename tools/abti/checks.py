@@ -107,18 +107,19 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     version = str(config.get("benchmark_version") or "")
     v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
     v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
-    if version in {"V8.7", "V8.8"}:
+    if version in {"V8.7", "V8.8", "V8.8.1"}:
         expected.update({"agent": "hybrid", "hybrid_config": "V8.1",
             "hybrid_response_mode": "v8.1b-coaching",
             "response_contract_version": "gca-v8.1b-minimal-v1",
             "objective_reward_mode": "coach", "backend": "codex_cli",
             "reasoning_effort": "medium", "model_thinking": "medium",
             "repeat_seed_policy": "same base seed for every repetition",
-            **({"artifact_profile": "lean"} if version == "V8.8" else {}),
             "capabilities": {name: True for name in (
                 "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
                 "semantic_learning", "reusable_behaviors", "productive_persistence",
                 "mechanics_experiments", "continuous_capture", "tactical_vlm")}})
+        if version in {"V8.8", "V8.8.1"}:
+            expected["artifact_profile"] = "lean"
     elif v82_base:
         expected.update({"runs": 1, "agent": "hybrid", "hybrid_config": "V8.1",
             "hybrid_response_mode": "v8.1b-coaching",
@@ -171,7 +172,11 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             same = actual == value
         if not same:
             mismatches.append({"field": key, "actual": actual, "expected": value})
-    if version == "V8.7":
+    artifact_profile = config.get("artifact_profile", "diagnostic")
+    if artifact_profile not in {"lean", "diagnostic"}:
+        mismatches.append({"field": "artifact_profile", "actual": artifact_profile,
+                           "expected": "lean or diagnostic"})
+    if version in {"V8.7", "V8.8", "V8.8.1"}:
         tactical = config.get("tactical_vlm") or {}
         for key, value in {"enabled": True, "model": "Qwen/Qwen3.5-0.8B",
                            "precision": "bfloat16", "thinking": "off"}.items():

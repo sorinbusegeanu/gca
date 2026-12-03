@@ -80,6 +80,7 @@ def _parser() -> argparse.ArgumentParser:
                            help="enable/disable V8.7 fast tactical inference")
     benchmark.add_argument("--tactical-model", help="catalog tactical model profile")
     benchmark.add_argument("--tactical-endpoint", help="external OpenAI-compatible tactical endpoint")
+    benchmark.add_argument("--tactical-server-interpreter", help="Python interpreter for managed SGLang")
     benchmark.add_argument("--tactical-precision", choices=("auto", "bfloat16", "float16", "float32"))
     benchmark.add_argument("--tactical-timeout-s", type=float)
     benchmark.add_argument("--tactical-startup-timeout-s", type=float)
@@ -143,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
             command.append("--tactical-vlm" if args.tactical_vlm else "--no-tactical-vlm")
         for option, value in (("--tactical-model", args.tactical_model),
                               ("--tactical-endpoint", args.tactical_endpoint),
+                              ("--tactical-server-interpreter", args.tactical_server_interpreter),
                               ("--tactical-precision", args.tactical_precision),
                               ("--tactical-timeout-s", args.tactical_timeout_s),
                               ("--tactical-startup-timeout-s", args.tactical_startup_timeout_s)):

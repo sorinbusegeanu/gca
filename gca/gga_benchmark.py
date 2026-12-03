@@ -70,7 +70,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.8"
+DEFAULT_CURRENT_VERSION = "V8.8.1"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -215,6 +215,16 @@ _VERSION_EXECUTION_PROFILES = {
         "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
         "agent": "hybrid", "tactical_vlm": True,
         "artifact_profile": "lean",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True,
+            "tactical_vlm": True}},
+    "V8.8.1": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid", "tactical_vlm": True, "artifact_profile": "lean",
         "capabilities": {"entity_discovery": True, "entity_tracking": True,
             "dynamic_cpu_candidates": True, "semantic_learning": True,
             "reusable_behaviors": True, "productive_persistence": True,
@@ -445,6 +455,24 @@ def _write_jsonl(path: Path, event: dict[str, Any]) -> None:
             if event.get("screenshot_references"):
                 payload["screenshot_frame_ids"] = [item.get("frame_id") for item in
                     event["screenshot_references"] if isinstance(item, dict)]
+        elif kind == "decisions":
+            keep = {"step", "elapsed_s", "decision_started_monotonic_s",
+                "decision_completed_monotonic_s", "inference_latency_s", "decision_latency_s",
+                "screenshot_capture_latency_s", "action", "observation_id", "source_frame_id",
+                "executed_actions", "usage", "finish_reason", "controller_id", "proposal_valid",
+                "assessment", "macro_runtime", "timeout", "error", "selected_execution_mode"}
+            payload = {key: value for key, value in event.items() if key in keep}
+            hybrid = event.get("hybrid") or {}
+            if isinstance(hybrid, dict):
+                payload["hybrid"] = {key: hybrid.get(key) for key in (
+                    "scene_id", "selected_execution_mode", "lifecycle", "objective_reward_events",
+                    "action_effects", "guidance_effect", "tactical_recommendation",
+                    "generated_controller_id", "generated_controller_result",
+                    "execution_lifecycle_owner") if hybrid.get(key) is not None}
+            explorer = event.get("explorer") or {}
+            if isinstance(explorer, dict):
+                payload["explorer"] = {key: explorer.get(key) for key in (
+                    "trial_horizon_s", "selected_action_index") if explorer.get(key) is not None}
         writer.emit(event_type, payload, elapsed_s=event.get("elapsed_s", event.get("t")),
                     correlations=correlations,
                     critical=event_type in {"input.dispatched", "evaluator.score", "action.execution"})
@@ -1097,6 +1125,12 @@ async def _run_game(
     trace_writer = TraceWriter(episode_dir, run_id=run_id, game_id=game.game_id,
                                episode_id=episode_id, artifact_profile=artifact_profile)
     setattr(harness, "trace_writer", trace_writer)
+    if isinstance(harness, HybridHarness):
+        harness.tactical_worker.event_sink = lambda kind, payload: trace_writer.emit(
+            kind, payload, elapsed_s=max(0.0, time.monotonic() - trace_writer.started),
+            correlations={key: payload.get(key) for key in
+                ("request_id", "episode_id", "observation_id", "source_frame_id", "execution_id")
+                if payload.get(key) is not None}, critical=kind == "tactical.response")
     if os.environ.get("GCA_DATASET_CAPTURE") == "1":
         from tools.prompt_eval.dataset_capture import EpisodeRequestJournal
         request_journal = EpisodeRequestJournal(episode_dir, trace_writer)
@@ -1118,7 +1152,16 @@ async def _run_game(
         if capture is None or not capture.compressed_data:
             return
         frame_id = int(capture.metadata.get("frame_id", -1))
-        if frame_id < 0 or frame_id in evidence_frame_ids or len(evidence_frame_ids) >= 100:
+        priority = reason in {"initial_state", "final_state", "decision_timeout",
+            "decision_or_controller_failure", "action_rejection_or_learning",
+            "objective_reward", "controller_failure_or_handoff", "lifecycle_transition"}
+        cap = 100 if priority else 90
+        if frame_id < 0 or frame_id in evidence_frame_ids or len(evidence_frame_ids) >= cap:
+            if frame_id >= 0 and len(evidence_frame_ids) >= cap:
+                trace_writer.emit("evidence.screenshot_dropped", {
+                    "frame_id": frame_id, "observation_id": observation_id,
+                    "reason": "episode_evidence_limit", "priority": reason},
+                    correlations={"observation_id": observation_id}, critical=True)
             return
         evidence_frame_ids.add(frame_id)
         def encode_jpeg() -> bytes:
@@ -1136,6 +1179,14 @@ async def _run_game(
                 trace_writer.emit("evidence.screenshot_dropped", {
                     "frame_id": frame_id, "observation_id": observation_id,
                     "reason": "archive_queue_full", "priority": reason},
+                    correlations={"observation_id": observation_id}, critical=True)
+                evidence_frame_ids.discard(frame_id)
+                return
+            persisted = await manager.await_screenshot_paths((target,))
+            if not persisted or not target.is_file():
+                trace_writer.emit("evidence.screenshot_dropped", {
+                    "frame_id": frame_id, "observation_id": observation_id,
+                    "reason": "archive_write_failed", "priority": reason},
                     correlations={"observation_id": observation_id}, critical=True)
                 evidence_frame_ids.discard(frame_id)
                 return
@@ -1717,6 +1768,8 @@ async def _run_game(
             _write_jsonl(observation_path, {
                 "step": observations - 1,
                 "observation_id": observation.observation_id,
+                "frame_id": capture_metadata.get("frame_id"),
+                "episode_id": episode_id,
                 "elapsed_s": round(obs_t, 4),
                 "remaining_s": round(remaining, 4),
                 "screenshot": (str(screenshot_alias.relative_to(episode_dir))
@@ -1725,6 +1778,8 @@ async def _run_game(
                 "screenshot_capture_latency_s": round(screenshot_latency, 6),
                 "capture_started_monotonic_s": capture_start,
                 "capture_completed_monotonic_s": capture_completed,
+                "capture_source": capture_metadata.get("source"),
+                "capture_timestamp_uncertain": capture_metadata.get("timestamp_uncertain"),
                 "loop_started_monotonic_s": loop_started_at,
                 "boundary_wait_completed_monotonic_s": boundary_wait_completed_at,
                 "pre_capture_completed_monotonic_s": pre_capture_completed_at,
@@ -1983,6 +2038,7 @@ async def _run_game(
                 previous_result = {"actions": [], "errors": [{"reason": f"action validation: {exc}"}]}
             _write_jsonl(trace_path, {
                 "step": decisions - 1,
+                "source_frame_id": capture_metadata.get("frame_id"),
                 "elapsed_s": round(obs_t, 4),
                 "decision_started_monotonic_s": call_started,
                 "decision_completed_monotonic_s": time.monotonic(),
@@ -2282,14 +2338,17 @@ async def _run_game(
                         execution_context=execution_context,
                         release_owner=release_owner,
                     )
+                    tactical_recommendation = ((harness.last_trace.get("tactical_recommendation") or {})
+                        if isinstance(harness, HybridHarness) else {})
                     if (isinstance(harness, HybridHarness) and selected_candidate_id and
-                            harness.last_trace.get("tactical_recommendation", {}).get("selected") and
-                            harness.last_trace.get("tactical_recommendation", {}).get("candidate_id") == selected_candidate_id and
-                            len(executed_actions) > 0):
+                            tactical_recommendation.get("selected") and
+                            tactical_recommendation.get("candidate_id") == selected_candidate_id and
+                            any(event.get("event") in {"keydown", "mousedown", "input_dispatched"}
+                                for event in execution_events_since_observation)):
                         tactical_metrics = harness.metrics.get("tactical") or {}
                         tactical_metrics["dispatched"] = int(tactical_metrics.get("dispatched", 0)) + 1
                         tactical_event = {
-                            "request_id": harness.last_trace.get("tactical_recommendation", {}).get("request_id"),
+                            "request_id": tactical_recommendation.get("request_id"),
                             "candidate_id": selected_candidate_id,
                             "execution_id": execution_id,
                             "observation_id": observation.observation_id,
@@ -2367,7 +2426,7 @@ async def _run_game(
                         critical=event_type in {"controller.lifecycle", "macro.lifecycle"})
             response_events = list(harness.metrics.get("model_response_events", []))
             response_artifact = None
-            if response_events:
+            if response_events and artifact_profile == "diagnostic":
                 response_path = episode_dir / "model_responses.jsonl"
                 request_path = episode_dir / "model_requests.jsonl"
                 if not response_path.exists():
@@ -2437,6 +2496,15 @@ async def _run_game(
                 context_key = harness.explorer._context_key(features) if features is not None else None
                 harness.metrics["tactical_memory_summary"] = harness.tactical_memory.summary(
                     scene_id=harness.scene_id, context_key=context_key)
+        hybrid_episode_metrics = dict(harness.metrics) if isinstance(harness, HybridHarness) else None
+        if artifact_profile == "lean" and isinstance(hybrid_episode_metrics, dict):
+            tactical = dict(hybrid_episode_metrics.get("tactical") or {})
+            tactical["request_event_count"] = len(tactical.get("events", ()))
+            tactical["dispatch_event_count"] = len(tactical.get("dispatch_events", ()))
+            tactical["selection_event_count"] = len(tactical.get("selection_events", ()))
+            for key in ("events", "dispatch_events", "selection_events"):
+                tactical.pop(key, None)
+            hybrid_episode_metrics["tactical"] = tactical
         episode_result = {
             "game_id": game.game_id,
             "title": game.title,
@@ -2481,7 +2549,7 @@ async def _run_game(
             },
             "tokens": (dict(harness.metrics.get("tokens", {}))
                        if isinstance(harness, HybridHarness) else usage),
-            "hybrid": (dict(harness.metrics) if isinstance(harness, HybridHarness) else None),
+            "hybrid": hybrid_episode_metrics,
             "latency_s": {
                 "observation_mean": _mean(observation_latency),
                 "observation_p95": _percentile(observation_latency, 0.95),
@@ -2591,14 +2659,9 @@ async def _run_game(
             with contextlib.suppress(Exception):
                 render_episode(episode_dir)
         if ram_store is not None:
-            if isinstance(harness, HybridHarness):
-                stores = getattr(harness, "_abti_ram_screenshot_stores", None)
-                if stores is None:
-                    stores = []
-                    setattr(harness, "_abti_ram_screenshot_stores", stores)
-                stores.append(ram_store)
-            else:
-                ram_store.close()
+            # finish_episode has already drained strategic/controller consumers;
+            # release this episode's temporary frame storage before the next game.
+            ram_store.close()
     if episode_result is not None:
         episode_result["artifact_profile"] = artifact_profile
         episode_result["trace_metrics"] = trace_metrics
@@ -2665,15 +2728,21 @@ def _latency_distribution(values: list[float]) -> dict[str, float | int | None]:
 
 
 def _aggregate_tactical_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    per_game = {str(row.get("game_id")): dict((row.get("hybrid") or {}).get("tactical") or {})
-                for row in rows if (row.get("hybrid") or {}).get("tactical") is not None}
+    per_game = {}
+    for row in rows:
+        tactical = (row.get("hybrid") or {}).get("tactical")
+        if tactical is None:
+            continue
+        per_game[str(row.get("game_id"))] = {key: value for key, value in tactical.items()
+            if key not in {"events", "dispatch_events", "selection_events", "request_events"}}
     latency = [float(value) for metrics in per_game.values()
                for value in metrics.get("latency_s", [])]
     ages = [float(value) for metrics in per_game.values()
             for value in metrics.get("recommendation_age_s", [])]
-    events = [event for metrics in per_game.values() for event in metrics.get("events", [])]
-    dispatches = [event for metrics in per_game.values()
-                  for event in metrics.get("dispatch_events", [])]
+    request_event_count = sum(int(metrics.get("request_event_count", 0))
+                              for metrics in per_game.values())
+    dispatch_event_count = sum(int(metrics.get("dispatch_event_count", 0))
+                               for metrics in per_game.values())
     return {
         "requests": sum(int(item.get("requests", 0)) for item in per_game.values()),
         "valid": sum(int(item.get("valid", 0)) for item in per_game.values()),
@@ -2683,7 +2752,7 @@ def _aggregate_tactical_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "errors": sum(int(item.get("errors", 0)) for item in per_game.values()),
         "accepted": sum(int(item.get("accepted", 0)) for item in per_game.values()),
         "selected": sum(int(item.get("selected", 0)) for item in per_game.values()),
-        "dispatched": len(dispatches),
+        "dispatched": sum(int(item.get("dispatched", 0)) for item in per_game.values()),
         "cpu_agreement": sum(int(item.get("cpu_agreement", 0)) for item in per_game.values()),
         "latency_s": {**_latency_distribution(latency),
                       "p99": _percentile(latency, .99)},
@@ -2694,8 +2763,8 @@ def _aggregate_tactical_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
                          if any(item.get("image_tokens_available") for item in per_game.values()) else None),
         "output_tokens": sum(int(item.get("output_tokens", 0)) for item in per_game.values()),
         "gpu_telemetry_available": bool(per_game),
-        "dispatch_events": dispatches,
-        "request_events": events,
+        "request_event_count": request_event_count,
+        "dispatch_event_count": dispatch_event_count,
         "per_game": per_game,
     }
 
@@ -2983,6 +3052,10 @@ async def run_gga_benchmark(args) -> int:
         "precision": getattr(args, "tactical_precision", "bfloat16"), "thinking": "off",
         "server_ownership": "external" if tactical_endpoint_external else
             "managed_local" if tactical_enabled else "disabled",
+        "server_interpreter": (getattr(args, "tactical_server_interpreter", None)
+                                or sys.executable) if tactical_enabled else None,
+        "server_log": str(output / "tactical_server.log")
+                      if tactical_enabled and not tactical_endpoint_external else None,
         "startup_timeout_s": float(getattr(args, "tactical_startup_timeout_s", 600.0)),
         "timeout_s": float(getattr(args, "tactical_timeout_s", 2.5)),
         "recommendation_ttl_s": float(getattr(args, "tactical_ttl_s", 2.0)),
@@ -3146,16 +3219,22 @@ async def run_gga_benchmark(args) -> int:
             endpoint=tactical_endpoint,
             precision=getattr(args, "tactical_precision", "bfloat16"),
             startup_timeout_s=float(getattr(args, "tactical_startup_timeout_s", 600.0)),
+            interpreter=getattr(args, "tactical_server_interpreter", None),
             log_path=output / "tactical_server.log")
         try:
             ownership = await tactical_server_manager.ensure_ready()
             config["tactical_vlm"]["server_ownership"] = ownership
         except Exception as exc:
-            tactical_server_error = f"{type(exc).__name__}: {exc}"[:400]
+            tactical_server_error = f"{type(exc).__name__}: {exc}"[:800]
             config["tactical_vlm"]["server_ownership"] = "startup_failed"
             config["tactical_vlm"]["server_error"] = tactical_server_error
+            config["tactical_vlm"]["server_interpreter"] = tactical_server_manager.interpreter
+            config["tactical_vlm"]["server_command"] = list(tactical_server_manager.command)
+            config["tactical_vlm"]["server_log"] = str(output / "tactical_server.log")
             print("Tactical SGLang startup failed; CPU gameplay will continue: " +
-                  tactical_server_error, flush=True)
+                  f"{tactical_server_error}; interpreter={tactical_server_manager.interpreter}; "
+                  f"command={list(tactical_server_manager.command)!r}; "
+                  f"log={output / 'tactical_server.log'}", flush=True)
         (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     all_runs: list[dict[str, Any]] = []
     for run_index in range(run_count):
@@ -3216,17 +3295,32 @@ async def run_gga_benchmark(args) -> int:
         ) if agent_kind == "vlm" else AdaptiveExplorer(ExplorerConfig(seed=current_seed)))
         if tactical_enabled and tactical_server_error:
             warmup = {"status": "failed", "error": tactical_server_error}
+            harness.tactical_worker.set_available(False, tactical_server_error)
             config["tactical_vlm"]["warmup"] = warmup
             (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         elif tactical_enabled:
             try:
                 warmup = await harness.tactical_worker.warmup()
                 warmup["status"] = "complete"
+                harness.tactical_worker.set_available(True)
             except Exception as exc:
                 warmup = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"[:300]}
+                harness.tactical_worker.set_available(False, warmup["error"])
                 print("Tactical VLM warm-up failed; CPU gameplay will continue and tactical requests will retry: "
                       + warmup["error"], flush=True)
             config["tactical_vlm"]["warmup"] = warmup
+            if warmup.get("status") == "failed":
+                config["tactical_vlm"]["server_error"] = warmup.get("error")
+                config["tactical_vlm"]["server_interpreter"] = (
+                    getattr(args, "tactical_server_interpreter", None) or sys.executable)
+                config["tactical_vlm"]["server_log"] = (
+                    str(output / "tactical_server.log") if tactical_server_manager else None)
+            config["tactical_vlm"].setdefault("server_interpreter",
+                getattr(args, "tactical_server_interpreter", None) or sys.executable)
+            config["tactical_vlm"].setdefault("server_command",
+                list(tactical_server_manager.command) if tactical_server_manager else None)
+            config["tactical_vlm"].setdefault("server_log",
+                str(output / "tactical_server.log") if not tactical_endpoint_external else None)
             (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         game_results = []
         for index, game_id in enumerate(selected_ids):
@@ -3550,6 +3644,19 @@ async def run_gga_benchmark(args) -> int:
         f"`{results['metrics']['decision_timeouts']}`",
         "",
     ]
+    tactical_report = config.get("tactical_vlm") or {}
+    if tactical_report.get("enabled"):
+        lines.extend([
+            f"- Tactical endpoint startup/warm-up: `{tactical_report.get('server_ownership')}` / "
+            f"`{(tactical_report.get('warmup') or {}).get('status')}`",
+        ])
+        if tactical_report.get("server_error"):
+            lines.append(
+                f"- Tactical startup error: `{tactical_report['server_error']}`; "
+                f"interpreter `{tactical_report.get('server_interpreter')}`; "
+                f"command `{json.dumps(tactical_report.get('server_command'))}`; "
+                f"server log `{tactical_report.get('server_log')}`"
+            )
     if agent_kind == "hybrid":
         hybrid = results["hybrid_metrics"]
         lines.extend([
@@ -3666,7 +3773,43 @@ async def run_gga_benchmark(args) -> int:
                 f"{visual['frame_age_mean_s']} | {visual['preprocessing_mean_s']} | "
                 f"{visual['max_queue_occupancy']} | {visual['dropped_frames']} |")
     (output / "results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    render_tree(output)
+    if artifact_profile == "diagnostic":
+        render_tree(output)
+    else:
+        # Count the complete run directory, including configuration, summaries,
+        # telemetry and trace metrics, rather than only episode payloads.
+        category_bytes = dict(results["artifact_storage"]["bytes_by_category"])
+        episode_bytes = sum(category_bytes.values())
+        run_metadata_bytes = 0
+        for artifact in output.rglob("*"):
+            if not artifact.is_file() or "episodes" in artifact.relative_to(output).parts:
+                continue
+            run_metadata_bytes += artifact.stat().st_size
+        category_bytes["run_metadata"] = run_metadata_bytes
+        storage = results["artifact_storage"]
+        storage["bytes_by_category"] = category_bytes
+        storage["total_bytes"] = episode_bytes + run_metadata_bytes
+        storage["total_mib"] = round(storage["total_bytes"] / (1024 * 1024), 3)
+        storage["target_met"] = storage["total_bytes"] < 200 * 1024 * 1024
+        storage_line = (f"- Artifact storage ({artifact_profile}): `{storage['total_mib']}` MiB; "
+                        f"categories `{json.dumps(category_bytes, sort_keys=True)}`; "
+                        f"instrumentation enqueue `{storage['instrumentation_overhead_mean_ms_per_decision']}` "
+                        "ms/decision")
+        lines.extend([storage_line, ""])
+        (output / "results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        # The report itself is part of run_metadata; refresh its byte count once
+        # after writing the storage summary.
+        run_metadata_bytes = sum(
+            artifact.stat().st_size for artifact in output.rglob("*")
+            if artifact.is_file() and "episodes" not in artifact.relative_to(output).parts
+        )
+        category_bytes["run_metadata"] = run_metadata_bytes
+        storage["total_bytes"] = episode_bytes + run_metadata_bytes
+        storage["total_mib"] = round(storage["total_bytes"] / (1024 * 1024), 3)
+        storage["target_met"] = storage["total_bytes"] < 200 * 1024 * 1024
+        (output / "results.json").write_text(
+            json.dumps(results, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+            encoding="utf-8")
     if benchmark_version:
         native_inference_errors = any(
             (row.get("hybrid") or {}).get("inference_errors")

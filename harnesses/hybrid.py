@@ -3411,12 +3411,13 @@ class HybridHarness:
                     generated_started = time.monotonic()
                     materialize = getattr(self, "_materialize_screenshot_paths", None)
                     if materialize is not None:
-                        image_paths = [observation.screenshot_path or observation.screenshot_archive_path]
-                        image_paths.extend(Path(entry.image_path) for entry in observation.memory_context
-                            if getattr(entry, "type", None) == "image" and getattr(entry, "image_path", None))
-                        image_paths.extend(Path(path) for _, path in observation.frame_history)
-                        image_paths = [Path(path) for path in image_paths if path]
-                        if not await materialize(tuple(dict.fromkeys(image_paths))):
+                        current_path = observation.screenshot_path or observation.screenshot_archive_path
+                        image_paths = [Path(current_path)] if current_path else []
+                        optional_paths = [Path(entry.image_path) for entry in observation.memory_context
+                            if getattr(entry, "type", None) == "image" and getattr(entry, "image_path", None)]
+                        optional_paths.extend(Path(path) for _, path in observation.frame_history)
+                        image_paths.extend(path for path in optional_paths if path.is_file())
+                        if not image_paths or not await materialize(tuple(dict.fromkeys(image_paths))):
                             raise RuntimeError("controller observation images were not archived")
                     generated = await active_runtime.decide(
                         observation,
@@ -5815,11 +5816,12 @@ class HybridHarness:
                 async with asyncio.timeout(timeout_s):
                     materialize = getattr(self, "_materialize_screenshot_paths", None)
                     if materialize is not None:
-                        paths = [observation.screenshot_path]
-                        paths.extend(Path(entry.image_path) for entry in observation.memory_context
-                            if getattr(entry, "type", None) == "image" and getattr(entry, "image_path", None))
-                        paths.extend(Path(path) for _, path in observation.frame_history)
-                        if not await materialize(tuple(dict.fromkeys(paths))):
+                        paths = [observation.screenshot_path] if observation.screenshot_path else []
+                        optional_paths = [Path(entry.image_path) for entry in observation.memory_context
+                            if getattr(entry, "type", None) == "image" and getattr(entry, "image_path", None)]
+                        optional_paths.extend(Path(path) for _, path in observation.frame_history)
+                        paths.extend(path for path in optional_paths if path.is_file())
+                        if not paths or not await materialize(tuple(dict.fromkeys(paths))):
                             raise RuntimeError("queued observation screenshots were not archived before VLM use")
                     decision = await self.vlm.step(observation)
             finally:
@@ -5920,10 +5922,17 @@ class HybridHarness:
                 source_refs.append({"path": str(observation.screenshot_path), "role": "current"})
             for source_ref in source_refs:
                 role, source = source_ref.get("role", "historical"), source_ref.get("path")
-                if source is None or not Path(source).is_file():
-                    continue
-                refs.append({"path": trace_writer.archive_screenshot(Path(source)),
-                             "role": role, "captured_at_gameplay_s": source_ref.get("captured_at_gameplay_s")})
+                if trace_writer.artifact_profile == "lean":
+                    frame_id = (observation.visual_frame.frame_id if role == "current" and
+                        observation.visual_frame is not None else source_ref.get("frame_id"))
+                    refs.append({"frame_id": frame_id,
+                        "observation_id": request.observation_id,
+                        "role": role,
+                        "captured_at_gameplay_s": source_ref.get("captured_at_gameplay_s"),
+                        "retention": "selective_evidence"})
+                elif source is not None and Path(source).is_file():
+                    refs.append({"path": trace_writer.archive_screenshot(Path(source)),
+                                 "role": role, "captured_at_gameplay_s": source_ref.get("captured_at_gameplay_s")})
             response_record["screenshot_references"] = refs
             request_record = {
                 "request_id": request.request_id,

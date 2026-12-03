@@ -1,6 +1,7 @@
 import asyncio
 import base64
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,14 +17,25 @@ from harnesses.tactical import (
 )
 
 
-def test_tactical_profile_is_sglang_bf16_and_v87_is_canonical():
+def test_tactical_profile_is_sglang_bf16_and_v881_is_canonical():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V8.8"
+    assert DEFAULT_CURRENT_VERSION == "V8.8.1"
+    profile_config = _version_execution_profile("V8.8.1")
+    assert profile_config["artifact_profile"] == "lean"
+    assert profile_config["capabilities"]["tactical_vlm"] is True
     assert _version_execution_profile("V8.7")["capabilities"]["tactical_vlm"] is True
+
+
+def test_current_profile_uses_v881_all_four_games_300s_seed67_and_lean():
+    profile = _version_execution_profile("V8.8.1")
+    assert profile["duration_s_per_game"] == 300 and profile["runs"] == 1
+    assert profile["repeat_same_seed"] is True
+    assert profile["artifact_profile"] == "lean" and profile["tactical_vlm"] is True
+    assert all(profile["capabilities"].values())
 
 
 def test_abti_accepts_recorded_v87_dual_model_configuration():
@@ -41,6 +53,26 @@ def test_abti_accepts_recorded_v87_dual_model_configuration():
             "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
             "semantic_learning", "reusable_behaviors", "productive_persistence",
             "mechanics_experiments", "continuous_capture", "tactical_vlm")},
+        "tactical_vlm": {"enabled": True, "model": "Qwen/Qwen3.5-0.8B",
+            "precision": "bfloat16", "thinking": "off"},
+        "duration_s_per_game": 300,
+    }
+    assert _profile_mismatches(config) == []
+
+
+def test_abti_accepts_v881_lean_configuration():
+    from tools.abti.checks import _profile_mismatches
+    config = {
+        "benchmark_version": "V8.8.1", "games": ["asteroid_capitalist", "blarglike", "cavebots", "off_line"],
+        "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna",
+        "agent": "hybrid", "hybrid_config": "V8.1", "hybrid_response_mode": "v8.1b-coaching",
+        "response_contract_version": "gca-v8.1b-minimal-v1", "objective_reward_mode": "coach",
+        "backend": "codex_cli", "reasoning_effort": "medium", "model_thinking": "medium",
+        "repeat_seed_policy": "same base seed for every repetition", "artifact_profile": "lean",
+        "capabilities": {name: True for name in (
+            "entity_discovery", "entity_tracking", "dynamic_cpu_candidates", "semantic_learning",
+            "reusable_behaviors", "productive_persistence", "mechanics_experiments",
+            "continuous_capture", "tactical_vlm")},
         "tactical_vlm": {"enabled": True, "model": "Qwen/Qwen3.5-0.8B",
             "precision": "bfloat16", "thinking": "off"},
         "duration_s_per_game": 300,
@@ -138,6 +170,9 @@ class _FakeClient:
         return self.response, {"prompt_tokens": 44, "completion_tokens": 1,
                                "prompt_tokens_details": {"image_tokens": 30}}
 
+    def health_check(self, timeout_s=1.0):
+        return not self.fail
+
     def close(self):
         pass
 
@@ -164,6 +199,29 @@ def test_worker_recommendation_is_fresh_contextual_and_consumed_once():
             rec.action["key"] = "ArrowLeft"
         assert worker.take_valid(observation, scene_id="scene-1", objective="goal-1",
                                  current_candidates=current, now_s=11.0) is None
+        await worker.close()
+    asyncio.run(scenario())
+
+
+def test_unavailable_tactical_endpoint_has_terminal_request_record_without_static_prompt():
+    async def scenario():
+        client = _FakeClient()
+        client.health_check = lambda timeout_s=1.0: False
+        worker = TacticalWorker(TacticalConfig(enabled=True), client)
+        events = []
+        worker.event_sink = lambda kind, payload: events.append((kind, payload))
+        worker.set_available(False, "startup failed")
+        worker._health_check_after_s = 0
+        observation = _observation()
+        worker.submit(observation, objective="collect", candidates=(
+            ("left", {"action": "press_key", "key": "ArrowLeft"}),))
+        await worker._task
+        request = next(payload for kind, payload in events if kind == "tactical.request")
+        response = next(payload for kind, payload in events if kind == "tactical.response")
+        assert request["request_id"] == response["request_id"]
+        assert response["state"] == "endpoint_unavailable"
+        assert "system_prompt" not in request
+        assert client.calls == []
         await worker.close()
     asyncio.run(scenario())
 
@@ -204,9 +262,24 @@ def test_worker_failure_keeps_cpu_path_unblocked_and_episode_reset_isolated():
         worker.client.fail = False
         worker.client.response = "1"
         new = _observation("episode-new", 1, capture_s=20)
+        await asyncio.sleep(.3)
         worker.submit(new, objective="survive", candidates=candidates)
+        if worker._task and not worker._task.done():
+            await worker._task
         await worker._task
         assert worker.recommendation.episode_id == "episode-new"
+        await worker.close()
+    asyncio.run(scenario())
+
+
+def test_tactical_disabled_worker_never_sends_requests():
+    async def scenario():
+        client = _FakeClient()
+        worker = TacticalWorker(TacticalConfig(enabled=False), client)
+        worker.submit(_observation(), objective="survive",
+            candidates=(("left", {"action": "press_key", "key": "ArrowLeft"}),))
+        await asyncio.sleep(0)
+        assert not client.calls
         await worker.close()
     asyncio.run(scenario())
 
@@ -245,12 +318,36 @@ def test_server_manager_starts_and_stops_owned_local_server():
 
         manager = TacticalServerManager(profile_name="qwen3.5-0.8b-tactical",
             endpoint="http://127.0.0.1:30001/v1", precision="bfloat16",
-            startup_timeout_s=1, probe=lambda _: next(probes), spawn=spawn)
+            startup_timeout_s=1, interpreter="/opt/gca-torch/bin/python",
+            probe=lambda _: next(probes), spawn=spawn)
         assert await manager.ensure_ready() == "managed_local"
         assert "--model" in captured["args"]
         assert "qwen3.5-0.8b-tactical" in captured["args"]
+        assert captured["args"][0] == "/opt/gca-torch/bin/python"
         assert captured["args"][captured["args"].index("--port") + 1] == "30001"
         await manager.close()
         assert process.terminated
         assert manager.process is None
     asyncio.run(scenario())
+
+
+def test_compatible_http_inference_can_use_in_memory_screenshot_bytes():
+    from agents.client import CUAClient
+    image = Image.new("RGB", (7, 5), "purple")
+    stream = BytesIO()
+    image.save(stream, format="JPEG")
+    observation = CUAClient._observation_bytes(Path("/tmp/nonexistent-capture.jpg"), stream.getvalue())
+    assert observation.width == 7 and observation.height == 5
+    assert observation.data_url.startswith("data:image/jpeg;base64,")
+
+
+def test_vlm_history_trim_does_not_delete_capture_store_owned_images(tmp_path):
+    from collections import deque
+    from harnesses.vlm.harness import VLMConfig, VLMHarness
+    image_path = tmp_path / "shared-frame.jpg"
+    image_path.write_bytes(b"owned by frame store")
+    harness = object.__new__(VLMHarness)
+    harness.config = VLMConfig(history_steps=1, images_max=1)
+    harness._screenshots = deque([image_path, tmp_path / "newer.jpg"])
+    harness._trim_screenshots()
+    assert image_path.exists()

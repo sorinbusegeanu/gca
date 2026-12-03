@@ -10,6 +10,7 @@ import asyncio
 import atexit
 import base64
 import contextlib
+from collections import deque
 from dataclasses import dataclass, replace
 from io import BytesIO
 import re
@@ -170,6 +171,14 @@ class TacticalHTTPClient:
             raise ValueError("tactical response content is not text")
         return content, dict(data.get("usage") or {})
 
+    def health_check(self, timeout_s: float = 1.0) -> bool:
+        try:
+            response = self._session.get(self.config.endpoint.rstrip("/") + "/models",
+                                         timeout=timeout_s)
+            return 200 <= int(response.status_code) < 300
+        except Exception:
+            return False
+
     def close(self) -> None:
         self._session.close()
 
@@ -178,6 +187,7 @@ class TacticalServerManager:
     """Start the catalogued local SGLang endpoint when none is already available."""
     def __init__(self, *, profile_name: str, endpoint: str, precision: str = "bfloat16",
                  startup_timeout_s: float = 600.0, log_path: Path | None = None,
+                 interpreter: str | None = None,
                  probe: Callable[[str], Any] | None = None,
                  spawn: Callable[..., Any] | None = None):
         if precision not in {"auto", "bfloat16", "float16", "float32"}:
@@ -189,6 +199,8 @@ class TacticalServerManager:
         self.precision = precision
         self.startup_timeout_s = startup_timeout_s
         self.log_path = log_path
+        self.interpreter = str(interpreter or __import__("sys").executable)
+        self.command: tuple[str, ...] = ()
         self._probe_override = probe
         self._spawn_override = spawn
         self.process: Any | None = None
@@ -219,13 +231,14 @@ class TacticalServerManager:
         host, port = parsed.hostname or "127.0.0.1", parsed.port or (443 if parsed.scheme == "https" else 80)
         command = ["-m", "tools.serve_model", "--model", self.profile_name,
                    "--host", host, "--port", str(port), "--dtype", self.precision]
+        self.command = (self.interpreter, *command)
         if self.log_path is not None:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             self.log_handle = self.log_path.open("ab")
         spawn = self._spawn_override or asyncio.create_subprocess_exec
         kwargs = {"stdout": self.log_handle or asyncio.subprocess.DEVNULL,
                   "stderr": self.log_handle or asyncio.subprocess.STDOUT}
-        self.process = await spawn(__import__("sys").executable, *command, **kwargs)
+        self.process = await spawn(self.interpreter, *command, **kwargs)
         self.ownership = "managed_local"
         deadline = time.monotonic() + self.startup_timeout_s
         while time.monotonic() < deadline:
@@ -273,12 +286,34 @@ class TacticalWorker:
         self._generation = 0
         self._consumed: set[str] = set()
         self._last_frame_encoded: tuple[str, int, str] | None = None
+        self.available = bool(config.enabled)
+        self.unavailable_reason: str | None = None
+        self._health_check_after_s = 0.0
+        self._recorded_request_ids: set[str] = set()
+        self._recorded_response_ids: set[str] = set()
+        self.event_sink: Callable[[str, dict[str, Any]], Any] | None = None
+
+    def _emit_event(self, kind: str, record: dict[str, Any]) -> None:
+        if self.event_sink is None:
+            return
+        try:
+            self.event_sink(kind, dict(record))
+        except Exception:
+            # Instrumentation must not interrupt autonomous CPU gameplay.
+            return
+
+    def set_available(self, available: bool, reason: str | None = None) -> None:
+        self.available = bool(available)
+        self.unavailable_reason = None if available else (reason or "endpoint unavailable")
+        self._health_check_after_s = time.monotonic() + (0.0 if available else 0.25)
 
     async def warmup(self) -> dict[str, Any]:
         """Warm the already-running local/external endpoint before timed gameplay."""
         started = time.monotonic()
+        image_data_url, _ = await asyncio.to_thread(encode_tactical_image,
+            Image.new("RGB", (32, 32), "black"), max_size=self.config.max_image_size)
         text, _ = await asyncio.to_thread(self.client.request, text="Actions:\n0 abstain",
-            image_data_url=encode_tactical_image(Image.new("RGB", (32, 32), "black"))[0],
+            image_data_url=image_data_url,
             candidate_count=0)
         parse_tactical_alias(text, 0)
         return {"latency_s": time.monotonic() - started, "response": text.strip()}
@@ -289,6 +324,10 @@ class TacticalWorker:
         self.recommendation = None
         self._consumed.clear()
         self._last_frame_encoded = None
+        self._recorded_request_ids.clear()
+        self._recorded_response_ids.clear()
+        # Endpoint availability is process-level state and must survive the
+        # harness's sequential per-game episode resets.
         self.metrics = {
             "requests": 0, "valid": 0, "invalid": 0, "expired": 0,
             "abstained": 0, "errors": 0, "latency_s": [],
@@ -337,23 +376,54 @@ class TacticalWorker:
                 "request_id": request_id, "state": "sent", "episode_id": episode_id,
                 "observation_id": observation_id, "source_frame_id": frame_id,
                 "source_capture_s": capture_s, "scene_id": scene_id,
-                "objective_id": objective, "system_prompt": TACTICAL_SYSTEM_PROMPT,
+                # The static prompt is defined once by the tactical protocol;
+                # traces retain its version rather than copying it per request.
+                "objective_id": objective, "prompt_version": "tactical-v1",
                 "user_prompt": text,
                 "candidate_mapping": [{"alias": alias, "candidate_id": candidate_id,
                     "action": dict(action)} for alias, candidate_id, action in mapping],
             }
-            self.metrics["events"].append(event_record)
+            if request_id not in self._recorded_request_ids:
+                self._recorded_request_ids.add(request_id)
+                self.metrics["events"].append(event_record)
+                if len(self.metrics["events"]) > 64:
+                    del self.metrics["events"][:-64]
+                self._emit_event("tactical.request", event_record)
             try:
+                if not self.available:
+                    if time.monotonic() < self._health_check_after_s:
+                        continue
+                    health_check = getattr(self.client, "health_check", None)
+                    healthy = (await asyncio.to_thread(health_check, 1.0)
+                               if callable(health_check) else False)
+                    self._health_check_after_s = time.monotonic() + 1.0
+                    if not healthy:
+                        event_record.update({"state": "endpoint_unavailable",
+                                             "error": self.unavailable_reason})
+                        if request_id not in self._recorded_response_ids:
+                            self._recorded_response_ids.add(request_id)
+                            self._emit_event("tactical.response", event_record)
+                        continue
+                    self.set_available(True)
                 cached = self._last_frame_encoded
                 if cached is None or cached[0] != episode_id or cached[1] != frame_id:
-                    data_url, size = encode_tactical_image(frame.rgb_image(),
-                        max_size=self.config.max_image_size)
+                    data_url, size = await asyncio.to_thread(encode_tactical_image,
+                        frame.rgb_image(), max_size=self.config.max_image_size)
                     self._last_frame_encoded = (episode_id, frame_id, data_url)
                 else:
                     data_url = cached[2]
-                response, usage = await asyncio.wait_for(asyncio.to_thread(
+                http_task = asyncio.create_task(asyncio.to_thread(
                     self.client.request, text=text, image_data_url=data_url,
-                    candidate_count=len(mapping)), timeout=self.config.timeout_s + .25)
+                    candidate_count=len(mapping)))
+                try:
+                    response, usage = await asyncio.wait_for(asyncio.shield(http_task),
+                        timeout=self.config.timeout_s + .25)
+                except TimeoutError:
+                    # Keep the one-request invariant until the bounded HTTP call
+                    # itself has returned, even though the asyncio wait timed out.
+                    with contextlib.suppress(Exception):
+                        await http_task
+                    raise
                 alias = parse_tactical_alias(response, len(mapping))
                 completed = time.monotonic()
                 if generation != self._generation:
@@ -373,6 +443,8 @@ class TacticalWorker:
                 self.metrics["requests"] += 1
                 self.metrics["valid"] += 1
                 self.metrics["latency_s"].append(completed - started)
+                if len(self.metrics["latency_s"]) > 256:
+                    del self.metrics["latency_s"][:-256]
                 input_tokens = int(usage.get("prompt_tokens", usage.get("input_tokens", 0)) or 0)
                 if image_tokens is not None:
                     self.metrics["text_input_tokens"] += max(0, input_tokens - int(image_tokens))
@@ -395,11 +467,15 @@ class TacticalWorker:
                     "usage": usage, "validation": "valid",
                     "image_tokens": image_tokens,
                 })
+                if request_id not in self._recorded_response_ids:
+                    self._recorded_response_ids.add(request_id)
+                    self._emit_event("tactical.response", event_record)
             except asyncio.CancelledError:
                 return
             except Exception as exc:
                 if generation != self._generation:
                     continue
+                self.set_available(False, f"{type(exc).__name__}: {exc}"[:300])
                 self.metrics["requests"] += 1
                 self.metrics["errors"] += 1
                 self.metrics["invalid"] += 1
@@ -408,6 +484,7 @@ class TacticalWorker:
                 event_record.update({"state": "failed",
                     "error": f"{type(exc).__name__}: {exc}"[:300],
                     "latency_s": time.monotonic() - started})
+                self._emit_event("tactical.response", event_record)
 
     def take_valid(self, observation: Any, *, scene_id: str, objective: str,
                    current_candidates: tuple[dict[str, Any], ...],

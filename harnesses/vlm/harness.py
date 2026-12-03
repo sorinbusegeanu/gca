@@ -295,12 +295,17 @@ class VLMHarness:
             await self._capture_prepared_request(observation, screenshot, context_entries)
             request_deadline = (observation.public_info or {}).get(
                 "inference_deadline_monotonic_s")
-            actions = await asyncio.to_thread(
-                self._client.get_actions,
-                screenshot,
-                context_entries,
-                request_deadline,
-            )
+            memory_image = None
+            if (getattr(self.profile, "backend", None) == "http_chat" and
+                    observation.visual_frame is not None):
+                memory_image = observation.visual_frame.compressed_rgb
+            if memory_image is None:
+                actions = await asyncio.to_thread(self._client.get_actions,
+                    screenshot, context_entries, request_deadline)
+            else:
+                actions = await asyncio.to_thread(self._client.get_actions,
+                    screenshot, context_entries, request_deadline,
+                    screenshot_bytes=memory_image)
             trace = self._client.pop_logged_interaction() or {}
             thinking = trace.get("thinking")
             thinking = thinking if isinstance(thinking, str) else None
@@ -419,14 +424,16 @@ class VLMHarness:
     def _trim_screenshots(self) -> None:
         keep = min(self.config.images_max, self.config.history_steps)
         while len(self._screenshots) > keep:
-            self._screenshots.popleft().unlink(missing_ok=True)
+            # The path belongs to the capture/frame store. It may still be
+            # referenced by an asynchronous strategic request or controller.
+            self._screenshots.popleft()
 
     def _clear_state(self) -> None:
         self._memory.clear()
         self._steps = 0
         self._notes = None
         while self._screenshots:
-            self._screenshots.popleft().unlink(missing_ok=True)
+            self._screenshots.popleft()
 
 
 def _merged(*parts: Mapping[str, Any]) -> dict[str, Any]:

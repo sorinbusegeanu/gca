@@ -380,10 +380,10 @@ def test_canonical_v88_is_default_complete_profile_and_abti_matches():
     from gca.gga_benchmark import (DEFAULT_CURRENT_VERSION,
         _VERSION_EXECUTION_PROFILES, _resolve_version_execution_profile)
     from tools.abti.cli import _parser as abti_parser
-    assert DEFAULT_CURRENT_VERSION == "V8.8"
+    assert DEFAULT_CURRENT_VERSION == "V8.8.1"
     assert abti_parser().parse_args(["benchmark"]).version == DEFAULT_CURRENT_VERSION
     assert abti_parser().parse_args(["benchmark"]).runs == 1
-    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8"])
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.1"])
     assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
     profile = _VERSION_EXECUTION_PROFILES[DEFAULT_CURRENT_VERSION]
@@ -393,13 +393,13 @@ def test_canonical_v88_is_default_complete_profile_and_abti_matches():
     assert args.hybrid_response_mode == "v8.1b-coaching"
     assert args.objective_reward_mode == "coach"
     assert all(getattr(args, name) for name in profile["capabilities"])
-    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8",
+    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.1",
         "--no-continuous-capture", "--objective-reward-mode", "learn"])
     assert _resolve_version_execution_profile(ablated, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
     assert not ablated.continuous_capture and ablated.objective_reward_mode == "learn"
     # Direct benchmark and ABTI both resolve through this exact shared profile.
-    assert abti_parser().parse_args(["benchmark", "--version", "V8.8"]).version == DEFAULT_CURRENT_VERSION
+    assert abti_parser().parse_args(["benchmark", "--version", "V8.8.1"]).version == DEFAULT_CURRENT_VERSION
 
 
 def test_abti_references_are_selected_for_matching_duration(tmp_path, monkeypatch):
