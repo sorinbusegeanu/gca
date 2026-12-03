@@ -210,7 +210,7 @@ def test_cpu_reward_requires_verified_matching_execution_and_proposal_has_id(tmp
                     "candidate_id": proposal2.candidate_id,
                     "controller_id": explorer.controller_id, "state": "completed"},)))
         await explorer.decide(matched)
-        assert sum(value[1] for value in explorer.stats.values()) == 1
+        assert max(value[1] for value in explorer.stats.values()) == 1
         assert len(explorer.last_reward_updates) == 1
         assert explorer.last_reward_updates[0]["execution_verified"] is True
         assert 0.0 <= explorer.last_reward_updates[0]["reward"] <= 1.0

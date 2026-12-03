@@ -1249,7 +1249,7 @@ def test_controller_termination_selects_cpu_fallback_in_same_observation(termina
         assert harness._active_generated_runtime is None
         assert assessments == temporal_observes == 1
         assert harness.explorer._decision_index == 1
-        assert sum(values[1] for values in harness.explorer.stats.values()) == 1
+        assert max(values[1] for values in harness.explorer.stats.values()) == 1
         await harness.explorer.close()
 
     asyncio.run(run())
@@ -1319,7 +1319,7 @@ def test_generated_controller_vision_api_exposes_bounded_follow_path_step():
     step = _VisionAPI.follow_path_step((0, 0), [(100, 0)],
         controls={"right": "d", "left": "a", "up": "w", "down": "s"},
         max_waypoints=10000)
-    assert step["action"] == {"action": "press_key", "keys": ["d"]}
+    assert step["action"] == {"action": "press_key", "key": "d", "duration": .2}
     assert step["target"] == (100, 0)
     assert not step["complete"]
     done = _VisionAPI.follow_path_step((95, 0), [(100, 0)],

@@ -81,6 +81,9 @@ class AdaptiveExplorer:
         self.stats: dict[tuple[str, str], list[float]] = {}
         self.exploration_reward_sums: dict[tuple[str, str], float] = {}
         self.controllability_reward_sums: dict[tuple[str, str], float] = {}
+        self.exploration_reward_counts: dict[tuple[str, str], int] = {}
+        self.controllability_reward_counts: dict[tuple[str, str], int] = {}
+        self._counted_trial_ids: set[str] = set()
         self.objective_reward_stats: dict[tuple[str, str], list[float]] = {}
         self._candidate_contexts: dict[str, str] = {}
         self.last_reward_updates: list[dict[str, Any]] = []
@@ -94,6 +97,7 @@ class AdaptiveExplorer:
         self._base_candidates: list[dict[str, Any]] = []
         self._semantic_context: tuple[str, ...] = ()
         self._allowed_keys: set[str] = set()
+        self._continuous_keys: set[str] = set()
         self._allow_mouse = False
         self.survival_assessor = SurvivalAssessor()
         self.last_survival_signal = None
@@ -102,6 +106,7 @@ class AdaptiveExplorer:
         self._decision_index = 0
         self.recovery_count = 0
         self._active_trial_action: int | None = None
+        self._active_trial_candidate_id: str | None = None
         self._active_trial_remaining = 0
         self._active_trial_id: str | None = None
         self.last_trial_horizon_s = 0.2
@@ -194,6 +199,9 @@ class AdaptiveExplorer:
         self.stats.clear()
         self.exploration_reward_sums.clear()
         self.controllability_reward_sums.clear()
+        self.exploration_reward_counts.clear()
+        self.controllability_reward_counts.clear()
+        self._counted_trial_ids.clear()
         self.objective_reward_stats.clear()
         self._candidate_contexts.clear()
         self.duration_levels.clear()
@@ -205,6 +213,7 @@ class AdaptiveExplorer:
         self._decision_index = 0
         self.recovery_count = 0
         self._active_trial_action = None
+        self._active_trial_candidate_id = None
         self._active_trial_remaining = 0
         self._active_trial_id = None
         self._guidance = None
@@ -232,6 +241,8 @@ class AdaptiveExplorer:
                          int(getattr(definition, "height", 720)))
         self.objective_categories = self.parse_objectives(self.public_brief)
         self._allowed_keys = {normalize_key(key) for key in (getattr(controls, "allowed_keys", ()) or ())}
+        self._continuous_keys = {normalize_key(key) for key, kind in
+            (getattr(controls, "input_semantics", {}) or {}).items() if kind == "continuous"}
         self._allow_mouse = bool(getattr(controls, "allow_clicks", True))
         self._base_candidates = self.build_action_space(controls, " ".join((definition.game_rules, notes)),
                                                   max_actions=self.config.max_actions,
@@ -245,13 +256,19 @@ class AdaptiveExplorer:
                                  max_dynamic: int = 8,
                                  lifecycle_state: str = "active",
                                  health_value: float | None = None,
-                                 timestamp_s: float | None = None) -> None:
+                                 health_indicator_id: str | None = None,
+                                 health_indicator_revision: int | None = None,
+                                 objective_id: str | None = None,
+                                 indicator_states: dict[str, Any] | None = None,
+                                 timestamp_s: float | None = None,
+                                 generate_candidates: bool = True,
+                                 semantic_learning: bool = True) -> None:
         """Refresh bounded action candidates from already recognized entities.
 
         Input positions are source-viewport pixels. Entity descriptions and
         recognition remain outside the learner; evaluator state is not accepted.
         """
-        dynamic: list[dict[str, Any]] = []
+        prioritized: list[tuple[int, float, dict[str, Any]]] = []
         roles = set()
         threat_tracks = []
         width, height = self.viewport
@@ -263,7 +280,11 @@ class AdaptiveExplorer:
             if not isinstance(center, (list, tuple)) or len(center) != 2:
                 continue
             x, y = float(center[0]), float(center[1])
-            if not (0 <= x < width and 0 <= y < height):
+            confidence = float(entity.get("confidence", .5))
+            missed = int(entity.get("missed_observations", 0))
+            observed_at = float(entity.get("timestamp_s", timestamp_s or time.monotonic()))
+            if (not (0 <= x < width and 0 <= y < height) or confidence < .35 or
+                    missed > 0 or float(timestamp_s or observed_at) - observed_at > .6):
                 continue
             roles.add(role)
             if role == "threat":
@@ -273,9 +294,22 @@ class AdaptiveExplorer:
                     float(entity.get("confidence", .5)), str(entity.get("observation_id", "")),
                     float(timestamp_s or time.monotonic())))
             stable = f"{role}:{entity_type}:{track_id}"
+            rank = 0 if role in {"objective", "resource", "interactable"} else 1 if role in {"threat", "target"} else 2
+            distance = math.dist(player_position, (x, y)) if player_position else 0.0
+            if player_position is not None:
+                dx, dy = x-player_position[0], y-player_position[1]
+                quadrant = ("right" if dx > 0 else "left") + ("down" if dy > 0 else "up")
+                roles.add(f"{role}-{quadrant}")
+                roles.add(f"{role}-range-{min(3, int(distance // 100))}")
             if role in {"target", "resource", "interactable"} and self._allow_mouse:
-                dynamic.append({"_candidate_key": f"click:{stable}", "action": "click",
-                    "x": x / width, "y": y / height, "coordinate_space": "normalized"})
+                predicted_x, predicted_y = x, y
+                velocity = entity.get("velocity", (0.0, 0.0))
+                if len(velocity) == 2 and distance > 1:
+                    lead_s = min(.6, distance / max(1.0, math.hypot(*velocity)))
+                    predicted_x = min(width - 1, max(0.0, x + float(velocity[0]) * lead_s))
+                    predicted_y = min(height - 1, max(0.0, y + float(velocity[1]) * lead_s))
+                prioritized.append((rank, distance, {"_candidate_key": f"click:{stable}", "action": "click",
+                    "x": predicted_x / width, "y": predicted_y / height, "coordinate_space": "normalized"}))
             if player_position is not None and role in {"target", "resource", "threat"}:
                 dx, dy = x - player_position[0], y - player_position[1]
                 toward = role != "threat"
@@ -288,28 +322,53 @@ class AdaptiveExplorer:
                     candidates.append(("down" if dy > 0 else "up", abs(dy)))
                 if candidates:
                     direction = max(candidates, key=lambda item: item[1])[0]
-                    key = {"left": "ArrowLeft", "right": "ArrowRight",
-                           "up": "ArrowUp", "down": "ArrowDown"}[direction]
-                    if key in self._allowed_keys:
-                        dynamic.append({"_candidate_key": f"{('avoid' if role == 'threat' else 'approach')}:{stable}",
-                            "action": "press_key", "key": key})
+                    aliases = {"left": ("ArrowLeft", "a"), "right": ("ArrowRight", "d"),
+                               "up": ("ArrowUp", "w"), "down": ("ArrowDown", "s")}[direction]
+                    key = next((candidate for candidate in aliases if candidate in self._allowed_keys), None)
+                    if key:
+                        continuous = key in self._continuous_keys
+                        action = ("set_keys" if continuous else "press_key")
+                        candidate = {"_candidate_key": f"{('avoid' if role == 'threat' else 'approach')}:{stable}",
+                            "action": action, "keys": [key]} if continuous else {
+                            "_candidate_key": f"approach:{stable}", "action": action, "key": key}
+                        prioritized.append((rank, distance, candidate))
         if objective_region and player_position:
             x, y, width, height = objective_region
             target = (x + width / 2, y + height / 2)
-            dynamic.append({"_candidate_key": "objective-region", "action": "click",
-                "x": target[0], "y": target[1], "coordinate_space": "normalized"})
+            prioritized.append((0, 0.0, {"_candidate_key": "objective-region", "action": "click",
+                "x": target[0], "y": target[1], "coordinate_space": "normalized"}))
             roles.add("objective-region")
-        dynamic = dynamic[:max(0, min(max_dynamic, self.config.max_actions))]
-        self.candidates = [*self._base_candidates[:max(0, self.config.max_actions - len(dynamic))], *dynamic]
+        prioritized.sort(key=lambda item: (item[0], item[1], item[2]["_candidate_key"]))
+        dynamic = [item[2] for item in prioritized[:max(0, min(max_dynamic, self.config.max_actions))]]
+        if generate_candidates:
+            self.candidates = [*self._base_candidates[:max(0, self.config.max_actions - len(dynamic))], *dynamic]
+        else:
+            self.candidates = list(self._base_candidates)
         self.last_survival_signal = self.survival_assessor.observe(
             episode_id=self._episode_id or "episode", timestamp_s=float(timestamp_s or time.monotonic()),
             lifecycle_state=lifecycle_state, health_value=health_value,
+            health_indicator_id=health_indicator_id,
+            health_indicator_revision=health_indicator_revision,
             player_position=player_position, threats=threat_tracks)
         if self.last_survival_signal.health_loss:
             roles.add("health-loss")
         if self.last_survival_signal.threat_closing:
             roles.add("threat-closing")
-        self._semantic_context = tuple(sorted(roles))[:4]
+        self._semantic_context = tuple(sorted(roles))[:4] if semantic_learning else ()
+        if semantic_learning and objective_id:
+            self._semantic_context = tuple(sorted((*self._semantic_context,
+                "objective-" + re.sub(r"[^a-zA-Z0-9_-]", "", objective_id)[:24])))[:6]
+        if semantic_learning and indicator_states:
+            state_features = []
+            for key, value in sorted(indicator_states.items())[:4]:
+                if isinstance(value, (int, float)) and math.isfinite(float(value)):
+                    label = "low" if value < .34 else "mid" if value < .67 else "high"
+                elif isinstance(value, bool):
+                    label = "on" if value else "off"
+                else:
+                    label = re.sub(r"[^a-zA-Z0-9_-]", "", str(value))[:12]
+                state_features.append(f"indicator-{key[:16]}-{label}")
+            self._semantic_context = tuple(sorted((*self._semantic_context, *state_features)))[:8]
 
     async def decide(
         self, observation: HarnessObservation,
@@ -331,10 +390,13 @@ class AdaptiveExplorer:
             self.stats.clear()
             self.exploration_reward_sums.clear()
             self.controllability_reward_sums.clear()
+            self.exploration_reward_counts.clear()
+            self.controllability_reward_counts.clear()
             self.objective_reward_stats.clear()
             self.duration_levels.clear()
             self._pending = None
             self._active_trial_action = None
+            self._active_trial_candidate_id = None
             self._active_trial_remaining = 0
             self._active_trial_id = None
         has_outcome = observation.action_outcome is not None
@@ -372,12 +434,20 @@ class AdaptiveExplorer:
                     0.55 * min(1.0, change / 0.25) + 0.25 * novelty + 0.20 * controllability)
                 if signal.stagnated:
                     reward *= 0.25
-                values = self.stats.setdefault((context_key, action_id), [0.0, 0.0])
-                values[0] += reward
-                values[1] += 1.0
-                key = (context_key, action_id)
-                self.exploration_reward_sums[key] = self.exploration_reward_sums.get(key, 0.0) + novelty
-                self.controllability_reward_sums[key] = self.controllability_reward_sums.get(key, 0.0) + controllability
+                component_scale = 0.25 if signal.stagnated else 1.0
+                trial_ids = {str(event.get("trial_id") or event.get("candidate_trial_id") or
+                                 event.get("execution_id")) for event in matching}
+                new_trials = trial_ids - self._counted_trial_ids
+                self._counted_trial_ids.update(new_trials)
+                for stat_context in self._context_chain(context_key):
+                    values = self.stats.setdefault((stat_context, action_id), [0.0, 0.0])
+                    values[0] += reward
+                    values[1] += len(new_trials)
+                    key = (stat_context, action_id)
+                    self.exploration_reward_sums[key] = self.exploration_reward_sums.get(key, 0.0) + novelty * component_scale
+                    self.controllability_reward_sums[key] = self.controllability_reward_sums.get(key, 0.0) + controllability * component_scale
+                    self.exploration_reward_counts[key] = self.exploration_reward_counts.get(key, 0) + 1
+                    self.controllability_reward_counts[key] = self.controllability_reward_counts.get(key, 0) + 1
                 self.last_reward_updates.append({
                     "candidate_id": action_id, "context_key": context_key,
                     "reward": reward, "stagnated": bool(signal.stagnated),
@@ -397,6 +467,7 @@ class AdaptiveExplorer:
         if recovering:
             self.recovery_count += 1
             self._active_trial_action = None
+            self._active_trial_candidate_id = None
             self._active_trial_remaining = 0
         if not select_action:
             # Preserve visual assessment, scene detection and verified outcome
@@ -440,17 +511,18 @@ class AdaptiveExplorer:
                 not math.isfinite(reward) or reward == 0 or
                 event_id in self._objective_reward_event_ids):
             return False
-        candidate_exists = any(self._action_id(index, action) == candidate_id
-                               for index, action in enumerate(self.candidates))
-        if not candidate_exists:
+        # The candidate may have disappeared after dispatch; provenance, not the
+        # current candidate list, determines whether delayed evidence is eligible.
+        if candidate_id not in self._candidate_contexts and context_key is None:
             return False
         context = context_key or "unknown"
-        key = (context, candidate_id)
         weight = math.prod(max(0.0, min(1.0, value)) for value in dimensions)
-        values = self.objective_reward_stats.setdefault(key, [0.0, 0.0, 0.0])
-        values[0] += weight * max(-1.0, min(1.0, reward))
-        values[1] += weight
-        values[2] += 1.0
+        for stat_context in self._context_chain(context):
+            key = (stat_context, candidate_id)
+            values = self.objective_reward_stats.setdefault(key, [0.0, 0.0, 0.0])
+            values[0] += weight * max(-1.0, min(1.0, reward))
+            values[1] += weight
+            values[2] += 1.0
         self._objective_reward_event_ids.add(event_id)
         if len(self._objective_reward_event_ids) > 4096:
             self._objective_reward_event_ids = set(list(self._objective_reward_event_ids)[-2048:])
@@ -485,13 +557,24 @@ class AdaptiveExplorer:
         features: Any, context_key: str, recovering: bool, started: float,
         *, count_decision: bool,
     ) -> ControllerProposal:
-        if self._active_trial_action is not None and self._active_trial_remaining > 0 and not recovering:
-            action_index = self._active_trial_action
+        active_index = next((index for index, candidate in enumerate(self.candidates)
+            if self._active_trial_candidate_id is not None and
+            self._action_id(index, candidate) == self._active_trial_candidate_id), None)
+        if active_index is not None and self._active_trial_remaining > 0 and not recovering:
+            action_index = active_index
+            self._active_trial_action = active_index
             self._active_trial_remaining -= 1
             rationale = "continuing the current closed-loop action trial"
             self.last_guidance_effect = {"action_selection_changed": False,
                                          "trial_duration_changed": False}
         else:
+            if self._active_trial_candidate_id is not None and active_index is None:
+                # The tracked target disappeared or became inapplicable. End the
+                # old trial identity before selecting from the refreshed candidates.
+                self._active_trial_candidate_id = None
+                self._active_trial_action = None
+                self._active_trial_remaining = 0
+                self._active_trial_id = None
             guided_rng_state = self.rng.getstate()
             guided_value = self._guidance
             action_index, rationale = self._select(context_key, force_explore=recovering)
@@ -499,14 +582,17 @@ class AdaptiveExplorer:
             guidance_active = self._guidance is not None
             baseline_index = action_index
             if guidance_active:
+                candidate_contexts_before = dict(self._candidate_contexts)
                 self._guidance = None
                 self.rng.setstate(guided_rng_state)
                 baseline_index, _ = self._select(context_key, force_explore=recovering)
                 self._guidance = guided_value
+                self._candidate_contexts = candidate_contexts_before
                 # Restored below from the saved object; this assignment keeps the
                 # counterfactual from consuming the live controller's randomness.
                 self.rng.setstate(guided_rng_after)
             self._active_trial_action = action_index
+            self._active_trial_candidate_id = self._action_id(action_index, self.candidates[action_index])
             self._active_trial_id = uuid.uuid4().hex
             self.last_penalty_effect = {"selection_changed": False,
                 "selected_action_id": self._action_id(action_index, self.candidates[action_index]),
@@ -549,6 +635,10 @@ class AdaptiveExplorer:
                         key=lambda item: (abs(item - requested), item),
                     )
             self.last_guidance_effect = {
+                "candidate_scores_modified": bool(guidance_active and any(
+                    self._action_id(index, candidate) in
+                    (set(guided_value.preferred_actions) | set(guided_value.ineffective_actions))
+                    for index, candidate in enumerate(self.candidates))),
                 "action_selection_changed": bool(guidance_active and baseline_index != action_index),
                 "counterfactual_action_id": self._action_id(
                     baseline_index, self.candidates[baseline_index]
@@ -597,6 +687,8 @@ class AdaptiveExplorer:
             max_observation_age_s=1.0,
             candidate_id=action_id,
             candidate_trial_id=self._active_trial_id,
+            candidate_context_key=context_key,
+            candidate_scene_id=self.scene_id,
         )
         self._last_observation = observation
         self._last_features = features
@@ -614,6 +706,7 @@ class AdaptiveExplorer:
         )
         if signature != self._guidance_signature:
             self._active_trial_action = None
+            self._active_trial_candidate_id = None
             self._active_trial_remaining = 0
             self._active_trial_id = None
         self._guidance = guidance
@@ -626,11 +719,11 @@ class AdaptiveExplorer:
             for key, value in penalties.items()
             if math.isfinite(float(value)) and float(value) > 0
         }
-        if self._active_trial_action is not None and self._active_trial_action < len(self.candidates):
-            active_id = self._action_id(self._active_trial_action,
-                                        self.candidates[self._active_trial_action])
+        active_id = self._active_trial_candidate_id
+        if active_id is not None:
             if self._action_penalties.get(active_id, 0.0) >= 0.75:
                 self._active_trial_action = None
+                self._active_trial_candidate_id = None
                 self._active_trial_remaining = 0
                 self._active_trial_id = None
 
@@ -685,13 +778,31 @@ class AdaptiveExplorer:
             stat_context = self._stat_context(context, action_id)
             key = (stat_context, action_id)
             if self.config.objective_reward_enabled and count > 0:
-                objective_sum, objective_weight, _ = self.objective_reward_stats.get(key, [0.0, 0.0, 0.0])
+                objective_context = next((ctx for ctx in self._context_chain(context)
+                    if (ctx, action_id) in self.objective_reward_stats), stat_context)
+                explore_context = next((ctx for ctx in self._context_chain(context)
+                    if (ctx, action_id) in self.exploration_reward_counts), stat_context)
+                control_context = next((ctx for ctx in self._context_chain(context)
+                    if (ctx, action_id) in self.controllability_reward_counts), stat_context)
+                objective_key, explore_key, control_key = (
+                    (objective_context, action_id), (explore_context, action_id),
+                    (control_context, action_id))
+                objective_sum, objective_weight, _ = self.objective_reward_stats.get(objective_key, [0.0, 0.0, 0.0])
                 objective_mean = objective_sum / objective_weight if objective_weight > 0 else 0.0
-                exploration_mean = self.exploration_reward_sums.get(key, 0.0) / count
-                control_mean = self.controllability_reward_sums.get(key, 0.0) / count
-                exploitation = (self.config.objective_reward_weight * objective_mean +
-                    self.config.exploration_reward_weight * exploration_mean +
-                    self.config.controllability_reward_weight * control_mean)
+                explore_count = self.exploration_reward_counts.get(explore_key, 0)
+                control_count = self.controllability_reward_counts.get(control_key, 0)
+                components = []
+                if objective_weight > 0:
+                    components.append((self.config.objective_reward_weight, objective_mean))
+                if explore_count:
+                    components.append((self.config.exploration_reward_weight,
+                        self.exploration_reward_sums.get(explore_key, 0.0) / explore_count))
+                if control_count:
+                    components.append((self.config.controllability_reward_weight,
+                        self.controllability_reward_sums.get(control_key, 0.0) / control_count))
+                available_weight = sum(weight for weight, _ in components)
+                exploitation = (sum(weight * value for weight, value in components) / available_weight
+                                if available_weight else reward / count)
             else:
                 exploitation = reward / count if count > 0 else 0.0
             score = (
@@ -737,7 +848,11 @@ class AdaptiveExplorer:
     def _context_chain(self, context: str) -> tuple[str, ...]:
         parts = context.split(":roles=", 1)
         base = parts[0]
-        values = [context, base]
+        semantic = parts[1].split(",") if len(parts) > 1 and parts[1] else []
+        values = [context]
+        for count in range(len(semantic)-1, 0, -1):
+            values.append(base + ":roles=" + ",".join(semantic[:count]))
+        values.append(base)
         pieces = base.split(":")
         while len(pieces) > 2:
             pieces.pop()

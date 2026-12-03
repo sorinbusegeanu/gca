@@ -486,6 +486,11 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--objective-reward-weight", type=float, default=.35)
     result.add_argument("--exploration-reward-weight", type=float, default=.40)
     result.add_argument("--controllability-reward-weight", type=float, default=.25)
+    for capability in ("entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
+                       "semantic-learning", "reusable-behaviors", "productive-persistence",
+                       "mechanics-experiments", "continuous-capture"):
+        result.add_argument(f"--{capability}", action=argparse.BooleanOptionalAction,
+                            default=False, help=f"enable experimental {capability.replace('-', ' ')} capability")
     result.add_argument("--controller-decision-budget-ms", type=float, default=150.0,
                         help="generated-controller compute deadline per 200 ms decision grid (maximum 200)")
     result.add_argument("--controller-max-lifetime-s", type=float, default=120.0,

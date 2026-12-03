@@ -60,3 +60,35 @@ def test_optional_screencast_keeps_bounded_fresh_frames_and_acks(tmp_path):
         assert "Page.screencastFrame" not in session.handlers
 
     asyncio.run(run())
+
+
+def test_screencast_capture_persists_png_and_records_source_timestamp(tmp_path):
+    class Session:
+        def __init__(self): self.handlers = {}; self.calls = []
+        def on(self, name, handler): self.handlers[name] = handler
+        def remove_listener(self, name, handler): self.handlers.pop(name, None)
+        async def send(self, method, params=None):
+            self.calls.append(method)
+            if method == "Page.captureScreenshot":
+                raise AssertionError("fresh screencast frame should be selected")
+
+    async def run():
+        session = Session()
+        image = Image.new("RGB", (8, 8), "red")
+        buffer = BytesIO(); image.save(buffer, format="JPEG")
+        screenshotter = CDPScreenshotter(ScreenshotConfig(8, 8, tmp_path,
+            capture_mode="screencast"))
+        await screenshotter.start_screencast(context=object(), page=object(),
+            new_cdp_session=lambda: asyncio.sleep(0, result=session))
+        session.handlers["Page.screencastFrame"]({"data": base64.b64encode(buffer.getvalue()).decode(),
+            "sessionId": 1, "metadata": {"timestamp": 2.0}})
+        await asyncio.sleep(0)
+        path = await screenshotter.capture(context=object(), page=object(), name="stream.png",
+            new_cdp_session=lambda: asyncio.sleep(0, result=session))
+        with Image.open(path) as persisted:
+            assert persisted.format == "PNG" and persisted.size == (8, 8)
+        assert screenshotter.last_frame_metadata["source"] == "cdp_screencast"
+        assert screenshotter.last_frame_metadata["cdp_timestamp"] == 2.0
+        await screenshotter.stop_screencast()
+
+    asyncio.run(run())

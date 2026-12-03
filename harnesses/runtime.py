@@ -31,6 +31,8 @@ class ControllerProposal:
     # executor events so visual outcomes can be attributed only to dispatched input.
     candidate_id: str | None = None
     candidate_trial_id: str | None = None
+    candidate_context_key: str | None = None
+    candidate_scene_id: str | None = None
     release_inputs: bool = False
 
     def is_valid_for(self, observation: HarnessObservation, now_monotonic_s: float) -> bool:
@@ -137,21 +139,34 @@ class StrategicProposal:
         *, scene_id: str | None = None,
     ) -> bool:
         """Check program provenance at actual arbitration/execution time."""
+        return not self.action_program_provenance_failures(
+            observation, now_monotonic_s, scene_id=scene_id)
+
+    def action_program_provenance_failures(
+        self, observation: HarnessObservation, now_monotonic_s: float,
+        *, scene_id: str | None = None,
+    ) -> tuple[str, ...]:
+        """Return precise program age, episode, scene and deadline failures."""
         program = self.action_program
-        if program is None or now_monotonic_s > self.request.deadline_monotonic_s:
-            return False
+        failures = []
+        if program is None:
+            return ("program_missing",)
+        if now_monotonic_s > self.request.deadline_monotonic_s:
+            failures.append("request_deadline_expired")
         if self.created_at_monotonic_s > now_monotonic_s:
-            return False
+            failures.append("proposal_created_in_future")
         if observation.episode_id != self.request.episode_id:
-            return False
+            failures.append("episode_mismatch")
         age = now_monotonic_s - self.request.observation_monotonic_s
-        if age < 0 or age > program.max_observation_age_s:
-            return False
+        if age < 0:
+            failures.append("source_observation_in_future")
+        elif age > program.max_observation_age_s:
+            failures.append("source_observation_too_old")
         if (program.scene_dependent and scene_id is not None and
                 self.request.source_scene_id is not None and
                 scene_id != self.request.source_scene_id):
-            return False
-        return True
+            failures.append("scene_mismatch")
+        return tuple(failures)
 
 
 @dataclass(frozen=True, slots=True)

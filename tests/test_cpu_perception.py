@@ -1,4 +1,6 @@
 from PIL import Image, ImageDraw
+from concurrent.futures import ThreadPoolExecutor
+import pytest
 
 from harnesses.cpu.perception import (ObservationImageCache, color_mask,
     connected_components, fill_length, foreground_occupancy)
@@ -31,6 +33,28 @@ def test_fill_length_is_monotonic_from_empty_to_full():
     assert values[-1] == 1
 
 
+@pytest.mark.parametrize("direction,orientation", [("left", "horizontal"), ("right", "horizontal"),
+    ("top", "vertical"), ("bottom", "vertical")])
+def test_fill_length_supports_all_anchored_directions(direction, orientation):
+    image = Image.new("L", (100, 12), 0)
+    if direction == "left": box = (0, 0, 39, 11)
+    elif direction == "right": box = (60, 0, 99, 11)
+    elif direction == "top": box = (0, 0, 99, 3)
+    else: box = (0, 8, 99, 11)
+    ImageDraw.Draw(image).rectangle(box, fill=255)
+    expected = .4 if orientation == "horizontal" else 4 / 12
+    assert fill_length(image, orientation=orientation, direction=direction) == pytest.approx(expected)
+
+
+def test_color_mask_supports_hsv_hue_wrap_and_rejects_invalid_ranges():
+    red = Image.new("RGB", (4, 4), "red")
+    wrapped = color_mask(red, [{"lower": (245, 150, 100), "upper": (8, 255, 255)}],
+                         color_space="HSV")
+    assert foreground_occupancy(wrapped) == 1
+    with pytest.raises(ValueError):
+        color_mask(red, [{"lower": (1, 0, 0), "upper": (0, 255, 255)}], color_space="RGB")
+
+
 def test_image_cache_reuses_decode_and_preserves_coordinate_mapping(tmp_path, monkeypatch):
     path = tmp_path / "frame.png"
     Image.new("RGB", (200, 100), "white").save(path)
@@ -40,3 +64,13 @@ def test_image_cache_reuses_decode_and_preserves_coordinate_mapping(tmp_path, mo
     assert first.image.size == second.image.size == (100, 50)
     assert first.to_original(50, 25) == (100, 50)
     assert len(cache._images) == 1
+
+
+def test_image_cache_concurrent_reads_are_safe(tmp_path):
+    path = tmp_path / "frame.png"
+    Image.new("RGB", (64, 32), "white").save(path)
+    cache = ObservationImageCache(max_entries=2)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        rows = list(pool.map(lambda _: cache.prepare(path, max_size=(24, 24), mode="L").image.size,
+                             range(32)))
+    assert set(rows) == {(24, 12)}

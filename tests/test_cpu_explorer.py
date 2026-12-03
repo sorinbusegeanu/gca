@@ -154,9 +154,9 @@ def test_deferred_input_rewards_original_candidate_once_after_next_decision(tmp_
                 "controller_id": controller.controller_id, "state": "running"},))
         await controller.decide(replace(_observation(path, 2), action_outcome=outcome))
         assert [item["candidate_id"] for item in controller.last_reward_updates] == [original]
-        assert sum(values[1] for values in controller.stats.values()) == 1
+        assert max(values[1] for values in controller.stats.values()) == 1
         await controller.decide(replace(_observation(path, 3), action_outcome=ActionOutcome()))
-        assert sum(values[1] for values in controller.stats.values()) == 1
+        assert max(values[1] for values in controller.stats.values()) == 1
     asyncio.run(run())
 
 

@@ -571,6 +571,7 @@ def test_mechanics_discovery_returns_testable_hypothesis_bound_to_candidate():
         "mechanics_hypotheses": [{"hypothesis_id": "jump-over-gap",
             "claim": "Jump clears one tile gaps", "action_candidate_id": "candidate:right",
             "applicable_context": "platforming scene", "expected_outcome": "Player lands on far side",
+            "expected_outcome_predicate": {"kind": "indicator_change", "indicator_id": "progress", "direction": "increase"},
             "objective_relevance": .8}],
         "ineffective_actions": [], "macro": []}, "mechanics_discovery",
         {"candidate:right"})
@@ -580,5 +581,15 @@ def test_mechanics_discovery_returns_testable_hypothesis_bound_to_candidate():
         adapt_v81_minimal_response({
             "mechanics_hypotheses": [{"hypothesis_id": "bad", "claim": "claim",
                 "action_candidate_id": "unlisted", "applicable_context": "scene",
-                "expected_outcome": "outcome", "objective_relevance": .8}],
+                "expected_outcome": "outcome",
+                "expected_outcome_predicate": {"kind": "indicator_change", "indicator_id": "x", "direction": "increase"},
+                "objective_relevance": .8}],
             "ineffective_actions": [], "macro": []}, "mechanics_discovery", {"candidate:right"})
+
+
+def test_lifecycle_response_preserves_explicit_state_for_recovery_arbitration():
+    from harnesses.hybrid import adapt_v81_minimal_response
+    response = adapt_v81_minimal_response({"state": "active gameplay",
+        "evidence": "Player and moving enemies are visible", "visual_findings": [], "macro": []},
+        "lifecycle_recovery", set())
+    assert response["lifecycle_state"] == "active"

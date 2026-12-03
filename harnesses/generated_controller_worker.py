@@ -11,7 +11,7 @@ import contextlib
 from typing import Any
 from PIL import Image
 try:
-    from harnesses.cpu.behaviors import FollowPathConfig, follow_path_step
+    from harnesses.cpu.behaviors import FollowPathConfig, extract_path_centerline, follow_path_step
 except ModuleNotFoundError:  # isolated runtime mounts only the approved pure helper
     import importlib.util
     _spec = importlib.util.spec_from_file_location("gca_controller_behaviors", "/opt/gca/behaviors.py")
@@ -22,6 +22,7 @@ except ModuleNotFoundError:  # isolated runtime mounts only the approved pure he
     _spec.loader.exec_module(_module)
     FollowPathConfig = _module.FollowPathConfig
     follow_path_step = _module.follow_path_step
+    extract_path_centerline = _module.extract_path_centerline
 
 
 ALLOWED_IMPORTS = {"math", "statistics", "random", "collections", "itertools", "PIL", "vision", "numpy", "cv2"}
@@ -50,14 +51,25 @@ SAFE_BUILTINS = {
 
 
 def _follow_path_step(player, path, *, controls, lookahead_px=48.0,
-                     completion_radius_px=18.0, max_waypoints=128):
+                     completion_radius_px=18.0, max_waypoints=128,
+                     previous_progress_px=0.0):
     """Return a JSON-compatible next action from a bounded pixel path."""
     result = follow_path_step(player, path, FollowPathConfig(
         controls=dict(controls), lookahead_px=float(lookahead_px),
         completion_radius_px=float(completion_radius_px),
-        max_waypoints=max(1, min(128, int(max_waypoints)))))
+        max_waypoints=max(1, min(128, int(max_waypoints)))),
+        previous_progress_px=float(previous_progress_px))
     return {"action": result.action, "target": result.target,
-            "complete": result.complete, "reason": result.reason}
+            "complete": result.complete, "reason": result.reason,
+            "progress_px": result.progress_px,
+            "lateral_deviation_px": result.lateral_deviation_px}
+
+
+def _extract_path_centerline(image, color_ranges, *, color_space="RGB",
+                             horizontal=True, samples=64, min_pixels=2):
+    return extract_path_centerline(image, color_ranges, color_space=color_space,
+        horizontal=bool(horizontal), samples=max(2, min(128, int(samples))),
+        min_pixels=max(1, int(min_pixels)))
 
 
 class _Vision:
@@ -67,11 +79,13 @@ class _Vision:
         return Image.open(io.BytesIO(base64.b64decode(encoded))).convert("RGB")
 
     follow_path_step = staticmethod(_follow_path_step)
+    extract_path_centerline = staticmethod(_extract_path_centerline)
 
 
 class _VisionAPI:
     open_png = staticmethod(_Vision.open_png)
     follow_path_step = staticmethod(_follow_path_step)
+    extract_path_centerline = staticmethod(_extract_path_centerline)
 
 
 def reply(payload: dict[str, Any]) -> None:

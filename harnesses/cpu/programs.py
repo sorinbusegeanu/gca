@@ -21,6 +21,7 @@ class ProgramOutcome:
     positive_rewards: float = 0.0
     negative_rewards: float = 0.0
     attributed_actions: list[str] = field(default_factory=list)
+    reward_event_ids: set[str] = field(default_factory=set)
     terminal_state: str = "active"
     terminal_reason: str | None = None
 
@@ -50,12 +51,12 @@ class ExecutionProgressTracker:
         if value is None or not math.isfinite(value) or not 0 <= confidence <= 1:
             return "uncertain"
         previous = record.last_progress
+        if confidence < .5:
+            return "uncertain"
         record.last_progress = value
         record.progress_observations += 1
         if previous is None:
             return "baseline"
-        if confidence < .5:
-            return "uncertain"
         if value > previous + 1e-3:
             record.stagnant_windows = 0
             record.negative_progress_windows = 0
@@ -68,17 +69,40 @@ class ExecutionProgressTracker:
         return ("reconsider" if record.stagnant_windows >= self.max_stagnant_windows
                 else "continue")
 
-    def observe_reward(self, execution_id: str, *, reward: float, confidence: float,
-                       physical_dispatch_id: str | None = None) -> bool:
+    def observe_reward(self, execution_id: str, *, reward: float, confidence: float | None = None,
+                       measurement_confidence: float | None = None,
+                       semantic_confidence: float | None = None,
+                       objective_relevance: float | None = None,
+                       attribution_confidence: float | None = None,
+                       reward_event_id: str | None = None,
+                       physical_dispatch_id: str | None = None,
+                       thresholds: tuple[float, float, float, float] = (.45, .5, .5, .7)) -> bool:
         record = self.records.get(execution_id)
-        if record is None or record.terminal_state != "active" or confidence < .7:
+        if record is None or record.terminal_state != "active":
             return False
         if not math.isfinite(reward) or reward == 0:
             return False
-        if reward > 0:
-            record.positive_rewards += min(1.0, reward)
+        dimensions = (measurement_confidence, semantic_confidence,
+                      objective_relevance, attribution_confidence)
+        if any(value is not None for value in dimensions):
+            if any(value is None or not math.isfinite(value) or value < threshold
+                   for value, threshold in zip(dimensions, thresholds)):
+                return False
+            weight = math.prod(max(0.0, min(1.0, float(value))) for value in dimensions)
         else:
-            record.negative_rewards += min(1.0, -reward)
+            # Backward-compatible callers supply one already-combined confidence.
+            weight = max(0.0, min(1.0, float(confidence or 0.0)))
+            if weight < max(thresholds):
+                return False
+        if reward_event_id:
+            if reward_event_id in record.reward_event_ids:
+                return False
+            record.reward_event_ids.add(reward_event_id)
+        weighted_reward = max(-1.0, min(1.0, reward)) * weight
+        if reward > 0:
+            record.positive_rewards += min(1.0, weighted_reward)
+        else:
+            record.negative_rewards += min(1.0, -weighted_reward)
         if physical_dispatch_id and physical_dispatch_id not in record.attributed_actions:
             record.attributed_actions.append(physical_dispatch_id)
         return True
@@ -101,6 +125,7 @@ class MechanicsHypothesis:
     action_sequence: tuple[str, ...]
     expected_outcome: str
     objective_relevance: float
+    expected_predicate: dict[str, Any] | None = None
     confidence: float = .5
     confirmations: int = 0
     contradictions: int = 0
@@ -112,6 +137,7 @@ class MechanicsMemory:
     def __init__(self, *, max_hypotheses: int = 128):
         self.max_hypotheses = max_hypotheses
         self.hypotheses: dict[str, MechanicsHypothesis] = {}
+        self._seen_evidence: set[tuple[str, str, str]] = set()
 
     def register(self, hypothesis: MechanicsHypothesis) -> None:
         prior = self.hypotheses.get(hypothesis.hypothesis_id)
@@ -133,6 +159,10 @@ class MechanicsMemory:
             return False
         if confidence < .5:
             return False
+        evidence_key = (hypothesis_id, execution_id, observation_id)
+        if evidence_key in self._seen_evidence:
+            return False
+        self._seen_evidence.add(evidence_key)
         item.evidence.append({"execution_id": execution_id, "observation_id": observation_id,
                               "outcome_matches": outcome_matches, "confidence": confidence})
         if outcome_matches:

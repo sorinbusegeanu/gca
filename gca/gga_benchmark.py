@@ -715,6 +715,10 @@ async def _sample_frames(
             capture_started = time.monotonic()
             path = await manager.capture_screenshot(f"gga_frame_{counter[0]:08d}.png")
             capture_completed = time.monotonic()
+            capture_metadata = manager._screenshotter.last_frame_metadata
+            source_capture_time = capture_metadata.get("captured_at_monotonic_s")
+            if isinstance(source_capture_time, (int, float)) and source_capture_time <= capture_completed:
+                capture_started = float(source_capture_time)
             target = output / "frames" / f"frame_{counter[0]:08d}.png"
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
@@ -797,6 +801,8 @@ async def _execute_program(
     controller_id: str | None = None,
     candidate_id: str | None = None,
     trial_id: str | None = None,
+    context_key: str | None = None,
+    scene_id: str | None = None,
     source_observation_id: str | None = None,
     execution_events: list[dict[str, Any]] | None = None,
     execution_context: dict[str, Any] | None = None,
@@ -808,6 +814,8 @@ async def _execute_program(
                       "parent_execution_id": execution_id,
                       "controller_id": controller_id, "candidate_id": candidate_id,
                       "trial_id": trial_id,
+                      "context_key": context_key,
+                      "scene_id": scene_id,
                       "source_observation_id": source_observation_id,
                       "action": action, "scheduled_at_monotonic_s": action_started_at,
                       "observation_to_action_latency_s": (
@@ -889,6 +897,8 @@ async def _replace_program(
     controller_id: str | None = None,
     candidate_id: str | None = None,
     trial_id: str | None = None,
+    context_key: str | None = None,
+    scene_id: str | None = None,
     source_observation_id: str | None = None,
     execution_events: list[dict[str, Any]] | None = None,
     execution_context: dict[str, Any] | None = None,
@@ -906,6 +916,8 @@ async def _replace_program(
         action_events_path, decision_index, execution_id=execution_id,
         controller_id=controller_id, candidate_id=candidate_id,
         trial_id=trial_id,
+        context_key=context_key,
+        scene_id=scene_id,
         source_observation_id=source_observation_id, execution_events=execution_events,
         execution_context=execution_context,
     ))
@@ -1010,10 +1022,15 @@ async def _run_game(
             block_external_network=True,
             record_video_dir=video_dir,
             record_video_size=(game.width, game.height),
+            capture_mode=("screencast" if isinstance(harness, HybridHarness) and
+                          harness.capabilities.continuous_capture else "periodic"),
         ))
         await manager.start(wait_actionable=False)
         if manager.page is None:
             raise RuntimeError("browser page did not start")
+        # Warm the CDP session and capture path outside the timed episode. This
+        # frame is never inserted into the scored observation sequence.
+        await manager.capture_screenshot("gga_capture_warmup.png")
         video_obj = manager.page.video
         context = _game_context(game, seed, harness.action_contract)
         cpu_controller = isinstance(harness, (AdaptiveExplorer, HybridHarness))
@@ -1355,6 +1372,10 @@ async def _run_game(
                 correlations={"observation_id": f"{episode_id}:{observations}"})
             shot = await manager.capture_screenshot(f"gga_obs_{observations:06d}.png")
             capture_completed = time.monotonic()
+            capture_metadata = dict(manager._screenshotter.last_frame_metadata)
+            source_capture_time = capture_metadata.get("captured_at_monotonic_s")
+            if isinstance(source_capture_time, (int, float)) and source_capture_time <= capture_completed:
+                capture_start = float(source_capture_time)
             saved_shot = episode_dir / "observations" / f"observation_{observations:06d}.png"
             saved_shot.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(shot, saved_shot)
@@ -1936,6 +1957,10 @@ async def _run_game(
                             "candidate_id": selected_candidate_id,
                             "trial_id": (getattr(proposal, "candidate_trial_id", None)
                                          if proposal is not None else None),
+                            "context_key": (getattr(proposal, "candidate_context_key", None)
+                                            if proposal is not None else None),
+                            "scene_id": (getattr(proposal, "candidate_scene_id", None)
+                                         if proposal is not None else None),
                             "source_observation_id": observation.observation_id,
                             "actions": executed_actions,
                         })
@@ -1948,6 +1973,10 @@ async def _run_game(
                         controller_id=selected_controller_id,
                         candidate_id=selected_candidate_id,
                         trial_id=(getattr(proposal, "candidate_trial_id", None)
+                                  if proposal is not None and macro_proposal is None else None),
+                        context_key=(getattr(proposal, "candidate_context_key", None)
+                                     if proposal is not None and macro_proposal is None else None),
+                        scene_id=(getattr(proposal, "candidate_scene_id", None)
                                   if proposal is not None and macro_proposal is None else None),
                         source_observation_id=observation.observation_id,
                         execution_events=execution_events_since_observation,
@@ -2501,6 +2530,10 @@ async def run_gga_benchmark(args) -> int:
         "strategic_context_token_budget": getattr(args, "strategic_context_token_budget", 32768),
         "hybrid_response_mode": getattr(args, "hybrid_response_mode", None) or "strategic",
         "objective_reward_mode": getattr(args, "objective_reward_mode", None) or "disabled",
+        "capabilities": {name.replace("-", "_"): bool(getattr(args, name.replace("-", "_"), False))
+            for name in ("entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
+                         "semantic-learning", "reusable-behaviors", "productive-persistence",
+                         "mechanics-experiments", "continuous-capture")},
         "objective_reward_weights": {"objective": getattr(args, "objective_reward_weight", .35),
             "exploration": getattr(args, "exploration_reward_weight", .40),
             "controllability": getattr(args, "controllability_reward_weight", .25)},
@@ -2647,6 +2680,7 @@ async def run_gga_benchmark(args) -> int:
             objective_reward_weight=getattr(args, "objective_reward_weight", .35),
             exploration_reward_weight=getattr(args, "exploration_reward_weight", .40),
             controllability_reward_weight=getattr(args, "controllability_reward_weight", .25),
+            capabilities=config["capabilities"],
         ) if agent_kind == "hybrid" else VLMHarness(
             model_id=str(profile),
             config=VLMConfig(history_steps=args.history_steps, images_max=args.history_images),

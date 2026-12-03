@@ -8,9 +8,11 @@ from __future__ import annotations
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
+import threading
 from typing import Iterable, Literal
 
 from PIL import Image
+from PIL import ImageChops
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,28 +41,44 @@ class ObservationImageCache:
             raise ValueError("max_entries must be positive")
         self.max_entries = max_entries
         self._images: OrderedDict[tuple[str, int, int], Image.Image] = OrderedDict()
+        self._prepared: OrderedDict[tuple[tuple[str, int, int], tuple[int, int], str], ImageRepresentation] = OrderedDict()
+        self._lock = threading.RLock()
+        self.max_prepared_bytes = 32 * 1024 * 1024
 
     def clear(self) -> None:
-        self._images.clear()
+        with self._lock:
+            self._images.clear()
+            self._prepared.clear()
 
     def load(self, path: str | Path) -> Image.Image:
         source = Path(path).resolve()
         stat = source.stat()
         key = (str(source), stat.st_mtime_ns, stat.st_size)
-        cached = self._images.get(key)
-        if cached is not None:
-            self._images.move_to_end(key)
+        with self._lock:
+            cached = self._images.get(key)
+            if cached is None:
+                with Image.open(source) as opened:
+                    cached = opened.convert("RGB")
+                self._images[key] = cached
+                while len(self._images) > self.max_entries:
+                    self._images.popitem(last=False)
+                    self._prepared.clear()
+            else:
+                self._images.move_to_end(key)
             return cached.copy()
-        with Image.open(source) as opened:
-            decoded = opened.convert("RGB")
-        self._images[key] = decoded
-        while len(self._images) > self.max_entries:
-            self._images.popitem(last=False)
-        return decoded.copy()
 
     def prepare(self, path: str | Path, *, max_size: tuple[int, int],
                 mode: Literal["RGB", "L", "HSV"] = "L") -> ImageRepresentation:
-        image = self.load(path)
+        source = Path(path).resolve(); stat = source.stat()
+        image_key = (str(source), stat.st_mtime_ns, stat.st_size)
+        key = (image_key, max_size, mode)
+        with self._lock:
+            cached = self._prepared.get(key)
+            if cached is not None:
+                self._prepared.move_to_end(key)
+                return ImageRepresentation(cached.image.copy(), cached.original_size,
+                                           cached.scale_x, cached.scale_y)
+        image = self.load(source)
         original = image.size
         image.thumbnail(max_size, Image.Resampling.BILINEAR)
         if mode == "L":
@@ -68,7 +86,13 @@ class ObservationImageCache:
         elif mode == "HSV":
             image = image.convert("HSV")
         sx, sy = image.width / original[0], image.height / original[1]
-        return ImageRepresentation(image, original, sx, sy)
+        result = ImageRepresentation(image.copy(), original, sx, sy)
+        with self._lock:
+            self._prepared[key] = result
+            while sum(item.image.width * item.image.height * len(item.image.getbands())
+                      for item in self._prepared.values()) > self.max_prepared_bytes:
+                self._prepared.popitem(last=False)
+        return result
 
     def crop(self, path: str | Path, region: tuple[float, float, float, float]) -> Image.Image:
         image = self.load(path)
@@ -82,13 +106,6 @@ class ObservationImageCache:
 OBSERVATION_IMAGE_CACHE = ObservationImageCache()
 
 
-def _range_match(pixel: tuple[int, ...], lower: tuple[int, ...], upper: tuple[int, ...],
-                 tolerance: int = 0) -> bool:
-    return len(pixel) >= len(lower) and all(
-        lower[i] - tolerance <= pixel[i] <= upper[i] + tolerance
-        for i in range(len(lower)))
-
-
 def color_mask(image: Image.Image, ranges: Iterable[dict], *,
                color_space: Literal["RGB", "HSV"] = "RGB", tolerance: int = 0) -> Image.Image:
     """Return a binary L mask for one or more inclusive foreground color ranges.
@@ -96,28 +113,40 @@ def color_mask(image: Image.Image, ranges: Iterable[dict], *,
     Each range contains ``lower`` and ``upper`` 3-tuples in 0..255 channel
     space. HSV uses Pillow's H=0..255 representation for consistent portability.
     """
-    if tolerance < 0:
-        raise ValueError("tolerance must be non-negative")
+    if isinstance(tolerance, bool) or not isinstance(tolerance, int) or not 0 <= tolerance <= 255:
+        raise ValueError("tolerance must be an integer in [0,255]")
     source = image.convert(color_space)
     parsed = []
     for item in ranges:
         lower, upper = tuple(item["lower"]), tuple(item["upper"])
         if len(lower) != 3 or len(upper) != 3 or any(
-                not 0 <= int(v) <= 255 for v in (*lower, *upper)):
+            isinstance(v, bool) or not isinstance(v, (int, float)) or
+            not 0 <= int(v) <= 255 for v in (*lower, *upper)):
             raise ValueError("color ranges require three channels in [0,255]")
         parsed.append((tuple(map(int, lower)), tuple(map(int, upper))))
     if not parsed:
         raise ValueError("at least one foreground color range is required")
-    result = bytearray(source.width * source.height)
-    pixels = source.tobytes()
-    for index in range(source.width * source.height):
-        offset = index * 3
-        pixel = pixels[offset:offset + 3]
-        if any(_range_match(pixel, low, high, tolerance) for low, high in parsed):
-            result[index] = 255
-    mask = Image.new("L", source.size)
-    mask.putdata(result)
-    return mask
+    channels = source.split()
+    result = Image.new("L", source.size, 0)
+    for low, high in parsed:
+        if any(low[i] > high[i] for i in range(3)):
+            if color_space != "HSV" or low[0] <= high[0] or any(low[i] > high[i] for i in (1, 2)):
+                raise ValueError("color range lower bounds must not exceed upper bounds (except wrapped HSV hue)")
+        masks = []
+        for channel_index in range(3):
+            channel = channels[channel_index]
+            lo, hi = max(0, low[channel_index] - tolerance), min(255, high[channel_index] + tolerance)
+            def at_least(value: int) -> Image.Image:
+                return channel.point([255 if i >= value else 0 for i in range(256)])
+            def at_most(value: int) -> Image.Image:
+                return channel.point([255 if i <= value else 0 for i in range(256)])
+            if color_space == "HSV" and channel_index == 0 and lo > hi:
+                masks.append(ImageChops.lighter(at_least(lo), at_most(hi)))
+            else:
+                masks.append(ImageChops.darker(at_least(lo), at_most(hi)))
+        range_mask = ImageChops.darker(ImageChops.darker(masks[0], masks[1]), masks[2])
+        result = ImageChops.lighter(result, range_mask)
+    return result
 
 
 def subtract_background(mask: Image.Image, background_ranges: Iterable[dict], *,
@@ -174,12 +203,16 @@ def foreground_occupancy(mask: Image.Image) -> float:
 
 
 def fill_length(mask: Image.Image, *, orientation: Literal["horizontal", "vertical"] = "horizontal",
+                direction: Literal["left", "right", "top", "bottom"] | None = None,
                 threshold: float = 0.5) -> float:
-    """Estimate contiguous foreground length from the left or top edge.
+    """Estimate contiguous foreground length along a selected edge.
 
     Multiple scanlines are averaged to tolerate borders and antialiasing.
     """
-    if orientation not in {"horizontal", "vertical"} or not 0 < threshold <= 1:
+    direction = direction or ("left" if orientation == "horizontal" else "top")
+    if (orientation not in {"horizontal", "vertical"} or direction not in {"left", "right", "top", "bottom"}
+            or (orientation == "horizontal") != (direction in {"left", "right"})
+            or not 0 < threshold <= 1):
         raise ValueError("invalid fill orientation or threshold")
     width, height = mask.size
     pixels = mask.convert("L").load()
@@ -195,5 +228,13 @@ def fill_length(mask: Image.Image, *, orientation: Literal["horizontal", "vertic
                 run += 1
             elif run:
                 break
+        if direction in {"right", "bottom"}:
+            run = 0
+            for offset in range(length - 1, -1, -1):
+                x, y = (offset, line) if orientation == "horizontal" else (line, offset)
+                if pixels[x, y] / 255 >= threshold:
+                    run += 1
+                elif run:
+                    break
         fills.append(run / max(1, length))
     return sum(fills) / len(fills)

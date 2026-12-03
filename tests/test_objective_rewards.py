@@ -23,6 +23,8 @@ def indicator(**updates):
         "importance": .8, "confidence": .95,
         "applicability": "active gameplay",
         "evidence": "Public task asks the player to collect resources",
+        "extraction_parameters": {"foreground_ranges": [
+            {"lower": [220, 0, 0], "upper": [255, 40, 40]}]},
     }
     value.update(updates)
     return value
@@ -77,6 +79,18 @@ def test_visual_template_extraction_compares_with_discovery_screenshot(tmp_path)
     assert different.valid and different.value < matched.value
 
 
+def test_visual_template_confident_absence_is_valid_boolean_evidence(tmp_path):
+    source, empty = tmp_path / "source.png", tmp_path / "empty.png"
+    Image.new("RGB", (30, 30), "white").save(source)
+    Image.new("RGB", (30, 30), "black").save(empty)
+    definition = ProgressIndicator.from_mapping(indicator(value_type="boolean",
+        extraction_method="visual_template", reward_direction="state_transition",
+        target_value=True, extraction_parameters={"threshold": .9, "transition_polarity": "beneficial"}),
+        observation_id="discovery", screenshot_path=str(source))
+    result = extract_indicator(definition, empty, observation_id="empty", captured_at_monotonic_s=1)
+    assert result.valid and result.value is False and result.confidence >= .45
+
+
 @pytest.mark.parametrize("direction,previous,current,target,rng,expected", [
     ("increase", 10, 11, None, None, "beneficial"),
     ("decrease", 10, 9, None, None, "beneficial"),
@@ -88,6 +102,9 @@ def test_visual_template_extraction_compares_with_discovery_screenshot(tmp_path)
 def test_reward_semantics_cover_direction_target_and_uncertainty(
         direction, previous, current, target, rng, expected):
     raw = indicator(reward_direction=direction, target_value=target, target_range=rng,
+        value_type=("event" if direction == "event_occurrence" else
+                    "categorical" if direction == "state_transition" else "proportional"),
+        extraction_method=("visual_template" if direction in {"event_occurrence", "state_transition"} else "color_fill"),
         extraction_parameters=({"event_polarity": "beneficial"} if direction == "event_occurrence" else {}))
     definition = ProgressIndicator.from_mapping(raw, observation_id="obs", screenshot_path="screen.png")
     classification, reward, confidence, components = assess_change(
@@ -96,6 +113,45 @@ def test_reward_semantics_cover_direction_target_and_uncertainty(
     assert -1 <= reward <= 1
     assert 0 <= confidence <= 1
     assert components
+
+
+def test_spatial_reward_tracks_approach_retreat_and_equal_distance():
+    definition = ProgressIndicator.from_mapping(indicator(value_type="spatial",
+        extraction_method="spatial_measurement", reward_direction="target",
+        target_value=[.5, .4, .2, .2]), observation_id="o", screenshot_path="frame.png")
+    approach = assess_change(definition, (.1, .5), (.3, .5), extraction_confidence=.9)
+    retreat = assess_change(definition, (.3, .5), (.1, .5), extraction_confidence=.9)
+    equal = assess_change(definition, (.3, .5), (.3, .5), extraction_confidence=.9)
+    assert approach[0] == "beneficial" and approach[1] > 0
+    assert retreat[0] == "detrimental" and retreat[1] < 0
+    assert equal[0] == "neutral" and equal[1] == 0
+
+
+def test_target_range_satisfied_values_are_neutral_and_event_disappearance_is_explicit():
+    ranged = ProgressIndicator.from_mapping(indicator(reward_direction="target_range",
+        target_range=[3, 6]), observation_id="o", screenshot_path="frame.png")
+    assert assess_change(ranged, 4, 5, extraction_confidence=.9)[:2] == ("neutral", 0.0)
+    event = ProgressIndicator.from_mapping(indicator(value_type="event", extraction_method="visual_template",
+        reward_direction="event_occurrence", target_value="upgrade",
+        extraction_parameters={"event_appearance_polarity": "beneficial"}),
+        observation_id="o", screenshot_path="frame.png")
+    assert assess_change(event, "upgrade", "absent", extraction_confidence=.9)[0] == "neutral"
+    harmful_disappearance = ProgressIndicator.from_mapping(indicator(value_type="event",
+        extraction_method="visual_template", reward_direction="event_occurrence", target_value="upgrade",
+        extraction_parameters={"event_appearance_polarity": "beneficial",
+                              "event_disappearance_polarity": "detrimental"}),
+        observation_id="o", screenshot_path="frame.png")
+    assert assess_change(harmful_disappearance, "upgrade", "absent", extraction_confidence=.9)[0] == "detrimental"
+
+
+def test_invalid_semantic_contract_and_region_change_without_objective_meaning():
+    with pytest.raises(ValueError, match="cannot extract|semantics require"):
+        ProgressIndicator.from_mapping(indicator(value_type="boolean", reward_direction="increase"),
+            observation_id="o", screenshot_path="frame.png")
+    definition = ProgressIndicator.from_mapping(indicator(value_type="proportional",
+        extraction_method="region_change", reward_direction="increase"),
+        observation_id="o", screenshot_path="frame.png")
+    assert assess_change(definition, .1, .8, extraction_confidence=.9)[0] == "neutral"
 
 
 def test_temporal_tracking_attributes_one_change_to_physical_dispatch_and_deduplicates(tmp_path):

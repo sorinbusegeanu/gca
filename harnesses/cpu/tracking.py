@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+import re
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
-from .perception import color_mask, connected_components
+from .perception import VisualComponent, color_mask, connected_components
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +21,88 @@ class VisualEntityDescription:
     applicable_scenes: tuple[str, ...] = ()
     source_observation_id: str | None = None
     region: tuple[float, float, float, float] | None = None
+    shape: str = "any"
+    recognition_method: str = "color"
+    max_area: int | None = None
+    template_screenshot: str | None = None
+    template_region: tuple[float, float, float, float] | None = None
+    template_threshold: float = .82
+    evidence: str = ""
+    applicable_lifecycle_states: tuple[str, ...] = ()
+
+    @classmethod
+    def from_mapping(cls, raw: dict[str, Any], *, observation_id: str,
+                     source_screenshot: str) -> "VisualEntityDescription":
+        required = {"entity_type", "semantic_role", "source_observation_id",
+                    "visual_evidence", "search_region", "recognition_method",
+                    "min_area", "max_area", "applicability"}
+        optional = {"color_ranges", "color_space", "shape", "template_region", "template_threshold"}
+        if not isinstance(raw, dict) or required - set(raw) or set(raw) - required - optional:
+            raise ValueError("visual entity fields do not match the discovery contract")
+        entity_type, role = raw["entity_type"], raw["semantic_role"]
+        if not isinstance(entity_type, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", entity_type):
+            raise ValueError("entity_type must be a stable lowercase identifier")
+        if role not in {"player", "target", "resource", "threat", "interactable", "objective", "environment"}:
+            raise ValueError("semantic_role is unsupported")
+        if raw["source_observation_id"] != observation_id:
+            raise ValueError("entity evidence must cite the source observation")
+        evidence = raw["visual_evidence"]
+        if not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 200:
+            raise ValueError("visual_evidence must be a concise nonempty explanation")
+        region = raw["search_region"]
+        if (not isinstance(region, (list, tuple)) or len(region) != 4 or
+                any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                    for value in region)):
+            raise ValueError("search_region must contain four finite normalized coordinates")
+        x, y, width, height = map(float, region)
+        if not (0 <= x < 1 and 0 <= y < 1 and width > 0 and height > 0 and x+width <= 1 and y+height <= 1):
+            raise ValueError("search_region must be inside the normalized screenshot")
+        method = raw["recognition_method"]
+        if method not in {"color", "edges", "template"}:
+            raise ValueError("recognition_method must be color, edges or template")
+        min_area, max_area = raw["min_area"], raw["max_area"]
+        if (isinstance(min_area, bool) or not isinstance(min_area, int) or min_area < 1 or
+                isinstance(max_area, bool) or not isinstance(max_area, int) or max_area < min_area):
+            raise ValueError("component area constraints are invalid")
+        applicable = raw["applicability"]
+        if not isinstance(applicable, dict) or set(applicable) - {"scene_ids", "lifecycle_states"}:
+            raise ValueError("applicability may contain scene_ids and lifecycle_states")
+        scenes, states = applicable.get("scene_ids", ()), applicable.get("lifecycle_states", ())
+        if (not isinstance(scenes, (list, tuple)) or any(not isinstance(v, str) or not v for v in scenes) or
+                not isinstance(states, (list, tuple)) or any(v not in {
+                    "unknown", "uncertain", "title", "overlay", "loading", "active",
+                    "failure", "success", "recovery", "recovery_exhausted"} for v in states)):
+            raise ValueError("applicability scene_ids or lifecycle_states are invalid")
+        color_space = raw.get("color_space", "RGB")
+        if color_space not in {"RGB", "HSV"}:
+            raise ValueError("color_space must be RGB or HSV")
+        colors = tuple(raw.get("color_ranges", ()))
+        if colors:
+            color_mask(Image.new("RGB", (1, 1)), colors, color_space=color_space)
+        if method == "color" and not colors:
+            raise ValueError("color recognition requires color_ranges")
+        shape = raw.get("shape", "any")
+        if shape not in {"any", "square", "horizontal", "vertical", "roundish"}:
+            raise ValueError("shape is unsupported")
+        template_region = raw.get("template_region")
+        if method == "template" and template_region is None:
+            raise ValueError("template recognition requires template_region")
+        if template_region is not None:
+            if (not isinstance(template_region, (list, tuple)) or len(template_region) != 4 or
+                    any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                        for v in template_region)):
+                raise ValueError("template_region must contain four normalized coordinates")
+            tx, ty, tw, th = map(float, template_region)
+            if not (0 <= tx < 1 and 0 <= ty < 1 and tw > 0 and th > 0 and tx+tw <= 1 and ty+th <= 1):
+                raise ValueError("template_region must be inside the screenshot")
+        threshold = raw.get("template_threshold", .82)
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not .5 <= threshold <= 1:
+            raise ValueError("template_threshold must be in [.5,1]")
+        return cls(entity_type, role, colors, color_space, min_area,
+            tuple(applicable.get("scene_ids", ())), observation_id, (x, y, width, height),
+            shape, method, max_area, source_screenshot if method == "template" else None,
+            tuple(template_region) if template_region else None,
+            float(threshold), evidence, tuple(states))
 
 
 @dataclass(slots=True)
@@ -60,11 +143,78 @@ class ObjectTracker:
             offset_x, offset_y = int(rx * image.width), int(ry * image.height)
             image = image.crop((offset_x, offset_y,
                 int((rx + rw) * image.width), int((ry + rh) * image.height)))
-        mask = (color_mask(image, description.color_ranges, color_space=description.color_space)
-                if description.color_ranges else None)
-        if mask is None:
+        if description.recognition_method == "template":
+            components = self._template_matches(image, description, offset_x, offset_y)
+            return self._associate(components, description, observation_id, timestamp_s)
+        if description.recognition_method == "edges":
+            edges = image.convert("L").filter(ImageFilter.FIND_EDGES)
+            threshold = 32
+            mask = edges.point([255 if value >= threshold else 0 for value in range(256)])
+        elif description.recognition_method == "color" and description.color_ranges:
+            mask = color_mask(image, description.color_ranges, color_space=description.color_space)
+        else:
             return list(self.tracks.values())
         components = connected_components(mask, min_area=description.min_area)
+        components = [component for component in components
+            if (description.max_area is None or component.area <= description.max_area)
+            and self._shape_matches(component, description.shape)]
+        return self._associate(components, description, observation_id, timestamp_s,
+                               offset_x, offset_y)
+
+    @staticmethod
+    def _shape_matches(component: VisualComponent, shape: str) -> bool:
+        if shape == "any":
+            return True
+        x0, y0, x1, y1 = component.bbox
+        width, height = max(1, x1-x0), max(1, y1-y0)
+        ratio = width / height
+        occupancy = component.area / (width * height)
+        if shape == "square":
+            return .7 <= ratio <= 1.43 and occupancy >= .45
+        if shape == "horizontal":
+            return ratio >= 1.5
+        if shape == "vertical":
+            return ratio <= 2 / 3
+        if shape == "roundish":
+            return .75 <= ratio <= 1.33 and occupancy >= .45
+        return False
+
+    @staticmethod
+    def _template_matches(image: Image.Image, description: VisualEntityDescription,
+                          offset_x: int, offset_y: int) -> list[VisualComponent]:
+        if not description.template_screenshot or not description.template_region:
+            return []
+        from .perception import OBSERVATION_IMAGE_CACHE
+        template_image = OBSERVATION_IMAGE_CACHE.load(description.template_screenshot)
+        tx, ty, tw, th = description.template_region
+        template = template_image.crop((int(tx*template_image.width), int(ty*template_image.height),
+            int((tx+tw)*template_image.width), int((ty+th)*template_image.height))).convert("L")
+        if not template.width or not template.height:
+            return []
+        template = template.resize((24, 24), Image.Resampling.BILINEAR)
+        roi = image.convert("L")
+        width, height = roi.width, roi.height
+        if width < 24 or height < 24:
+            return []
+        step_x, step_y = max(1, roi.width // 32), max(1, roi.height // 32)
+        best = (float("inf"), 0, 0, 24, 24)
+        for y in range(0, max(1, height - 24 + 1), step_y):
+            for x in range(0, max(1, width - 24 + 1), step_x):
+                patch = roi.crop((x, y, min(width, x+24), min(height, y+24))).resize((24, 24))
+                error = ImageStat.Stat(ImageChops.difference(patch, template)).mean[0] / 255.0
+                if error < best[0]:
+                    best = (error, x, y, min(width, x+24), min(height, y+24))
+        similarity = 1.0 - best[0]
+        if similarity < description.template_threshold:
+            return []
+        _, x0, y0, x1, y1 = best
+        return [VisualComponent((x1-x0)*(y1-y0),
+            (x0+offset_x, y0+offset_y, x1+offset_x, y1+offset_y),
+            ((x0+x1)/2+offset_x, (y0+y1)/2+offset_y))]
+
+    def _associate(self, components: list[VisualComponent], description: VisualEntityDescription,
+                   observation_id: str, timestamp_s: float,
+                   offset_x: int = 0, offset_y: int = 0) -> list[VisualTrack]:
         remaining = set(self.tracks)
         updated: dict[str, VisualTrack] = {}
         for component in components:
@@ -81,7 +231,7 @@ class ObjectTracker:
                 confidence = max(.25, min(1.0, prior.confidence * .85 + .15 * (1 - distance / self.max_distance)))
                 remaining.discard(track_id)
             else:
-                track_id = f"entity:{self._next_id}"
+                track_id = f"entity:{description.entity_type}:{self._next_id}"
                 self._next_id += 1
                 velocity, confidence = (0.0, 0.0), .5
             updated[track_id] = VisualTrack(track_id, description.entity_type,
@@ -106,6 +256,9 @@ class SurvivalSignal:
     death_or_restart: bool
     active_survival_s: float
     evidence: tuple[str, ...]
+    current_survival_s: float = 0.0
+    longest_survival_s: float = 0.0
+    death_count: int = 0
 
 
 class SurvivalAssessor:
@@ -117,44 +270,68 @@ class SurvivalAssessor:
         self._episode_id: str | None = None
         self._previous_health: float | None = None
         self._previous_threat_distance: float | None = None
+        self._previous_threat_id: str | None = None
         self._active_since: float | None = None
-        self._active_survival_s = 0.0
+        self._current_survival_s = 0.0
+        self._longest_survival_s = 0.0
+        self._death_count = 0
+        self._was_terminal = False
+        self._health_identity: tuple[str | None, int | None] = (None, None)
 
     def observe(self, *, episode_id: str, timestamp_s: float, lifecycle_state: str,
                 health_value: float | None = None,
+                health_indicator_id: str | None = None,
+                health_indicator_revision: int | None = None,
                 player_position: tuple[float, float] | None = None,
                 threats: list[VisualTrack] | None = None) -> SurvivalSignal:
         if episode_id != self._episode_id:
             self.reset()
             self._episode_id = episode_id
         evidence = []
+        health_identity = (health_indicator_id, health_indicator_revision)
+        if health_value is not None and self._health_identity != (None, None) and health_identity != self._health_identity:
+            self._previous_health = None
+            evidence.append("health indicator identity or revision changed; baseline reset")
+        if health_value is not None:
+            self._health_identity = health_identity
         if lifecycle_state == "active":
             if self._active_since is None:
                 self._active_since = timestamp_s
-            self._active_survival_s = max(self._active_survival_s, timestamp_s - self._active_since)
+            self._current_survival_s = max(0.0, timestamp_s - self._active_since)
+            self._longest_survival_s = max(self._longest_survival_s, self._current_survival_s)
         else:
             self._active_since = None
+            self._current_survival_s = 0.0
         health_delta = (health_value - self._previous_health
                         if health_value is not None and self._previous_health is not None else None)
         health_loss = health_delta is not None and health_delta < 0
         if health_delta is not None:
             evidence.append(f"health_delta={health_delta:.4f}")
         closest = None
+        closest_id = None
         if player_position is not None and threats:
             eligible = [track for track in threats if track.confidence >= .25]
-            closest = min((math.dist(player_position, track.centroid) for track in eligible),
-                          default=None)
-            if closest is not None:
+            if eligible:
+                nearest = min(eligible, key=lambda track: math.dist(player_position, track.centroid))
+                closest = math.dist(player_position, nearest.centroid)
+                closest_id = nearest.track_id
                 evidence.append(f"nearest_threat_distance={closest:.2f}px")
-        closing = (closest is not None and self._previous_threat_distance is not None
+        closing = (closest is not None and closest_id == self._previous_threat_id and
+                   self._previous_threat_distance is not None
                    and closest < self._previous_threat_distance)
         if closing:
             evidence.append("nearest threat is approaching")
         terminal = lifecycle_state in {"failure", "recovery", "recovery_exhausted"}
-        if terminal:
+        if terminal and not self._was_terminal:
+            self._death_count += int(lifecycle_state in {"failure", "recovery", "recovery_exhausted"})
             evidence.append(f"lifecycle={lifecycle_state}")
+        self._was_terminal = terminal
+        if terminal:
+            self._previous_health = None
         if lifecycle_state in {"active", "failure", "success"}:
             self._previous_health = health_value if health_value is not None else self._previous_health
-        self._previous_threat_distance = closest if closest is not None else self._previous_threat_distance
+        self._previous_threat_distance = closest
+        self._previous_threat_id = closest_id
         return SurvivalSignal(health_delta, health_loss, closest, closing, terminal,
-            self._active_survival_s, tuple(evidence))
+            self._longest_survival_s, tuple(evidence), self._current_survival_s,
+            self._longest_survival_s, self._death_count)

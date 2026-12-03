@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 import pytest
 
@@ -187,6 +188,10 @@ def test_macro_proposal_checks_scene_and_execution_time_freshness() -> None:
     assert proposal.is_action_program_valid_for(observation, 10.9, scene_id="episode:2")
     assert not proposal.is_action_program_valid_for(observation, 11.1, scene_id="episode:2")
     assert not proposal.is_action_program_valid_for(observation, 10.9, scene_id="episode:3")
+    assert proposal.action_program_provenance_failures(
+        replace(observation, episode_id="other"), 10.9, scene_id="episode:2") == ("episode_mismatch",)
+    assert proposal.action_program_provenance_failures(
+        observation, 10.9, scene_id="episode:3") == ("scene_mismatch",)
 
 
 def test_typed_macro_compiles_every_command_to_canonical_actions() -> None:

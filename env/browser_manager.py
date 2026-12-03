@@ -155,6 +155,7 @@ class ScreenshotConfig:
     screenshot_dir: Path
     fast_png: bool = False
     screencast_max_frames: int = 32
+    capture_mode: str = "periodic"
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +177,7 @@ class CDPScreenshotter:
             maxlen=max(1, config.screencast_max_frames))
         self._screencast_handler = None
         self._screencast_id = 0
+        self.last_frame_metadata: dict[str, object] = {}
 
     async def start_screencast(self, *, context: BrowserContext | None,
                                page: Page | None,
@@ -201,6 +203,10 @@ class CDPScreenshotter:
                     frame_data, time.monotonic(),
                     float(timestamp) if isinstance(timestamp, (int, float)) else None,
                     self._screencast_id))
+                self.last_frame_metadata = {"frame_id": self._screencast_id,
+                    "captured_at_monotonic_s": self.screencast_frames[-1].captured_at_monotonic_s,
+                    "cdp_timestamp": self.screencast_frames[-1].cdp_timestamp,
+                    "source": "cdp_screencast"}
                 session_id = event.get("sessionId")
                 if isinstance(session_id, int):
                     asyncio.get_running_loop().create_task(self._cdp_session.send(
@@ -251,23 +257,38 @@ class CDPScreenshotter:
         if self._cdp_session is None:
             self._cdp_session = await new_cdp_session()
         session_s = time.perf_counter() - session_started
-
+        frame = self.latest_screencast_frame(max_age_s=.2) if self.config.capture_mode == "screencast" else None
         rpc_started = time.perf_counter()
-        result = await self._cdp_session.send(
-            "Page.captureScreenshot",
-            {
-                "format": "png",
-                "optimizeForSpeed": self.config.fast_png,
-                "captureBeyondViewport": False,
-                "fromSurface": True,
-            },
-        )
-        rpc_s = time.perf_counter() - rpc_started
+        if frame is not None:
+            decoded = frame.data
+            rpc_s = 0.0
+            self.last_frame_metadata = {"frame_id": frame.frame_id,
+                "captured_at_monotonic_s": frame.captured_at_monotonic_s,
+                "cdp_timestamp": frame.cdp_timestamp, "source": "cdp_screencast"}
+        else:
+            result = await self._cdp_session.send(
+                "Page.captureScreenshot",
+                {"format": "png", "optimizeForSpeed": self.config.fast_png,
+                 "captureBeyondViewport": False, "fromSurface": True})
+            rpc_s = time.perf_counter() - rpc_started
+            decoded = base64.b64decode(result["data"])
+            self.last_frame_metadata = {"captured_at_monotonic_s": time.monotonic(),
+                                        "source": "periodic_cdp_screenshot"}
         decode_started = time.perf_counter()
-        decoded = base64.b64decode(result["data"])
+        with Image.open(BytesIO(decoded)) as opened:
+            original_format = opened.format
+            opened.load()
+            image = opened.convert("RGB")
         decode_s = time.perf_counter() - decode_started
         normalize_started = time.perf_counter()
-        screenshot_data = self._normalize_size(decoded)
+        if image.size == (self.config.width, self.config.height) and original_format == "PNG":
+            screenshot_data = decoded
+        else:
+            normalized = image.resize((self.config.width, self.config.height),
+                                      resample=Image.Resampling.NEAREST)
+            output = BytesIO()
+            normalized.save(output, format="PNG")
+            screenshot_data = output.getvalue()
         normalize_s = time.perf_counter() - normalize_started
         persist_started = time.perf_counter()
         target.write_bytes(screenshot_data)
@@ -283,7 +304,7 @@ class CDPScreenshotter:
     def _normalize_size(self, data: bytes) -> bytes:
         target_size = (self.config.width, self.config.height)
         with Image.open(BytesIO(data)) as image:
-            if image.size == target_size:
+            if image.size == target_size and image.format == "PNG":
                 return data
 
             normalized = image.resize(target_size, resample=Image.Resampling.NEAREST)
@@ -417,6 +438,8 @@ class BrowserConfig:
     gpu_device: str | None = field(
         default_factory=lambda: None if _webgl_gpu() in (None, "any") else _webgl_gpu())
     fast_png: bool = False
+    capture_mode: str = "periodic"
+    screencast_fps: int = 20
 
 
 class BrowserGameManager:
@@ -440,6 +463,7 @@ class BrowserGameManager:
                 height=config.height,
                 screenshot_dir=config.screenshot_dir,
                 fast_png=config.fast_png,
+                capture_mode=config.capture_mode,
             )
         )
 
@@ -471,6 +495,11 @@ class BrowserGameManager:
             "init", initialize(), wait_actionable=wait_actionable,
             timeout_s=max(0.01, budget - (time.monotonic() - started)),
         )
+        if self.config.capture_mode not in {"periodic", "screencast"}:
+            raise ValueError("capture_mode must be periodic or screencast")
+        if self.config.capture_mode == "screencast":
+            await self._screenshotter.start_screencast(context=self.context, page=self.page,
+                new_cdp_session=self._new_cdp_session, frames_per_second=self.config.screencast_fps)
 
     def _record_browser_error(self, message: str) -> None:
         self.browser_errors.append(message)

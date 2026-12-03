@@ -92,7 +92,7 @@ class ProgressIndicator:
     target_range: tuple[float, float] | None = None
     expected_min: float | None = None
     expected_max: float | None = None
-    max_effect_delay_s: float = 2.0
+    max_effect_delay_s: float = 0.0
     extraction_parameters: dict[str, Any] = field(default_factory=dict)
     applicability_conditions: dict[str, Any] = field(default_factory=dict)
     revision: int = 1
@@ -138,6 +138,17 @@ class ProgressIndicator:
         }
         if value_type not in compatibility[method]:
             raise ValueError(f"unsupported extraction combination: {method} cannot extract {value_type}")
+        numeric_types = {"numeric", "proportional", "count"}
+        if direction in {"increase", "decrease", "target_range"} and value_type not in numeric_types:
+            raise ValueError(f"{direction} reward semantics require a numeric, proportional, or count indicator")
+        if direction == "target_range" and value_type not in {"numeric", "proportional"}:
+            raise ValueError("target_range semantics require numeric or proportional values")
+        if direction == "target" and value_type not in {"numeric", "proportional", "spatial"}:
+            raise ValueError("target semantics require numeric or spatial values")
+        if direction == "event_occurrence" and value_type not in {"event", "boolean", "categorical"}:
+            raise ValueError("event_occurrence semantics require event, boolean, or categorical values")
+        if direction == "state_transition" and value_type not in {"boolean", "categorical", "event"}:
+            raise ValueError("state_transition semantics require boolean, categorical, or event values")
         parameters = raw.get("extraction_parameters", {})
         conditions = raw.get("applicability_conditions", {})
         if not isinstance(parameters, dict) or not isinstance(conditions, dict):
@@ -151,10 +162,61 @@ class ProgressIndicator:
             foreground = parameters.get("foreground_ranges")
             orientation = parameters.get("orientation", "horizontal")
             color_space = parameters.get("color_space", "RGB")
+            fill_direction = parameters.get("fill_direction", "left" if orientation == "horizontal" else "top")
+            mode = parameters.get("measurement_mode", "contiguous_fill")
             if foreground is not None and (not isinstance(foreground, list) or not foreground):
                 raise ValueError("foreground_ranges must be a nonempty list")
-            if orientation not in {"horizontal", "vertical"} or color_space not in {"RGB", "HSV"}:
+            if (orientation not in {"horizontal", "vertical"} or color_space not in {"RGB", "HSV"} or
+                    fill_direction not in {"left", "right", "top", "bottom"} or
+                    (orientation == "horizontal") != (fill_direction in {"left", "right"}) or
+                    mode not in {"contiguous_fill", "foreground_occupancy"}):
                 raise ValueError("color_fill orientation or color_space is invalid")
+        else:
+            color_space = parameters.get("color_space", "RGB")
+            fill_direction = parameters.get("fill_direction", "left")
+            mode = parameters.get("measurement_mode", "contiguous_fill")
+        if color_space not in {"RGB", "HSV"}:
+            raise ValueError("color_space must be RGB or HSV")
+        tolerance = parameters.get("tolerance", 0)
+        if isinstance(tolerance, bool) or not isinstance(tolerance, int) or not 0 <= tolerance <= 255:
+            raise ValueError("color tolerance must be an integer in [0,255]")
+        for name in ("foreground_ranges", "background_ranges"):
+            ranges = parameters.get(name, [])
+            if not isinstance(ranges, list):
+                raise ValueError(f"{name} must be an array of color ranges")
+            for row in ranges:
+                if not isinstance(row, dict) or set(row) != {"lower", "upper"}:
+                    raise ValueError(f"{name} entries require lower and upper bounds")
+                lower, upper = row["lower"], row["upper"]
+                if (not isinstance(lower, (list, tuple)) or not isinstance(upper, (list, tuple)) or
+                    len(lower) != 3 or len(upper) != 3 or
+                    any(isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 255
+                        for v in (*lower, *upper))):
+                    raise ValueError(f"{name} bounds require three channels in [0,255]")
+                if any(lower[i] > upper[i] for i in (1, 2)) or (
+                        color_space != "HSV" and lower[0] > upper[0]):
+                    raise ValueError(f"{name} lower channel bounds exceed upper bounds")
+        gray_range = parameters.get("foreground_gray_range")
+        if gray_range is not None and (not isinstance(gray_range, (list, tuple)) or len(gray_range) != 2 or
+                any(isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 255 for v in gray_range)
+                or gray_range[0] > gray_range[1]):
+            raise ValueError("foreground_gray_range must be an ordered pair in [0,255]")
+        delayed_window = parameters.get("delayed_effect_window_s", 0.0)
+        if isinstance(delayed_window, bool) or not isinstance(delayed_window, (int, float)) or not 0 <= delayed_window <= 30:
+            raise ValueError("delayed_effect_window_s must be in [0,30]")
+        value_tolerance = parameters.get("value_tolerance", 0.0)
+        if isinstance(value_tolerance, bool) or not isinstance(value_tolerance, (int, float)) or not math.isfinite(value_tolerance) or value_tolerance < 0:
+            raise ValueError("value_tolerance must be a non-negative finite number")
+        transition = parameters.get("objective_transition")
+        if transition is not None and (not isinstance(transition, dict) or
+                transition.get("kind") not in {"appearance", "disappearance", "state_change"} or
+                transition.get("polarity") not in {"beneficial", "detrimental"}):
+            raise ValueError("objective_transition requires kind and beneficial/detrimental polarity")
+        if transition is not None:
+            for key, default in (("threshold", .25), ("min_delta", .25)):
+                value = transition.get(key, default)
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
+                    raise ValueError(f"objective_transition.{key} must be in [0,1]")
         def bounded(name: str, default: float, low: float, high: float) -> float:
             value = raw.get(name, default)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
@@ -174,14 +236,45 @@ class ProgressIndicator:
         if direction == "event_occurrence":
             if target_value is None:
                 raise ValueError("event_occurrence requires target_value to identify the expected event")
-            if parameters.get("event_polarity") not in {"beneficial", "detrimental"}:
-                raise ValueError("event_occurrence requires extraction_parameters.event_polarity")
+            for polarity_key in ("event_appearance_polarity", "event_disappearance_polarity"):
+                if parameters.get(polarity_key) not in {None, "beneficial", "detrimental", "neutral"}:
+                    raise ValueError(f"{polarity_key} must be beneficial, detrimental, or neutral")
+            if (parameters.get("event_polarity") not in {None, "beneficial", "detrimental", "neutral"}
+                    or not any(parameters.get(key) in {"beneficial", "detrimental"}
+                               for key in ("event_appearance_polarity", "event_disappearance_polarity", "event_polarity"))):
+                raise ValueError("event_occurrence requires an explicit appearance or disappearance polarity")
         if direction == "state_transition" and target_value is not None and parameters.get("transition_polarity") not in {"beneficial", "detrimental"}:
             raise ValueError("state_transition with a target requires extraction_parameters.transition_polarity")
         if method in {"color_fill", "connected_components"} and parameters.get("foreground_ranges"):
             for color_range in parameters["foreground_ranges"]:
                 if not isinstance(color_range, dict) or len(color_range.get("lower", ())) != 3 or len(color_range.get("upper", ())) != 3:
                     raise ValueError("foreground color ranges require lower and upper 3-channel bounds")
+                low, high = color_range["lower"], color_range["upper"]
+                if (any(isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 255
+                        for v in (*low, *high)) or
+                    any(low[i] > high[i] for i in range(3)
+                        if not (parameters.get("color_space", "RGB") == "HSV" and i == 0))):
+                    raise ValueError("foreground color bounds are invalid")
+        if value_type == "spatial":
+            if method != "spatial_measurement":
+                raise ValueError("spatial indicators require spatial_measurement")
+            if direction == "target":
+                if isinstance(target_value, dict):
+                    point = (target_value.get("x"), target_value.get("y"))
+                    if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1 for v in point):
+                        raise ValueError("spatial point target x/y must be normalized to [0,1]")
+                elif isinstance(target_value, (list, tuple)) and len(target_value) == 4:
+                    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in target_value):
+                        raise ValueError("spatial region target must contain normalized numeric coordinates")
+                    tx, ty, tw, th = map(float, target_value)
+                    if not (0 <= tx <= 1 and 0 <= ty <= 1 and tw > 0 and th > 0 and tx + tw <= 1 and ty + th <= 1):
+                        raise ValueError("spatial target region must be normalized and inside the viewport")
+                else:
+                    raise ValueError("spatial target must be a normalized point or [x,y,width,height] region")
+        if direction == "target_range" and parsed_range is None:
+            raise ValueError("target_range reward direction requires target_range")
+        if direction == "target" and target_value is None:
+            raise ValueError("target reward direction requires target_value")
         lifecycle_states = conditions.get("lifecycle_states", ["active"])
         if (not isinstance(lifecycle_states, list) or any(state not in {
                 "unknown", "uncertain", "title", "overlay", "loading", "active",
@@ -207,7 +300,7 @@ class ProgressIndicator:
             source_observation_id=observation_id, screenshot_provenance=str(Path(screenshot_path)),
             target_value=target_value, target_range=parsed_range,
             expected_min=expected_min, expected_max=expected_max,
-            max_effect_delay_s=bounded("max_effect_delay_s", 2.0, 0, 30),
+            max_effect_delay_s=bounded("max_effect_delay_s", 0.0, 0, 30),
             extraction_parameters=parameters, applicability_conditions=conditions,
             revision=max(1, int(raw.get("revision", 1))),
         )
@@ -229,6 +322,9 @@ class IndicatorMeasurement:
     processing_latency_s: float = 0.0
     indicator_revision: int = 1
     lifecycle_state: str | None = None
+    visible_anchors: tuple[str, ...] = ()
+    applicable_objective_ids: tuple[str, ...] | None = None
+    lifecycle_epoch: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,6 +358,8 @@ class RewardEvent:
     objective_relevance: float = 0.0
     learning_eligible: bool = False
     parent_program_id: str | None = None
+    first_changed_observation_id: str | None = None
+    attributed_trial_ids: tuple[str, ...] = ()
 
 
 def _crop_box(image: Image.Image, region: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
@@ -331,7 +429,10 @@ def extract_indicator(indicator: ProgressIndicator, screenshot: str | Path, *,
                       previous_screenshot: str | Path | None = None,
                       episode_id: str | None = None,
                       scene_id: str | None = None,
-                      lifecycle_state: str | None = None) -> IndicatorMeasurement:
+                      lifecycle_state: str | None = None,
+                      visible_anchors: tuple[str, ...] = (),
+                      applicable_objective_ids: tuple[str, ...] | None = None,
+                      lifecycle_epoch: int = 0) -> IndicatorMeasurement:
     """CPU extraction for one localized indicator; safe to run in a worker thread."""
     started = time.perf_counter()
     path = Path(screenshot)
@@ -347,17 +448,28 @@ def extract_indicator(indicator: ProgressIndicator, screenshot: str | Path, *,
             value, confidence = _ocr_value(crop, params)
         elif indicator.extraction_method == "color_fill":
             ranges = params.get("foreground_ranges")
-            if not ranges:
+            gray_range = params.get("foreground_gray_range")
+            if gray_range is not None:
+                gray = crop.convert("L")
+                mask = ImageChops.darker(
+                    gray.point([255 if i >= gray_range[0] else 0 for i in range(256)]),
+                    gray.point([255 if i <= gray_range[1] else 0 for i in range(256)]))
+                confidence = .8
+            elif not ranges:
                 hsv = crop.convert("HSV")
                 mask = Image.eval(hsv.getchannel("S"), lambda channel: 255 if channel >= 48 else 0)
+                confidence = .4  # generic saturation is exploratory evidence only
             else:
                 mask = color_mask(crop, ranges, color_space=params.get("color_space", "RGB"),
                                   tolerance=int(params.get("tolerance", 0)))
-                mask = subtract_background(mask, params.get("background_ranges", ()),
-                    source=crop, color_space=params.get("color_space", "RGB"),
+                confidence = .82
+            if params.get("background_ranges"):
+                mask = subtract_background(mask, params["background_ranges"], source=crop,
+                    color_space=params.get("color_space", "RGB"),
                     tolerance=int(params.get("tolerance", 0)))
-            value = fill_length(mask, orientation=params.get("orientation", "horizontal"))
-            confidence = .82 if ranges else .56
+            value = (foreground_occupancy(mask) if params.get("measurement_mode") == "foreground_occupancy"
+                else fill_length(mask, orientation=params.get("orientation", "horizontal"),
+                    direction=params.get("fill_direction")))
         elif indicator.extraction_method == "connected_components":
             ranges = params.get("foreground_ranges")
             mask = (color_mask(crop, ranges, color_space=params.get("color_space", "RGB"),
@@ -374,8 +486,10 @@ def extract_indicator(indicator: ProgressIndicator, screenshot: str | Path, *,
             threshold = float(params.get("threshold", sum(sample.get_flattened_data()) / max(1, width * height)))
             points = [(xx, yy) for yy in range(height) for xx in range(width) if pixels[xx, yy] < threshold]
             if points:
-                value = (sum(x for x, _ in points) / len(points) / max(1, width - 1),
-                         sum(y for _, y in points) / len(points) / max(1, height - 1))
+                local_x = sum(x for x, _ in points) / len(points) / max(1, width - 1)
+                local_y = sum(y for _, y in points) / len(points) / max(1, height - 1)
+                value = ((box[0] / image.width) + local_x * (box[2] - box[0]) / image.width,
+                         (box[1] / image.height) + local_y * (box[3] - box[1]) / image.height)
                 confidence = .55
             else:
                 value, confidence = None, 0.0
@@ -399,8 +513,20 @@ def extract_indicator(indicator: ProgressIndicator, screenshot: str | Path, *,
             mean_error = float(ImageStat.Stat(ImageChops.difference(observed, template)).mean[0]) / 255.0
             similarity = max(0.0, min(1.0, 1.0 - mean_error))
             target = params.get("threshold", .8)
-            value = bool(similarity >= target) if indicator.value_type == "boolean" else similarity
-            confidence = similarity
+            present = similarity >= target
+            if indicator.value_type == "boolean":
+                value = present
+            elif indicator.value_type == "categorical":
+                value = params.get("present_value") if present else params.get("absence_value")
+                if value is None:
+                    raise ValueError("categorical template extraction requires present_value and absence_value")
+            elif indicator.value_type == "event":
+                value = params.get("event_value") if present else params.get("absence_value")
+                if value is None:
+                    raise ValueError("event template extraction requires event_value and absence_value")
+            else:
+                value = similarity
+            confidence = max(.5, min(1.0, abs(similarity - float(target)) * 2.0))
         valid = value is not None
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             valid &= math.isfinite(float(value))
@@ -410,11 +536,13 @@ def extract_indicator(indicator: ProgressIndicator, screenshot: str | Path, *,
                 valid &= float(value) <= indicator.expected_max
         return IndicatorMeasurement(indicator.indicator_id, value, confidence, observation_id,
             captured_at_monotonic_s, box, bool(valid), None if valid else "extraction unavailable or outside expected range", str(path), episode_id, scene_id,
-            max(0.0, time.perf_counter() - started), indicator.revision, lifecycle_state)
+            max(0.0, time.perf_counter() - started), indicator.revision, lifecycle_state,
+            visible_anchors, applicable_objective_ids, lifecycle_epoch)
     except (OSError, ValueError, ZeroDivisionError) as exc:
         return IndicatorMeasurement(indicator.indicator_id, None, 0.0, observation_id,
             captured_at_monotonic_s, (0, 0, 0, 0), False, str(exc)[:160], str(path), episode_id, scene_id,
-            max(0.0, time.perf_counter() - started), indicator.revision, lifecycle_state)
+            max(0.0, time.perf_counter() - started), indicator.revision, lifecycle_state,
+            visible_anchors, applicable_objective_ids, lifecycle_epoch)
 
 
 def assess_change(indicator: ProgressIndicator, previous: Any, current: Any, *,
@@ -426,9 +554,31 @@ def assess_change(indicator: ProgressIndicator, previous: Any, current: Any, *,
     confidence = extraction * semantic * relevance
     if previous == current:
         return "neutral", 0.0, confidence, {"unchanged": 0.0}
+    if (indicator.extraction_method == "region_change" and
+            not indicator.extraction_parameters.get("objective_transition")):
+        return "neutral", 0.0, confidence, {"perceptual_change_only": 0.0}
     beneficial: bool | None = None
-    magnitude = 1.0
-    if indicator.reward_direction in {"increase", "decrease"} and isinstance(previous, (int, float)) and isinstance(current, (int, float)):
+    magnitude = 0.0
+    neutral_reason = None
+    if indicator.value_type == "spatial" and indicator.reward_direction == "target":
+        try:
+            px, py = map(float, previous)
+            cx, cy = map(float, current)
+            target = indicator.target_value
+            if isinstance(target, dict):
+                tx, ty = float(target["x"]), float(target["y"])
+                old_distance, new_distance = math.hypot(px - tx, py - ty), math.hypot(cx - tx, cy - ty)
+            else:
+                tx, ty, tw, th = map(float, target)
+                old_distance = math.hypot(max(tx-px, 0, px-tx-tw), max(ty-py, 0, py-ty-th))
+                new_distance = math.hypot(max(tx-cx, 0, cx-tx-tw), max(ty-cy, 0, cy-ty-th))
+            beneficial = new_distance < old_distance
+            magnitude = min(1.0, abs(old_distance - new_distance) * 2.0)
+            neutral_reason = "equivalent_target_distance" if math.isclose(old_distance, new_distance, abs_tol=1e-6) else None
+        except (TypeError, ValueError, KeyError):
+            beneficial = None
+    elif (indicator.reward_direction in {"increase", "decrease"} and
+            isinstance(previous, (int, float)) and isinstance(current, (int, float))):
         delta = float(current) - float(previous)
         beneficial = delta > 0 if indicator.reward_direction == "increase" else delta < 0
         span = ((indicator.expected_max - indicator.expected_min)
@@ -449,28 +599,11 @@ def assess_change(indicator: ProgressIndicator, previous: Any, current: Any, *,
             return max(lo-number, 0, number-hi)
         try:
             old, new = distance(previous), distance(current)
+            in_old, in_new = old == 0, new == 0
             beneficial = new < old
             magnitude = min(1.0, abs(old-new) / max(1, abs(float(current))))
+            neutral_reason = "target_range_satisfied" if in_old and in_new else None
         except (TypeError, ValueError):
-            beneficial = None
-    elif indicator.value_type == "spatial" and indicator.target_value is not None:
-        try:
-            px, py = map(float, previous)
-            cx, cy = map(float, current)
-            target = indicator.target_value
-            if isinstance(target, dict):
-                tx, ty = float(target["x"]), float(target["y"])
-                old_distance = math.hypot(px - tx, py - ty)
-                new_distance = math.hypot(cx - tx, cy - ty)
-            elif isinstance(target, (list, tuple)) and len(target) == 4:
-                tx, ty, tw, th = map(float, target)
-                old_distance = math.hypot(max(tx - px, 0, px - tx - tw), max(ty - py, 0, py - ty - th))
-                new_distance = math.hypot(max(tx - cx, 0, cx - tx - tw), max(ty - cy, 0, cy - ty - th))
-            else:
-                raise ValueError("spatial target must be a point or normalized region")
-            beneficial = new_distance < old_distance
-            magnitude = min(1.0, abs(old_distance - new_distance) * 2.0)
-        except (TypeError, ValueError, KeyError):
             beneficial = None
     elif indicator.reward_direction in {"state_transition", "event_occurrence"}:
         expected = indicator.target_value
@@ -479,13 +612,20 @@ def assess_change(indicator: ProgressIndicator, previous: Any, current: Any, *,
         elif indicator.reward_direction == "event_occurrence":
             appeared = current == expected and previous != expected
             disappeared = previous == expected and current != expected
-            polarity = indicator.extraction_parameters.get("event_polarity", "beneficial")
-            if polarity not in {"beneficial", "detrimental"}:
-                beneficial = None
-            elif appeared:
-                beneficial = polarity == "beneficial"
+            params = indicator.extraction_parameters
+            if appeared:
+                polarity = params.get("event_appearance_polarity", params.get("event_polarity"))
             elif disappeared:
-                beneficial = polarity != "beneficial"
+                polarity = params.get("event_disappearance_polarity")
+            else:
+                polarity = "neutral"
+            if polarity == "neutral":
+                return "neutral", 0.0, confidence, {"event_transition_neutral": 0.0}
+            if polarity not in {"beneficial", "detrimental"}:
+                return "neutral", 0.0, confidence, {"event_transition_unspecified": 0.0}
+            if appeared or disappeared:
+                beneficial = polarity == "beneficial"
+                magnitude = 1.0
             else:
                 return "neutral", 0.0, confidence, {"event_not_transitioned": 0.0}
         else:
@@ -496,19 +636,40 @@ def assess_change(indicator: ProgressIndicator, previous: Any, current: Any, *,
                 beneficial = None
             elif entered:
                 beneficial = polarity == "beneficial"
+                magnitude = 1.0
             elif departed:
                 beneficial = polarity != "beneficial"
+                magnitude = 1.0
             else:
                 return "neutral", 0.0, confidence, {"target_state_unchanged": 0.0}
+    if (indicator.extraction_method == "region_change" and
+            indicator.extraction_parameters.get("objective_transition")):
+        transition = indicator.extraction_parameters["objective_transition"]
+        threshold = float(transition.get("threshold", .25))
+        kind = transition["kind"]
+        old_present, new_present = float(previous) >= threshold, float(current) >= threshold
+        if kind == "appearance":
+            occurred = not old_present and new_present
+        elif kind == "disappearance":
+            occurred = old_present and not new_present
+        else:
+            occurred = abs(float(current) - float(previous)) >= float(transition.get("min_delta", threshold))
+        if not occurred:
+            return "neutral", 0.0, confidence, {"objective_transition_not_observed": 0.0}
+        beneficial = transition["polarity"] == "beneficial"
+        magnitude = min(1.0, abs(float(current) - float(previous)) * 2.0)
     if beneficial is None:
         return "uncertain", 0.0, confidence * .5, {"direction_unknown": 0.0}
+    if neutral_reason or magnitude <= 1e-9:
+        return "neutral", 0.0, confidence, {neutral_reason or "zero_magnitude": 0.0}
     importance = indicator.importance
-    reward = max(-1.0, min(1.0, (magnitude or .1) * importance * confidence))
+    reward = max(0.0, min(1.0, magnitude * importance))
     classification: Classification = "beneficial" if beneficial else "detrimental"
     return classification, reward if beneficial else -reward, confidence, {
         "magnitude": magnitude, "importance": importance,
         "measurement_confidence": extraction, "semantic_confidence": semantic,
-        "objective_relevance": relevance, "combined_confidence": confidence}
+        "objective_relevance": relevance, "combined_confidence": confidence,
+        "raw_reward": reward}
 
 
 class ObjectiveRewardEngine:
@@ -545,10 +706,13 @@ class ObjectiveRewardEngine:
         self._pending: dict[str, asyncio.Task] = {}
         self._previous_screenshot: str | None = None
         self._pending_values: dict[str, tuple[Any, int]] = {}
+        self._first_changed_measurements: dict[str, IndicatorMeasurement] = {}
         self._seen_changes: set[str] = set()
         self.extraction_health: dict[str, dict[str, Any]] = {}
         self._last_episode_id: str | None = None
+        self._last_scene_id: str | None = None
         self._last_lifecycle_state: str | None = None
+        self._lifecycle_epoch = 0
         self._workers = asyncio.Semaphore(max_workers)
         self.metrics = {"discovered": 0, "scheduled": 0, "valid_measurements": 0,
             "invalid_measurements": 0, "stale_measurements": 0, "events": 0, "attributed": 0,
@@ -561,11 +725,14 @@ class ObjectiveRewardEngine:
             task.cancel()
         self._pending.clear(); self.indicators.clear(); self.measurements.clear()
         self.events.clear(); self.last_measurements.clear(); self.execution_history.clear(); self._pending_values.clear()
+        self._first_changed_measurements.clear()
         self._confirmed_measurements.clear()
         self._seen_changes.clear(); self._previous_screenshot = None
         self.extraction_health.clear()
         self._last_episode_id = None
+        self._last_scene_id = None
         self._last_lifecycle_state = None
+        self._lifecycle_epoch = 0
         for key in self.metrics:
             self.metrics[key] = [] if key == "processing_latency_s" else 0
 
@@ -580,10 +747,14 @@ class ObjectiveRewardEngine:
             if old is not None:
                 material_old = (old.region, old.value_type, old.extraction_method,
                     old.reward_direction, old.target_value, old.target_range,
-                    old.extraction_parameters, old.applicability_conditions)
+                    old.extraction_parameters, old.applicability_conditions,
+                    old.expected_min, old.expected_max, old.max_effect_delay_s,
+                    old.screenshot_provenance)
                 material_new = (item.region, item.value_type, item.extraction_method,
                     item.reward_direction, item.target_value, item.target_range,
-                    item.extraction_parameters, item.applicability_conditions)
+                    item.extraction_parameters, item.applicability_conditions,
+                    item.expected_min, item.expected_max, item.max_effect_delay_s,
+                    item.screenshot_provenance)
                 if material_old != material_new:
                     for key, task in list(self._pending.items()):
                         if key.startswith(item.indicator_id + "|"):
@@ -591,6 +762,11 @@ class ObjectiveRewardEngine:
                     item = replace(item, revision=old.revision + 1)
                     self._confirmed_measurements.pop(item.indicator_id, None)
                     self._pending_values.pop(item.indicator_id, None)
+                    self._first_changed_measurements.pop(item.indicator_id, None)
+                    self.extraction_health[item.indicator_id] = {
+                        "valid": 0, "invalid": 0, "consecutive_failures": 0,
+                        "last_valid_observation_id": None, "last_successful_at": None,
+                        "last_applicable": None, "valid_rate": 0.0, "recent": deque(maxlen=16)}
                 else:
                     item = replace(item, revision=old.revision)
             self.indicators[item.indicator_id] = item
@@ -611,15 +787,23 @@ class ObjectiveRewardEngine:
             return
         executions = {str(row.get("execution_id")): row for row in outcome.execution_events
             if row.get("execution_id") and row.get("state") in {"running", "completed"} and not row.get("error")}
+        parent_rows = {str(row.get("parent_execution_id")): row for row in outcome.execution_events
+            if row.get("parent_execution_id") and row.get("state") in {"running", "completed"} and not row.get("error")}
         dispatch_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        dispatch_metadata: dict[tuple[str, str, str], dict[str, Any]] = {}
         for event in outcome.input_events:
-            execution_id = str(event.get("parent_execution_id") or event.get("execution_id") or "")
-            if execution_id not in executions:
+            physical_execution_id = str(event.get("execution_id") or "")
+            parent_id = str(event.get("parent_execution_id") or "")
+            row = executions.get(physical_execution_id) or parent_rows.get(parent_id)
+            if row is None:
                 continue
             action_index = str(event.get("action_index", ""))
             source_observation = str(event.get("source_observation_id") or observation.observation_id or "")
-            dispatch_groups.setdefault((execution_id, source_observation, action_index), []).append(event)
-        for (execution_id, source_observation, action_index), events in dispatch_groups.items():
+            group_key = (physical_execution_id or parent_id, source_observation, action_index)
+            dispatch_groups.setdefault(group_key, []).append(event)
+            dispatch_metadata[group_key] = row
+        for group_key, events in dispatch_groups.items():
+            execution_id, source_observation, action_index = group_key
             event_ids = sorted(str(item.get("event_id")) for item in events if item.get("event_id"))
             physical_id = (f"{execution_id}:{source_observation}:action:{action_index}" if action_index
                            else f"{execution_id}:{source_observation}:events:{','.join(event_ids)}")
@@ -630,15 +814,14 @@ class ObjectiveRewardEngine:
                 math.isfinite(item["input_dispatch_monotonic_s"])]
             if not timestamps:
                 continue
-            row = executions[execution_id]
+            row = dispatch_metadata[group_key]
             candidate_id = row.get("candidate_id") or events[0].get("candidate_id")
-            original_context = (row.get("context_key") or
-                (context_resolver(candidate_id) if context_resolver else None) or context_key)
+            original_context = row.get("context_key") or events[0].get("context_key")
             self.execution_history.append({**row, "execution_id": execution_id,
                 "physical_dispatch_id": physical_id, "candidate_id": candidate_id,
                 "action_index": action_index or None, "source_observation_id": source_observation,
                 "action": events[0].get("action"), "dispatched_at": min(timestamps),
-                "episode_id": observation.episode_id, "scene_id": scene_id,
+                "episode_id": observation.episode_id, "scene_id": row.get("scene_id") or scene_id,
                 "context_key": original_context, "actual_input": True,
                 "trial_id": row.get("trial_id") or row.get("candidate_trial_id"),
                 "held_keys": list(events[0].get("held_keys") or ()),
@@ -654,11 +837,24 @@ class ObjectiveRewardEngine:
         now = time.monotonic(); screenshot = str(observation.screenshot_archive_path or observation.screenshot_path)
         visible_anchors = visible_anchors or set()
         if self._last_episode_id is not None and observation.episode_id != self._last_episode_id:
-            self._confirmed_measurements.clear(); self._pending_values.clear()
+            self._confirmed_measurements.clear(); self._pending_values.clear(); self._first_changed_measurements.clear()
+            self._lifecycle_epoch += 1
+        if self._last_scene_id is not None and scene_id != self._last_scene_id:
+            self._confirmed_measurements.clear(); self._pending_values.clear(); self._first_changed_measurements.clear()
+            for task in self._pending.values():
+                task.cancel()
+            self._pending.clear()
+            self._lifecycle_epoch += 1
+        terminal_states = {"failure", "success", "title", "recovery", "recovery_exhausted"}
+        if lifecycle_state != self._last_lifecycle_state and (
+                lifecycle_state in terminal_states or self._last_lifecycle_state in terminal_states):
+            self._lifecycle_epoch += 1
+            self._confirmed_measurements.clear(); self._pending_values.clear(); self._first_changed_measurements.clear()
         if (self._last_lifecycle_state in {"active", "uncertain"} and
                 lifecycle_state in {"failure", "success", "title", "recovery", "recovery_exhausted"}):
             self._confirmed_measurements.clear(); self._pending_values.clear()
         self._last_episode_id = observation.episode_id
+        self._last_scene_id = scene_id
         self._last_lifecycle_state = lifecycle_state
         emitted: list[RewardEvent] = []
         self.last_measurements = []
@@ -669,34 +865,53 @@ class ObjectiveRewardEngine:
             try:
                 measurement = task.result()
             except (asyncio.CancelledError, Exception):
+                ident = key.split("|", 1)[0]
+                health = self.extraction_health.get(ident)
+                if health is not None:
+                    health["invalid"] += 1
+                    health["consecutive_failures"] += 1
+                    health["recent"].append(False)
+                    health["valid_rate"] = sum(health["recent"]) / len(health["recent"])
                 continue
             self.metrics["processing_latency_s"].append(measurement.processing_latency_s)
             indicator = self.indicators.get(measurement.indicator_id)
             if indicator is None or measurement.indicator_revision != indicator.revision:
                 self.metrics["revision_stale_results"] += 1
                 continue
-            if not self._applicable(indicator, scene_id=measurement.scene_id,
-                    lifecycle_state=measurement.lifecycle_state, objective_ids=objective_ids,
-                    visible_anchors=visible_anchors, has_screenshot=bool(measurement.screenshot_path)):
+            if (measurement.episode_id != observation.episode_id or
+                    measurement.lifecycle_epoch != self._lifecycle_epoch or
+                    not self._applicable(indicator, scene_id=measurement.scene_id,
+                    lifecycle_state=measurement.lifecycle_state,
+                    objective_ids=(set(measurement.applicable_objective_ids)
+                        if measurement.applicable_objective_ids is not None else None),
+                    visible_anchors=set(measurement.visible_anchors),
+                    has_screenshot=bool(measurement.screenshot_path))):
                 self.metrics["applicability_rejections"] += 1
                 continue
             if (now - measurement.captured_at_monotonic_s > self.max_measurement_age_s or
                     (measurement.scene_id is not None and measurement.scene_id != scene_id)):
                 self.metrics["stale_measurements"] += 1
+                health = self.extraction_health.get(measurement.indicator_id)
+                if health is not None:
+                    health["invalid"] += 1; health["consecutive_failures"] += 1
+                    health["recent"].append(False)
+                    health["valid_rate"] = sum(health["recent"]) / len(health["recent"])
                 continue
             self.metrics["valid_measurements" if measurement.valid else "invalid_measurements"] += 1
             health = self.extraction_health.setdefault(measurement.indicator_id, {
                 "valid": 0, "invalid": 0, "consecutive_failures": 0,
                 "last_valid_observation_id": None, "last_applicable": None,
                 "valid_rate": 0.0, "recent": deque(maxlen=16)})
-            health["recent"].append(measurement.valid)
-            if measurement.valid:
+            usable = measurement.valid and measurement.confidence >= self.min_extraction_confidence
+            health["recent"].append(usable)
+            if usable:
                 health["valid"] += 1; health["consecutive_failures"] = 0
                 health["last_valid_observation_id"] = measurement.observation_id
+                health["last_successful_at"] = measurement.captured_at_monotonic_s
             else:
                 health["invalid"] += 1; health["consecutive_failures"] += 1
             health["valid_rate"] = sum(health["recent"]) / len(health["recent"])
-            if not measurement.valid or measurement.confidence < self.min_extraction_confidence:
+            if not usable:
                 self.last_measurements.append(measurement)
                 uncertain_id = hashlib.sha256(
                     f"uncertain|{measurement.indicator_id}|{measurement.observation_id}".encode()).hexdigest()[:24]
@@ -720,32 +935,44 @@ class ObjectiveRewardEngine:
                 self._confirmed_measurements[measurement.indicator_id] = measurement
                 continue
             old_value = previous.value
-            if old_value == measurement.value:
+            tolerance = float(indicator.extraction_parameters.get("value_tolerance", 0.0))
+            unchanged = (old_value == measurement.value or
+                (isinstance(old_value, (int, float)) and isinstance(measurement.value, (int, float))
+                 and abs(float(old_value) - float(measurement.value)) <= tolerance))
+            if unchanged:
                 self._pending_values.pop(indicator.indicator_id, None)
+                self._first_changed_measurements.pop(indicator.indicator_id, None)
                 self._confirmed_measurements[indicator.indicator_id] = measurement
                 continue
             pending = self._pending_values.get(indicator.indicator_id)
-            if measurement.confidence < .8:
-                count = pending[1] + 1 if pending and pending[0] == measurement.value else 1
-                self._pending_values[indicator.indicator_id] = (measurement.value, count)
-                if count < self.confirmation_samples:
-                    continue
+            count = pending[1] + 1 if pending and pending[0] == measurement.value else 1
+            self._pending_values[indicator.indicator_id] = (measurement.value, count)
+            if count == 1:
+                self._first_changed_measurements[indicator.indicator_id] = measurement
+            if measurement.confidence < .8 and count < self.confirmation_samples:
+                continue
+            first_changed = self._first_changed_measurements.get(indicator.indicator_id, measurement)
             self._pending_values.pop(indicator.indicator_id, None)
+            self._first_changed_measurements.pop(indicator.indicator_id, None)
             self._confirmed_measurements[indicator.indicator_id] = measurement
             identity = hashlib.sha256(f"{measurement.indicator_id}|{previous.observation_id}|{measurement.observation_id}|{old_value!r}|{measurement.value!r}".encode()).hexdigest()[:24]
             if identity in self._seen_changes:
                 continue
             self._seen_changes.add(identity)
-            relevance = 1.0 if objective_ids is None or indicator.objective_id in objective_ids else .25
+            observed_objectives = (set(measurement.applicable_objective_ids)
+                if measurement.applicable_objective_ids is not None else None)
+            relevance = 1.0 if observed_objectives is None or indicator.objective_id in observed_objectives else .25
             classification, reward, confidence, parts = assess_change(indicator, old_value,
                 measurement.value, extraction_confidence=measurement.confidence,
                 objective_relevance=relevance)
-            earliest = measurement.captured_at_monotonic_s - indicator.max_effect_delay_s
+            delayed_window = float(indicator.extraction_parameters.get(
+                "delayed_effect_window_s", indicator.max_effect_delay_s))
+            transition_start = previous.captured_at_monotonic_s - delayed_window
+            transition_end = first_changed.captured_at_monotonic_s
             eligible = [item for item in self.execution_history
                 if item.get("episode_id") == observation.episode_id and item.get("actual_input")
                 and item.get("scene_id") == measurement.scene_id
-                and earliest <= float(item.get("dispatched_at", 0)) <= measurement.captured_at_monotonic_s
-                and float(item.get("dispatched_at", 0)) <= measurement.captured_at_monotonic_s]
+                and transition_start <= float(item.get("dispatched_at", 0)) <= transition_end]
             trials: dict[str, list[dict[str, Any]]] = {}
             for item in eligible:
                 trial = str(item.get("trial_id") or
@@ -753,7 +980,12 @@ class ObjectiveRewardEngine:
                 trials.setdefault(trial, []).append(item)
             winner_rows = next(iter(trials.values())) if len(trials) == 1 else []
             winner = winner_rows[0] if winner_rows else None
-            attribution_confidence = .85 if winner_rows else 0.0
+            latency = (first_changed.captured_at_monotonic_s - float(winner.get("dispatched_at", 0))) if winner else None
+            interval = max(.1, first_changed.captured_at_monotonic_s - previous.captured_at_monotonic_s)
+            causal_window = interval + delayed_window
+            temporal_support = max(0.0, min(1.0, 1.0 - max(0.0, latency or 0.0) / max(.1, causal_window)))
+            attribution_confidence = (max(.50, min(.95, .55 + .4 * temporal_support))
+                                      if winner_rows and len(trials) == 1 else 0.0)
             attributed_execution_ids = tuple(dict.fromkeys(str(row["execution_id"])
                 for row in winner_rows if row.get("execution_id")))
             attributed_dispatch_ids = tuple(str(row["physical_dispatch_id"])
@@ -775,6 +1007,8 @@ class ObjectiveRewardEngine:
                     indicator.confidence >= self.min_semantic_confidence and
                     relevance >= self.min_objective_relevance and
                     attribution_confidence >= self.min_attribution_confidence and candidate_id is not None))
+            event = replace(event, first_changed_observation_id=first_changed.observation_id,
+                attributed_trial_ids=tuple(sorted(trials)) if winner_rows else ())
             if winner:
                 started_at = winner.get("started_at_monotonic_s", winner.get("start_monotonic_s", winner["dispatched_at"]))
                 event = replace(event,
@@ -803,7 +1037,10 @@ class ObjectiveRewardEngine:
                 captured = float(observation.captured_at_monotonic_s or now)
                 task = asyncio.create_task(self._extract(indicator, screenshot,
                     observation.observation_id or f"step:{observation.step_index}", captured,
-                    self._previous_screenshot, observation.episode_id, scene_id, lifecycle_state))
+                    self._previous_screenshot, observation.episode_id, scene_id, lifecycle_state,
+                    tuple(sorted(visible_anchors)),
+                    tuple(sorted(objective_ids)) if objective_ids is not None else None,
+                    self._lifecycle_epoch))
                 self._pending[key] = task; self.metrics["scheduled"] += 1
         self._previous_screenshot = screenshot
         return emitted
@@ -811,12 +1048,18 @@ class ObjectiveRewardEngine:
     async def _extract(self, indicator: ProgressIndicator, screenshot: str,
                        observation_id: str, captured: float,
                        previous_screenshot: str | None, episode_id: str | None,
-                       scene_id: str | None, lifecycle_state: str | None) -> IndicatorMeasurement:
+                       scene_id: str | None, lifecycle_state: str | None,
+                       visible_anchors: tuple[str, ...],
+                       applicable_objective_ids: tuple[str, ...] | None,
+                       lifecycle_epoch: int) -> IndicatorMeasurement:
         async with self._workers:
             return await asyncio.to_thread(extract_indicator, indicator, screenshot,
                 observation_id=observation_id, captured_at_monotonic_s=captured,
                 previous_screenshot=previous_screenshot, episode_id=episode_id,
-                scene_id=scene_id, lifecycle_state=lifecycle_state)
+                scene_id=scene_id, lifecycle_state=lifecycle_state,
+                visible_anchors=visible_anchors,
+                applicable_objective_ids=applicable_objective_ids,
+                lifecycle_epoch=lifecycle_epoch)
 
     def _applicable(self, indicator: ProgressIndicator, *, scene_id: str | None,
                     lifecycle_state: str | None, objective_ids: set[str] | None,
@@ -830,10 +1073,14 @@ class ObjectiveRewardEngine:
             return False
         if not set(conditions.get("required_anchors", [])).issubset(visible_anchors):
             return False
+        if (lifecycle_state == "uncertain" and
+                not set(conditions.get("uncertain_state_anchors", conditions.get("required_anchors", [])))
+                    .intersection(visible_anchors)):
+            return False
         objective_conditions = set(conditions.get("objective_ids", []))
         if objective_conditions and not objective_conditions.intersection(objective_ids or set()):
             return False
-        return objective_ids is None or indicator.objective_id in objective_ids or "primary" in objective_ids
+        return objective_ids is None or indicator.objective_id in objective_ids
 
 
 __all__ = ["ProgressIndicator", "IndicatorMeasurement", "RewardEvent",
