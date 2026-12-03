@@ -12,6 +12,7 @@ from PIL import Image, ImageChops, ImageStat
 from harnesses.base import HarnessObservation
 from harnesses.runtime import AssessmentSignal
 from harnesses.cpu.perception import OBSERVATION_IMAGE_CACHE
+from harnesses.cpu.frames import VisualAlgorithmWorker, VisualFrame
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,21 +119,52 @@ class VisualPerformanceAssessor:
         self.stagnation_window = stagnation_window
         self._low_change: deque[bool] = deque(maxlen=stagnation_window)
         self.last_features: VisualFeatures | None = None
+        self._last_worker_frame_id: tuple[str, int] | None = None
+        self._worker_enabled = False
+        self._worker_episode_id: str | None = None
+        self.worker: VisualAlgorithmWorker | None = None
+
+    def enable_async_worker(self) -> VisualAlgorithmWorker:
+        if self.worker is None:
+            self.worker = VisualAlgorithmWorker("visual_assessment", self._process_frame,
+                                                frequency_hz=20.0, input_capacity=3)
+        self._worker_enabled = True
+        return self.worker
+
+    def _process_frame(self, frame: VisualFrame) -> tuple[VisualFeatures, float]:
+        if self._worker_episode_id != frame.episode_id:
+            self.extractor.reset()
+            self._worker_episode_id = frame.episode_id
+        return self.extractor.extract_image(frame.grayscale_image()), 1.0
 
     def reset(self) -> None:
         self.extractor.reset()
         self._low_change.clear()
         self.last_features = None
+        self._last_worker_frame_id = None
+
+    def close(self) -> None:
+        if self.worker is not None:
+            self.worker.close()
 
     async def assess(self, previous: HarnessObservation | None,
                      current: HarnessObservation) -> AssessmentSignal:
-        if current.screenshot_path is None:
+        if current.screenshot_path is None and current.visual_frame is None:
             self.last_features = None
             return AssessmentSignal(current.observation_id or str(current.step_index),
                                     current.captured_at_monotonic_s or 0.0,
                                     stagnated=None, evidence=("screenshot unavailable",), confidence=0.0)
         try:
-            if current.visual_frame is not None:
+            if current.visual_frame is not None and self._worker_enabled:
+                result = self.worker.latest(episode_id=current.episode_id, max_age_s=.25) if self.worker else None
+                if result is None:
+                    return AssessmentSignal(current.observation_id or str(current.step_index),
+                        current.captured_at_monotonic_s or 0.0, stagnated=None,
+                        evidence=("visual assessment pending",), confidence=0.0)
+                features = result.payload
+                if not isinstance(features, VisualFeatures):
+                    raise ValueError("visual worker returned an invalid feature payload")
+            elif current.visual_frame is not None:
                 features = self.extractor.extract_image(current.visual_frame.grayscale_image())
             else:
                 features = self.extractor.extract(current.screenshot_path)
@@ -144,7 +176,12 @@ class VisualPerformanceAssessor:
                                     evidence=("screenshot missing or invalid; no visual evidence",),
                                     confidence=0.0)
         self.last_features = features
-        self._low_change.append(features.static)
+        worker_frame_key = ((result.episode_id, result.frame_id)
+            if current.visual_frame is not None and self._worker_enabled and result is not None else None)
+        if worker_frame_key is None or worker_frame_key != self._last_worker_frame_id:
+            self._low_change.append(features.static)
+        if worker_frame_key is not None:
+            self._last_worker_frame_id = worker_frame_key
         stagnant = len(self._low_change) == self.stagnation_window and all(self._low_change)
         evidence = [f"changed_fraction={features.changed_fraction:.4f}",
                     f"change_distribution={','.join(f'{item:.3f}' for item in features.change_distribution)}",
@@ -154,9 +191,15 @@ class VisualPerformanceAssessor:
             evidence.append("scene_change")
         if features.repetitive:
             evidence.append("repetitive_screen")
+        source_id = (f"{current.episode_id}:{result.frame_id}"
+            if current.visual_frame is not None and self._worker_enabled and result is not None
+            else current.observation_id or str(current.step_index))
+        measured_at = (result.captured_at_monotonic_s
+            if current.visual_frame is not None and self._worker_enabled and result is not None
+            else current.captured_at_monotonic_s or 0.0)
         return AssessmentSignal(
-            observation_id=current.observation_id or str(current.step_index),
-            measured_at_monotonic_s=current.captured_at_monotonic_s or 0.0,
+            observation_id=source_id,
+            measured_at_monotonic_s=measured_at,
             visual_change=features.difference,
             stagnated=stagnant or features.repetitive,
             evidence=tuple(evidence),

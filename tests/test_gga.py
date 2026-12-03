@@ -35,6 +35,7 @@ from gca.gga_benchmark import (
     _score_improves,
     _resolve_version_execution_profile,
     _decision_tick,
+    _duration_override_s,
 )
 
 
@@ -52,6 +53,12 @@ def test_benchmark_result_telemetry_normalizes_nested_sets_and_dataclasses():
         "reward-a", "reward-b"]
     assert json.loads(json.dumps(normalized))["hybrid"]["execution_objectives"]
 from harnesses.actions import ActionContract
+
+
+def test_duration_override_uses_execution_profile_not_model_profile_path():
+    execution_profile = {"duration_s_per_game": 300.0}
+    assert _duration_override_s(300.0, execution_profile) is None
+    assert _duration_override_s(600.0, execution_profile) == 600.0
 
 
 def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -> None:
@@ -76,15 +83,15 @@ def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
-def test_unversioned_standard_gga_dry_run_resolves_canonical_v86(tmp_path, capsys):
+def test_unversioned_standard_gga_dry_run_resolves_canonical_v861(tmp_path, capsys):
     import asyncio
     import json
     from gca.gga_benchmark import run_gga_benchmark
     args = parser().parse_args(["--suite", "gga-practice", "--dry-run",
-        "--output", str(tmp_path / "default-v86")])
+        "--output", str(tmp_path / "default-v861")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.6"
+    assert config["benchmark_version"] == "V8.6.1"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300
     assert config["runs"] == 1 and config["seed"] == 67 and config["headless"]

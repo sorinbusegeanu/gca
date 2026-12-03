@@ -58,6 +58,23 @@ def test_preprocessor_publishes_fresh_episode_local_frame_and_drops_old_work():
         processor.close()
 
 
+def test_preprocessor_does_not_offer_stale_frame_as_fresh():
+    processor = FramePreprocessor()
+    try:
+        old = _packet(8, episode="old")
+        packet = CapturedFrame(old.frame_id, old.episode_id,
+            time.monotonic() - 2, time.monotonic(), old.compressed_rgb)
+        processor.reset_episode("old")
+        processor.submit(packet)
+        deadline = time.monotonic() + 1
+        while processor.find(8, episode_id="old") is None and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert processor.find(8, episode_id="old") is not None
+        assert processor.latest(episode_id="old", max_age_s=.25) is None
+    finally:
+        processor.close()
+
+
 def test_independent_color_worker_publishes_correlated_frame_result():
     worker = VisualAlgorithmWorker("color-test", analyze_color)
     processor = FramePreprocessor()
@@ -75,6 +92,36 @@ def test_independent_color_worker_publishes_correlated_frame_result():
         assert result is not None and result.frame_id == 4
         assert result.producer_id == "color-test" and result.confidence > 0
         assert result.payload["dominant_colors"]
+    finally:
+        processor.close()
+        worker.close()
+    assert not processor._thread.is_alive()
+    assert not worker._thread.is_alive()
+
+
+def test_visual_assessment_worker_accepts_ram_only_frame_and_tracks_source():
+    import asyncio
+    from harnesses.base import HarnessObservation
+    from harnesses.cpu.visual import VisualPerformanceAssessor
+    assessor = VisualPerformanceAssessor(stagnation_window=2)
+    worker = assessor.enable_async_worker()
+    processor = FramePreprocessor()
+    processor.subscribe(worker)
+    try:
+        processor.reset_episode("ram-episode")
+        packet = _packet(19, episode="ram-episode")
+        frame = preprocess_frame(packet)
+        worker.publish(frame)
+        deadline = time.monotonic() + 2
+        while worker.latest(episode_id="ram-episode") is None and time.monotonic() < deadline:
+            time.sleep(.005)
+        observation = HarnessObservation(step_index=2, t=.2, screenshot_path=None,
+            visual_frame=frame, episode_id="ram-episode", observation_id="obs-19",
+            captured_at_monotonic_s=frame.captured_at_monotonic_s)
+        signal = asyncio.run(assessor.assess(None, observation))
+        assert assessor.last_features is not None
+        assert signal.observation_id == "ram-episode:19"
+        assert signal.measured_at_monotonic_s == frame.captured_at_monotonic_s
     finally:
         processor.close()
         worker.close()

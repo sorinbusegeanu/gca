@@ -1008,6 +1008,7 @@ class AdaptiveExplorer:
 
     async def close(self) -> None:
         self._pending = None
+        self.assessor.close()
 
 
 __all__ = ["AdaptiveExplorer", "ExplorerConfig"]

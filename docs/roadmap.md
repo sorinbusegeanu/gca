@@ -14,6 +14,7 @@
 | 2.2 | 2026-12-03 | Makes V8.4 canonical and records the deterministic implementation of objective-oriented sustained execution and reactive visual behaviours; preserves V8.3 as a historical milestone. |
 | 2.3 | 2026-12-03 | Makes V8.5 canonical; enables strategy reassessment, intermediate objective selection and contextual execution-mechanism recommendations in the default coaching profile. |
 | 2.4 | 2026-12-03 | Adds V8.6 real-time event-driven visual processing, bounded continuous frame capture, shared dual representations and independent preprocessing; makes V8.6 canonical. |
+| 2.5 | 2026-12-03 | Adds V8.6.1 corrections for immutable frame consistency, RAM-first observations, asynchronous screenshot archival, periodic fallback preprocessing and independent visual consumers. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -69,7 +70,8 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.3 | Contextual learning and active mechanics discovery | Implemented with deterministic unit coverage; gameplay effect awaits benchmark validation. |
 | V8.4 | Sustained execution and reactive visual control | Implemented with deterministic unit coverage; gameplay effect awaits benchmark validation. |
 | V8.5 | Adaptive strategy and controller selection | Implemented and unit-tested; gameplay effectiveness remains unmeasured. |
-| V8.6 | Real-time event-driven visual processing | Implemented and unit-tested; capture cadence and latency targets require benchmark measurement. |
+| V8.6 | Real-time event-driven visual processing | Implemented; capture cadence and latency targets require benchmark measurement. |
+| V8.6.1 | Correct event-driven visual processing | Implemented and unit-tested; runtime performance awaits benchmark validation. |
 | V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
 | V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
 | V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
@@ -286,6 +288,15 @@ For planned capabilities, each initiative must additionally:
 - **Validation:** Synthetic fixtures cover grayscale conversion, aspect-ratio padding, coordinate mapping, latest-value bounded queues, preprocessing worker freshness, episode isolation and asynchronous archive persistence. The standard benchmark is required to measure actual headless capture rate, decision cadence, age and processing latency before asserting achievement of the 20 FPS, 5 ms preprocessing, 10 ms visual primitive and 5 Hz action opportunity targets.
 - **Dependencies:** V8.1–V8.5 shared gameplay runtime and `docs/design/GCA-realtime-event-driven-architecture-v1.0.md` DD_02, DD_09–DD_12, DD_15–DD_18.
 - **Acceptance:** Capture and visual result streams remain bounded and episode-safe; consumers use the freshest applicable frame; image transforms preserve viewport geometry; archive references reconcile with observations/actions; benchmark traces report capture FPS/age, preprocessing and primitive latency, queue occupancy/drop counts, missed 200 ms boundaries and observation-to-action latency.
+
+### V8.6.1 — Correct event-driven visual processing (F2/F3/F7)
+
+- **Status:** Implementation and regression validation in progress; no gameplay performance claims are made.
+- **Scope:** Make each observation a reference to one immutable, fully preprocessed source frame; keep RGB, 160×120 grayscale, original compressed bytes, frame/episode identity and capture time aligned. Publish gameplay observations from RAM and archive observation, agent and viewer copies through a bounded background worker. Send screencast and periodic fallback captures through the same preprocessing path. Run visual assessment and entity recognition independently and consume only fresh results tied to their source frame.
+- **Integration:** Keep the existing 200 ms authoritative action loop and V8.5 capabilities. Materialize screenshots only when path-based VLM interfaces need them; flush archival work on episode shutdown and report failures/drops.
+- **Validation:** Deterministic tests cover source-frame identity and timestamps, delayed preprocessing, stale frames, periodic fallback, slow archival, in-memory processing, episode isolation and worker shutdown.
+- **Dependencies:** V8.6 frame structures, preprocessing and worker primitives; existing benchmark archive layout and hybrid action arbitration.
+- **Acceptance:** No observation combines metadata and pixels from different frames; gameplay capture does not wait for disk; async analysis results preserve source identity and freshness; screenshots and references are materialized by episode completion; all unit tests pass. Capture FPS and latency targets require later benchmark validation.
 - **Dependencies:** V8.0 structured objectives, V8.2 rewards, V8.3 learning/mechanics, V8.4 execution, V7 asynchronous event-driven coaching.
 - **Acceptance:** Paired ablations report objective correctness and initialization/churn metrics, strategy intervention latency and inference cost, controller selection quality, switch cost, reliability and gameplay scores. Request and proposal lifecycles are trace-reconciled; CPU cadence, single input ownership and evaluator isolation do not regress.
 
@@ -357,7 +368,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. New canonical development uses V8.6; ABTI's default version follows the central benchmark profile constant.
+Completed run labels and experiment identities remain immutable. New canonical development uses V8.6.1; ABTI's default version follows the central benchmark profile constant.
 
 ## Roadmap-aware ABTI and progression
 

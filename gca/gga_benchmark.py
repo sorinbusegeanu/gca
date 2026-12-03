@@ -22,7 +22,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 import yaml
 
@@ -68,7 +68,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.6"
+DEFAULT_CURRENT_VERSION = "V8.6.1"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 _VERSION_EXECUTION_PROFILES = {
@@ -143,6 +143,15 @@ _VERSION_EXECUTION_PROFILES = {
             "reusable_behaviors": True, "productive_persistence": True,
             "mechanics_experiments": True, "continuous_capture": True}},
     "V8.6": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True}},
+    "V8.6.1": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "model_thinking": "medium",
         "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
         "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
@@ -1081,7 +1090,12 @@ async def _run_game(
             capture_mode=("screencast" if isinstance(harness, HybridHarness) and
                           harness.capabilities.continuous_capture else "periodic"),
         ))
+        if isinstance(harness, HybridHarness):
+            harness._materialize_screenshot_paths = manager.await_screenshot_paths
         await manager.start(wait_actionable=False)
+        if isinstance(harness, HybridHarness):
+            for worker in harness.enable_visual_workers():
+                manager._screenshotter.frame_preprocessor.subscribe(worker)
         if manager.page is None:
             raise RuntimeError("browser page did not start")
         # Warm the CDP session and capture path outside the timed episode. This
@@ -1458,22 +1472,16 @@ async def _run_game(
                 capture_start = float(source_capture_time)
             image_suffix = capture_result.path.suffix or ".png"
             saved_shot = episode_dir / "observations" / f"observation_{observations:06d}{image_suffix}"
-            saved_shot.parent.mkdir(parents=True, exist_ok=True)
-            await asyncio.to_thread(shutil.copyfile, shot, saved_shot)
+            # RAM is authoritative during play. Archive aliases are written by
+            # the bounded screenshot worker and never block the 200 ms loop.
             # VLMHarness owns and deletes its screenshot history as it trims the
             # context. Give it a separate working copy so persisted observations
             # remain complete and reviewable after a long sequential run.
             agent_shot = episode_dir / "agent_observations" / saved_shot.name
-            agent_shot.parent.mkdir(parents=True, exist_ok=True)
-            await asyncio.to_thread(shutil.copyfile, saved_shot, agent_shot)
             screenshot_alias = episode_dir / "screenshots" / saved_shot.name
-            screenshot_alias.parent.mkdir(parents=True, exist_ok=True)
-            if not screenshot_alias.exists():
-                try:
-                    os.link(saved_shot, screenshot_alias)
-                except OSError:
-                    await asyncio.to_thread(shutil.copyfile, saved_shot, screenshot_alias)
-            persistence_completed_at = time.monotonic()
+            manager.archive_screenshot(capture_result,
+                (saved_shot, agent_shot, screenshot_alias))
+            archive_enqueued_at = time.monotonic()
             obs_t = time.monotonic() - started
             screenshot_latency = time.monotonic() - capture_start
             observation_latency.append(screenshot_latency)
@@ -1557,7 +1565,7 @@ async def _run_game(
                 "loop_started_monotonic_s": loop_started_at,
                 "boundary_wait_completed_monotonic_s": boundary_wait_completed_at,
                 "pre_capture_completed_monotonic_s": pre_capture_completed_at,
-                "persistence_completed_monotonic_s": persistence_completed_at,
+                "archive_enqueued_monotonic_s": archive_enqueued_at,
                 "scheduled_boundary_monotonic_s": started + tick * GGA_DECISION_INTERVAL_S,
                 "boundary_lateness_s": round(
                     capture_start - (started + tick * GGA_DECISION_INTERVAL_S), 6),
@@ -1572,9 +1580,9 @@ async def _run_game(
                 "pre_capture_completed_monotonic_s": pre_capture_completed_at,
                 "capture_started_monotonic_s": capture_start,
                 "capture_completed_monotonic_s": capture_completed,
-                "persistence_completed_monotonic_s": persistence_completed_at,
+                "archive_enqueued_monotonic_s": archive_enqueued_at,
                 "capture_provenance": capture_metadata,
-                "screenshot_capture_latency_s": round(persistence_completed_at - capture_start, 6),
+                "screenshot_capture_latency_s": round(screenshot_latency, 6),
                 "scheduled_boundary_monotonic_s": started + tick * GGA_DECISION_INTERVAL_S,
                 "boundary_lateness_s": round(
                     capture_start - (started + tick * GGA_DECISION_INTERVAL_S), 6),
@@ -2328,6 +2336,15 @@ async def _run_game(
         if manager is not None:
             try:
                 await manager.close()
+                screenshotter = manager._screenshotter
+                trace_writer.emit("runtime.screenshot_archival", {
+                    "pending": screenshotter._archive_queue.qsize(),
+                    "failures": screenshotter.archive_failures,
+                    "dropped_requests": screenshotter.dropped_archive_requests,
+                    "written_requests": screenshotter.archive_written_requests,
+                    "archive_latency_mean_s": _mean(screenshotter.archive_durations_s),
+                    "archive_latency_p95_s": _percentile(screenshotter.archive_durations_s, .95),
+                }, critical=True)
             except Exception as exc:
                 trace_writer.emit("runtime.cleanup_error", {
                     "stage": "browser_manager_close", "error": f"{type(exc).__name__}: {exc}"},
@@ -2368,6 +2385,12 @@ def _json_compatible(value: Any) -> Any:
     if isinstance(value, Path):
         return str(value)
     return value
+
+
+def _duration_override_s(duration_s: float, execution_profile: Mapping[str, Any]) -> float | None:
+    """Return the actual duration only when it differs from the version default."""
+    return (duration_s if duration_s != float(
+        execution_profile.get("duration_s_per_game", duration_s)) else None)
 
 
 def _percentile(values: list[float], fraction: float) -> float | None:
@@ -2554,7 +2577,7 @@ async def run_gga_benchmark(args) -> int:
             "suite": "gga-practice",
             "games": list(selected_ids),
             "duration_s_per_game": duration_s,
-            "duration_override_s": (duration_s if duration_s != float(execution_profile.get("duration_s_per_game", duration_s)) else None),
+            "duration_override_s": _duration_override_s(duration_s, execution_profile),
             "runs": run_count,
             "seed": base_seed,
             "repeat_seed_policy": ("same base seed for every repetition" if
@@ -2634,11 +2657,11 @@ async def run_gga_benchmark(args) -> int:
     if output.exists() and any(output.iterdir()):
         raise SystemExit(f"Output directory already contains a run: {output}")
     output.mkdir(parents=True, exist_ok=True)
-    profile = (_hybrid_profile(args.model, args.reasoning_effort,
+    model_profile_path = (_hybrid_profile(args.model, args.reasoning_effort,
                                getattr(args, "model_endpoint", None),
                                getattr(args, "model_max_tokens", None))
                if agent_kind == "hybrid" else _model_profile(args.model, args.reasoning_effort))
-    resolved_profile = load_model(str(profile)) if agent_kind == "hybrid" else None
+    resolved_profile = load_model(str(model_profile_path)) if agent_kind == "hybrid" else None
     git_status = subprocess.run(["git", "status", "--porcelain"], cwd=PROJECT_ROOT,
         capture_output=True, text=True, check=False).stdout.splitlines()
     git_diff = subprocess.run(["git", "diff", "--binary", "HEAD"], cwd=PROJECT_ROOT,
@@ -2650,7 +2673,7 @@ async def run_gga_benchmark(args) -> int:
         "run_id": run_id,
         "games": list(selected_ids),
         "duration_s_per_game": duration_s,
-        "duration_override_s": (duration_s if duration_s != float(execution_profile.get("duration_s_per_game", duration_s)) else None),
+        "duration_override_s": _duration_override_s(duration_s, execution_profile),
         "runs": run_count,
         "seed": base_seed,
         "repeat_seed_policy": ("same base seed for every repetition" if
@@ -2663,7 +2686,7 @@ async def run_gga_benchmark(args) -> int:
         "model_server_engine": (resolved_profile.serve.engine
                                  if resolved_profile and resolved_profile.serve else None),
         "hybrid_config": hybrid_config,
-        "model_profile_path": str(profile) if agent_kind == "hybrid" else None,
+        "model_profile_path": str(model_profile_path) if agent_kind == "hybrid" else None,
         "model_endpoint": ((resolved_profile.endpoint or resolved_profile.base_url)
                            if resolved_profile else getattr(args, "model_endpoint", None)),
         "model_max_tokens": resolved_profile.max_tokens if resolved_profile else None,

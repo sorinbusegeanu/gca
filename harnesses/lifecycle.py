@@ -254,7 +254,7 @@ class VisualKnowledgeMemory:
             self._items.pop(0)
         return signature
 
-    def recognize(self, path: Path | str, *, scene_id: str | None = None) -> list[dict[str, Any]]:
+    def recognize(self, path: Path | str | object, *, scene_id: str | None = None) -> list[dict[str, Any]]:
         matches = []
         try:
             color = OBSERVATION_IMAGE_CACHE.load(path)
@@ -348,12 +348,25 @@ class VisualKnowledgeMemory:
         return matches
 
 
-def _ocr_image(path: Path, executable: str) -> str:
+def _ocr_image(path: Any, executable: str) -> str:
     """Return OCR text through a local Tesseract executable, if configured."""
+    if callable(getattr(path, "rgb_image", None)):
+        from io import BytesIO
+        buffer = BytesIO()
+        path.rgb_image().save(buffer, format="PNG")
+        image_arg = "stdin"
+        image_input = buffer.getvalue()
+    else:
+        image_arg = str(path)
+        image_input = None
     import subprocess
-    result = subprocess.run([executable, str(path), "stdout", "--psm", "6"],
-                            capture_output=True, text=True, timeout=1.0, check=False)
-    return result.stdout[:4000] if result.returncode == 0 else ""
+    result = subprocess.run([executable, image_arg, "stdout", "--psm", "6"],
+                            input=image_input, capture_output=True, text=image_input is None,
+                            timeout=1.0, check=False)
+    if result.returncode != 0:
+        return ""
+    output = result.stdout[:4000]
+    return output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output
 
 
 @dataclass(frozen=True, slots=True)
@@ -606,12 +619,12 @@ class VisualLifecycleManager:
                     visual_distance > 0.12):
                 self._text = ""
                 self._text_source = None
-        path = getattr(observation, "screenshot_path", None)
+        path = getattr(observation, "visual_frame", None) or getattr(observation, "screenshot_path", None)
         if (self.ocr_executable and path and self._task is None and
                 now - self._last_ocr_schedule >= 0.5):
             self._task_source = (getattr(observation, "observation_id", None), captured, scene_id,
                                  getattr(features, "perceptual_hash", None))
-            self._task = asyncio.create_task(asyncio.to_thread(_ocr_image, Path(path), self.ocr_executable))
+            self._task = asyncio.create_task(asyncio.to_thread(_ocr_image, path, self.ocr_executable))
             self._last_ocr_schedule = now
 
     @property

@@ -136,13 +136,16 @@ class TemporalVisualMemory:
     def observe(self, observation: HarnessObservation, *, visual_features: Any = None,
                 require_dispatched_input: bool = False) -> ActionEffect | None:
         self.last_batch_effects = []
-        if observation.screenshot_path is None:
+        if observation.screenshot_path is None and observation.visual_frame is None:
             return None
         screenshot_path = observation.screenshot_archive_path or observation.screenshot_path
-        if not Path(screenshot_path).is_file():
+        if screenshot_path is None and observation.visual_frame is not None:
+            screenshot_path = Path("memory") / observation.visual_frame.episode_id / str(observation.visual_frame.frame_id)
+        if observation.visual_frame is None and not Path(screenshot_path).is_file():
             # A missing/corrupt frame is not evidence of success or stagnation.
             return None
-        fingerprint = self._fingerprint(Path(screenshot_path))
+        fingerprint = (hashlib.sha256(observation.visual_frame.grayscale_160x120).hexdigest()[:16]
+                       if observation.visual_frame is not None else self._fingerprint(Path(screenshot_path)))
         if fingerprint == "missing":
             return None
         current = VisualMemoryItem(

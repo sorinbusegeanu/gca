@@ -23,6 +23,9 @@ class CapturedFrame:
     received_at_monotonic_s: float
     compressed_rgb: bytes
     source_format: str = "jpeg"
+    source: str = "cdp_screencast"
+    cdp_timestamp: float | None = None
+    timestamp_uncertainty_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +41,10 @@ class VisualFrame:
     original_size: tuple[int, int]
     active_box: tuple[int, int, int, int]
     timestamp_uncertain: bool = False
+    source_format: str = "jpeg"
+    source: str = "cdp_screencast"
+    cdp_timestamp: float | None = None
+    timestamp_uncertainty_s: float | None = None
 
     @property
     def grayscale_size(self) -> tuple[int, int]:
@@ -77,7 +84,9 @@ def preprocess_frame(frame: CapturedFrame, *, timestamp_uncertain: bool = False)
     return VisualFrame(frame.frame_id, frame.episode_id,
         frame.captured_at_monotonic_s, frame.received_at_monotonic_s,
         bytes(frame.compressed_rgb), rgb.tobytes(), canvas.tobytes(), original_size,
-        (left, top, left + out_w, top + out_h), timestamp_uncertain)
+        (left, top, left + out_w, top + out_h), timestamp_uncertain,
+        frame.source_format, frame.source, frame.cdp_timestamp,
+        frame.timestamp_uncertainty_s)
 
 
 T = TypeVar("T")
@@ -108,6 +117,10 @@ class LatestQueue(Generic[T]):
         with self._lock:
             return next((item for item in reversed(self._items) if predicate(item)), None)
 
+    def snapshot(self) -> tuple[T, ...]:
+        with self._lock:
+            return tuple(self._items)
+
     def drain(self) -> tuple[T, ...]:
         with self._lock:
             result = tuple(self._items)
@@ -129,6 +142,7 @@ class FramePreprocessor:
         self.input: queue.Queue[tuple[CapturedFrame, bool] | None] = queue.Queue(maxsize=2)
         self.output: LatestQueue[VisualFrame] = LatestQueue(2)
         self.dropped_input = 0
+        self.last_error: str | None = None
         self.processing_s: deque[float] = deque(maxlen=256)
         self._lock = threading.Lock()
         self.episode_id = "unassigned"
@@ -154,10 +168,12 @@ class FramePreprocessor:
                 self.dropped_input += 1
 
     def latest(self, *, episode_id: str | None = None, max_age_s: float = .25) -> VisualFrame | None:
-        frame = self.output.latest()
+        candidates = [item for item in self.output.snapshot()
+                      if episode_id is None or item.episode_id == episode_id]
+        frame = max(candidates, key=lambda item: item.captured_at_monotonic_s, default=None)
         if frame is None or (episode_id is not None and frame.episode_id != episode_id):
             return None
-        if time.monotonic() - frame.received_at_monotonic_s > max_age_s:
+        if time.monotonic() - frame.captured_at_monotonic_s > max_age_s:
             return None
         return frame
 
@@ -190,12 +206,17 @@ class FramePreprocessor:
                     self.output.publish(result)
                     for subscriber in tuple(self._subscribers):
                         subscriber.publish(result)
-            except (OSError, ValueError):
+                else:
+                    self.last_error = f"episode mismatch: worker={self.episode_id} frame={packet.episode_id}"
+            except (OSError, ValueError) as exc:
+                self.last_error = f"{type(exc).__name__}: {exc}"
                 continue
             finally:
                 self.processing_s.append(time.perf_counter() - started)
 
     def close(self, timeout_s: float = 1.0) -> None:
+        if not self._thread.is_alive():
+            return
         try:
             self.input.put_nowait(None)
         except queue.Full:
@@ -292,6 +313,8 @@ class VisualAlgorithmWorker:
                 self._last_processed_at = time.monotonic()
 
     def close(self, timeout_s: float = 1.0) -> None:
+        if not self._thread.is_alive():
+            return
         try:
             self._input.put_nowait(None)  # type: ignore[arg-type]
         except queue.Full:

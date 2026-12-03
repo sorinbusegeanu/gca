@@ -8,6 +8,8 @@ import ctypes.util
 import hashlib
 import json
 import logging
+import queue
+import threading
 import os
 import shutil
 import sys
@@ -177,6 +179,7 @@ class ScreenshotCapture:
     path: Path
     metadata: Mapping[str, object]
     visual_frame: VisualFrame | None = None
+    compressed_data: bytes = b""
 
 
 class CDPScreenshotter:
@@ -199,6 +202,82 @@ class CDPScreenshotter:
         self._episode_cdp_timestamp_floor: float | None = None
         self._last_cdp_timestamp: float | None = None
         self._episode_id = "unassigned"
+        self._archive_queue: queue.Queue[tuple[bytes, tuple[Path, ...], threading.Event] | None] = queue.Queue(maxsize=64)
+        self._archive_events: dict[str, threading.Event] = {}
+        self._archive_lock = threading.Lock()
+        self.archive_failures = 0
+        self.dropped_archive_requests = 0
+        self.archive_written_requests = 0
+        self.archive_durations_s: deque[float] = deque(maxlen=1024)
+        self._archive_thread = threading.Thread(target=self._archive_loop,
+            name="gca-screenshot-archive", daemon=True)
+        self._archive_thread.start()
+
+    def schedule_archive(self, data: bytes, paths: tuple[Path, ...] | list[Path]) -> bool:
+        """Queue screenshot materialization off the gameplay and capture paths."""
+        targets = tuple(dict.fromkeys(Path(path) for path in paths))
+        if not targets:
+            return True
+        done = threading.Event()
+        with self._archive_lock:
+            for path in targets:
+                self._archive_events[str(path)] = done
+        try:
+            self._archive_queue.put_nowait((bytes(data), targets, done))
+            return True
+        except queue.Full:
+            with self._archive_lock:
+                self.dropped_archive_requests += 1
+                for path in targets:
+                    self._archive_events.pop(str(path), None)
+            done.set()
+            return False
+
+    def _archive_loop(self) -> None:
+        while True:
+            item = self._archive_queue.get()
+            if item is None:
+                self._archive_queue.task_done()
+                return
+            data, paths, done = item
+            archive_started = time.perf_counter()
+            try:
+                success = True
+                for path in paths:
+                    try:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(data)
+                    except OSError:
+                        success = False
+                        self.archive_failures += 1
+                        LOGGER.warning("Screenshot archival failed: %s", path, exc_info=True)
+            finally:
+                self.archive_durations_s.append(time.perf_counter() - archive_started)
+                if success:
+                    self.archive_written_requests += 1
+                done.set()
+                with self._archive_lock:
+                    for path in paths:
+                        if self._archive_events.get(str(path)) is done:
+                            self._archive_events.pop(str(path), None)
+                self._archive_queue.task_done()
+
+    async def await_archives(self, paths: tuple[Path, ...] | list[Path], *, timeout_s: float = 5.0) -> bool:
+        """Wait for queued image files when an existing path-only consumer needs them."""
+        with self._archive_lock:
+            events = {self._archive_events.get(str(Path(path))) for path in paths}
+        events.discard(None)
+        if not events:
+            return all(Path(path).is_file() for path in paths)
+        deadline = time.monotonic() + timeout_s
+        for event in events:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not await asyncio.to_thread(event.wait, remaining):
+                return False
+        return all(Path(path).is_file() for path in paths)
+
+    async def flush_archives(self) -> None:
+        await asyncio.to_thread(self._archive_queue.join)
 
     async def start_screencast(self, *, context: BrowserContext | None,
                                page: Page | None,
@@ -256,7 +335,9 @@ class CDPScreenshotter:
                     frame_data, mapped, cdp_timestamp, self._frame_id,
                     uncertainty, received, not stable_mapping, self._episode_id))
                 self.frame_preprocessor.submit(CapturedFrame(
-                    self._frame_id, self._episode_id, mapped, received, frame_data),
+                    self._frame_id, self._episode_id, mapped, received, frame_data,
+                    source_format="jpeg", source="cdp_screencast", cdp_timestamp=cdp_timestamp,
+                    timestamp_uncertainty_s=uncertainty),
                     timestamp_uncertain=not stable_mapping)
                 self._recent_capture_timestamps.append(mapped)
                 session_id = event.get("sessionId")
@@ -318,8 +399,10 @@ class CDPScreenshotter:
         name: str,
         new_cdp_session: Callable[[], Awaitable[CDPSession]],
     ) -> Path:
-        return (await self.capture_with_metadata(context=context, page=page, name=name,
-            new_cdp_session=new_cdp_session)).path
+        captured = await self.capture_with_metadata(context=context, page=page, name=name,
+            new_cdp_session=new_cdp_session)
+        await self.await_archives((captured.path,))
+        return captured.path
 
     async def capture_with_metadata(
         self, *, context: BrowserContext | None, page: Page | None, name: str,
@@ -358,44 +441,20 @@ class CDPScreenshotter:
             rpc_s = time.perf_counter() - rpc_started
             rpc_completed_monotonic_s = time.monotonic()
             decoded = base64.b64decode(result["data"])
-            if self.config.capture_mode == "periodic":
-                self._frame_id += 1
-                capture_frame_id = self._frame_id
-                self._recent_capture_timestamps.append(capture_started_monotonic_s)
-                self.frame_preprocessor.submit(CapturedFrame(
-                    capture_frame_id, self._episode_id,
-                    capture_started_monotonic_s, rpc_completed_monotonic_s, decoded),
-                    timestamp_uncertain=False)
+            # Fallback captures in screencast mode use the same frame stream.
+            self._frame_id += 1
+            capture_frame_id = self._frame_id
+            self._recent_capture_timestamps.append(capture_started_monotonic_s)
+            self.frame_preprocessor.submit(CapturedFrame(
+                capture_frame_id, self._episode_id,
+                capture_started_monotonic_s, rpc_completed_monotonic_s, decoded,
+                source_format="png", source="periodic_cdp_screenshot"), timestamp_uncertain=False)
             metadata = {"captured_at_monotonic_s": capture_started_monotonic_s,
                 "frame_id": capture_frame_id,
                 "rpc_completed_monotonic_s": rpc_completed_monotonic_s,
                 "timestamp_uncertain": False, "source": "periodic_cdp_screenshot"}
-        if frame is not None:
-            # Screencast JPEG is preserved as-is; a resident worker decodes it
-            # once to prepare the shared CPU/RGB representations.
-            screenshot_data = decoded
-            decode_s = normalize_s = 0.0
-        else:
-            decode_started = time.perf_counter()
-            with Image.open(BytesIO(decoded)) as opened:
-                original_format = opened.format
-                opened.load()
-                image = opened.convert("RGB")
-            decode_s = time.perf_counter() - decode_started
-            normalize_started = time.perf_counter()
-            if image.size == (self.config.width, self.config.height) and original_format == "PNG":
-                screenshot_data = decoded
-            else:
-                normalized = image.resize((self.config.width, self.config.height),
-                                          resample=Image.Resampling.NEAREST)
-                output = BytesIO()
-                normalized.save(output, format="PNG")
-                screenshot_data = output.getvalue()
-            normalize_s = time.perf_counter() - normalize_started
-        persist_started = time.perf_counter()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        await asyncio.to_thread(target.write_bytes, screenshot_data)
-        persist_s = time.perf_counter() - persist_started
+        screenshot_data = decoded
+        decode_s = normalize_s = persist_s = 0.0
         self.last_capture_timing_s = {
             "session_acquisition_s": session_s, "screenshot_rpc_s": rpc_s,
             "decode_s": decode_s, "normalization_s": normalize_s,
@@ -403,33 +462,66 @@ class CDPScreenshotter:
             "total_s": time.perf_counter() - total_started,
         }
         metadata = {**metadata, "frame_age_s": max(0.0, time.monotonic() - capture_started_monotonic_s),
-                    "persistence_latency_s": persist_s, "capture_duration_s": rpc_s,
+                    "persistence_latency_s": None, "archive_enqueue_s": persist_s,
+                    "capture_duration_s": rpc_s,
                     "timing_s": dict(self.last_capture_timing_s)}
-        visual_frame = (self.frame_preprocessor.find(capture_frame_id, episode_id=self._episode_id)
-            if capture_frame_id is not None else None)
+        visual_frame = self.frame_preprocessor.latest(episode_id=self._episode_id, max_age_s=.25)
+        # If this is the first frame of an episode, wait a bounded time for its
+        # initial complete representation. Later observations use the latest
+        # already-complete fresh frame while newer frames continue preprocessing.
+        deadline = time.monotonic() + .2
+        while visual_frame is None and time.monotonic() < deadline:
+            await asyncio.sleep(.001)
+            visual_frame = self.frame_preprocessor.latest(episode_id=self._episode_id, max_age_s=.25)
         if visual_frame is None:
-            visual_frame = self.frame_preprocessor.latest(episode_id=self._episode_id)
+            raise RuntimeError("no fresh fully preprocessed screenshot frame is available "
+                f"(episode={self._episode_id}, capture_frame_id={capture_frame_id}, "
+                f"preprocess_error={self.frame_preprocessor.last_error}, "
+                f"worker_alive={self.frame_preprocessor._thread.is_alive()}, "
+                f"input_queue={self.frame_preprocessor.input.qsize()}, "
+                f"output_queue={self.frame_preprocessor.output.occupancy})")
+        screenshot_data = visual_frame.compressed_rgb
+        target = target.with_suffix(".jpg" if visual_frame.source_format == "jpeg" else ".png")
+        capture_frame_id = visual_frame.frame_id
+        capture_started_monotonic_s = visual_frame.captured_at_monotonic_s
+        metadata = {**metadata, "frame_id": visual_frame.frame_id,
+            "captured_at_monotonic_s": visual_frame.captured_at_monotonic_s,
+            "timestamp_uncertain": visual_frame.timestamp_uncertain,
+            "source": visual_frame.source,
+            "cdp_timestamp": visual_frame.cdp_timestamp,
+            "timestamp_uncertainty_s": visual_frame.timestamp_uncertainty_s,
+            "episode_id": visual_frame.episode_id,
+            "source_frame_id": visual_frame.frame_id}
+        self.schedule_archive(screenshot_data, (target,))
         capture_fps = None
         if len(self._recent_capture_timestamps) >= 2:
             elapsed = self._recent_capture_timestamps[-1] - self._recent_capture_timestamps[0]
             if elapsed > 0:
                 capture_fps = (len(self._recent_capture_timestamps) - 1) / elapsed
+        color_result = self.color_worker.latest(episode_id=self._episode_id)
         metadata = {**metadata,
             "visual_preprocessing_queue_occupancy": self.frame_preprocessor.input.qsize(),
             "visual_preprocessing_dropped": self.frame_preprocessor.dropped_input,
             "visual_frame_id": visual_frame.frame_id if visual_frame else None,
             "visual_primitive_latency_s": {
-                "rgb_color_analysis": (self.color_worker.latest(episode_id=self._episode_id).latency_s
-                    if self.color_worker.latest(episode_id=self._episode_id) else None)},
+                "rgb_color_analysis": color_result.latency_s if color_result else None},
             "visual_primitive_dropped": {"rgb_color_analysis": self.color_worker.dropped},
-            "color_analysis": (self.color_worker.latest(episode_id=self._episode_id).payload
-                if self.color_worker.latest(episode_id=self._episode_id) else None),
+            "color_analysis": color_result.payload if color_result else None,
+            "visual_result_sources": ({"rgb_color_analysis": {
+                "frame_id": color_result.frame_id,
+                "captured_at_monotonic_s": color_result.captured_at_monotonic_s,
+                "created_at_monotonic_s": color_result.created_at_monotonic_s,
+                "age_s": max(0.0, time.monotonic() - color_result.captured_at_monotonic_s),
+            }} if color_result else {}),
             "capture_fps_observed": capture_fps,
             "frame_age_s": (max(0.0, time.monotonic() - visual_frame.received_at_monotonic_s)
                             if visual_frame else metadata.get("frame_age_s")),
             "visual_preprocessing_s": (self.frame_preprocessor.processing_s[-1]
-                                        if self.frame_preprocessor.processing_s else None)}
-        return ScreenshotCapture(target, metadata, visual_frame)
+                                        if self.frame_preprocessor.processing_s else None),
+            "archive_queue_occupancy": self._archive_queue.qsize(),
+            "archive_failures": self.archive_failures,
+            "dropped_archive_requests": self.dropped_archive_requests}
+        return ScreenshotCapture(target, metadata, visual_frame, screenshot_data)
 
     def _normalize_size(self, data: bytes) -> bytes:
         target_size = (self.config.width, self.config.height)
@@ -443,6 +535,7 @@ class CDPScreenshotter:
             return output.getvalue()
 
     async def close(self) -> None:
+        await self.flush_archives()
         if self._cdp_session:
             try:
                 await self.stop_screencast()
@@ -453,6 +546,14 @@ class CDPScreenshotter:
             finally:
                 self._cdp_session = None
         self.frame_preprocessor.close()
+        for worker in tuple(self.frame_preprocessor._subscribers):
+            worker.close()
+        try:
+            self._archive_queue.put_nowait(None)
+        except queue.Full:
+            await asyncio.to_thread(self._archive_queue.join)
+            self._archive_queue.put_nowait(None)
+        self._archive_thread.join(2.0)
         self.color_worker.close()
 
 
@@ -852,6 +953,12 @@ class BrowserGameManager:
         return await self._screenshotter.capture_with_metadata(
             context=self.context, page=self.page, name=name,
             new_cdp_session=self._new_cdp_session)
+
+    def archive_screenshot(self, capture: ScreenshotCapture, paths: tuple[Path, ...] | list[Path]) -> bool:
+        return self._screenshotter.schedule_archive(capture.compressed_data, paths)
+
+    async def await_screenshot_paths(self, paths: tuple[Path, ...] | list[Path]) -> bool:
+        return await self._screenshotter.await_archives(paths)
 
     async def get_game_state(self) -> Optional[dict]:
         if not self.page:

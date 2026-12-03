@@ -765,6 +765,7 @@ class ObjectiveRewardEngine:
         self.execution_history: deque[dict[str, Any]] = deque(maxlen=128)
         self._pending: dict[str, asyncio.Task] = {}
         self._previous_screenshot: str | None = None
+        self._previous_frame: Any | None = None
         self._pending_values: dict[str, tuple[Any, int]] = {}
         self._first_changed_measurements: dict[str, IndicatorMeasurement] = {}
         self._seen_changes: set[str] = set()
@@ -787,7 +788,7 @@ class ObjectiveRewardEngine:
         self.events.clear(); self.last_measurements.clear(); self.execution_history.clear(); self._pending_values.clear()
         self._first_changed_measurements.clear()
         self._confirmed_measurements.clear()
-        self._seen_changes.clear(); self._previous_screenshot = None
+        self._seen_changes.clear(); self._previous_screenshot = None; self._previous_frame = None
         self.extraction_health.clear()
         self._last_episode_id = None
         self._last_scene_id = None
@@ -894,9 +895,11 @@ class ObjectiveRewardEngine:
                 lifecycle_state: str | None = None,
                 visible_anchors: set[str] | None = None) -> list[RewardEvent]:
         """Schedule current screenshot work and return only already-finished results."""
-        if not self.enabled or not self.indicators or not observation.screenshot_path:
+        if not self.enabled or not self.indicators or not (observation.visual_frame is not None or observation.screenshot_path):
             return []
-        now = time.monotonic(); screenshot = str(observation.screenshot_archive_path or observation.screenshot_path)
+        now = time.monotonic(); screenshot = str(observation.screenshot_archive_path or observation.screenshot_path or
+            f"memory:{observation.visual_frame.episode_id}:{observation.visual_frame.frame_id}")
+        source_image = observation.visual_frame or observation.screenshot_path
         visible_anchors = visible_anchors or set()
         if self._last_episode_id is not None and observation.episode_id != self._last_episode_id:
             self._confirmed_measurements.clear(); self._pending_values.clear(); self._first_changed_measurements.clear()
@@ -1138,15 +1141,16 @@ class ObjectiveRewardEngine:
                     continue
                 key = f"{ident}|{observation.observation_id}"
                 captured = float(observation.captured_at_monotonic_s or now)
-                task = asyncio.create_task(self._extract(indicator, screenshot,
+                task = asyncio.create_task(self._extract(indicator, source_image,
                     observation.observation_id or f"step:{observation.step_index}", captured,
-                    self._previous_screenshot, observation.episode_id, scene_id, lifecycle_state,
+                    (self._previous_frame if observation.visual_frame is not None else self._previous_screenshot), observation.episode_id, scene_id, lifecycle_state,
                     tuple(sorted(visible_anchors)),
                     tuple(sorted(objective_ids)) if objective_ids is not None else None,
                     self._lifecycle_epoch,
                     bool(getattr(observation, "capture_timestamp_uncertain", False))))
                 self._pending[key] = task; self.metrics["scheduled"] += 1
         self._previous_screenshot = screenshot
+        self._previous_frame = observation.visual_frame
         return emitted
 
     def rediscovery_diagnostics(self, *, now: float | None = None) -> list[dict[str, Any]]:
@@ -1185,9 +1189,9 @@ class ObjectiveRewardEngine:
         self.metrics["discovered"] = len(self.indicators)
         return retired
 
-    async def _extract(self, indicator: ProgressIndicator, screenshot: str,
+    async def _extract(self, indicator: ProgressIndicator, screenshot: Any,
                        observation_id: str, captured: float,
-                       previous_screenshot: str | None, episode_id: str | None,
+                       previous_screenshot: Any | None, episode_id: str | None,
                        scene_id: str | None, lifecycle_state: str | None,
                        visible_anchors: tuple[str, ...],
                        applicable_objective_ids: tuple[str, ...] | None,

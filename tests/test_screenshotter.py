@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import time
+import threading
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,12 +42,15 @@ def test_periodic_capture_timestamp_is_rpc_start_and_keeps_rpc_completion(tmp_pa
             await asyncio.sleep(.01)
             return {"data": base64.b64encode(buffer.getvalue()).decode()}
     async def run():
-        capture = await CDPScreenshotter(ScreenshotConfig(8, 8, tmp_path)).capture_with_metadata(
+        screenshotter = CDPScreenshotter(ScreenshotConfig(8, 8, tmp_path))
+        capture = await screenshotter.capture_with_metadata(
             context=object(), page=object(), name="periodic.png",
             new_cdp_session=lambda: asyncio.sleep(0, result=Session()))
         assert capture.metadata["captured_at_monotonic_s"] < capture.metadata["rpc_completed_monotonic_s"]
         assert capture.metadata["timestamp_uncertain"] is False
-        assert capture.metadata["persistence_latency_s"] >= 0
+        assert capture.metadata["persistence_latency_s"] is None
+        assert capture.metadata["archive_enqueue_s"] >= 0
+        await screenshotter.close()
     asyncio.run(run())
 
 
@@ -115,6 +119,10 @@ def test_screencast_capture_preserves_jpeg_and_records_source_timestamp(tmp_path
         result = await screenshotter.capture_with_metadata(context=object(), page=object(), name="stream.png",
             new_cdp_session=lambda: asyncio.sleep(0, result=session))
         path = result.path
+        assert result.visual_frame is not None
+        assert result.metadata["frame_id"] == result.visual_frame.frame_id
+        assert result.metadata["captured_at_monotonic_s"] == result.visual_frame.captured_at_monotonic_s
+        await screenshotter.await_archives((path,))
         with Image.open(path) as persisted:
             assert persisted.format == "JPEG" and persisted.size == (8, 8)
         assert path.suffix == ".jpg"
@@ -128,4 +136,48 @@ def test_screencast_capture_preserves_jpeg_and_records_source_timestamp(tmp_path
         await screenshotter.stop_screencast()
         await screenshotter.close()
 
+    asyncio.run(run())
+
+
+def test_screencast_mode_periodic_fallback_uses_shared_preprocessor(tmp_path):
+    image = Image.new("RGB", (12, 8), "green")
+    buffer = BytesIO(); image.save(buffer, format="PNG")
+    class Session:
+        async def send(self, method, params):
+            assert method == "Page.captureScreenshot"
+            return {"data": base64.b64encode(buffer.getvalue()).decode()}
+    async def run():
+        screenshotter = CDPScreenshotter(ScreenshotConfig(12, 8, tmp_path, capture_mode="screencast"))
+        screenshotter.begin_episode(time.monotonic(), "fallback-ep")
+        result = await screenshotter.capture_with_metadata(context=object(), page=object(), name="fallback.png",
+            new_cdp_session=lambda: asyncio.sleep(0, result=Session()))
+        assert result.visual_frame is not None
+        assert result.visual_frame.episode_id == "fallback-ep"
+        assert result.visual_frame.frame_id == result.metadata["frame_id"]
+        assert result.visual_frame.source == "periodic_cdp_screenshot"
+        assert result.metadata["source_frame_id"] == result.visual_frame.frame_id
+        await screenshotter.close()
+    asyncio.run(run())
+
+
+def test_capture_returns_while_slow_archive_is_pending(tmp_path, monkeypatch):
+    image = Image.new("RGB", (8, 8), "white")
+    buffer = BytesIO(); image.save(buffer, format="PNG")
+    entered, release = threading.Event(), threading.Event()
+    original_write = Path.write_bytes
+    def slow_write(path, data):
+        entered.set()
+        release.wait(2)
+        return original_write(path, data)
+    monkeypatch.setattr(Path, "write_bytes", slow_write)
+    class Session:
+        async def send(self, method, params): return {"data": base64.b64encode(buffer.getvalue()).decode()}
+    async def run():
+        screenshotter = CDPScreenshotter(ScreenshotConfig(8, 8, tmp_path))
+        result = await asyncio.wait_for(screenshotter.capture_with_metadata(context=object(), page=object(),
+            name="slow.png", new_cdp_session=lambda: asyncio.sleep(0, result=Session())), .5)
+        assert result.visual_frame is not None
+        assert entered.wait(1)
+        release.set()
+        await screenshotter.close()
     asyncio.run(run())

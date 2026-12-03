@@ -14,6 +14,7 @@ import difflib
 import json
 import math
 import re
+import threading
 import time
 import uuid
 from PIL import Image, ImageChops, ImageStat
@@ -27,6 +28,7 @@ from harnesses.actions import (ActionContract, ActionPlan, PLAYWRIGHT_KEYS,
                                normalize_key, validate_competition_actions)
 from harnesses.base import Decision, GameKnowledge, HarnessContext, HarnessObservation, KnowledgeFact
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
+from harnesses.cpu.frames import VisualAlgorithmWorker, VisualFrame
 from harnesses.runtime import (ControllerProposal, StrategicGuidance,
                                StrategicProposal, StrategicRequest)
 from harnesses.vlm import VLMConfig, VLMHarness
@@ -1833,6 +1835,9 @@ class HybridHarness:
             explorer_config = replace(explorer_config or ExplorerConfig(),
                                       require_verified_execution=True)
         self.explorer = AdaptiveExplorer(explorer_config)
+        self._entity_worker_enabled = False
+        self._entity_worker_lock = threading.RLock()
+        self.entity_worker: VisualAlgorithmWorker | None = None
         self.action_contract = self.explorer.action_contract
         self._task: asyncio.Task | None = None
         self._task_request_id: str | None = None
@@ -2361,10 +2366,11 @@ class HybridHarness:
         self.lifecycle_manager.reset()
         self.rejection_feedback = RejectionFeedback(enabled=self.action_rejection_enabled)
         self.visual_knowledge.clear()
-        self.visual_entity_descriptions.clear()
-        for tracker in self.visual_entity_trackers.values():
-            tracker.reset()
-        self.visual_entity_trackers.clear()
+        with getattr(self, "_entity_worker_lock", contextlib.nullcontext()):
+            self.visual_entity_descriptions.clear()
+            for tracker in self.visual_entity_trackers.values():
+                tracker.reset()
+            self.visual_entity_trackers.clear()
         self.learned_rejections = []
         self._rejection_dispatch_history = []
         self._ambiguous_rejections = []
@@ -2498,10 +2504,10 @@ class HybridHarness:
             self.scene_id = scene_id
             if scene_id != previous_scene_id and self.strategic_state.get("scene_state"):
                 self.strategic_state["scene_state"] = {}
-            if current_visual_matches is None and observation.screenshot_path and (
+            if current_visual_matches is None and (observation.visual_frame is not None or observation.screenshot_path) and (
                     self.response_mode == "v8.1-coaching" or self.response_mode in V81_MINIMAL_MODES):
                 current_visual_matches = self.visual_knowledge.recognize(
-                    observation.screenshot_path, scene_id=scene_id)
+                    observation.visual_frame or observation.screenshot_path, scene_id=scene_id)
             self._evaluate_active_reusable_behavior(observation, scene_id,
                 current_visual_matches)
             # Explorer has already produced current-frame features and scene ID
@@ -2933,10 +2939,10 @@ class HybridHarness:
                 bool(effect.actual_input) for effect in new_effects)
         self.rejection_feedback.scene_changed(current_scene_id)
         recognition_started = time.monotonic()
-        visual_matches = (self.visual_knowledge.recognize(observation.screenshot_path,
+        visual_matches = (self.visual_knowledge.recognize(observation.visual_frame or observation.screenshot_path,
                           scene_id=current_scene_id)
                           if (self.response_mode == "v8.1-coaching" or self.response_mode in V81_MINIMAL_MODES)
-                          and observation.screenshot_path else [])
+                          and (observation.visual_frame is not None or observation.screenshot_path) else [])
         recognition_completed = time.monotonic()
         controls = getattr(getattr(getattr(self._game, "player", None), "controls", None), "allowed_keys", ())
         lifecycle_keys = getattr(getattr(getattr(self._game, "player", None), "controls", None), "lifecycle_keys", ())
@@ -4544,10 +4550,11 @@ class HybridHarness:
                 if not (0 <= x < 1 and 0 <= y < 1 and width > 0 and height > 0
                         and x + width <= 1 and y + height <= 1):
                     raise ValueError(f"invalid normalized region for {item.entity_type}")
-        prior = self.visual_entity_trackers
-        self.visual_entity_descriptions = list(descriptions)
-        self.visual_entity_trackers = {item.entity_type: prior.get(item.entity_type, ObjectTracker())
-                                       for item in descriptions}
+        with getattr(self, "_entity_worker_lock", contextlib.nullcontext()):
+            prior = self.visual_entity_trackers
+            self.visual_entity_descriptions = list(descriptions)
+            self.visual_entity_trackers = {item.entity_type: prior.get(item.entity_type, ObjectTracker())
+                                           for item in descriptions}
         if descriptions:
             self._entity_discovery_attempts = 0
 
@@ -4698,57 +4705,45 @@ class HybridHarness:
         if (not getattr(self.capabilities, "entity_tracking", True) or
                 (not observation.screenshot_path and observation.visual_frame is None)):
             return
-        from harnesses.cpu.perception import OBSERVATION_IMAGE_CACHE
-        image = OBSERVATION_IMAGE_CACHE.load(
-            observation.visual_frame if observation.visual_frame is not None else observation.screenshot_path)
-        if image is None:
+        entities = None
+        if getattr(self, "_entity_worker_enabled", False) and observation.visual_frame is not None:
+            result = (self.entity_worker.latest(episode_id=observation.episode_id, max_age_s=.35)
+                      if self.entity_worker else None)
+            if result is not None:
+                entities = list(result.payload) if isinstance(result.payload, list) else []
+        if entities is None and getattr(self, "_entity_worker_enabled", False):
+            # Recognition may lag the 5 Hz decision loop; keep CPU fallback
+            # active and wait for a fresh worker result on the next boundary.
             return
-        original_size = image.size
-        if image.width * image.height > 512 * 512:
-            scale = (512 * 512 / (image.width * image.height)) ** .5
-            image = image.resize((max(1, round(image.width * scale)),
-                                  max(1, round(image.height * scale))), Image.Resampling.BILINEAR)
-        entities = []
-        for description in self.visual_entity_descriptions[:8]:
-            current_lifecycle = self.lifecycle_manager.state
-            matched_labels = [normalize_lifecycle_label(row.get("label"))
-                for row in (visual_matches or ()) if row.get("kind") == "lifecycle"]
-            if matched_labels:
-                current_lifecycle = matched_labels[0]
-            if (description.applicable_lifecycle_states and
-                    current_lifecycle not in description.applicable_lifecycle_states):
-                continue
-            tracker = self.visual_entity_trackers.get(description.entity_type)
-            if tracker is None:
-                continue
-            scaled_description = description
-            if image.size != original_size:
-                area_scale = image.width * image.height / (original_size[0] * original_size[1])
-                scaled_description = replace(description,
-                    min_area=max(1, round(description.min_area * area_scale)),
-                    max_area=(max(1, round(description.max_area * area_scale))
-                              if description.max_area is not None else None))
-            for track in tracker.update(image, scaled_description,
-                    observation_id=observation.observation_id or "unknown",
-                    timestamp_s=observation.captured_at_monotonic_s or observation.t,
-                    scene_id=scene_id):
-                if track.missed_observations > 0 or track.confidence < .45:
-                    continue
-                entities.append({"track_id": track.track_id, "entity_type": track.entity_type,
-                    "semantic_role": track.semantic_role, "bbox": track.bbox,
-                    "centroid": track.centroid, "velocity": track.velocity,
-                    "confidence": track.confidence, "observation_id": track.last_observation_id,
-                    "missed_observations": track.missed_observations,
-                    "freshness_s": max(0.0, (observation.captured_at_monotonic_s or observation.t) - track.last_timestamp_s)})
+        if entities is None:
+            frame = observation.visual_frame
+            if frame is None and observation.screenshot_path:
+                from io import BytesIO
+                from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+                image = Image.open(observation.screenshot_path).convert("RGB")
+                buffer = BytesIO(); image.save(buffer, format="PNG")
+                captured = float(observation.captured_at_monotonic_s or observation.t)
+                frame = preprocess_frame(CapturedFrame(int(observation.step_index),
+                    observation.episode_id or "legacy", captured, captured,
+                    buffer.getvalue(), source_format="png", source="legacy_path"))
+            entities = HybridHarness._process_visual_entity_frame(self, frame)[0] if frame else []
+        matched_labels = [normalize_lifecycle_label(row.get("label"))
+            for row in (visual_matches or ()) if row.get("kind") == "lifecycle"]
+        lifecycle = matched_labels[0] if matched_labels else self.lifecycle_manager.state
+        valid_types = {item.entity_type for item in self.visual_entity_descriptions
+            if not item.applicable_lifecycle_states or lifecycle in item.applicable_lifecycle_states}
+        entities = [item for item in entities if item.get("entity_type") in valid_types]
+        image_width = (observation.visual_frame.original_size[0] if observation.visual_frame else self.explorer.viewport[0])
+        image_height = (observation.visual_frame.original_size[1] if observation.visual_frame else self.explorer.viewport[1])
         width, height = self.explorer.viewport
-        scale_x, scale_y = width / max(1, image.width), height / max(1, image.height)
+        scale_x, scale_y = width / max(1, image_width), height / max(1, image_height)
         for entity in entities:
-            entity["centroid"] = (entity["centroid"][0] * scale_x,
-                                  entity["centroid"][1] * scale_y)
-            entity["velocity"] = (entity["velocity"][0] * scale_x,
-                                  entity["velocity"][1] * scale_y)
+            entity["centroid"] = (entity["centroid"][0] * scale_x, entity["centroid"][1] * scale_y)
+            entity["velocity"] = (entity["velocity"][0] * scale_x, entity["velocity"][1] * scale_y)
             entity["bbox"] = tuple(round(value * (scale_x if index % 2 == 0 else scale_y))
                                    for index, value in enumerate(entity["bbox"]))
+            entity["freshness_s"] = max(0.0, (observation.captured_at_monotonic_s or observation.t) -
+                float(entity.get("track_timestamp_s", observation.captured_at_monotonic_s or observation.t)))
         player = next((item["centroid"] for item in entities
                        if item["semantic_role"] == "player"), None)
         health = next((measurement.value for measurement in self.objective_reward_engine.last_measurements
@@ -4774,6 +4769,49 @@ class HybridHarness:
             reusable_behavior=(getattr(self, "_active_reusable_behavior", None)
                 if getattr(self.capabilities, "reusable_behaviors", True) else None),
             screenshot_path=observation.screenshot_path)
+
+    def _process_visual_entity_frame(self, frame: VisualFrame) -> tuple[list[dict[str, Any]], float]:
+        from harnesses.cpu.perception import OBSERVATION_IMAGE_CACHE
+        image = OBSERVATION_IMAGE_CACHE.load(frame)
+        original_size = image.size
+        if image.width * image.height > 512 * 512:
+            scale = (512 * 512 / (image.width * image.height)) ** .5
+            image = image.resize((max(1, round(image.width * scale)),
+                                  max(1, round(image.height * scale))), Image.Resampling.BILINEAR)
+        entities = []
+        with getattr(self, "_entity_worker_lock", contextlib.nullcontext()):
+            for description in tuple(self.visual_entity_descriptions[:8]):
+                tracker = self.visual_entity_trackers.get(description.entity_type)
+                if tracker is None:
+                    continue
+                scaled_description = description
+                if image.size != original_size:
+                    area_scale = image.width * image.height / (original_size[0] * original_size[1])
+                    scaled_description = replace(description,
+                        min_area=max(1, round(description.min_area * area_scale)),
+                        max_area=(max(1, round(description.max_area * area_scale))
+                                  if description.max_area is not None else None))
+                for track in tracker.update(image, scaled_description,
+                        observation_id=f"frame:{frame.episode_id}:{frame.frame_id}",
+                        timestamp_s=frame.captured_at_monotonic_s, scene_id=None):
+                    if track.missed_observations == 0 and track.confidence >= .45:
+                        entities.append({"track_id": track.track_id, "entity_type": track.entity_type,
+                            "semantic_role": track.semantic_role, "bbox": track.bbox,
+                            "centroid": track.centroid, "velocity": track.velocity,
+                            "confidence": track.confidence, "observation_id": f"frame:{frame.episode_id}:{frame.frame_id}",
+                            "missed_observations": track.missed_observations,
+                            "track_timestamp_s": track.last_timestamp_s,
+                            "freshness_s": 0.0})
+        return entities, 1.0 if entities else .5
+
+    def enable_visual_workers(self) -> tuple[VisualAlgorithmWorker, ...]:
+        if self.explorer.assessor.worker is None:
+            self.explorer.assessor.enable_async_worker()
+        if self.entity_worker is None:
+            self.entity_worker = VisualAlgorithmWorker("entity_recognition",
+                self._process_visual_entity_frame, frequency_hz=20.0, input_capacity=3)
+        self._entity_worker_enabled = True
+        return (self.explorer.assessor.worker, self.entity_worker)
 
     def _current_entity_evidence(self) -> list[dict[str, Any]]:
         return [{"entity_type": track.entity_type, "semantic_role": track.semantic_role,
@@ -5608,6 +5646,14 @@ class HybridHarness:
         try:
             try:
                 async with asyncio.timeout(timeout_s):
+                    materialize = getattr(self, "_materialize_screenshot_paths", None)
+                    if materialize is not None:
+                        paths = [observation.screenshot_path]
+                        paths.extend(Path(entry.image_path) for entry in observation.memory_context
+                            if getattr(entry, "type", None) == "image" and getattr(entry, "image_path", None))
+                        paths.extend(Path(path) for _, path in observation.frame_history)
+                        if not await materialize(tuple(dict.fromkeys(paths))):
+                            raise RuntimeError("queued observation screenshots were not archived before VLM use")
                     decision = await self.vlm.step(observation)
             finally:
                 self.vlm.capture_request_id = previous_capture_id
@@ -6689,6 +6735,8 @@ class HybridHarness:
         await self._drain_runtime_cleanup()
         await self.vlm.close()
         await self.explorer.close()
+        if self.entity_worker is not None:
+            self.entity_worker.close()
 
 
 __all__ = ["HybridHarness", "parse_guidance", "GUIDANCE_MAX_AGE_S", "IMMEDIATE_MAX_AGE_S",
