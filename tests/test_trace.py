@@ -54,6 +54,39 @@ def test_trace_flush_makes_events_available_incrementally(tmp_path: Path):
     writer.close()
 
 
+def test_lean_profile_uses_compact_authoritative_trace_without_sidecars(tmp_path: Path):
+    writer = TraceWriter(tmp_path, run_id="r", game_id="g", episode_id="e",
+                         artifact_profile="lean")
+    writer.append_artifact_jsonl("model_requests.jsonl", {
+        "request_id": "req", "observation_id": "obs", "request_payload": {"secret_prompt": "x" * 5000},
+        "image_base64": "aGVsbG8="})
+    metrics = writer.close()
+    assert not (tmp_path / "model_requests.jsonl").exists()
+    event = json.loads((tmp_path / "trace.jsonl").read_text().splitlines()[0])
+    assert event["event_type"] == "artifact.model_requests"
+    assert event["correlations"]["request_id"] == "req"
+    assert "image_base64" not in event["payload"]
+    assert len(event["payload"]["context_summary"]) <= 2000
+    assert metrics["bytes_written"] == (tmp_path / "trace.jsonl").stat().st_size
+    assert metrics["serialization_s"] >= 0 and metrics["queue_peak"] >= 1
+
+
+def test_critical_trace_events_evict_diagnostic_events_without_sync_disk_fallback(tmp_path: Path):
+    writer = TraceWriter(tmp_path, run_id="r", game_id="g", episode_id="e", capacity=64)
+    with writer._condition:
+        writer._queue.extend((({"event_id": str(i), "sequence": i}, False) for i in range(64)))
+        writer._counts["events"] = 64
+        writer.emit("input.dispatched", {"key": "Space"}, critical=True)
+        assert len(writer._queue) == 64
+        assert writer._counts["dropped"] == 1
+        assert writer._counts["dropped_essential"] == 0
+        assert not writer.path.exists()
+    metrics = writer.close()
+    rows = [json.loads(line) for line in writer.path.read_text().splitlines()]
+    assert any(row.get("event_type") == "input.dispatched" for row in rows)
+    assert metrics["dropped"] == 1 and metrics["write_errors"] == 0
+
+
 def test_automated_recorder_routes_actual_inputs_into_shared_trace(tmp_path: Path):
     from types import SimpleNamespace
     from tools.session_runner.automated import AutomatedTrajectoryRecorder

@@ -33,6 +33,24 @@ def test_capture_reports_individual_timing_stages(tmp_path):
     asyncio.run(run())
 
 
+def test_lean_capture_returns_ram_frame_without_persisting_screenshot(tmp_path):
+    image = Image.new("RGB", (8, 8), "white")
+    buffer = BytesIO(); image.save(buffer, format="PNG")
+    class Session:
+        async def send(self, method, params):
+            return {"data": base64.b64encode(buffer.getvalue()).decode()}
+    async def run():
+        screenshotter = CDPScreenshotter(ScreenshotConfig(8, 8, tmp_path,
+            persist_captures=False))
+        capture = await screenshotter.capture_with_metadata(context=object(), page=object(),
+            name="volatile.png", new_cdp_session=lambda: asyncio.sleep(0, result=Session()))
+        assert capture.compressed_data and capture.visual_frame is not None
+        assert not capture.path.exists()
+        assert screenshotter._archive_queue.empty()
+        await screenshotter.close()
+    asyncio.run(run())
+
+
 def test_periodic_capture_timestamp_is_rpc_start_and_keeps_rpc_completion(tmp_path):
     image = Image.new("RGB", (8, 8), "white")
     buffer = BytesIO(); image.save(buffer, format="PNG")

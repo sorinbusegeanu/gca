@@ -500,6 +500,44 @@ def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path,
         assert command[command.index("--benchmark-version") + 1] == "V8.8"
         assert command[command.index("--runs") + 1] == "1"
         assert command[command.index("--duration-s") + 1] == "300"
+        assert command[command.index("--artifact-profile") + 1] == "lean"
+
+
+@pytest.mark.parametrize("artifact_profile", ["lean", "diagnostic"])
+def test_abti_artifact_access_accepts_profile_specific_files(tmp_path, monkeypatch, artifact_profile):
+    source = tmp_path / "repo"
+    monkeypatch.setattr(analysis, "ROOT", source)
+    for relative in ("AGENTS.md", "docs/design/GCA-reference-design-v0.2.md",
+        "docs/design/functional-mapping.md", "tools/abti/analysis.py",
+        "gca/gga_benchmark.py", "harnesses/hybrid.py"):
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("source")
+    root = tmp_path / "run"
+    root.mkdir()
+    (root / "config.json").write_text(json.dumps({"artifact_profile": artifact_profile}))
+    (root / "results.json").write_text("{}")
+    for game in OFFICIAL_GAME_ORDER:
+        episode = root / "episodes" / f"run_{game}"
+        episode.mkdir(parents=True)
+        (episode / "trace.jsonl").write_text("{}\n")
+        if artifact_profile == "diagnostic":
+            for name in ("observations.jsonl", "inputs.jsonl", "model_requests.jsonl",
+                         "model_responses.jsonl", "video.webm"):
+                (episode / name).write_text("")
+            (episode / "screenshots").mkdir()
+            (episode / "screenshots" / "shot.jpg").write_bytes(b"jpeg fixture")
+    access = analysis._investigation_access(root, [], list(OFFICIAL_GAME_ORDER))
+    assert access["status"] == "available"
+    for game in OFFICIAL_GAME_ORDER:
+        inventory = access["games"][game]
+        assert inventory["artifact_profile"] == artifact_profile
+        assert inventory["files"]["trace.jsonl"]
+        if artifact_profile == "lean":
+            assert inventory["optional_artifacts_omitted"]
+            assert inventory["files"] == {"trace.jsonl": True}
+        else:
+            assert inventory["screenshot_readable"]
 
 
 def test_abti_explicit_v86_is_forwarded_unchanged(tmp_path, monkeypatch):
