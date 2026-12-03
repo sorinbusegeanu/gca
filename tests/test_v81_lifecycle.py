@@ -31,8 +31,9 @@ def _observation(step: int, elapsed: float = 0.2):
 def test_fresh_numeric_gameplay_hud_recovers_from_exhausted_lifecycle(tmp_path):
     from harnesses.lifecycle import _OcrResult
 
-    screenshot = tmp_path / "synthetic_offline_active_hud.jpg"
-    Image.new("RGB", (480, 270), "#28415c").save(screenshot, quality=90)
+    # This is the retained V8.8.1 Off Line screenshot that showed active play
+    # while the historical classifier stayed on the title/recovery path.
+    screenshot = (Path(__file__).parent / "fixtures/lifecycle/v8_8_1_20261203_1738/off_line_active.jpg")
     now = time.monotonic()
     manager = VisualLifecycleManager(ocr_executable=None)
     manager.state = "recovery_exhausted"
@@ -45,6 +46,32 @@ def test_fresh_numeric_gameplay_hud_recovers_from_exhausted_lifecycle(tmp_path):
         public_instructions="Press Space to start; arrows steer.", scene_id="scene-1")
     assert decision.state == "active"
     assert any("gameplay HUD" in row for row in decision.evidence)
+
+
+def test_retained_game_screenshots_decode_and_stale_lifecycle_evidence_is_rejected():
+    from harnesses.lifecycle import _OcrResult
+
+    fixtures = Path(__file__).parent / "fixtures/lifecycle/v8_8_1_20261203_1738"
+    expected = {"asteroid_capitalist.jpg", "blarglike.jpg", "cavebots.jpg",
+                "off_line_title.jpg", "off_line_active.jpg"}
+    assert {path.name for path in fixtures.glob("*.jpg")} == expected
+    for index, path in enumerate(sorted(fixtures.glob("*.jpg"))):
+        with Image.open(path) as image:
+            image.load()
+            assert image.width > 100 and image.height > 100
+        now = time.monotonic()
+        manager = VisualLifecycleManager(ocr_executable=None)
+        manager.state = "recovery_exhausted"
+        manager._text = "SCORE 2"
+        manager._text_source = _OcrResult("SCORE 2", "old-episode:1", now,
+                                          "current-scene", "abcd", "old-episode")
+        observation = HarnessObservation(index, index * .2, screenshot_path=path,
+            episode_id="new-episode", observation_id=f"new-episode:{index}",
+            captured_at_monotonic_s=now, scene_id="current-scene")
+        decision = manager.observe(observation, features=_features("ffff"),
+            public_instructions="Press Space to start.", scene_id="current-scene")
+        assert decision.state != "active"
+        assert manager._text_source is None
 
 
 def _dispatched_observation(step: int, *, source_step: int, t: float, key="Space"):

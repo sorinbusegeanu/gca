@@ -667,6 +667,39 @@ def test_uncertain_lifecycle_does_not_starve_objective_and_indicator_discovery()
     assert harness._select_v81c_request_type(None) == "indicator_discovery"
 
 
+def test_objective_and_indicator_retries_include_actionable_validation_feedback(tmp_path):
+    import asyncio
+    import json
+    import time
+    from PIL import Image
+    from harnesses.base import HarnessObservation
+
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
+            objective_reward_mode="coach")
+        await harness.activate(_context())
+        harness.metrics["objective_validation_errors"].append({
+            "request_id": "bad-objective", "reason": "claim observation_id is required"})
+        harness.metrics["indicator_validation_errors"].append({
+            "request_id": "bad-indicator", "reason": "objective_id is unknown"})
+        screenshot = tmp_path / "retry.png"
+        Image.new("RGB", (24, 24), "white").save(screenshot)
+        observation = HarnessObservation(0, 0.0, screenshot_path=screenshot,
+            episode_id="retry-episode", observation_id="retry-episode:0",
+            captured_at_monotonic_s=time.monotonic())
+        for request_type, field_name, reason in (
+                ("objective_understanding", "objective_retry_feedback", "claim observation_id is required"),
+                ("indicator_discovery", "objective_indicator_context", "objective_id is unknown")):
+            entries = harness._minimal_context(observation, request_type, ())
+            text = next(entry.text for entry in entries if entry.field == field_name)
+            payload = json.loads(text.split(": ", 1)[1])
+            assert reason in json.dumps(payload)
+            assert "Correct" in json.dumps(payload)
+        await harness.close()
+
+    asyncio.run(run())
+
+
 def test_tactical_prompt_uses_validated_objective_claims_and_relevant_mechanics():
     from io import BytesIO
     from pathlib import Path

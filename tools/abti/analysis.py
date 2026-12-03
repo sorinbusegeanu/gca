@@ -109,7 +109,12 @@ def _reference_info(results: dict[str, Any], config: dict[str, Any], references:
             old_games_row.get("status") == "complete" and
             isinstance(old_games_row.get("normalized_score"), (int, float))
             for old_games_row in _result_games(old).values()) and len(_result_games(old)) >= len(OFFICIAL_GAME_ORDER)
-        current_complete = results.get("status") == "complete"
+        current_complete = (results.get("status") == "complete" and
+            len(current_games) >= len(OFFICIAL_GAME_ORDER) and all(
+                current_games.get(game, {}).get("status") == "complete" and
+                isinstance(current_games.get(game, {}).get("normalized_score"), (int, float)) and
+                math.isfinite(current_games[game]["normalized_score"])
+                for game in OFFICIAL_GAME_ORDER))
         old_metrics = old.get("hybrid_metrics") or {}
         current_metrics = results.get("hybrid_metrics") or {}
         def tactical_operational(cfg, hybrid):

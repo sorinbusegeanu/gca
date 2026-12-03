@@ -377,6 +377,7 @@ class _OcrResult:
     captured_at_monotonic_s: float | None
     scene_id: str | None
     perceptual_hash: str | None
+    episode_id: str | None = None
 
 
 def _dispatch_events(observation) -> tuple[dict[str, Any], ...]:
@@ -517,7 +518,8 @@ class VisualLifecycleManager:
         self.ocr_executable = ocr_executable or shutil.which("tesseract")
         self.state = "unknown"
         self._task: asyncio.Task | None = None
-        self._task_source: tuple[str | None, float | None, str | None, str | None] | None = None
+        self._task_source: tuple[str | None, float | None, str | None, str | None,
+                                 str | None] | None = None
         self._last_ocr_schedule = 0.0
         self._text = ""
         self._text_source: _OcrResult | None = None
@@ -596,7 +598,7 @@ class VisualLifecycleManager:
 
     def _consume_ocr(self, observation, scene_id: str | None, now: float, features=None) -> None:
         if self._task is not None and self._task.done():
-            source = self._task_source or (None, None, None, None)
+            source = self._task_source or (None, None, None, None, None)
             try:
                 text = self._task.result()
             except Exception:
@@ -617,6 +619,8 @@ class VisualLifecycleManager:
                 visual_distance = float("inf")
             if (age < 0 or age > self.OCR_MAX_AGE_S or
                     src.scene_id != scene_id or
+                    (src.episode_id is not None and
+                     src.episode_id != getattr(observation, "episode_id", None)) or
                     visual_distance > 0.12):
                 self._text = ""
                 self._text_source = None
@@ -624,7 +628,8 @@ class VisualLifecycleManager:
         if (self.ocr_executable and path and self._task is None and
                 now - self._last_ocr_schedule >= 0.5):
             self._task_source = (getattr(observation, "observation_id", None), captured, scene_id,
-                                 getattr(features, "perceptual_hash", None))
+                                 getattr(features, "perceptual_hash", None),
+                                 getattr(observation, "episode_id", None))
             self._task = asyncio.create_task(asyncio.to_thread(_ocr_image, path, self.ocr_executable))
             self._last_ocr_schedule = now
 

@@ -2274,11 +2274,24 @@ class HybridHarness:
             entries.append(ContextEntry(type="text", role="user", field="previous_coaching",
                 text="Previous accepted coaching recommendation: " + json.dumps(self._last_minimal_coaching, ensure_ascii=False, separators=(",", ":"))))
         if request_type == "indicator_discovery":
+            retry_evidence = {
+                "previous_validation_failures": list(
+                    self.metrics.get("indicator_validation_errors", ())[-3:]),
+                "extraction_health": self.objective_reward_engine.rediscovery_diagnostics(),
+            }
             entries.append(ContextEntry(type="text", role="user", field="objective_indicator_context",
                 text="Accepted structured objective and discovered indicators: " + json.dumps({
                     "objective_model": self.strategic_state.get("objective_model"),
                     "indicators": [asdict(item) for item in self.objective_reward_engine.indicators.values()],
-                    "extraction_health": self.objective_reward_engine.rediscovery_diagnostics()},
+                    **retry_evidence,
+                    "retry_instruction": "Correct prior schema/evidence errors; do not repeat an invalid indicator definition."},
+                    ensure_ascii=False, separators=(",", ":"))))
+        if request_type == "objective_understanding":
+            entries.append(ContextEntry(type="text", role="user", field="objective_retry_feedback",
+                text="Objective initialization retry feedback: " + json.dumps({
+                    "previous_validation_failures": list(
+                        self.metrics.get("objective_validation_errors", ())[-3:]),
+                    "retry_instruction": "Correct every listed validation error. Screenshot claims must cite the current observation ID; public instruction claims cite public_instruction."},
                     ensure_ascii=False, separators=(",", ":"))))
         if request_type == "entity_discovery":
             evidence = self._current_entity_evidence()
