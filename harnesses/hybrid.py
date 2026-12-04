@@ -23,7 +23,7 @@ from agents.types import ContextEntry
 from functools import lru_cache
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from harnesses.actions import (ActionContract, ActionPlan, PLAYWRIGHT_KEYS,
                                normalize_key, validate_competition_actions)
@@ -1859,6 +1859,9 @@ class HybridHarness:
         self.tactical_worker = TacticalWorker(tactical_config, client=tactical_client)
         self._tactical_candidate_id: str | None = None
         self._tactical_recommendation_id: str | None = None
+        # A selected recommendation remains the provenance for its CPU action
+        # trial after the one-shot recommendation has been consumed.
+        self._tactical_trial_provenance: dict[str, dict[str, Any]] = {}
         self._tactical_dispatches_by_execution: dict[str, dict[str, Any]] = {}
         self._tactical_outcome_stats: dict[str, dict[str, float]] = {}
         self._tactical_last_cpu_choice: str | None = None
@@ -2668,6 +2671,7 @@ class HybridHarness:
         await self.tactical_worker.finish_episode()
         self.tactical_worker.reset_episode()
         self._tactical_dispatches_by_execution.clear()
+        self._tactical_trial_provenance.clear()
         self._tactical_outcome_stats.clear()
         self._tactical_candidate_id = None
         self._tactical_recommendation_id = None
@@ -3367,6 +3371,11 @@ class HybridHarness:
                     "observation_id": observation.observation_id,
                     "arbitrated_at_monotonic_s": time.monotonic(),
                 }
+                trial_id = getattr(cpu, "candidate_trial_id", None)
+                if selected_tactical and trial_id:
+                    self._remember_tactical_trial_selection(str(trial_id), selection_event,
+                        objective_id=self._tactical_current_objective_id,
+                        scene_id=current_scene_id, kind=self._tactical_current_kind)
                 self._tactical_arbitrated_at_s = selection_event["arbitrated_at_monotonic_s"]
                 tactical_metrics = self.metrics["tactical"]
                 tactical_metrics["selection_event_count"] = int(
@@ -4294,6 +4303,23 @@ class HybridHarness:
                          macro_proposal=macro_proposal)
         arbitration_completed = time.monotonic()
         lean_artifacts = bool(getattr(self, "_lean_artifacts", False))
+        tactical_trace = None
+        trial_id = getattr(cpu, "candidate_trial_id", None)
+        if self._tactical_candidate_id:
+            tactical_trace = {
+                "request_id": self._tactical_recommendation_id,
+                "candidate_id": self._tactical_candidate_id,
+                "objective_id": self._tactical_current_objective_id,
+                "kind": self._tactical_current_kind,
+                "scene_id": current_scene_id,
+                "selected": cpu.candidate_id == self._tactical_candidate_id,
+                "changed_cpu_decision": self._tactical_last_changed_decision,
+                "cpu_preferred_candidate_id": self._tactical_last_cpu_choice,
+                "arbitrated_at_monotonic_s": self._tactical_arbitrated_at_s,
+                "trial_id": trial_id,
+            }
+        if trial_id and str(trial_id) in self._tactical_trial_provenance:
+            tactical_trace = dict(self._tactical_trial_provenance[str(trial_id)])
         self.last_trace = {
             "guidance_valid": current_guidance_valid,
             "guidance": guidance.__dict__ if guidance and hasattr(guidance, "__dict__") else (
@@ -4363,18 +4389,7 @@ class HybridHarness:
             **({} if lean_artifacts else {
                 "objective_reward_metrics": dict(self.objective_reward_engine.metrics),
             }),
-            "tactical_recommendation": ({
-                "request_id": self._tactical_recommendation_id,
-                "candidate_id": self._tactical_candidate_id,
-                "objective_id": self._tactical_current_objective_id,
-                "kind": self._tactical_current_kind,
-                "scene_id": current_scene_id,
-                "selected": bool(self._tactical_candidate_id and
-                    cpu.candidate_id == self._tactical_candidate_id),
-                "changed_cpu_decision": self._tactical_last_changed_decision,
-                "cpu_preferred_candidate_id": self._tactical_last_cpu_choice,
-                "arbitrated_at_monotonic_s": self._tactical_arbitrated_at_s,
-            } if self._tactical_candidate_id else None),
+            "tactical_recommendation": tactical_trace,
         }
         self._observe_strategic_events(observation, current_scene_id, new_effects)
         if self._task is None and (self.response_mode not in V7_RESPONSE_MODES or
@@ -4572,9 +4587,16 @@ class HybridHarness:
         ui_regions = []
         for indicator in self.objective_reward_engine.indicators.values():
             region = indicator.region
-            if region and all(isinstance(region.get(key), (int, float)) for key in ("x", "y", "width", "height")):
-                ui_regions.append((float(region["x"]), float(region["y"]),
-                    float(region["width"]), float(region["height"]), str(indicator.label)))
+            if isinstance(region, dict):
+                values = tuple(region.get(key) for key in ("x", "y", "width", "height"))
+            elif isinstance(region, (tuple, list)) and len(region) == 4:
+                # ProgressIndicator stores normalized regions as (x, y, w, h).
+                values = tuple(region)
+            else:
+                values = ()
+            if len(values) == 4 and all(isinstance(value, (int, float)) and
+                    math.isfinite(float(value)) for value in values):
+                ui_regions.append((*map(float, values), str(indicator.label)))
             if len(ui_regions) >= 2:
                 break
         previous_image = None
@@ -4789,6 +4811,25 @@ class HybridHarness:
         self._tactical_dispatches_by_execution[execution_id] = dict(record)
         while len(self._tactical_dispatches_by_execution) > 512:
             self._tactical_dispatches_by_execution.pop(next(iter(self._tactical_dispatches_by_execution)))
+
+    def _remember_tactical_trial_selection(self, trial_id: str,
+            selection: Mapping[str, Any], *, objective_id: str, scene_id: str,
+            kind: str) -> None:
+        """Keep recommendation provenance attached to a continuing CPU trial."""
+        if not trial_id or not selection.get("request_id") or not selection.get("selected"):
+            return
+        self._tactical_trial_provenance[trial_id] = {
+            "request_id": str(selection["request_id"]),
+            "candidate_id": str(selection.get("candidate_id") or ""),
+            "objective_id": str(objective_id), "kind": str(kind),
+            "scene_id": str(scene_id), "selected": True,
+            "changed_cpu_decision": bool(selection.get("changed_cpu_decision")),
+            "cpu_preferred_candidate_id": selection.get("cpu_preferred_candidate_id"),
+            "arbitrated_at_monotonic_s": selection.get("arbitrated_at_monotonic_s"),
+            "trial_id": trial_id,
+        }
+        while len(self._tactical_trial_provenance) > 256:
+            self._tactical_trial_provenance.pop(next(iter(self._tactical_trial_provenance)))
 
     def _record_tactical_reward(self, event: RewardEvent) -> None:
         dispatch = next((self._tactical_dispatches_by_execution.get(str(execution_id))

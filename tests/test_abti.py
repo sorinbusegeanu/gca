@@ -568,7 +568,7 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     assert any(row["check_id"] == "F2-02" for row in structured["checks"])
 
 
-def test_report_publication_mirrors_markdown_only_and_keeps_raw_evidence_local(tmp_path, monkeypatch):
+def test_report_publication_mirrors_markdown_and_raw_evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(analysis, "ROOT", tmp_path / "repository")
     root = tmp_path / "data" / "experiments" / "V8.8.3" / "raw-run"
     root.mkdir(parents=True)
@@ -603,14 +603,17 @@ def test_report_publication_mirrors_markdown_only_and_keeps_raw_evidence_local(t
             assert (root / "episodes" / episode_id / name).read_bytes() == content
     assert (published / "benchmark-report.md").is_file()
     assert (published / "revision-a" / "benchmark-report.md").is_file()
-    assert all(path.suffix == ".md" for path in published.rglob("*") if path.is_file())
-    assert not (published / "config.json").exists()
-    assert not (published / "results.json").exists()
-    assert not list(published.rglob("trace.jsonl*"))
-    (published / "old.json").write_text("stale")
+    assert (published / "config.json").read_bytes() == source_files["config.json"]
+    assert (published / "results.json").read_bytes() == source_files["results.json"]
+    manifest = json.loads((published / "raw-evidence-manifest.json").read_text())
+    assert manifest["status"] == "complete"
+    for episode_id, files in episode_payloads.items():
+        for name, content in files.items():
+            assert (published / "episodes" / episode_id / name).read_bytes() == content
+    assert (published / "proposed-issue-register-updates.json").is_file()
     analysis._write_reports(root, report_data(), investigation, report_label="revision-b")
-    assert not (published / "old.json").exists()
-    assert all(path.suffix == ".md" for path in published.rglob("*") if path.is_file())
+    assert json.loads((published / "raw-evidence-manifest.json").read_text())["status"] == "complete"
+    assert (published / "episodes" / "raw-run_r01_off_line" / "trace.jsonl").is_file()
     assert (published / "revision-b" / "benchmark-report.md").exists()
 
 
@@ -819,8 +822,8 @@ def test_incomplete_run_publication_is_reported_and_duplicate_run_ids_are_separa
         "per_game": {}, "references": [], "score_distributions": {}}
     analysis._write_reports(second, data, {"status": "failed", "failure_reason": "incomplete", "issues": []})
     report = (second_dir / "benchmark-report.md").read_text()
-    assert "Markdown reports only" in report
-    assert all(path.suffix == ".md" for path in second_dir.rglob("*") if path.is_file())
+    assert "Raw evidence publication: `incomplete`" in report
+    assert json.loads((second_dir / "raw-evidence-manifest.json").read_text())["status"] == "incomplete"
 
 
 def test_oversized_raw_evidence_is_losslessly_compressed_or_chunked(tmp_path):
@@ -913,6 +916,18 @@ def test_abti_benchmark_report_includes_artifacts_tactical_and_request_counts():
                  "19.4", "20.1", "entities", "0.1", "CPU decisions changed",
                  "insufficient_evidence", "capture_to_arbitration_s", "positive"):
         assert term in report
+
+
+def test_abti_benchmark_report_accepts_legacy_string_warmup_status():
+    data = {"configuration_validity": "valid", "references": [], "score_distributions": {},
+        "per_game": {}, "benchmark": {"config": {"benchmark_version": "V8.8.8-A",
+            "tactical_vlm": {"enabled": False, "server_ownership": "disabled",
+                "warmup": "disabled", "model": "Qwen/Qwen3.5-0.8B"}},
+            "games": {}, "metrics": {}, "aggregate_score": 0.0, "scoring_coverage": 1.0,
+            "hybrid_metrics": {"tactical_vlm": {"requests": 0, "valid": 0,
+                "recommendation_events": [], "selection_events": [], "outcome_events": []}}}}
+    report = analysis._benchmark_report(data)
+    assert "warm-up `disabled`" in report
 
 
 def test_incomplete_reference_is_not_classified_as_controlled_comparison(tmp_path):
@@ -1531,7 +1546,13 @@ def test_persisted_investigations_regenerate_identical_reports(tmp_path, monkeyp
     assert 'V81-05' in report.read_text()
     assert (root/'abti'/'replay'/'proposed-issue-register-updates.json').exists()
     mirror = tmp_path/'abti'/'sample-run'
-    assert all(path.suffix == '.md' for path in mirror.rglob('*') if path.is_file())
+    assert (mirror/'benchmark-report.md').is_file()
+    assert (mirror/'raw-evidence-manifest.json').is_file()
+    assert (mirror/'results.json').is_file()
+    manifest = json.loads((mirror/'raw-evidence-manifest.json').read_text())
+    assert manifest['run_id'] == 'sample-run'
+    assert manifest['status'] == 'incomplete'
+    assert any(item['source'] == 'config.json' for item in manifest['missing_evidence'])
 
 
 def test_episode_runtime_reports_survival_score_and_reward_diagnostics():

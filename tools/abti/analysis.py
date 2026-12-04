@@ -999,6 +999,10 @@ def _benchmark_report(data: dict[str, Any]) -> str:
                 f"{frequencies.get('tactical_successful', 'N/A')} |")
     tactical = (benchmark.get("hybrid_metrics") or {}).get("tactical_vlm")
     if tactical:
+        tactical_config = config.get("tactical_vlm")
+        tactical_config = tactical_config if isinstance(tactical_config, dict) else {}
+        warmup = tactical_config.get("warmup", "not recorded")
+        warmup_status = warmup.get("status", "not recorded") if isinstance(warmup, dict) else warmup
         recommendation_events = tactical.get("recommendation_events") or []
         selection_events = tactical.get("selection_events") or []
         outcome_events = tactical.get("outcome_events") or []
@@ -1014,7 +1018,7 @@ def _benchmark_report(data: dict[str, Any]) -> str:
             outcome_classes[label] = outcome_classes.get(label, 0) + 1
         stages = tactical.get("stage_latency_s") or {}
         lines += ["", "## Tactical VLM", "",
-            f"Server `{(config.get('tactical_vlm') or {}).get('server_ownership', 'unknown')}`; warm-up `{((config.get('tactical_vlm') or {}).get('warmup') or {}).get('status', 'not recorded')}`; model `{(config.get('tactical_vlm') or {}).get('model', 'N/A')}`; startup error `{(config.get('tactical_vlm') or {}).get('server_error', 'none')}`.",
+            f"Server `{tactical_config.get('server_ownership', 'unknown')}`; warm-up `{warmup_status}`; model `{tactical_config.get('model', 'N/A')}`; startup error `{tactical_config.get('server_error', 'none')}`.",
             f"Requests `{tactical.get('requests')}`; valid / invalid / expired / abstained `{tactical.get('valid')}` / `{tactical.get('invalid')}` / `{tactical.get('expired')}` / `{tactical.get('abstained')}`; errors `{tactical.get('errors')}`.",
             f"Latency mean / p95 / p99 `{(tactical.get('latency_s') or {}).get('mean')}` / `{(tactical.get('latency_s') or {}).get('p95')}` / `{(tactical.get('latency_s') or {}).get('p99')}` seconds; recommendation age mean / p95 `{(tactical.get('recommendation_age_s') or {}).get('mean')}` / `{(tactical.get('recommendation_age_s') or {}).get('p95')}` seconds.",
             f"CPU agreement `{tactical.get('cpu_agreement')}`; accepted / selected / dispatched `{tactical.get('accepted')}` / `{tactical.get('selected')}` / `{tactical.get('dispatched')}`; text / image / output tokens `{tactical.get('text_input_tokens')}` / `{tactical.get('image_tokens')}` / `{tactical.get('output_tokens')}`.",
@@ -1474,9 +1478,12 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
         out = out / report_label
         mirrors = (out, git_run_directory, git_run_directory / report_label)
     for directory in mirrors: _archive_prior_reports(directory)
+    raw_manifest = _publish_raw_evidence(root, run_id, git_run_directory)
     benchmark=_benchmark_report(data)
-    benchmark += "\nRaw traces and machine-readable artifacts remain in the benchmark directory; "
-    benchmark += "the Git-tracked `abti/<run-id>/` mirror contains Markdown reports only.\n"
+    benchmark += (f"\nRaw evidence publication: `{raw_manifest.get('status', 'unknown')}`; "
+                 f"{len(raw_manifest.get('files', []))} files published; "
+                 f"{len(raw_manifest.get('missing_evidence', []))} missing or blocked. "
+                 "See `raw-evidence-manifest.json` for checksums, compression and omissions.\n")
     summary=_summary_report(data)
     trace=_deterministic_report(data["checks"])
     coverage = data.get("original_checklist_coverage", [])
@@ -1517,8 +1524,6 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
             investigation.get("failure_reason") or "Investigation could not proceed.") + "\n"
     improvements = _improvements_report(investigation)
     for directory in mirrors:
-        if directory == git_run_directory or directory.is_relative_to(git_run_directory):
-            _retain_markdown_only(directory)
         directory.mkdir(parents=True,exist_ok=True)
         (directory/"abti-summary.md").write_text(summary,encoding="utf-8")
         (directory/"benchmark-report.md").write_text(benchmark,encoding="utf-8")
@@ -1534,6 +1539,9 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     (out/"analysis.json").write_text(json.dumps(data,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     for directory in mirrors:
         if directory == out:
+            staged.atomic_json(directory/"proposed-issue-register-updates.json",
+                               data["proposed_issue_register_updates"])
+        if directory == git_run_directory:
             staged.atomic_json(directory/"proposed-issue-register-updates.json",
                                data["proposed_issue_register_updates"])
     # Retire only superseded ABTI analysis products for this reanalysed run.

@@ -1064,12 +1064,42 @@ def test_tactical_prompt_uses_validated_objective_claims_and_relevant_mechanics(
         "actions": [{"action": "press_key", "key": "ArrowRight"}],
         "assessment": "moved closer", "objective_progress": "beneficial",
         "completed": True, "errors": []}]}
+    from harnesses.rewards import ProgressIndicator
+    indicator = ProgressIndicator.from_mapping({
+        "indicator_id": "health", "objective_id": "primary", "label": "Health",
+        "category": "health", "value_type": "proportional",
+        "region": [.8, .02, .15, .04], "extraction_method": "numeric_ocr",
+        "reward_direction": "increase", "importance": .9, "confidence": .9,
+        "applicability": "visible during gameplay", "evidence": "health bar"},
+        observation_id=observation.observation_id,
+        screenshot_path=str(observation.screenshot_path))
+    harness.objective_reward_engine.register([indicator])
     captured = {}
     harness.tactical_worker.submit = lambda _observation, **kwargs: captured.update(kwargs)
     harness._submit_tactical_request(observation, SimpleNamespace(candidate_id=None), "episode:0")
     assert captured["objective"] == "move right"
     assert captured["mechanics"] == ("right: player moves toward exit",)
     assert captured["recent"] == ("move/interact ArrowRight -> beneficial",)
+    assert captured["ui_regions"] == ((.8, .02, .15, .04, "Health"),)
+
+
+def test_selected_tactical_recommendation_stays_bound_to_ongoing_action_trial():
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching")
+    selection = {"request_id": "request-1", "candidate_id": "move-right",
+        "selected": True, "changed_cpu_decision": True,
+        "cpu_preferred_candidate_id": "move-left", "arbitrated_at_monotonic_s": 10.0}
+    harness._remember_tactical_trial_selection("trial-1", selection,
+        objective_id="collect", scene_id="scene-2", kind="move")
+    assert harness._tactical_trial_provenance["trial-1"] == {
+        "request_id": "request-1", "candidate_id": "move-right",
+        "objective_id": "collect", "kind": "move", "scene_id": "scene-2",
+        "selected": True, "changed_cpu_decision": True,
+        "cpu_preferred_candidate_id": "move-left",
+        "arbitrated_at_monotonic_s": 10.0, "trial_id": "trial-1"}
+    harness._remember_tactical_trial_selection("trial-2",
+        {**selection, "selected": False}, objective_id="collect",
+        scene_id="scene-2", kind="move")
+    assert "trial-2" not in harness._tactical_trial_provenance
 
 
 def test_inference_failure_statuses_distinguish_expected_cancellation_and_failures():

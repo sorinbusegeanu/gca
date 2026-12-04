@@ -84,6 +84,16 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V8.8.5 | hybrid CPU explorer + gpt-6-luna / medium | 190.000 / 0.032986 | 2.000 / 0.001110 | 92.000 / 0.153333 | 53.000 / 0.067862 | 0.063823 | 0.063823 | 4/4 | 53.850 / 101.410 | 0.012 / 0.014 | 0.267 / 0.316 | 4.0333 | 93 | 1411346 | 0 errors / 0 timeouts |
 | V8.8.6 | hybrid CPU explorer + gpt-6-luna / medium | 180.000 / 0.031250 | 1.000 / 0.000000 | 120.000 / 0.200000 | 25.000 / 0.032010 | 0.065815 | 0.065815 | 4/4 | 56.303 / 101.958 | 0.007 / 0.013 | 0.270 / 0.318 | 2.6017 | 97 | 1235904 | 0 errors / 0 timeouts |
 | V8.8.7 | hybrid CPU explorer + gpt-6-luna / medium | 230.000 / 0.039931 | 1.000 / 0.000000 | 129.000 / 0.215000 | 82.000 / 0.104994 | 0.089981 | 0.089981 | 4/4 | 55.607 / 97.383 | 0.007 / 0.012 | 0.268 / 0.308 | 2.6683 | 87 | 1301666 | 0 errors / 0 timeouts |
+| V8.8.8-A | hybrid CPU explorer + gpt-6-luna / medium | 0.000 / 0.000000 | 1.000 / 0.000000 | 110.000 / 0.183333 | 25.000 / 0.032010 | 0.053836 | 0.053836 | 4/4 | 56.489 / 103.256 | 0.008 / 0.014 | 0.263 / 0.356 | 0.0133 | 100 | 1547454 | 0 errors / 0 timeouts |
+
+### V8.8.8 tactical ablation attempts (incomplete; not score-comparable)
+
+| Profile / run | Per-game status and normalized score | Recorded aggregate | Tactical summary |
+|---|---|---:|---|
+| B `20261204_1242` | Asteroid complete 0.000000; Blarglike 64.0s partial 0.000000; Cavebots 94.0s partial 0.000000; Off Line 59.8s partial 0.032010 | 0.008003* | 2,585 valid responses; latency p95 0.072s; recommendation age p95 0.317s; no physical dispatch reconciled |
+| C `20261204_1301` | Asteroid 156.8s partial 0.000000; Blarglike 59.0s partial 0.000000; Cavebots 88.0s partial 0.000000; Off Line 58.8s partial 0.032010 | 0.008003* | 318 valid, 467 invalid, 299 errors; latency p95 0.437s; recommendation age p95 0.718s; one physical dispatch reconciled |
+
+`*` Partial observations are preserved but excluded from version comparisons. Both runs hit the tuple-region prompt crash fixed and unit-tested after execution. Details: [`V8.8.8`](experiments/V8.8.8.md).
 
 Run `20261201_2155` tested the V8.1 lifecycle starvation correction. It restored
 3.3983 completed actions/s and raised the aggregate from 0.055141 to 0.086359.

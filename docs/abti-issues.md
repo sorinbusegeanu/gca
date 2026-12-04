@@ -335,5 +335,4 @@ A/B/C benchmark runs will establish whether each enabled server was operational.
 An enabled-but-failed tactical server is retained as a degraded run and excluded
 from operational tactical comparisons. The 512px and 768px crops are bundled in
 profile C, so this experiment does not attribute a score difference to one crop
-resolution independently. See `docs/experiments/V8.8.8.md` for implementation
-and validation status.
+resolution independently. Run B (`20261204_1242`) and C (`20261204_1301`) were partial: tactical prompt construction raised on tuple-form indicator regions. The adapter now accepts tuple/list/mapping regions and has a focused regression test; the correction has not been live-validated. Partial score aggregates are not valid profile comparisons. A (`20261204_1215`) completed 4/4 and is fully retained. Raw evidence is mirrored compressed in each `abti/<run-id>/` directory. See `docs/experiments/V8.8.8.md` for findings and status.
