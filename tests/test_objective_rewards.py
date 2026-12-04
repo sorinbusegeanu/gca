@@ -470,6 +470,35 @@ def test_uncertain_lifecycle_measures_only_with_indicator_specific_visible_ancho
     asyncio.run(run())
 
 
+def test_uncertain_lifecycle_accepts_all_required_anchors_without_override():
+    definition = ProgressIndicator.from_mapping(indicator(applicability_conditions={
+        "lifecycle_states": ["active"], "required_anchors": ["Score HUD", "Health bar"]}),
+        observation_id="discover", screenshot_path="fixture.png")
+    engine = ObjectiveRewardEngine(enabled=True)
+    assert engine._applicability_reason(definition, scene_id=None,
+        lifecycle_state="uncertain", objective_ids={"primary"},
+        visible_anchors={"Score: 12", "Health bar: 3/5"}, has_screenshot=True) is None
+    assert engine._applicability_reason(definition, scene_id=None,
+        lifecycle_state="uncertain", objective_ids={"primary"},
+        visible_anchors={"Score: 12"}, has_screenshot=True) == "lifecycle_state_not_applicable:uncertain"
+
+
+def test_indicator_inapplicability_timer_starts_when_existing_value_is_none(tmp_path):
+    path = tmp_path / "not-applicable.png"
+    frame(path, 18)
+    definition = ProgressIndicator.from_mapping(indicator(applicability_conditions={
+        "lifecycle_states": ["active"]}), observation_id="discover", screenshot_path=str(path))
+    engine = ObjectiveRewardEngine(enabled=True)
+    engine.register([definition])
+    engine.extraction_health[definition.indicator_id]["last_inapplicable_at"] = None
+    now = time.monotonic()
+    obs = HarnessObservation(0, 0, screenshot_path=path, episode_id="ep",
+        observation_id="title", captured_at_monotonic_s=now)
+    engine.observe(obs, scene_id="s", objective_ids={"primary"}, lifecycle_state="title")
+    assert engine.extraction_health[definition.indicator_id]["last_inapplicable_at"] is not None
+    assert engine.extraction_health[definition.indicator_id]["last_inapplicable_at"] >= now
+
+
 def test_required_anchors_are_all_required_and_alternatives_use_token_matches(tmp_path):
     from harnesses.rewards import ObjectiveRewardEngine
     path = tmp_path / "anchors.png"; frame(path, 10)

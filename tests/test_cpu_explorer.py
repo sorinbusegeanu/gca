@@ -227,6 +227,53 @@ def test_tactical_candidate_expires_with_scene_or_objective_and_preserves_base_c
     assert "tactical:right" not in explorer._tactical_candidates
 
 
+def test_dynamic_candidate_capacity_never_displaces_base_controls_and_context_clears():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=2))
+    explorer.viewport = (100, 100)
+    explorer._base_candidates = [
+        {"_candidate_key": "base:left", "action": "set_keys", "keys": ["ArrowLeft"]},
+        {"_candidate_key": "base:right", "action": "set_keys", "keys": ["ArrowRight"]},
+    ]
+    explorer._allowed_keys = {"ArrowLeft", "ArrowRight"}
+    explorer.update_visual_candidates([{"track_id": "gem", "entity_type": "gem",
+        "semantic_role": "resource", "centroid": (90, 50)}], player_position=(10, 50),
+        objective_id="objective-a", scene_id="scene-a", timestamp_s=10)
+    assert [item["_candidate_key"] for item in explorer.candidates] == ["base:left", "base:right"]
+    assert explorer._current_scene_id == "scene-a"
+    assert explorer._current_objective_id == "objective-a"
+    explorer.update_visual_candidates([], objective_id=None, scene_id=None, timestamp_s=11)
+    assert explorer._current_scene_id is None
+    assert explorer._current_objective_id is None
+
+
+def test_tactical_entity_refresh_preserves_applicability_metadata():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=8))
+    explorer.viewport = (800, 600)
+    explorer._base_candidates = [{"_candidate_key": "static", "action": "wait"}]
+    explorer.candidates = list(explorer._base_candidates)
+    explorer._allowed_keys = {"ArrowRight", "ArrowLeft"}
+    now = time.monotonic()
+    player = {"track_id": "player", "entity_type": "player", "semantic_role": "player",
+        "centroid": (100, 100), "confidence": .9, "missed_observations": 0, "timestamp_s": now}
+    target = {"track_id": "gem", "entity_type": "gem", "semantic_role": "resource",
+        "centroid": (600, 100), "confidence": .9, "missed_observations": 0, "timestamp_s": now}
+    explorer.update_visual_candidates([player, target], player_position=player["centroid"],
+        timestamp_s=now, scene_id="scene-a", objective_id="goal-a")
+    key = "tactical:approach:gem"
+    cid = explorer.register_tactical_candidate({"action": "set_keys", "keys": ["ArrowRight"]},
+        semantic_key="approach:gem", target_entity_id="gem", target_entity_mode="approach",
+        expires_at_s=now+5, scene_id="scene-a", objective_id="goal-a")
+    assert cid
+    moved = {**target, "centroid": (120, 100), "timestamp_s": now+.2}
+    explorer.update_visual_candidates([player, moved], player_position=player["centroid"],
+        timestamp_s=now+.2, scene_id="scene-a", objective_id="goal-a")
+    refreshed = explorer._tactical_candidates[key]
+    assert refreshed["_tactical_expires_at"] == now+5
+    assert refreshed["_tactical_scene_id"] == "scene-a"
+    assert refreshed["_tactical_objective_id"] == "goal-a"
+    assert refreshed["_tactical_entity_id"] == "gem"
+
+
 def test_unknown_directional_trial_is_reranked_only_after_evidence_window(tmp_path, monkeypatch):
     import harnesses.cpu.adaptive_explorer as module
     from types import SimpleNamespace
@@ -351,15 +398,25 @@ def test_productive_directional_input_keeps_trial_identity_across_evidence_windo
         controller.assessor.assess = assess
         first = await controller.decide(_observation(path, 0))
         original_trial = first.candidate_trial_id
+        controller.record_objective_outcome("verified-progress", "beneficial",
+            context_key=controller._active_trial_context_key or "unknown",
+            candidate_id=first.candidate_id,
+            trial_ids=(controller._active_trial_id,))
+        original_start = controller._active_trial_started_at_s
         now[0] += .9
         second = await controller.decide(_observation(path, 1))
-        return controller, first, second, original_trial
+        renewed_window = controller._active_trial_window_started_at_s
+        controller._end_active_trial("test_complete")
+        return controller, first, second, original_trial, original_start, renewed_window
 
-    controller, first, second, trial_id = asyncio.run(run())
+    controller, first, second, trial_id, original_start, renewed_window = asyncio.run(run())
     assert second.candidate_id == first.candidate_id
     assert second.candidate_trial_id == trial_id
     assert not second.release_inputs
-    assert controller.last_trial_event["event"] == "continuing" or controller._active_trial_id == trial_id
+    assert original_start == 70.0
+    assert renewed_window == 70.9
+    assert abs(controller.last_trial_event["actual_duration_s"] - 0.9) < 1e-9
+    assert controller.last_trial_event["last_evidence_window_duration_s"] < .01
 
 
 def test_public_brief_objective_cue_parser() -> None:

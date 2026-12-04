@@ -1927,6 +1927,7 @@ class HybridHarness:
         self.visual_entity_descriptions: list[VisualEntityDescription] = []
         self.visual_entity_trackers: dict[str, ObjectTracker] = {}
         self._entity_detection_results: dict[str, list[dict[str, Any]]] = {}
+        self._entity_detector_revisions: dict[str, str] = {}
         self.learned_rejections: list[dict[str, Any]] = []
         self._rejection_dispatch_history = []
         self._ambiguous_rejections = []
@@ -3067,7 +3068,9 @@ class HybridHarness:
                 for reward_event in reward_events:
                     self.explorer.record_objective_outcome(
                         reward_event.reward_event_id, reward_event.classification,
-                        context_key=reward_event.context_key or context_key)
+                        context_key=reward_event.context_key or context_key,
+                        candidate_id=reward_event.candidate_id,
+                        trial_ids=reward_event.attributed_trial_ids)
                 if not any(item.valid for item in self.objective_reward_engine.last_measurements):
                     self.explorer.objective_evidence_state = "unknown"
                     self.explorer.record_objective_outcome(
@@ -5787,6 +5790,9 @@ class HybridHarness:
                     fresh_trackers[item.entity_type] = ObjectTracker()
             self.visual_entity_trackers = fresh_trackers
             self._previous_entity_descriptions = tuple(descriptions)
+            self._entity_detector_revisions = {
+                item.entity_type: HybridHarness._entity_detection_revision(item)
+                for item in descriptions}
             if invalidated:
                 for entity_type in invalidated:
                     self._entity_detection_results.pop(entity_type, None)
@@ -5804,6 +5810,13 @@ class HybridHarness:
             item.max_area, item.applicable_scenes, item.region, item.shape,
             item.recognition_method, item.template_screenshot, item.template_region,
             item.template_threshold, item.applicable_lifecycle_states)
+
+    @staticmethod
+    def _entity_detection_revision(item: VisualEntityDescription | None) -> str | None:
+        signature = HybridHarness._entity_detection_signature(item)
+        if signature is None:
+            return None
+        return hashlib.sha256(repr(signature).encode("utf-8")).hexdigest()[:20]
 
     def _visual_entity_refinement_due(self) -> bool:
         if not self.visual_entity_descriptions:
@@ -5950,9 +5963,14 @@ class HybridHarness:
     def _update_visual_entity_candidates(self, observation: HarnessObservation,
                                          scene_id: str | None,
                                          visual_matches: list[dict[str, Any]] | None = None) -> None:
+        objective_model = getattr(self, "strategic_state", {}).get("objective_model") or {}
+        current_objective_id = (str(objective_model.get("current_id") or "primary")
+            if isinstance(objective_model, dict) else "primary")
         if (not getattr(self.capabilities, "entity_tracking", True) or
                 (not observation.screenshot_path and observation.visual_frame is None)):
             self.explorer.update_visual_candidates([], timestamp_s=observation.captured_at_monotonic_s or observation.t,
+                scene_id=scene_id, objective_id=current_objective_id,
+                gameplay_context={"scene_id": scene_id},
                 generate_candidates=self.capabilities.dynamic_cpu_candidates,
                 semantic_learning=self.capabilities.semantic_learning)
             return
@@ -5964,8 +5982,10 @@ class HybridHarness:
             if (result is not None and result.episode_id == observation.episode_id and
                     isinstance(result.payload, list) and
                     result.captured_at_monotonic_s <= (observation.captured_at_monotonic_s or observation.t) + .001):
+                revisions = getattr(self, "_entity_detector_revisions", {})
                 entities = [dict(row) for row in result.payload
-                            if isinstance(row, dict) and row.get("scene_id") == scene_id]
+                            if isinstance(row, dict) and row.get("scene_id") == scene_id and
+                            row.get("detector_revision") == revisions.get(str(row.get("entity_type")))]
             else:
                 entities = []
         if entities is None and getattr(self, "_entity_worker_enabled", False):
@@ -6056,8 +6076,7 @@ class HybridHarness:
             health_value=float(health) if health is not None else None,
             health_indicator_id=health_measurement.indicator_id if health_measurement else None,
             health_indicator_revision=(health_measurement.indicator_revision if health_measurement else None),
-            objective_id=(getattr(self, "strategic_state", {}).get("objective_model", {}).get("current_id")
-                          if isinstance(getattr(self, "strategic_state", {}).get("objective_model"), dict) else None),
+            objective_id=current_objective_id,
             indicator_states=indicator_states,
             gameplay_context={
                 "objective": (intermediate_claim.get("text") if isinstance(intermediate_claim, dict) else None)
@@ -6071,6 +6090,7 @@ class HybridHarness:
                     if self.explorer.last_reward_updates else "unknown"),
             },
             timestamp_s=observation.captured_at_monotonic_s or observation.t,
+            scene_id=scene_id,
             generate_candidates=self.capabilities.dynamic_cpu_candidates,
             semantic_learning=self.capabilities.semantic_learning,
             reusable_behavior=(getattr(self, "_active_reusable_behavior", None)
@@ -6143,6 +6163,8 @@ class HybridHarness:
                         # Tracker coordinates are in the bounded processing
                         # image. Publish all geometry in original viewport px.
                         entities.append({"track_id": track.track_id, "entity_type": track.entity_type,
+                            "detector_revision": getattr(self, "_entity_detector_revisions", {}).get(
+                                description.entity_type),
                             "semantic_role": track.semantic_role,
                             "bbox": tuple(round(value * (scale_x if index % 2 == 0 else scale_y))
                                 for index, value in enumerate(track.bbox)),
@@ -6171,6 +6193,8 @@ class HybridHarness:
                     self._entity_detection_results.pop(entity_type, None)
                     continue
                 for row in self._entity_detection_results[entity_type]:
+                    if row.get("detector_revision") != getattr(self, "_entity_detector_revisions", {}).get(entity_type):
+                        continue
                     age = max(0.0, now - float(row.get("track_timestamp_s", now)))
                     if row.get("episode_id") == frame.episode_id and age <= .6:
                         combined.append({**row, "freshness_s": age})
@@ -6193,6 +6217,7 @@ class HybridHarness:
         now = time.monotonic()
         lifecycle = normalize_lifecycle_label(self.lifecycle_manager.state)
         descriptions = {item.entity_type: item for item in self.visual_entity_descriptions}
+        revisions = getattr(self, "_entity_detector_revisions", {})
         latest_observation_time = getattr(self, "_latest_observation_capture_time", None)
         with getattr(self, "_entity_worker_lock", contextlib.nullcontext()):
             rows = [dict(row) for group in getattr(self, "_entity_detection_results", {}).values()
@@ -6201,6 +6226,9 @@ class HybridHarness:
         for row in rows:
             seen_at = float(row.get("track_timestamp_s", row.get("captured_at_monotonic_s", 0.0)))
             description = descriptions.get(row.get("entity_type"))
+            if (description is None or row.get("detector_revision") !=
+                    revisions.get(str(row.get("entity_type")))):
+                continue
             lifecycle_applicable = (description is not None and
                 (not description.applicable_lifecycle_states or
                  lifecycle in description.applicable_lifecycle_states))

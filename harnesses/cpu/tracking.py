@@ -155,13 +155,32 @@ class ObjectTracker:
             image = image.crop((offset_x, offset_y,
                 int((rx + rw) * image.width), int((ry + rh) * image.height)))
         if description.recognition_method == "template":
-            progress = self._template_progress.setdefault(description.entity_type, {})
+            progress = self._template_progress.get(description.entity_type)
+            # A resumable search is a transaction over one immutable frame. A
+            # later call may resume it only while that source observation is
+            # still recent; otherwise its partial scores are discarded.
+            if progress is not None:
+                source_age = timestamp_s - float(progress.get("source_timestamp_s", timestamp_s))
+                if source_age < 0 or source_age > .6:
+                    self._template_progress.pop(description.entity_type, None)
+                    progress = None
+            if progress is None:
+                progress = {"source_image": image.copy(),
+                    "source_observation_id": observation_id,
+                    "source_timestamp_s": float(timestamp_s)}
+                self._template_progress[description.entity_type] = progress
+            image = progress["source_image"]
+            source_observation_id = str(progress["source_observation_id"])
+            source_timestamp_s = float(progress["source_timestamp_s"])
             components = self._template_matches(image, description, offset_x, offset_y,
                 deadline_s=deadline_s, progress=progress)
             if not progress.get("complete", False):
                 return list(self.tracks.values())
             self._template_progress.pop(description.entity_type, None)
-            return self._associate(components, description, observation_id, timestamp_s)
+            if timestamp_s - source_timestamp_s > .6:
+                return list(self.tracks.values())
+            return self._associate(components, description, source_observation_id,
+                                   source_timestamp_s)
         if description.recognition_method == "edges":
             edges = image.convert("L").filter(ImageFilter.FIND_EDGES)
             threshold = 32
@@ -221,7 +240,10 @@ class ObjectTracker:
         signature = (width, height, description.template_screenshot, description.template_region,
                      description.template_threshold, description.min_area, description.max_area)
         if state.get("signature", signature) != signature:
+            source_frame = {key: state[key] for key in (
+                "source_image", "source_observation_id", "source_timestamp_s") if key in state}
             state.clear()
+            state.update(source_frame)
         state["signature"] = signature
         state.setdefault("scale_index", 0)
         state.setdefault("coarse_cursor", 0)
@@ -229,6 +251,19 @@ class ObjectTracker:
         state.setdefault("phase", "coarse")
         state.setdefault("refine_cursor", 0)
         state.setdefault("detections", [])
+        state.setdefault("refine_regions", None)
+        state.setdefault("region_cursor", 0)
+        state.setdefault("cell_cursor", 0)
+        state.setdefault("refine_points", [])
+        state.setdefault("refine_seen", set())
+        state.setdefault("nms_sorted", None)
+        state.setdefault("nms_cursor", 0)
+        state.setdefault("nms_kept", [])
+        state.setdefault("region_scale_cursor", 0)
+        state.setdefault("region_hits", None)
+        state.setdefault("region_hit_cursor", 0)
+        state.setdefault("region_peaks", [])
+        state.setdefault("region_peak_cursor", 0)
         state["complete"] = False
         for scale_index in range(int(state["scale_index"]), len(scales)):
             scale = scales[scale_index]
@@ -242,7 +277,7 @@ class ObjectTracker:
             step_x, step_y = max(1, coarse_tw//2), max(1, coarse_th//2)
             grid = [(x, y) for y in range(0, coarse_roi.height-coarse_th+1, step_y)
                     for x in range(0, coarse_roi.width-coarse_tw+1, step_x)]
-            coarse_std = max(1.0, ImageStat.Stat(coarse_candidate).stddev[0])
+            coarse_std = ImageStat.Stat(coarse_candidate).stddev[0]
             start = int(state["coarse_cursor"]) if scale_index == int(state["scale_index"]) else 0
             for position_index in range(start, len(grid)):
                 if deadline_s is not None and time.perf_counter() >= deadline_s:
@@ -252,36 +287,86 @@ class ObjectTracker:
                 patch = coarse_roi.crop((x, y, x+coarse_tw, y+coarse_th))
                 diff = ImageStat.Stat(ImageChops.difference(patch, coarse_candidate)).mean[0]
                 patch_std = ImageStat.Stat(patch).stddev[0]
-                contrast = min(coarse_std, patch_std) / max(coarse_std, patch_std, 1.0)
+                contrast = (1.0 if coarse_std < 1.0
+                    else min(coarse_std, patch_std) / max(coarse_std, patch_std, 1.0))
                 similarity = (1.0-diff/255.0) * contrast
                 if similarity >= max(.15, description.template_threshold-.5):
                     state["coarse_hits"].append((scale_index, similarity, x*2, y*2))
                     scale_hits = [row for row in state["coarse_hits"] if row[0] == scale_index]
                     if len(scale_hits) > 512:
+                        if deadline_s is not None and time.perf_counter() >= deadline_s:
+                            state["scale_index"], state["coarse_cursor"] = scale_index, position_index + 1
+                            return []
                         keep = set(sorted(scale_hits, key=lambda row: row[1], reverse=True)[:256])
                         state["coarse_hits"] = [row for row in state["coarse_hits"]
                             if row[0] != scale_index or row in keep]
+                        if deadline_s is not None and time.perf_counter() >= deadline_s:
+                            state["scale_index"], state["coarse_cursor"] = scale_index, position_index + 1
+                            return []
             state["scale_index"], state["coarse_cursor"] = scale_index + 1, 0
         if state["phase"] == "coarse":
-            points = []
-            for scale_index in range(len(scales)):
+            state["phase"] = "select_refine_regions"
+            state["refine_regions"] = []
+        if state["phase"] == "select_refine_regions":
+            regions = state["refine_regions"]
+            while int(state["region_scale_cursor"]) < len(scales):
+                scale_index = int(state["region_scale_cursor"])
+                if deadline_s is not None and time.perf_counter() >= deadline_s:
+                    return []
                 tw, th = max(8, round(template.width*scales[scale_index])), max(8, round(template.height*scales[scale_index]))
                 if tw > width or th > height:
+                    state["region_scale_cursor"] = scale_index + 1
                     continue
                 step_x, step_y = max(1, tw//3), max(1, th//3)
-                peaks = []
-                for hit_scale, score, x, y in sorted(state["coarse_hits"], key=lambda row: row[1], reverse=True):
-                    if hit_scale != scale_index:
-                        continue
+                if state["region_hits"] is None:
+                    scale_hits = [row for row in state["coarse_hits"] if row[0] == scale_index]
+                    scale_hits.sort(key=lambda row: row[1], reverse=True)
+                    if deadline_s is not None and time.perf_counter() >= deadline_s:
+                        return []
+                    state["region_hits"] = scale_hits
+                scale_hits = state["region_hits"]
+                peaks = state["region_peaks"]
+                while (int(state["region_hit_cursor"]) < len(scale_hits) and len(peaks) < 48):
+                    if deadline_s is not None and time.perf_counter() >= deadline_s:
+                        return []
+                    _, score, x, y = scale_hits[int(state["region_hit_cursor"])]
+                    state["region_hit_cursor"] = int(state["region_hit_cursor"]) + 1
                     if all(math.dist((x,y),(px,py)) > max(tw,th)*.7 for px,py in peaks):
                         peaks.append((x,y))
-                    if len(peaks) >= 48:
-                        break
-                for cx, cy in peaks:
-                    points.extend((scale_index, x, y)
-                        for y in range(max(0,cy-step_y), min(height-th,cy+step_y)+1)
-                        for x in range(max(0,cx-step_x), min(width-tw,cx+step_x)+1))
-            state["refine_points"] = list(dict.fromkeys(points))
+                while int(state["region_peak_cursor"]) < len(peaks):
+                    if deadline_s is not None and time.perf_counter() >= deadline_s:
+                        return []
+                    cx, cy = peaks[int(state["region_peak_cursor"])]
+                    regions.append((scale_index, max(0, cy-step_y), min(height-th, cy+step_y),
+                        max(0, cx-step_x), min(width-tw, cx+step_x)))
+                    state["region_peak_cursor"] = int(state["region_peak_cursor"]) + 1
+                state["region_scale_cursor"] = scale_index + 1
+                state["region_hits"] = None
+                state["region_hit_cursor"] = 0
+                state["region_peaks"] = []
+                state["region_peak_cursor"] = 0
+            state["phase"] = "build_refine"
+        if state["phase"] == "build_refine":
+            regions = state.get("refine_regions") or []
+            while int(state["region_cursor"]) < len(regions):
+                if deadline_s is not None and time.perf_counter() >= deadline_s:
+                    return []
+                scale_index, y0, y1, x0, x1 = regions[int(state["region_cursor"])]
+                cell_cursor = int(state["cell_cursor"])
+                columns = max(0, x1-x0+1)
+                area = columns * max(0, y1-y0+1)
+                while cell_cursor < area:
+                    if deadline_s is not None and time.perf_counter() >= deadline_s:
+                        state["cell_cursor"] = cell_cursor
+                        return []
+                    y, x = divmod(cell_cursor, columns) if columns else (0, 0)
+                    point = (scale_index, x0+x, y0+y)
+                    if point not in state["refine_seen"]:
+                        state["refine_seen"].add(point)
+                        state["refine_points"].append(point)
+                    cell_cursor += 1
+                state["region_cursor"] = int(state["region_cursor"]) + 1
+                state["cell_cursor"] = 0
             state["phase"] = "refine"
         for point_index in range(int(state["refine_cursor"]), len(state.get("refine_points", ()))):
             if deadline_s is not None and time.perf_counter() >= deadline_s:
@@ -292,8 +377,10 @@ class ObjectTracker:
             candidate = template.resize((tw, th), Image.Resampling.BILINEAR)
             patch = roi.crop((x, y, x+tw, y+th))
             diff = ImageStat.Stat(ImageChops.difference(patch, candidate)).mean[0]
-            pstd, tstd = ImageStat.Stat(patch).stddev[0], max(1.0, ImageStat.Stat(candidate).stddev[0])
-            similarity = (1.0-diff/255.0) * min(pstd,tstd)/max(pstd,tstd,1.0)
+            pstd, tstd = ImageStat.Stat(patch).stddev[0], ImageStat.Stat(candidate).stddev[0]
+            contrast = (1.0 if tstd < 1.0
+                else min(pstd,tstd)/max(pstd,tstd,1.0))
+            similarity = (1.0-diff/255.0) * contrast
             area = tw*th
             component = VisualComponent(area, (x,y,x+tw,y+th), (x+tw/2,y+th/2), similarity, (x,y))
             if (similarity >= description.template_threshold and
@@ -302,13 +389,36 @@ class ObjectTracker:
                 state["detections"].append(VisualComponent(area,
                     (x+offset_x,y+offset_y,x+tw+offset_x,y+th+offset_y),
                     (x+tw/2+offset_x,y+th/2+offset_y), similarity, (x+offset_x,y+offset_y)))
+                if len(state["detections"]) > 512:
+                    if deadline_s is not None and time.perf_counter() >= deadline_s:
+                        state["refine_cursor"] = point_index + 1
+                        return []
+                    state["detections"] = sorted(state["detections"],
+                        key=lambda row: row.confidence, reverse=True)[:256]
+                    if deadline_s is not None and time.perf_counter() >= deadline_s:
+                        state["refine_cursor"] = point_index + 1
+                        return []
+        state["refine_cursor"] = len(state.get("refine_points", ()))
         detections = state["detections"]
-        state["complete"] = True
-        kept = []
-        for item in sorted(detections, key=lambda row: row.confidence, reverse=True):
+        if state.get("nms_sorted") is None:
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                state["phase"] = "nms"
+                return []
+            state["nms_sorted"] = sorted(detections, key=lambda row: row.confidence, reverse=True)
+            state["phase"] = "nms"
+        kept = state["nms_kept"]
+        ordered = state["nms_sorted"]
+        while int(state["nms_cursor"]) < len(ordered):
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return []
+            item = ordered[int(state["nms_cursor"])]
+            state["nms_cursor"] = int(state["nms_cursor"]) + 1
             x0,y0,x1,y1 = item.bbox
             overlaps = False
             for prior in kept:
+                if deadline_s is not None and time.perf_counter() >= deadline_s:
+                    state["nms_cursor"] = max(0, int(state["nms_cursor"])-1)
+                    return []
                 a0,b0,a1,b1 = prior.bbox
                 intersection = max(0,min(x1,a1)-max(x0,a0))*max(0,min(y1,b1)-max(y0,b0))
                 if intersection / max(1, min(item.area, prior.area)) > .5:
@@ -317,7 +427,8 @@ class ObjectTracker:
                 kept.append(item)
             if len(kept) >= 16:
                 break
-        return kept
+        state["complete"] = True
+        return list(kept)
 
     def _associate(self, components: list[VisualComponent], description: VisualEntityDescription,
                    observation_id: str, timestamp_s: float,

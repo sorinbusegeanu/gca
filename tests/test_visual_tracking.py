@@ -35,6 +35,36 @@ def test_entity_track_ids_do_not_collide_after_detector_replacement():
     assert old_id != new_id
 
 
+def test_hybrid_rejects_cached_entity_results_from_replaced_detector():
+    import time
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching")
+    first = VisualEntityDescription("gem", "resource",
+        color_ranges=({"lower": [200, 0, 0], "upper": [255, 50, 50]},),
+        applicable_scenes=("scene",))
+    harness.configure_visual_entities([first])
+    old_revision = harness._entity_detector_revisions["gem"]
+    changed = VisualEntityDescription("gem", "resource",
+        color_ranges=({"lower": [0, 200, 0], "upper": [50, 255, 50]},),
+        applicable_scenes=("scene",))
+    harness.configure_visual_entities([changed])
+    assert harness._entity_detector_revisions["gem"] != old_revision
+    now = time.monotonic()
+    harness._episode_id = "episode"
+    harness.scene_id = "scene"
+    harness._latest_observation_capture_time = now
+    harness.entity_worker = SimpleNamespace(is_alive=True, episode_id="episode")
+    harness._entity_detection_results["gem"] = [{
+        "track_id": "old-gem", "entity_type": "gem", "semantic_role": "resource",
+        "detector_revision": old_revision, "episode_id": "episode", "scene_id": "scene",
+        "confidence": .9, "track_timestamp_s": now, "captured_at_monotonic_s": now,
+        "centroid": (20, 20), "bbox": (10, 10, 30, 30), "velocity": (0, 0),
+    }]
+    assert harness._current_entity_evidence() == []
+
+
 def test_hybrid_entity_results_combine_fresh_detector_snapshots(tmp_path):
     from io import BytesIO
     from types import SimpleNamespace
@@ -132,11 +162,47 @@ def test_template_search_resumes_after_deadline(tmp_path, monkeypatch):
         deadline_s=time.perf_counter() - 1)
     assert not first
     assert tracker._template_progress["resume"]["complete"] is False
-    matches = tracker.update(frame, description, observation_id="o2", timestamp_s=2,
+    changed = Image.new("RGB", (120, 120), "black")
+    changed.paste(template, (30, 30))
+    matches = tracker.update(changed, description, observation_id="o2", timestamp_s=1.1,
         deadline_s=time.perf_counter() + 10)
     assert matches and any(abs(item.centroid[0]-108) <= 1 and abs(item.centroid[1]-108) <= 1
                            for item in matches)
+    assert all(item.last_observation_id == "o1" for item in matches)
     assert "resume" not in tracker._template_progress
+
+
+def test_template_search_discards_partial_results_from_stale_source_frame(tmp_path):
+    import time
+    template = Image.new("RGB", (10, 10), "black")
+    ImageDraw.Draw(template).rectangle((1, 1, 8, 8), fill="white")
+    path = tmp_path / "stale-template.png"; template.save(path)
+    description = VisualEntityDescription("stale", "target", min_area=32,
+        max_area=160, recognition_method="template", template_screenshot=str(path),
+        template_region=(0, 0, 1, 1), template_threshold=.99)
+    first = Image.new("RGB", (120, 120), "black"); first.paste(template, (100, 100))
+    second = Image.new("RGB", (120, 120), "black"); second.paste(template, (20, 20))
+    tracker = ObjectTracker()
+    tracker.update(first, description, observation_id="old", timestamp_s=1,
+        deadline_s=time.perf_counter()-1)
+    matches = tracker.update(second, description, observation_id="new", timestamp_s=2,
+        deadline_s=time.perf_counter()+10)
+    assert matches
+    assert all(item.last_observation_id == "new" for item in matches)
+    assert any(abs(item.centroid[0]-25) <= 2 and abs(item.centroid[1]-25) <= 2
+               for item in matches)
+
+
+def test_uniform_template_color_matches_identical_region(tmp_path):
+    template = Image.new("RGB", (12, 12), (90, 90, 90))
+    path = tmp_path / "uniform.png"; template.save(path)
+    frame = Image.new("RGB", (80, 60), "black"); frame.paste(template, (42, 27))
+    description = VisualEntityDescription("uniform", "target", min_area=100,
+        max_area=300, recognition_method="template", template_screenshot=str(path),
+        template_region=(0, 0, 1, 1), template_threshold=.99)
+    matches = ObjectTracker._template_matches(frame, description, 0, 0)
+    assert any(abs(item.centroid[0]-48) <= 1 and abs(item.centroid[1]-33) <= 1
+               for item in matches)
 
 
 def test_visual_entity_discovery_contract_validates_evidence_and_applicability(tmp_path):

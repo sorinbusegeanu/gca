@@ -131,6 +131,7 @@ class AdaptiveExplorer:
         self._active_trial_id: str | None = None
         self._active_trial_context_key: str | None = None
         self._active_trial_started_at_s: float | None = None
+        self._active_trial_window_started_at_s: float | None = None
         self._active_trial_max_duration_s = 0.2
         self._active_trial_last_rerank_at_s: float | None = None
         self._active_trial_expected_effect = "produce observable objective progress"
@@ -159,7 +160,7 @@ class AdaptiveExplorer:
         self._behavior_candidate_id: str | None = None
         self._behavior_state: dict[str, Any] = {}
         self._objective_reward_event_ids: set[str] = set()
-        self._recent_objective_by_candidate: dict[str, tuple[float, float]] = {}
+        self._recent_objective_by_candidate: dict[str, dict[str, Any]] = {}
         self.objective_reward_updates: list[dict[str, Any]] = []
 
     @staticmethod
@@ -266,6 +267,7 @@ class AdaptiveExplorer:
         self._active_trial_id = None
         self._active_trial_context_key = None
         self._active_trial_started_at_s = None
+        self._active_trial_window_started_at_s = None
         self._active_trial_context_dimensions.clear()
         self._trial_interruption_reason = None
         self._release_before_next_action = False
@@ -333,6 +335,7 @@ class AdaptiveExplorer:
                                  semantic_learning: bool = True,
                                  gameplay_context: dict[str, Any] | None = None,
                                  reusable_behavior: dict[str, Any] | None = None,
+                                 scene_id: str | None = None,
                                  screenshot_path: str | None = None,
                                  visual_frame: Any | None = None) -> None:
         """Refresh bounded action candidates from already recognized entities.
@@ -341,8 +344,10 @@ class AdaptiveExplorer:
         recognition remain outside the learner; evaluator state is not accepted.
         """
         prioritized: list[tuple[int, float, dict[str, Any]]] = []
-        self._current_scene_id = str(gameplay_context.get("scene_id")) if isinstance(gameplay_context, dict) and gameplay_context.get("scene_id") else self._current_scene_id
-        self._current_objective_id = str(objective_id) if objective_id is not None else self._current_objective_id
+        supplied_context = gameplay_context if isinstance(gameplay_context, dict) else {}
+        current_scene = supplied_context.get("scene_id", scene_id)
+        self._current_scene_id = str(current_scene) if current_scene is not None else None
+        self._current_objective_id = str(objective_id) if objective_id is not None else None
         roles = set()
         threat_tracks = []
         width, height = self.viewport
@@ -454,11 +459,13 @@ class AdaptiveExplorer:
                 action = {**action, "_candidate_key": behavior_key}
                 prioritized.append((-1, 0.0, action))
         prioritized.sort(key=lambda item: (item[0], item[1], item[2]["_candidate_key"]))
-        dynamic = [item[2] for item in prioritized[:max(0, min(max_dynamic, self.config.max_actions))]]
+        base = self._base_candidates[:max(0, self.config.max_actions)]
+        dynamic_capacity = max(0, self.config.max_actions - len(base))
+        dynamic = [item[2] for item in prioritized[:max(0, min(max_dynamic, dynamic_capacity))]]
         if generate_candidates:
-            self.candidates = [*self._base_candidates[:max(0, self.config.max_actions - len(dynamic))], *dynamic]
+            self.candidates = [*base, *dynamic]
         else:
-            self.candidates = list(self._base_candidates)
+            self.candidates = list(base)
         existing_keys = {str(item.get("_candidate_key", "")) for item in self.candidates}
         entities_by_id = {str(entity.get("track_id")): entity for entity in entities
             if float(entity.get("confidence", 0.0)) >= .55 and int(entity.get("missed_observations", 0)) == 0 and
@@ -493,9 +500,12 @@ class AdaptiveExplorer:
                         item.get("_candidate_key", "").startswith(
                             "avoid:" if mode == "avoid" else "approach:")), None)
                     if refreshed is not None:
-                        candidate = {**refreshed, "_candidate_key": key,
-                            "_tactical_entity_id": str(required_entity),
-                            "_tactical_entity_mode": mode}
+                        retained_metadata = {name: candidate[name] for name in (
+                            "_tactical_expires_at", "_tactical_scene_id",
+                            "_tactical_objective_id", "_tactical_entity_id",
+                            "_tactical_entity_mode") if name in candidate}
+                        candidate = {**refreshed, **retained_metadata, "_candidate_key": key,
+                            "_tactical_entity_id": str(required_entity), "_tactical_entity_mode": mode}
                         self._tactical_candidates[key] = candidate
             if key not in existing_keys:
                 if len(self.candidates) >= self.config.max_actions:
@@ -690,9 +700,9 @@ class AdaptiveExplorer:
                 "kind": "scene_transition", "scene_id": self.scene_id,
                 "learning_preserved": True, "reason": "persistent visual scene evidence"})
             del self._knowledge_events[:-128]
-        active_reward = self._recent_objective_by_candidate.get(self._active_trial_candidate_id or "")
-        recent_progress = bool(active_reward and time.monotonic() - active_reward[0] <= 3.0 and
-                               active_reward[1] > 0)
+        recent_effect = self._recent_action_effectiveness(self._active_trial_candidate_id,
+            self._active_trial_context_key, context_key, time.monotonic(), self._active_trial_id)
+        recent_progress = bool(recent_effect and recent_effect.get("classification") == "positive")
         recovering = bool(signal.stagnated and not recent_progress)
         # Trial expiry, stagnation recovery and input release are decided
         # together in _select_from_assessment(). Ending the trial here used to
@@ -779,13 +789,35 @@ class AdaptiveExplorer:
                 "source_observation_id": source_observation_id,
                 "reason": "contradictory attributed objective evidence"})
             del self._knowledge_events[:-128]
-        self._recent_objective_by_candidate[candidate_id] = (time.monotonic(), float(reward))
+        classification = "positive" if reward > 0 else "negative" if reward < 0 else "neutral"
+        self._recent_objective_by_candidate[candidate_id] = {
+            "at": time.monotonic(), "reward": float(reward),
+            "classification": classification, "context_key": context,
+            "trial_ids": tuple(trial_ids)}
         self._update_duration_level(candidate_id, float(reward), reward < 0, context)
         self.last_reward_updates.append({**record, "reward_scope": "objective progress from attributed physical execution"})
         return True
 
     def context_for_candidate(self, candidate_id: str | None) -> str | None:
         return self._candidate_contexts.get(candidate_id or "")
+
+    def _recent_action_effectiveness(self, candidate_id: str | None,
+                                     trial_context: str | None,
+                                     current_context: str, now: float,
+                                     trial_id: str | None) -> dict[str, Any] | None:
+        """Return fresh attributed outcome evidence for this action and context only."""
+        if not candidate_id or not trial_context or not trial_id:
+            return None
+        evidence = self._recent_objective_by_candidate.get(candidate_id)
+        if not isinstance(evidence, dict) or now - float(evidence.get("at", 0.0)) > 3.0:
+            return None
+        if trial_id not in set(evidence.get("trial_ids", ())):
+            return None
+        source_context = str(evidence.get("context_key") or "unknown")
+        if (source_context not in self._context_chain(trial_context) or
+                source_context not in self._context_chain(current_context)):
+            return None
+        return evidence
 
     def select_from_assessment(self, observation: HarnessObservation) -> ControllerProposal:
         """Select CPU fallback using the already-computed current visual assessment."""
@@ -807,8 +839,11 @@ class AdaptiveExplorer:
             self._action_id(index, candidate) == self._active_trial_candidate_id), None)
         now = time.monotonic()
         previous_trial_candidate_id = self._active_trial_candidate_id
-        active_reward = self._recent_objective_by_candidate.get(self._active_trial_candidate_id or "")
-        elapsed = max(0.0, now - self._active_trial_started_at_s) if self._active_trial_started_at_s else 0.0
+        active_effect = self._recent_action_effectiveness(self._active_trial_candidate_id,
+            self._active_trial_context_key, context_key, now, self._active_trial_id)
+        trial_started = self._active_trial_started_at_s
+        window_started = self._active_trial_window_started_at_s or trial_started
+        elapsed = max(0.0, now - window_started) if window_started else 0.0
         # A single static/repeated screenshot is not enough to declare a trial
         # ineffective. In particular, the 200 ms observation cadence otherwise
         # ended every trial on every frame, releasing the input before it could
@@ -838,8 +873,7 @@ class AdaptiveExplorer:
             interrupt_reason = "sustained_stagnation"
         elif self._action_penalties.get(self._active_trial_candidate_id or "", 0.0) >= .75:
             interrupt_reason = "confirmed_rejection"
-        elif (active_reward and time.monotonic() - active_reward[0] <= 3.0 and
-              active_reward[1] < -.05):
+        elif active_effect and active_effect.get("classification") == "negative":
             interrupt_reason = "objective_regression"
         elif (self._active_trial_candidate_id and
               self._active_trial_candidate_id.startswith("action:semantic:approach:") and
@@ -863,15 +897,14 @@ class AdaptiveExplorer:
                 self._context_dimensions.get("objective") not in {"unknown", self._guidance.objective_id}:
             interrupt_reason = "objective_guidance_changed"
         elif (active_index is not None and self.candidates[active_index].get("action") == "set_keys" and
-              elapsed >= .8 and self.objective_evidence_state == "unknown" and
-              float(getattr(signal, "progress", 0.0) or 0.0) <= 0.0 and
+              elapsed >= .8 and not (active_effect and
+                  active_effect.get("classification") == "positive") and
               (self._active_trial_last_rerank_at_s is None or
                now - self._active_trial_last_rerank_at_s >= .8)):
-            # Keep directional inputs held long enough to produce evidence, then
-            # periodically compare alternatives while objective effectiveness is
-            # still unknown. This prevents an unproductive persistent key set
-            # from monopolizing the episode indefinitely.
-            interrupt_reason = "unknown_effectiveness_rerank"
+            # Only fresh attributed feedback for this action/context permits
+            # indefinite continuation. Neutral and absent feedback are reevaluated.
+            interrupt_reason = ("neutral_effectiveness_rerank" if active_effect and
+                active_effect.get("classification") == "neutral" else "unknown_effectiveness_rerank")
         if active_index is not None and not interrupt_reason:
             action_index = active_index
             self._active_trial_action = active_index
@@ -882,7 +915,7 @@ class AdaptiveExplorer:
                 # windows while retaining its trial and physical-dispatch IDs.
                 # Stagnation, regression, rejection and threats still interrupt
                 # it above.
-                self._active_trial_started_at_s = now
+                self._active_trial_window_started_at_s = now
                 self._active_trial_max_duration_s = .8
                 self._active_trial_remaining = 3
                 self._active_trial_last_rerank_at_s = now
@@ -948,6 +981,7 @@ class AdaptiveExplorer:
             self._active_trial_context_key = context_key
             self._active_trial_context_dimensions = dict(self._context_dimensions)
             self._active_trial_started_at_s = time.monotonic()
+            self._active_trial_window_started_at_s = self._active_trial_started_at_s
             self._active_trial_last_rerank_at_s = self._active_trial_started_at_s
             self._last_selected_candidate_id = self._active_trial_candidate_id
             self._last_selected_at_s = self._active_trial_started_at_s
@@ -1221,7 +1255,9 @@ class AdaptiveExplorer:
         self._pending = None
 
     def record_objective_outcome(self, event_id: str, classification: str,
-                                 *, context_key: str = "unknown") -> bool:
+                                 *, context_key: str = "unknown",
+                                 candidate_id: str | None = None,
+                                 trial_ids: tuple[str, ...] = ()) -> bool:
         """Count objective evidence, including neutral and explicitly unknown outcomes."""
         if not event_id or event_id in self._objective_outcome_ids:
             return False
@@ -1234,6 +1270,11 @@ class AdaptiveExplorer:
         self._last_outcome_at_s = time.monotonic()
         counts = self.objective_outcome_counts[label]
         counts[context_key] = counts.get(context_key, 0) + 1
+        if candidate_id:
+            self._recent_objective_by_candidate[candidate_id] = {
+                "at": self._last_outcome_at_s, "reward": 0.0,
+                "classification": label, "context_key": context_key,
+                "trial_ids": tuple(trial_ids)}
         self.objective_evidence_state = "known" if label != "unknown" else (
             "unknown" if self.objective_evidence_state == "unknown" else self.objective_evidence_state)
         return True
@@ -1520,12 +1561,16 @@ class AdaptiveExplorer:
             return
         ended = time.monotonic()
         duration = max(0.0, ended - self._active_trial_started_at_s) if self._active_trial_started_at_s else 0.0
+        window_duration = max(0.0, ended - (self._active_trial_window_started_at_s or
+            self._active_trial_started_at_s)) if (self._active_trial_window_started_at_s or
+            self._active_trial_started_at_s) else 0.0
         self.last_trial_event = {"event": "ended", "trial_id": self._active_trial_id,
             "event_id": uuid.uuid4().hex,
             "candidate_id": self._active_trial_candidate_id,
             "context_key": self._active_trial_context_key,
             "planned_duration_s": self._active_trial_max_duration_s,
             "actual_duration_s": duration,
+            "last_evidence_window_duration_s": window_duration,
             "expected_effect": self._active_trial_expected_effect,
             "observed_effect": ("stagnation" if reason == "sustained_stagnation" else
                 "threat" if reason == "emerging_threat" else reason),
@@ -1539,6 +1584,7 @@ class AdaptiveExplorer:
         self._active_trial_id = None
         self._active_trial_context_key = None
         self._active_trial_started_at_s = None
+        self._active_trial_window_started_at_s = None
         self._active_trial_context_dimensions.clear()
         self._trial_interruption_reason = None
 

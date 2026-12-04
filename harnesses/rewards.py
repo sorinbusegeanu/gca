@@ -1150,7 +1150,8 @@ class ObjectiveRewardEngine:
                         lifecycle_state=lifecycle_state, objective_ids=objective_ids,
                         visible_anchors=visible_anchors, has_screenshot=True):
                     self.extraction_health[ident]["last_applicable"] = False
-                    self.extraction_health[ident].setdefault("last_inapplicable_at", now)
+                    if self.extraction_health[ident].get("last_inapplicable_at") is None:
+                        self.extraction_health[ident]["last_inapplicable_at"] = now
                     reason = self._applicability_reason(indicator, scene_id=scene_id,
                         lifecycle_state=lifecycle_state, objective_ids=objective_ids,
                         visible_anchors=visible_anchors, has_screenshot=True)
@@ -1270,8 +1271,13 @@ class ObjectiveRewardEngine:
         state_allowed = current_state in states
         if current_state == "uncertain" and "active" in states:
             uncertain_anchors = set(conditions.get("uncertain_state_anchors", ()))
-            state_allowed = bool(uncertain_anchors and any(
-                self._anchor_matches({anchor}, visible_anchors) for anchor in uncertain_anchors))
+            if uncertain_anchors:
+                state_allowed = any(self._anchor_matches({anchor}, visible_anchors)
+                                    for anchor in uncertain_anchors)
+            else:
+                required_anchors = set(conditions.get("required_anchors", ()))
+                state_allowed = bool(required_anchors and
+                    self._anchor_matches(required_anchors, visible_anchors))
         if not state_allowed:
             return f"lifecycle_state_not_applicable:{current_state}"
         scenes = conditions.get("scene_ids", [])
