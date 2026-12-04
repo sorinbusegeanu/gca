@@ -195,8 +195,8 @@ def test_mouse_action_coordinates_scale_to_game_viewport(tmp_path: Path) -> None
 def test_tactical_candidate_registration_is_selectable_or_explicitly_rejected():
     explorer = AdaptiveExplorer(ExplorerConfig(max_actions=2))
     explorer.candidates = [
-        {"_candidate_key": "static-a", "action": "wait"},
-        {"_candidate_key": "static-b", "action": "wait"},
+        {"_candidate_key": "base:ArrowLeft", "action": "set_keys", "keys": ["ArrowLeft"]},
+        {"_candidate_key": "approach:gem", "action": "set_keys", "keys": ["ArrowRight"]},
     ]
     candidate_id = explorer.register_tactical_candidate(
         {"action": "press_key", "key": "ArrowRight"}, semantic_key="move-right")
@@ -207,9 +207,56 @@ def test_tactical_candidate_registration_is_selectable_or_explicitly_rejected():
         if row["_candidate_key"] == "tactical:move-right")) == candidate_id
 
     impossible = AdaptiveExplorer(ExplorerConfig(max_actions=1))
-    impossible.candidates = [{"_candidate_key": "only", "action": "wait"}]
+    impossible.candidates = [{"_candidate_key": "base:ArrowLeft", "action": "set_keys", "keys": ["ArrowLeft"]}]
     assert impossible.register_tactical_candidate({"action": "wait"}, semantic_key="none") is None
     assert impossible.last_candidate_registration_error == "candidate_pool_full_no_replaceable_slot"
+
+
+def test_tactical_candidate_expires_with_scene_or_objective_and_preserves_base_controls():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=2))
+    explorer.viewport = (100, 100)
+    explorer._base_candidates = [{"_candidate_key": "base:left", "action": "set_keys", "keys": ["ArrowLeft"]}]
+    explorer.candidates = list(explorer._base_candidates)
+    candidate_id = explorer.register_tactical_candidate({"action": "press_key", "key": "ArrowRight"},
+        semantic_key="right", expires_at_s=20, scene_id="scene-a", objective_id="goal-a")
+    assert candidate_id
+    assert explorer.candidates[0]["_candidate_key"] == "base:left"
+    explorer.update_visual_candidates([], timestamp_s=10, objective_id="goal-a",
+        gameplay_context={"scene_id": "scene-b"})
+    assert all(row.get("_candidate_key") != "tactical:right" for row in explorer.candidates)
+    assert "tactical:right" not in explorer._tactical_candidates
+
+
+def test_unknown_directional_trial_is_reranked_only_after_evidence_window(tmp_path, monkeypatch):
+    import harnesses.cpu.adaptive_explorer as module
+    from types import SimpleNamespace
+    from harnesses.runtime import AssessmentSignal
+    path = tmp_path / "screen.png"; _frame(path, 24)
+    now = [90.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    async def run():
+        controller = AdaptiveExplorer()
+        await controller.activate(_context())
+        index = next(i for i, candidate in enumerate(controller.candidates)
+                     if candidate.get("action") == "set_keys")
+        selected = []
+        controller._select = lambda *_a, **_k: (selected.append(now[0]) or index, "rerank")
+        async def assess(_prev, observation):
+            controller.assessor.last_features = SimpleNamespace(scene_change=False,
+                perceptual_hash="same", novelty=0, difference=0, static=True)
+            return AssessmentSignal(observation.observation_id, now[0], stagnated=False,
+                new_evidence=True)
+        controller.assessor.assess = assess
+        await controller.decide(_observation(path, 0))
+        now[0] += .6
+        second = await controller.decide(_observation(path, 1))
+        assert not second.release_inputs
+        now[0] += .21
+        third = await controller.decide(_observation(path, 2))
+        return controller, selected, third
+    controller, selected, third = asyncio.run(run())
+    assert len(selected) == 2
+    assert third.candidate_id is not None
 
 
 def test_indicator_context_buckets_use_declared_ranges_and_boolean_type():

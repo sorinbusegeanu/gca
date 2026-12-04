@@ -21,6 +21,54 @@ def test_object_tracker_stable_identity_motion_and_occlusion():
     assert not tracker.update(empty, description, observation_id="o5", timestamp_s=5)
 
 
+def test_entity_track_ids_do_not_collide_after_detector_replacement():
+    description = VisualEntityDescription("orb", "target", (
+        {"lower": [240, 0, 0], "upper": [255, 20, 20]},), min_area=4)
+    image = Image.new("RGB", (64, 32), "black")
+    ImageDraw.Draw(image).rectangle((5, 10, 10, 15), fill=(250, 0, 0))
+    old = ObjectTracker()
+    old_id = old.update(image, description, observation_id="o1", timestamp_s=1)[0].track_id
+    # A materially changed detector installs a fresh tracker whose local counter
+    # starts at one; its published ID must still be distinct from the old track.
+    new = ObjectTracker()
+    new_id = new.update(image, description, observation_id="o2", timestamp_s=2)[0].track_id
+    assert old_id != new_id
+
+
+def test_hybrid_entity_results_combine_fresh_detector_snapshots(tmp_path):
+    from io import BytesIO
+    from types import SimpleNamespace
+    import threading
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.hybrid import HybridHarness
+
+    image = Image.new("RGB", (80, 40), "black")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((8, 10, 14, 16), fill=(250, 0, 0))
+    draw.rectangle((58, 10, 64, 16), fill=(0, 250, 0))
+    source = tmp_path / "discovery.png"; image.save(source)
+    red = VisualEntityDescription("red_item", "resource",
+        ({"lower": [240, 0, 0], "upper": [255, 20, 20]},), min_area=4,
+        applicable_lifecycle_states=("active",))
+    green = VisualEntityDescription("green_item", "target",
+        ({"lower": [0, 240, 0], "upper": [20, 255, 20]},), min_area=4,
+        applicable_lifecycle_states=("active",))
+    harness = SimpleNamespace(visual_entity_descriptions=[red, green],
+        visual_entity_trackers={"red_item": ObjectTracker(), "green_item": ObjectTracker()},
+        _entity_detection_results={}, _entity_worker_lock=threading.RLock(),
+        entity_worker=None, scene_id="scene", lifecycle_manager=SimpleNamespace(state="active"),
+        explorer=SimpleNamespace(viewport=(80, 40)), entity_detector_budget=1,
+        entity_detector_budget_s=.1, _entity_detector_cursor=0)
+    def captured(fid, ts):
+        data = BytesIO(); image.save(data, format="PNG")
+        return preprocess_frame(CapturedFrame(fid, "episode", ts, ts, data.getvalue(),
+            source_format="png", source="test"))
+    first, _ = HybridHarness._process_visual_entity_frame(harness, captured(1, 1.0))
+    second, _ = HybridHarness._process_visual_entity_frame(harness, captured(2, 1.1))
+    assert len(first) == 1
+    assert {row["entity_type"] for row in second} == {"red_item", "green_item"}
+
+
 def test_object_tracker_crop_offsets_and_edge_detection():
     image = Image.new("RGB", (80, 40), "black")
     ImageDraw.Draw(image).rectangle((40, 10, 49, 19), fill="white")
@@ -67,6 +115,28 @@ def test_template_tracker_searches_beyond_first_256_positions(tmp_path):
     matches = ObjectTracker._template_matches(frame, description, 0, 0)
     assert any(abs(item.centroid[0] - 108) <= 1 and abs(item.centroid[1] - 108) <= 1
                for item in matches)
+
+
+def test_template_search_resumes_after_deadline(tmp_path, monkeypatch):
+    import time
+    template = Image.new("RGB", (10, 10), "black")
+    draw = ImageDraw.Draw(template); draw.rectangle((1, 1, 3, 7), fill="white")
+    draw.line((6, 2, 8, 8), fill="white", width=1)
+    path = tmp_path / "resume-template.png"; template.save(path)
+    frame = Image.new("RGB", (120, 120), "black"); frame.paste(template, (103, 103))
+    description = VisualEntityDescription("resume", "target", min_area=64,
+        max_area=256, recognition_method="template", template_screenshot=str(path),
+        template_region=(0, 0, 1, 1), template_threshold=.99)
+    tracker = ObjectTracker()
+    first = tracker.update(frame, description, observation_id="o1", timestamp_s=1,
+        deadline_s=time.perf_counter() - 1)
+    assert not first
+    assert tracker._template_progress["resume"]["complete"] is False
+    matches = tracker.update(frame, description, observation_id="o2", timestamp_s=2,
+        deadline_s=time.perf_counter() + 10)
+    assert matches and any(abs(item.centroid[0]-108) <= 1 and abs(item.centroid[1]-108) <= 1
+                           for item in matches)
+    assert "resume" not in tracker._template_progress
 
 
 def test_visual_entity_discovery_contract_validates_evidence_and_applicability(tmp_path):

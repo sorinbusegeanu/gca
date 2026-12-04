@@ -470,6 +470,26 @@ def test_uncertain_lifecycle_measures_only_with_indicator_specific_visible_ancho
     asyncio.run(run())
 
 
+def test_required_anchors_are_all_required_and_alternatives_use_token_matches(tmp_path):
+    from harnesses.rewards import ObjectiveRewardEngine
+    path = tmp_path / "anchors.png"; frame(path, 10)
+    definition = ProgressIndicator.from_mapping(indicator(applicability_conditions={
+        "lifecycle_states": ["active"],
+        "required_anchors": ["health bar", "score counter"],
+        "any_anchors": ["battery icon", "energy meter"]}),
+        observation_id="obs", screenshot_path=str(path))
+    engine = ObjectiveRewardEngine(enabled=True)
+    kwargs = dict(scene_id="s", lifecycle_state="active", objective_ids={"primary"},
+        has_screenshot=True)
+    assert engine._applicability_reason(definition, **kwargs,
+        visible_anchors={"health bar", "score counter", "battery icon"}) is None
+    assert engine._applicability_reason(definition, **kwargs,
+        visible_anchors={"health bar", "battery icon"}) == "required_visual_anchor_missing"
+    assert engine._applicability_reason(definition, **kwargs,
+        visible_anchors={"health bar", "score counter", "batteries backup"}) == "alternative_visual_anchor_missing"
+    assert not engine._anchor_matches({"score"}, {"scoreboard"})
+
+
 def test_numeric_ocr_parses_ratio_and_respects_configured_format(monkeypatch):
     from types import SimpleNamespace
     import harnesses.rewards as rewards

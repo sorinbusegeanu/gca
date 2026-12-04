@@ -111,6 +111,8 @@ INDICATOR_SCHEMA: dict[str, Any] = {
             "properties": {
                 "lifecycle_states": {"type": "array", "maxItems": 10, "items": {"type": "string", "enum": ["unknown", "uncertain", "title", "overlay", "loading", "active", "failure", "success", "recovery", "recovery_exhausted"]}},
                 "required_anchors": {"type": "array", "maxItems": 12, "items": {"type": "string"}},
+                "any_anchors": {"type": "array", "maxItems": 12, "items": {"type": "string"}},
+                "uncertain_state_anchors": {"type": "array", "maxItems": 12, "items": {"type": "string"}},
                 "scene_ids": {"type": "array", "maxItems": 12, "items": {"type": "string"}},
                 "objective_ids": {"type": "array", "maxItems": 12, "items": {"type": "string"}},
             }, "required": []},
@@ -338,7 +340,7 @@ class ProgressIndicator:
                 "failure", "success", "recovery", "recovery_exhausted"}
                 for state in lifecycle_states)):
             raise ValueError("applicability_conditions.lifecycle_states contains an invalid lifecycle label")
-        for name in ("required_anchors", "scene_ids", "objective_ids"):
+        for name in ("required_anchors", "any_anchors", "uncertain_state_anchors", "scene_ids", "objective_ids"):
             values = conditions.get(name, [])
             if not isinstance(values, list) or any(not isinstance(value, str) or not value for value in values):
                 raise ValueError(f"applicability_conditions.{name} must be a list of nonempty strings")
@@ -1245,32 +1247,31 @@ class ObjectiveRewardEngine:
 
     @staticmethod
     def _anchor_matches(required: set[str], visible: set[str]) -> bool:
-        normalize = lambda value: " ".join(re.sub(r"[^a-z0-9]+", " ", value.casefold()).split())
-        normalized_visible = {normalize(value) for value in visible if isinstance(value, str)}
+        normalize = lambda value: re.findall(r"[a-z0-9]+", value.casefold())
+        visible_tokens = [normalize(value) for value in visible if isinstance(value, str)]
         for anchor in required:
-            needle = normalize(anchor)
-            if needle and any(needle in item or item in needle for item in normalized_visible if item):
-                return True
-            # VLM anchors often contain generic visual terms that OCR omits.
-            core = [token for token in needle.split() if token not in {"hud", "icon", "icons", "bar", "visible", "display"}]
-            if core and any(all(token in item for token in core) for item in normalized_visible):
-                return True
-        return False
+            needle = [token for token in normalize(anchor)
+                      if token not in {"hud", "icon", "icons", "bar", "visible", "display", "counter"}]
+            if not needle or not any(all(token in tokens for token in needle)
+                                     for tokens in visible_tokens):
+                return False
+        return bool(required)
 
     def _applicability_reason(self, indicator: ProgressIndicator, *, scene_id: str | None,
                     lifecycle_state: str | None, objective_ids: set[str] | None,
                     visible_anchors: set[str], has_screenshot: bool) -> str | None:
         conditions = indicator.applicability_conditions
+        if not isinstance(conditions, dict):
+            return "invalid_applicability_conditions"
         states = conditions.get("lifecycle_states", ["active"])
         current_state = lifecycle_state or "active"
         if not has_screenshot:
             return "screenshot_unavailable"
         state_allowed = current_state in states
         if current_state == "uncertain" and "active" in states:
-            uncertain_anchors = set(conditions.get("uncertain_state_anchors",
-                conditions.get("required_anchors", [])))
-            state_allowed = bool(uncertain_anchors and self._anchor_matches(
-                uncertain_anchors, visible_anchors))
+            uncertain_anchors = set(conditions.get("uncertain_state_anchors", ()))
+            state_allowed = bool(uncertain_anchors and any(
+                self._anchor_matches({anchor}, visible_anchors) for anchor in uncertain_anchors))
         if not state_allowed:
             return f"lifecycle_state_not_applicable:{current_state}"
         scenes = conditions.get("scene_ids", [])
@@ -1279,6 +1280,10 @@ class ObjectiveRewardEngine:
         required = set(conditions.get("required_anchors", []))
         if required and not self._anchor_matches(required, visible_anchors):
             return "required_visual_anchor_missing"
+        alternatives = set(conditions.get("any_anchors", []))
+        if alternatives and not any(self._anchor_matches({anchor}, visible_anchors)
+                                    for anchor in alternatives):
+            return "alternative_visual_anchor_missing"
         objective_conditions = set(conditions.get("objective_ids", []))
         if objective_conditions and not objective_conditions.intersection(objective_ids or set()):
             return "objective_condition_not_applicable"

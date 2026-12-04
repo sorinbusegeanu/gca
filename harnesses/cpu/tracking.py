@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 import math
 import logging
 import re
+import time
+import uuid
 from typing import Any
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
@@ -131,13 +133,17 @@ class ObjectTracker:
         self.max_missed = max_missed
         self.tracks: dict[str, VisualTrack] = {}
         self._next_id = 1
+        self._id_namespace = uuid.uuid4().hex[:10]
+        self._template_progress: dict[str, dict[str, Any]] = {}
 
     def reset(self) -> None:
         self.tracks.clear()
         self._next_id = 1
+        self._template_progress.clear()
 
     def update(self, image: Image.Image, description: VisualEntityDescription, *,
-               observation_id: str, timestamp_s: float, scene_id: str | None = None
+               observation_id: str, timestamp_s: float, scene_id: str | None = None,
+               deadline_s: float | None = None
                ) -> list[VisualTrack]:
         if description.applicable_scenes and scene_id not in description.applicable_scenes:
             self.reset()
@@ -149,7 +155,12 @@ class ObjectTracker:
             image = image.crop((offset_x, offset_y,
                 int((rx + rw) * image.width), int((ry + rh) * image.height)))
         if description.recognition_method == "template":
-            components = self._template_matches(image, description, offset_x, offset_y)
+            progress = self._template_progress.setdefault(description.entity_type, {})
+            components = self._template_matches(image, description, offset_x, offset_y,
+                deadline_s=deadline_s, progress=progress)
+            if not progress.get("complete", False):
+                return list(self.tracks.values())
+            self._template_progress.pop(description.entity_type, None)
             return self._associate(components, description, observation_id, timestamp_s)
         if description.recognition_method == "edges":
             edges = image.convert("L").filter(ImageFilter.FIND_EDGES)
@@ -186,8 +197,12 @@ class ObjectTracker:
 
     @staticmethod
     def _template_matches(image: Image.Image, description: VisualEntityDescription,
-                          offset_x: int, offset_y: int) -> list[VisualComponent]:
+                          offset_x: int, offset_y: int,
+                          deadline_s: float | None = None,
+                          progress: dict[str, Any] | None = None) -> list[VisualComponent]:
         if not description.template_screenshot or not description.template_region:
+            if progress is not None:
+                progress["complete"] = True
             return []
         from .perception import OBSERVATION_IMAGE_CACHE
         template_image = OBSERVATION_IMAGE_CACHE.load(description.template_screenshot)
@@ -200,65 +215,95 @@ class ObjectTracker:
         width, height = roi.width, roi.height
         if width < 8 or height < 8:
             return []
-        coarse_roi = roi.resize((max(1, width // 2), max(1, height // 2)),
-                                Image.Resampling.BILINEAR)
-        detections = []
-        # Coarse sampling covers the full ROI; refine local neighborhoods
-        # around spatially distinct coarse peaks at every supported scale.
-        for scale in (.65, .8, 1.0, 1.25, 1.5, 2.0):
+        coarse_roi = roi.resize((max(1, width // 2), max(1, height // 2)), Image.Resampling.BILINEAR)
+        scales = (.65, .8, 1.0, 1.25, 1.5, 2.0)
+        state = progress if progress is not None else {}
+        signature = (width, height, description.template_screenshot, description.template_region,
+                     description.template_threshold, description.min_area, description.max_area)
+        if state.get("signature", signature) != signature:
+            state.clear()
+        state["signature"] = signature
+        state.setdefault("scale_index", 0)
+        state.setdefault("coarse_cursor", 0)
+        state.setdefault("coarse_hits", [])
+        state.setdefault("phase", "coarse")
+        state.setdefault("refine_cursor", 0)
+        state.setdefault("detections", [])
+        state["complete"] = False
+        for scale_index in range(int(state["scale_index"]), len(scales)):
+            scale = scales[scale_index]
             tw, th = max(8, round(template.width*scale)), max(8, round(template.height*scale))
             if tw > width or th > height:
+                state["scale_index"] = scale_index + 1; state["coarse_cursor"] = 0
                 continue
             candidate = template.resize((tw, th), Image.Resampling.BILINEAR)
-            template_std = max(1.0, ImageStat.Stat(candidate).stddev[0])
-            def similarity_to(patch: Image.Image) -> float:
-                stats = ImageStat.Stat(ImageChops.difference(patch, candidate))
-                patch_std = ImageStat.Stat(patch).stddev[0]
-                contrast = min(template_std, patch_std) / max(template_std, patch_std, 1.0)
-                return (1.0 - stats.mean[0] / 255.0) * contrast
-            coarse_candidate = candidate.resize((max(4, tw // 2), max(4, th // 2)),
-                Image.Resampling.BILINEAR)
+            coarse_candidate = candidate.resize((max(4, tw//2), max(4, th//2)), Image.Resampling.BILINEAR)
             coarse_tw, coarse_th = coarse_candidate.size
+            step_x, step_y = max(1, coarse_tw//2), max(1, coarse_th//2)
+            grid = [(x, y) for y in range(0, coarse_roi.height-coarse_th+1, step_y)
+                    for x in range(0, coarse_roi.width-coarse_tw+1, step_x)]
             coarse_std = max(1.0, ImageStat.Stat(coarse_candidate).stddev[0])
-            coarse_step_x, coarse_step_y = max(1, coarse_tw // 2), max(1, coarse_th // 2)
-            step_x, step_y = max(1, tw//3), max(1, th//3)
-            coarse = []
-            coarse_width, coarse_height = coarse_roi.size
-            for y in range(0, coarse_height-coarse_th+1, coarse_step_y):
-                for x in range(0, coarse_width-coarse_tw+1, coarse_step_x):
-                    patch = coarse_roi.crop((x, y, x+coarse_tw, y+coarse_th))
-                    diff = ImageStat.Stat(ImageChops.difference(patch, coarse_candidate)).mean[0]
-                    patch_std = ImageStat.Stat(patch).stddev[0]
-                    contrast = min(coarse_std, patch_std) / max(coarse_std, patch_std, 1.0)
-                    similarity = (1.0 - diff / 255.0) * contrast
-                    if similarity >= max(.15, description.template_threshold - .5):
-                        coarse.append((similarity, x * 2, y * 2))
-            peaks: list[tuple[float, int, int]] = []
-            for peak in sorted(coarse, reverse=True):
-                if all(math.dist((peak[1], peak[2]), (old[1], old[2])) >
-                       max(tw, th) * .7 for old in peaks):
-                    peaks.append(peak)
-                if len(peaks) >= 48:
-                    break
-            checked: set[tuple[int, int]] = set()
-            for _, coarse_x, coarse_y in peaks:
-                for y in range(max(0, coarse_y-step_y), min(height-th, coarse_y+step_y)+1):
-                    for x in range(max(0, coarse_x-step_x), min(width-tw, coarse_x+step_x)+1):
-                        if (x, y) in checked:
-                            continue
-                        checked.add((x, y))
-                        patch = roi.crop((x, y, x+tw, y+th))
-                        similarity = similarity_to(patch)
-                        area = tw*th
-                        component = VisualComponent(area, (x, y, x+tw, y+th),
-                            (x+tw/2, y+th/2), similarity, (x, y))
-                        if (similarity >= description.template_threshold and
-                                description.min_area <= area <= (description.max_area or width*height) and
-                                ObjectTracker._shape_matches(component, description.shape)):
-                            detections.append(VisualComponent(area,
-                                (x+offset_x, y+offset_y, x+tw+offset_x, y+th+offset_y),
-                                (x+tw/2+offset_x, y+th/2+offset_y), similarity,
-                                (x+offset_x, y+offset_y)))
+            start = int(state["coarse_cursor"]) if scale_index == int(state["scale_index"]) else 0
+            for position_index in range(start, len(grid)):
+                if deadline_s is not None and time.perf_counter() >= deadline_s:
+                    state["scale_index"], state["coarse_cursor"] = scale_index, position_index
+                    return []
+                x, y = grid[position_index]
+                patch = coarse_roi.crop((x, y, x+coarse_tw, y+coarse_th))
+                diff = ImageStat.Stat(ImageChops.difference(patch, coarse_candidate)).mean[0]
+                patch_std = ImageStat.Stat(patch).stddev[0]
+                contrast = min(coarse_std, patch_std) / max(coarse_std, patch_std, 1.0)
+                similarity = (1.0-diff/255.0) * contrast
+                if similarity >= max(.15, description.template_threshold-.5):
+                    state["coarse_hits"].append((scale_index, similarity, x*2, y*2))
+                    scale_hits = [row for row in state["coarse_hits"] if row[0] == scale_index]
+                    if len(scale_hits) > 512:
+                        keep = set(sorted(scale_hits, key=lambda row: row[1], reverse=True)[:256])
+                        state["coarse_hits"] = [row for row in state["coarse_hits"]
+                            if row[0] != scale_index or row in keep]
+            state["scale_index"], state["coarse_cursor"] = scale_index + 1, 0
+        if state["phase"] == "coarse":
+            points = []
+            for scale_index in range(len(scales)):
+                tw, th = max(8, round(template.width*scales[scale_index])), max(8, round(template.height*scales[scale_index]))
+                if tw > width or th > height:
+                    continue
+                step_x, step_y = max(1, tw//3), max(1, th//3)
+                peaks = []
+                for hit_scale, score, x, y in sorted(state["coarse_hits"], key=lambda row: row[1], reverse=True):
+                    if hit_scale != scale_index:
+                        continue
+                    if all(math.dist((x,y),(px,py)) > max(tw,th)*.7 for px,py in peaks):
+                        peaks.append((x,y))
+                    if len(peaks) >= 48:
+                        break
+                for cx, cy in peaks:
+                    points.extend((scale_index, x, y)
+                        for y in range(max(0,cy-step_y), min(height-th,cy+step_y)+1)
+                        for x in range(max(0,cx-step_x), min(width-tw,cx+step_x)+1))
+            state["refine_points"] = list(dict.fromkeys(points))
+            state["phase"] = "refine"
+        for point_index in range(int(state["refine_cursor"]), len(state.get("refine_points", ()))):
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                state["refine_cursor"] = point_index
+                return []
+            scale_index, x, y = state["refine_points"][point_index]
+            tw, th = max(8, round(template.width*scales[scale_index])), max(8, round(template.height*scales[scale_index]))
+            candidate = template.resize((tw, th), Image.Resampling.BILINEAR)
+            patch = roi.crop((x, y, x+tw, y+th))
+            diff = ImageStat.Stat(ImageChops.difference(patch, candidate)).mean[0]
+            pstd, tstd = ImageStat.Stat(patch).stddev[0], max(1.0, ImageStat.Stat(candidate).stddev[0])
+            similarity = (1.0-diff/255.0) * min(pstd,tstd)/max(pstd,tstd,1.0)
+            area = tw*th
+            component = VisualComponent(area, (x,y,x+tw,y+th), (x+tw/2,y+th/2), similarity, (x,y))
+            if (similarity >= description.template_threshold and
+                    description.min_area <= area <= (description.max_area or width*height) and
+                    ObjectTracker._shape_matches(component, description.shape)):
+                state["detections"].append(VisualComponent(area,
+                    (x+offset_x,y+offset_y,x+tw+offset_x,y+th+offset_y),
+                    (x+tw/2+offset_x,y+th/2+offset_y), similarity, (x+offset_x,y+offset_y)))
+        detections = state["detections"]
+        state["complete"] = True
         kept = []
         for item in sorted(detections, key=lambda row: row.confidence, reverse=True):
             x0,y0,x1,y1 = item.bbox
@@ -294,7 +339,7 @@ class ObjectTracker:
                     .2 * (1 - distance / self.max_distance) + .15 * component.confidence))
                 remaining.discard(track_id)
             else:
-                track_id = f"entity:{description.entity_type}:{self._next_id}"
+                track_id = f"entity:{self._id_namespace}:{description.entity_type}:{self._next_id}"
                 self._next_id += 1
                 velocity, confidence = (0.0, 0.0), max(.25, min(1.0, .35 + .65 * component.confidence))
             updated[track_id] = VisualTrack(track_id, description.entity_type,

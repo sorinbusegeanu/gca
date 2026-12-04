@@ -80,6 +80,8 @@ class AdaptiveExplorer:
         self.rng = __import__("random").Random(self.config.seed)
         self.candidates: list[dict[str, Any]] = []
         self._tactical_candidates: dict[str, dict[str, Any]] = {}
+        self._current_scene_id: str | None = None
+        self._current_objective_id: str | None = None
         self.stats: dict[tuple[str, str], list[float]] = {}
         self.exploration_reward_sums: dict[tuple[str, str], float] = {}
         self.controllability_reward_sums: dict[tuple[str, str], float] = {}
@@ -130,6 +132,7 @@ class AdaptiveExplorer:
         self._active_trial_context_key: str | None = None
         self._active_trial_started_at_s: float | None = None
         self._active_trial_max_duration_s = 0.2
+        self._active_trial_last_rerank_at_s: float | None = None
         self._active_trial_expected_effect = "produce observable objective progress"
         self._active_trial_context_dimensions: dict[str, str] = {}
         self._trial_interruption_reason: str | None = None
@@ -338,6 +341,8 @@ class AdaptiveExplorer:
         recognition remain outside the learner; evaluator state is not accepted.
         """
         prioritized: list[tuple[int, float, dict[str, Any]]] = []
+        self._current_scene_id = str(gameplay_context.get("scene_id")) if isinstance(gameplay_context, dict) and gameplay_context.get("scene_id") else self._current_scene_id
+        self._current_objective_id = str(objective_id) if objective_id is not None else self._current_objective_id
         roles = set()
         threat_tracks = []
         width, height = self.viewport
@@ -460,6 +465,15 @@ class AdaptiveExplorer:
             float(timestamp_s or entity.get("timestamp_s", time.monotonic())) -
                 float(entity.get("timestamp_s", timestamp_s or time.monotonic())) <= .6}
         for key, candidate in list(self._tactical_candidates.items()):
+            if (float(timestamp_s or time.monotonic()) >= float(candidate.get("_tactical_expires_at", float("inf"))) or
+                    (candidate.get("_tactical_scene_id") is not None and
+                     candidate.get("_tactical_scene_id") != self._current_scene_id) or
+                    (candidate.get("_tactical_objective_id") is not None and
+                     candidate.get("_tactical_objective_id") != self._current_objective_id)):
+                self._tactical_candidates.pop(key, None)
+                self.candidates = [row for row in self.candidates
+                    if str(row.get("_candidate_key", "")) != key]
+                continue
             required_entity = candidate.get("_tactical_entity_id")
             if required_entity and str(required_entity) not in entities_by_id:
                 self._tactical_candidates.pop(key, None)
@@ -488,13 +502,14 @@ class AdaptiveExplorer:
                     removable = next((index for index in range(len(self.candidates)-1, -1, -1)
                         if str(self.candidates[index].get("_candidate_key", "")).startswith(
                             ("click:", "approach:", "avoid:", "behavior:"))), None)
-                    if removable is None and len(self.candidates) > 1:
-                        removable = len(self.candidates) - 1
                     if removable is not None:
-                        self.candidates.pop(removable)
+                        evicted = self.candidates.pop(removable)
+                        self._tactical_candidates.pop(str(evicted.get("_candidate_key", "")), None)
                 if len(self.candidates) < self.config.max_actions:
                     self.candidates.append(dict(candidate))
                     existing_keys.add(key)
+                else:
+                    self._tactical_candidates.pop(key, None)
         behavior_action_id = next((self._action_id(index, action)
             for index, action in enumerate(self.candidates)
             if str(action.get("_candidate_key", "")).startswith("behavior:")), None)
@@ -847,6 +862,16 @@ class AdaptiveExplorer:
         elif self._guidance and self._guidance.objective_id and \
                 self._context_dimensions.get("objective") not in {"unknown", self._guidance.objective_id}:
             interrupt_reason = "objective_guidance_changed"
+        elif (active_index is not None and self.candidates[active_index].get("action") == "set_keys" and
+              elapsed >= .8 and self.objective_evidence_state == "unknown" and
+              float(getattr(signal, "progress", 0.0) or 0.0) <= 0.0 and
+              (self._active_trial_last_rerank_at_s is None or
+               now - self._active_trial_last_rerank_at_s >= .8)):
+            # Keep directional inputs held long enough to produce evidence, then
+            # periodically compare alternatives while objective effectiveness is
+            # still unknown. This prevents an unproductive persistent key set
+            # from monopolizing the episode indefinitely.
+            interrupt_reason = "unknown_effectiveness_rerank"
         if active_index is not None and not interrupt_reason:
             action_index = active_index
             self._active_trial_action = active_index
@@ -860,6 +885,7 @@ class AdaptiveExplorer:
                 self._active_trial_started_at_s = now
                 self._active_trial_max_duration_s = .8
                 self._active_trial_remaining = 3
+                self._active_trial_last_rerank_at_s = now
             rationale = "continuing the current closed-loop action trial"
             self.last_guidance_effect = {"action_selection_changed": False,
                                          "trial_duration_changed": False}
@@ -922,6 +948,7 @@ class AdaptiveExplorer:
             self._active_trial_context_key = context_key
             self._active_trial_context_dimensions = dict(self._context_dimensions)
             self._active_trial_started_at_s = time.monotonic()
+            self._active_trial_last_rerank_at_s = self._active_trial_started_at_s
             self._last_selected_candidate_id = self._active_trial_candidate_id
             self._last_selected_at_s = self._active_trial_started_at_s
             self.last_penalty_effect = {"selection_changed": False,
@@ -1119,17 +1146,23 @@ class AdaptiveExplorer:
     def register_tactical_candidate(self, candidate: dict[str, Any], *,
                                     semantic_key: str,
                                     target_entity_id: str | None = None,
-                                    target_entity_mode: str | None = None) -> str | None:
+                                    target_entity_mode: str | None = None,
+                                    expires_at_s: float | None = None,
+                                    scene_id: str | None = None,
+                                    objective_id: str | None = None) -> str | None:
         """Register a validated, episode-local tactical action in the shared CPU pool."""
         key = "tactical:" + str(semantic_key)[:120]
         item = {**candidate, "_candidate_key": key,
                 **({"_tactical_entity_id": str(target_entity_id)} if target_entity_id else {}),
-                **({"_tactical_entity_mode": target_entity_mode} if target_entity_mode else {})}
-        self._tactical_candidates[key] = item
+                **({"_tactical_entity_mode": target_entity_mode} if target_entity_mode else {}),
+                **({"_tactical_expires_at": float(expires_at_s)} if expires_at_s is not None else {}),
+                **({"_tactical_scene_id": str(scene_id)} if scene_id is not None else {}),
+                **({"_tactical_objective_id": str(objective_id)} if objective_id is not None else {})}
         existing = next((index for index, row in enumerate(self.candidates)
                          if str(row.get("_candidate_key", "")) == key), None)
         if existing is not None:
             self.candidates[existing] = item
+            self._tactical_candidates[key] = item
             return self._action_id(existing, item)
         if len(self.candidates) >= self.config.max_actions:
             removable = next((index for index in range(len(self.candidates)-1, -1, -1)
@@ -1139,11 +1172,6 @@ class AdaptiveExplorer:
                     if str(self.candidates[index].get("_candidate_key", "")).startswith(
                         ("click:", "approach:", "avoid:", "behavior:"))), None)
             if removable is None:
-                # Last-resort deterministic replacement preserves the first
-                # baseline action as a safe fallback.
-                removable = len(self.candidates) - 1 if len(self.candidates) > 1 else None
-            if removable is None:
-                self._tactical_candidates.pop(key, None)
                 self.last_candidate_registration_error = "candidate_pool_full_no_replaceable_slot"
                 return None
             evicted = self.candidates.pop(removable)
@@ -1151,6 +1179,7 @@ class AdaptiveExplorer:
             if evicted_key and str(evicted_key).startswith("tactical:"):
                 self._tactical_candidates.pop(str(evicted_key), None)
         self.candidates.append(item)
+        self._tactical_candidates[key] = item
         self.last_candidate_registration_error = None
         return self._action_id(len(self.candidates) - 1, item)
 

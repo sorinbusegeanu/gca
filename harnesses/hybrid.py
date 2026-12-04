@@ -1926,6 +1926,7 @@ class HybridHarness:
         self.visual_knowledge = VisualKnowledgeMemory()
         self.visual_entity_descriptions: list[VisualEntityDescription] = []
         self.visual_entity_trackers: dict[str, ObjectTracker] = {}
+        self._entity_detection_results: dict[str, list[dict[str, Any]]] = {}
         self.learned_rejections: list[dict[str, Any]] = []
         self._rejection_dispatch_history = []
         self._ambiguous_rejections = []
@@ -2695,6 +2696,7 @@ class HybridHarness:
             for tracker in self.visual_entity_trackers.values():
                 tracker.reset()
             self.visual_entity_trackers.clear()
+            self._entity_detection_results.clear()
             self._previous_entity_descriptions = ()
             self._entity_detector_cursor = 0
         self.learned_rejections = []
@@ -4759,7 +4761,10 @@ class HybridHarness:
         target_entity_id = (str(recommendation.entity_id) if recommendation.kind == "entity" else None)
         candidate_id = self.explorer.register_tactical_candidate(validated,
             semantic_key=semantic, target_entity_id=target_entity_id,
-            target_entity_mode=(str(proposal.get("mode")) if recommendation.kind == "entity" else None))
+            target_entity_mode=(str(proposal.get("mode")) if recommendation.kind == "entity" else None),
+            expires_at_s=getattr(recommendation, "expires_at_s", None),
+            scene_id=getattr(recommendation, "scene_id", scene_id),
+            objective_id=getattr(recommendation, "objective_id", None))
         if candidate_id is None:
             return None, None, str(getattr(self.explorer, "last_candidate_registration_error",
                 "candidate_registration_failed"))
@@ -5762,22 +5767,29 @@ class HybridHarness:
                         and x + width <= 1 and y + height <= 1):
                     raise ValueError(f"invalid normalized region for {item.entity_type}")
         with getattr(self, "_entity_worker_lock", contextlib.nullcontext()):
+            if not hasattr(self, "_entity_detection_results"):
+                self._entity_detection_results = {}
             prior = self.visual_entity_trackers
             self.visual_entity_descriptions = list(descriptions)
             previous_descriptions = {item.entity_type: item for item in getattr(
                 self, "_previous_entity_descriptions", ())}
             fresh_trackers = {}
-            invalidated = set()
+            next_descriptions = {item.entity_type: item for item in descriptions}
+            invalidated = {entity_type for entity_type in
+                (set(previous_descriptions) | set(next_descriptions))
+                if HybridHarness._entity_detection_signature(previous_descriptions.get(entity_type)) !=
+                   HybridHarness._entity_detection_signature(next_descriptions.get(entity_type))}
             for item in descriptions:
                 if (HybridHarness._entity_detection_signature(previous_descriptions.get(item.entity_type)) ==
                         HybridHarness._entity_detection_signature(item) and item.entity_type in prior):
                     fresh_trackers[item.entity_type] = prior[item.entity_type]
                 else:
                     fresh_trackers[item.entity_type] = ObjectTracker()
-                    invalidated.add(item.entity_type)
             self.visual_entity_trackers = fresh_trackers
             self._previous_entity_descriptions = tuple(descriptions)
             if invalidated:
+                for entity_type in invalidated:
+                    self._entity_detection_results.pop(entity_type, None)
                 self.explorer.invalidate_visual_candidates(invalidated)
                 if hasattr(self, "_entity_worker_results"):
                     self._entity_worker_results = []
@@ -6053,6 +6065,7 @@ class HybridHarness:
                 "strategy": strategy_text or "unknown",
                 "mechanics": confirmed_mechanics,
                 "execution": execution_phase,
+                "scene_id": scene_id,
                 "controls": sorted(self.explorer._allowed_keys)[:8],
                 "recent_outcome": (self.explorer.last_reward_updates[-1].get("reward_scope")
                     if self.explorer.last_reward_updates else "unknown"),
@@ -6075,6 +6088,8 @@ class HybridHarness:
                                   max(1, round(image.height * scale))), Image.Resampling.BILINEAR)
         entities = []
         with getattr(self, "_entity_worker_lock", contextlib.nullcontext()):
+            if not hasattr(self, "_entity_detection_results"):
+                self._entity_detection_results = {}
             worker = getattr(self, "entity_worker", None)
             if worker is not None and worker.episode_id != frame.episode_id:
                 return [], 0.0
@@ -6094,11 +6109,12 @@ class HybridHarness:
             processed_detectors = 0
             detector_deadline_s = max(.001, float(getattr(self, "entity_detector_budget_s", .012)))
             detector_loop_started = time.perf_counter()
+            processing_deadline = detector_loop_started + detector_deadline_s
             scale_x = self.explorer.viewport[0] / max(1, image.width)
             scale_y = self.explorer.viewport[1] / max(1, image.height)
             for description in scheduled:
                 if (processed_detectors and
-                        time.perf_counter() - detector_loop_started >= detector_deadline_s):
+                        time.perf_counter() >= processing_deadline):
                     break
                 tracker = self.visual_entity_trackers.get(description.entity_type)
                 if tracker is None:
@@ -6114,7 +6130,8 @@ class HybridHarness:
                 try:
                     tracks = tracker.update(image, scaled_description,
                         observation_id=f"frame:{frame.episode_id}:{frame.frame_id}",
-                        timestamp_s=frame.captured_at_monotonic_s, scene_id=scene_id)
+                        timestamp_s=frame.captured_at_monotonic_s, scene_id=scene_id,
+                        deadline_s=processing_deadline)
                 except Exception:
                     logger.exception("entity detector failed: type=%s episode=%s frame=%s",
                         description.entity_type, frame.episode_id, frame.frame_id)
@@ -6122,7 +6139,7 @@ class HybridHarness:
                     continue
                 processed_detectors += 1
                 for track in tracks:
-                    if track.missed_observations == 0 and track.confidence >= .45:
+                    if track.confidence >= .35:
                         # Tracker coordinates are in the bounded processing
                         # image. Publish all geometry in original viewport px.
                         entities.append({"track_id": track.track_id, "entity_type": track.entity_type,
@@ -6137,11 +6154,27 @@ class HybridHarness:
                             "timestamp_s": frame.captured_at_monotonic_s,
                             "missed_observations": track.missed_observations,
                             "track_timestamp_s": track.last_timestamp_s,
-                            "freshness_s": 0.0, "episode_id": frame.episode_id,
+                            "freshness_s": max(0.0, frame.captured_at_monotonic_s-track.last_timestamp_s), "episode_id": frame.episode_id,
                             "scene_id": scene_id, "coordinate_space": "viewport_pixels"})
+                # Update only this detector's published snapshot. A scheduled
+                # detector miss is meaningful; unscheduled detectors retain
+                # their own last valid result until their tracks age out.
+                self._entity_detection_results[description.entity_type] = [
+                    row for row in entities if row["entity_type"] == description.entity_type]
             if descriptions and processed_detectors:
                 self._entity_detector_cursor = (detector_start + processed_detectors) % len(descriptions)
-        return entities, 1.0 if entities else .5
+            now = frame.captured_at_monotonic_s
+            combined = []
+            valid_types = {item.entity_type for item in descriptions}
+            for entity_type in list(self._entity_detection_results):
+                if entity_type not in valid_types:
+                    self._entity_detection_results.pop(entity_type, None)
+                    continue
+                for row in self._entity_detection_results[entity_type]:
+                    age = max(0.0, now - float(row.get("track_timestamp_s", now)))
+                    if row.get("episode_id") == frame.episode_id and age <= .6:
+                        combined.append({**row, "freshness_s": age})
+        return combined, 1.0 if combined else .5
 
     def enable_visual_workers(self) -> tuple[VisualAlgorithmWorker, ...]:
         if self.explorer.assessor.worker is None or not self.explorer.assessor.worker.is_alive:
@@ -6157,23 +6190,30 @@ class HybridHarness:
         episode_id = self._episode_id
         if worker is None or not episode_id or not worker.is_alive:
             return []
-        result = worker.latest(episode_id=episode_id, max_age_s=.35,
-            not_after_monotonic_s=getattr(self, "_latest_observation_capture_time", None))
-        if result is None or not isinstance(result.payload, list):
-            return []
         now = time.monotonic()
         lifecycle = normalize_lifecycle_label(self.lifecycle_manager.state)
         descriptions = {item.entity_type: item for item in self.visual_entity_descriptions}
-        return [dict(row, freshness_s=max(0.0, now - result.captured_at_monotonic_s),
-                     observation_id=f"frame:{result.episode_id}:{result.frame_id}")
-                for row in result.payload if isinstance(row, dict) and
-                row.get("episode_id") == episode_id and row.get("scene_id") == self.scene_id and
-                (not descriptions.get(row.get("entity_type")) or
-                 not descriptions[row.get("entity_type")].applicable_lifecycle_states or
-                 lifecycle in descriptions[row.get("entity_type")].applicable_lifecycle_states) and
-                float(row.get("confidence", 0.0)) >= .5 and
-                int(row.get("missed_observations", 0)) == 0 and
-                now - result.captured_at_monotonic_s <= .35]
+        latest_observation_time = getattr(self, "_latest_observation_capture_time", None)
+        with getattr(self, "_entity_worker_lock", contextlib.nullcontext()):
+            rows = [dict(row) for group in getattr(self, "_entity_detection_results", {}).values()
+                    for row in group]
+        output = []
+        for row in rows:
+            seen_at = float(row.get("track_timestamp_s", row.get("captured_at_monotonic_s", 0.0)))
+            description = descriptions.get(row.get("entity_type"))
+            lifecycle_applicable = (description is not None and
+                (not description.applicable_lifecycle_states or
+                 lifecycle in description.applicable_lifecycle_states))
+            if (row.get("episode_id") != episode_id or row.get("scene_id") != self.scene_id or
+                    (latest_observation_time is not None and
+                     float(row.get("captured_at_monotonic_s", seen_at)) > latest_observation_time + .001) or
+                    not lifecycle_applicable or
+                    float(row.get("confidence", 0.0)) < .5 or now-seen_at > .6):
+                continue
+            output.append({**row, "freshness_s": max(0.0, now-seen_at),
+                "observation_id": str(row.get("observation_id") or
+                    f"frame:{row.get('episode_id')}:{row.get('frame_id')}")})
+        return output
 
     def _schedule_mechanics_experiment(self, observation: HarnessObservation,
                                        scene_id: str | None) -> None:
