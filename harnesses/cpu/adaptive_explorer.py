@@ -136,6 +136,7 @@ class AdaptiveExplorer:
         self._release_before_next_action = False
         self._last_selected_candidate_id: str | None = None
         self._last_selected_at_s = 0.0
+        self._avoid_candidate_once: str | None = None
         self.last_trial_event: dict[str, Any] = {}
         self.last_trial_horizon_s = 0.2
         self._guidance: StrategicGuidance | None = None
@@ -267,6 +268,7 @@ class AdaptiveExplorer:
         self._release_before_next_action = False
         self._last_selected_candidate_id = None
         self._last_selected_at_s = 0.0
+        self._avoid_candidate_once = None
         self._knowledge_events.clear()
         self._scene_candidate_hash = None
         self._scene_candidate_count = 0
@@ -758,8 +760,14 @@ class AdaptiveExplorer:
             if self._active_trial_candidate_id is not None and
             self._action_id(index, candidate) == self._active_trial_candidate_id), None)
         now = time.monotonic()
+        previous_trial_candidate_id = self._active_trial_candidate_id
         active_reward = self._recent_objective_by_candidate.get(self._active_trial_candidate_id or "")
         elapsed = max(0.0, now - self._active_trial_started_at_s) if self._active_trial_started_at_s else 0.0
+        # A single static/repeated screenshot is not enough to declare a trial
+        # ineffective. In particular, the 200 ms observation cadence otherwise
+        # ended every trial on every frame, releasing the input before it could
+        # produce an observable result.
+        recovering = bool(recovering and active_index is not None and elapsed >= 0.8)
         interrupt_reason = self._trial_interruption_reason
         if interrupt_reason == "fresh_tactical_recommendation" and active_index is not None:
             tactical_index_for_compare = next((index for index, candidate in enumerate(self.candidates)
@@ -814,6 +822,8 @@ class AdaptiveExplorer:
                                          "trial_duration_changed": False}
         else:
             if self._active_trial_candidate_id is not None:
+                if interrupt_reason == "sustained_stagnation":
+                    self._avoid_candidate_once = self._active_trial_candidate_id
                 self._end_active_trial(interrupt_reason or "reconsidered", replacement=None)
             if self._active_trial_candidate_id is not None and active_index is None:
                 # The tracked target disappeared or became inapplicable. End the
@@ -860,6 +870,10 @@ class AdaptiveExplorer:
                 self.rng.setstate(guided_rng_after)
             self._active_trial_action = action_index
             self._active_trial_candidate_id = self._action_id(action_index, self.candidates[action_index])
+            if self._active_trial_candidate_id == self._avoid_candidate_once:
+                # No alternative was eligible (for example, all were rejected).
+                # Retain the least-bad action and allow another evidence window.
+                self._avoid_candidate_once = None
             self._active_trial_id = uuid.uuid4().hex
             self._active_trial_context_key = context_key
             self._active_trial_context_dimensions = dict(self._context_dimensions)
@@ -900,6 +914,11 @@ class AdaptiveExplorer:
             elif causal_preference <= -.15:
                 duration_index = max(0, duration_index - 1)
             self.last_trial_horizon_s = self.config.durations_s[duration_index]
+            if self.candidates[action_index].get("action") == "set_keys":
+                # Directional controls are persistent inputs, not pulses. A
+                # 200 ms horizon made every frame boundary look like an expired
+                # action and caused the runner to release/repress the same keys.
+                self.last_trial_horizon_s = max(.8, self.last_trial_horizon_s)
             base_duration = self.last_trial_horizon_s
             preferred = bool(self._guidance and
                              self._action_id(action_index, self.candidates[action_index])
@@ -930,6 +949,13 @@ class AdaptiveExplorer:
             self._active_trial_remaining = max(0, round(self.last_trial_horizon_s / 0.2) - 1)
             self._active_trial_max_duration_s = self.last_trial_horizon_s
             self._active_trial_expected_effect = self._expected_effect(self.candidates[action_index])
+            if (previous_trial_candidate_id == self._active_trial_candidate_id and
+                    self.candidates[action_index].get("action") == "set_keys"):
+                # A trial boundary does not imply an input ownership boundary.
+                # Keep the already-held directional input when the same control
+                # remains the best action; the runner can then recognize this as
+                # a continuation and avoid cancel/release/repress churn.
+                self._release_before_next_action = False
             if self.last_trial_event.get("event") == "ended":
                 self.last_trial_event["replacement_candidate_id"] = selected_id
                 for event in reversed(self._knowledge_events):
@@ -1193,6 +1219,10 @@ class AdaptiveExplorer:
         if fallback:
             least = min(penalties)
             eligible = [index for index, penalty in enumerate(penalties) if penalty == least]
+        avoid_index = next((index for index, action in enumerate(self.candidates)
+            if self._action_id(index, action) == self._avoid_candidate_once), None)
+        if avoid_index in eligible and len(eligible) > 1:
+            eligible.remove(avoid_index)
         scores = [self._score_candidate(index, context, total_trials=total_trials,
             force_explore=force_explore, least_penalized_fallback=fallback)
             for index in eligible]
@@ -1223,6 +1253,8 @@ class AdaptiveExplorer:
         selected = tactical[0] if tactical else self.rng.choice(best)
         index = int(selected["index"])
         action_id = selected["candidate_id"]
+        if action_id != self._avoid_candidate_once:
+            self._avoid_candidate_once = None
         self._candidate_contexts[action_id] = context
         source_context = self._stat_context(context, action_id)
         if source_context != context:
