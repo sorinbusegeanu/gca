@@ -930,6 +930,27 @@ def test_abti_benchmark_report_accepts_legacy_string_warmup_status():
     assert "warm-up `disabled`" in report
 
 
+def test_abti_benchmark_report_uses_full_trace_for_tactical_influence(tmp_path):
+    episode = tmp_path / "episodes" / "episode-1"
+    episode.mkdir(parents=True)
+    (episode / "trace.jsonl").write_text("\n".join((
+        json.dumps({"event_type": "tactical.recommendation_selection",
+                    "payload": {"changed_cpu_decision": True}}),
+        json.dumps({"event_type": "tactical.recommendation_selection",
+                    "payload": {"changed_cpu_decision": False}}),
+    )) + "\n", encoding="utf-8")
+    data = {"artifact_directory": str(tmp_path), "configuration_validity": "valid",
+        "references": [], "score_distributions": {}, "per_game": {},
+        "benchmark": {"config": {"benchmark_version": "V8.8.8-B", "run_id": "run"},
+            "games": {}, "metrics": {}, "aggregate_score": .1,
+            "scoring_coverage": 1.0,
+            "hybrid_metrics": {"tactical_vlm": {
+                "requests": 2, "recommendation_events": [],
+                "selection_events": [], "outcome_events": []}}}}
+    report = analysis._benchmark_report(data)
+    assert "CPU decisions changed by tactical input `1` / `2`" in report
+
+
 def test_incomplete_reference_is_not_classified_as_controlled_comparison(tmp_path):
     capabilities = {name: True for name in ("entity_discovery", "entity_tracking",
         "dynamic_cpu_candidates", "semantic_learning", "reusable_behaviors",

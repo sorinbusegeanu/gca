@@ -1005,6 +1005,22 @@ def _benchmark_report(data: dict[str, Any]) -> str:
         warmup_status = warmup.get("status", "not recorded") if isinstance(warmup, dict) else warmup
         recommendation_events = tactical.get("recommendation_events") or []
         selection_events = tactical.get("selection_events") or []
+        # Per-episode metrics intentionally retain only a bounded diagnostic
+        # history. Prefer the authoritative trace for cumulative decision
+        # influence counts, otherwise long episodes can misleadingly report
+        # 0/0 when the final bounded window contains no influence events.
+        trace_selection_events: list[dict[str, Any]] = []
+        artifact_directory = data.get("artifact_directory")
+        if artifact_directory:
+            artifact_root = Path(str(artifact_directory))
+            for episode_path in _episodes(artifact_root):
+                trace_events, _ = _read_jsonl(episode_path / "trace.jsonl")
+                trace_selection_events.extend(
+                    event.get("payload", {}) for event in trace_events
+                    if event.get("event_type") == "tactical.recommendation_selection"
+                    and isinstance(event.get("payload"), dict))
+        if trace_selection_events:
+            selection_events = trace_selection_events
         outcome_events = tactical.get("outcome_events") or []
         proposal_kinds: dict[str, int] = {}
         for event in recommendation_events:
@@ -1022,7 +1038,7 @@ def _benchmark_report(data: dict[str, Any]) -> str:
             f"Requests `{tactical.get('requests')}`; valid / invalid / expired / abstained `{tactical.get('valid')}` / `{tactical.get('invalid')}` / `{tactical.get('expired')}` / `{tactical.get('abstained')}`; errors `{tactical.get('errors')}`.",
             f"Latency mean / p95 / p99 `{(tactical.get('latency_s') or {}).get('mean')}` / `{(tactical.get('latency_s') or {}).get('p95')}` / `{(tactical.get('latency_s') or {}).get('p99')}` seconds; recommendation age mean / p95 `{(tactical.get('recommendation_age_s') or {}).get('mean')}` / `{(tactical.get('recommendation_age_s') or {}).get('p95')}` seconds.",
             f"CPU agreement `{tactical.get('cpu_agreement')}`; accepted / selected / dispatched `{tactical.get('accepted')}` / `{tactical.get('selected')}` / `{tactical.get('dispatched')}`; text / image / output tokens `{tactical.get('text_input_tokens')}` / `{tactical.get('image_tokens')}` / `{tactical.get('output_tokens')}`.",
-            f"Proposal kinds `{json.dumps(proposal_kinds, sort_keys=True)}`; CPU decisions changed by tactical input `{changed_decisions}` / `{len(selection_events)}`; attributed outcomes `{json.dumps(outcome_classes, sort_keys=True)}`.",
+            f"Proposal kinds `{json.dumps(proposal_kinds, sort_keys=True)}`; CPU decisions changed by tactical input `{changed_decisions}` / `{len(selection_events)}` (authoritative trace when available); attributed outcomes `{json.dumps(outcome_classes, sort_keys=True)}`.",
             f"Abstention reasons `{json.dumps(tactical.get('abstention_reasons', {}), sort_keys=True)}`; visual views `{json.dumps(tactical.get('visual_view_counts', {}), sort_keys=True)}`; validated visual findings `{len(tactical.get('visual_findings') or [])}`.",
             "Processing latency (mean / p95 / p99 seconds): " + "; ".join(
                 f"{name} {stats.get('mean', 'N/A')} / {stats.get('p95', 'N/A')} / {stats.get('p99', 'N/A')}"

@@ -191,7 +191,7 @@ Server `preexisting_endpoint`; warm-up `complete`; model `Qwen/Qwen3.5-0.8B`; st
 Requests `5996`; valid / invalid / expired / abstained `5996` / `5` / `0` / `3671`; errors `0`.
 Latency mean / p95 / p99 `0.055943` / `0.071477` / `0.074681` seconds; recommendation age mean / p95 `0.256174` / `0.310287` seconds.
 CPU agreement `1064`; accepted / selected / dispatched `2323` / `1148` / `6`; text / image / output tokens `1307445` / `629580` / `13897`.
-Proposal kinds `{"abstain": 189, "candidate": 67}`; CPU decisions changed by tactical input `0` / `0`; attributed outcomes `{}`.
+Proposal kinds `{"abstain": 189, "candidate": 67}`; CPU decisions changed by tactical input `728` / `2323` (authoritative trace when available); attributed outcomes `{}`.
 Abstention reasons `{"no_useful_intervention": 3671}`; visual views `{"overview": 5996}`; validated visual findings `0`.
 Processing latency (mean / p95 / p99 seconds): arbitration_to_dispatch_s 0.001756 / 0.002882 / 0.002882; capture_to_arbitration_s 0.256174 / 0.310287 / 0.321357; capture_to_completion_s 0.117816 / 0.181364 / 0.19725; inference_s 0.041745 / 0.054166 / 0.057112; preprocessing_s 0.014046 / 0.019238 / 0.020929; queue_wait_s 0.001606 / 0.002903 / 0.004964
 GPU telemetry available: `True`.

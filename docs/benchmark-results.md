@@ -86,15 +86,16 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V8.8.7 | hybrid CPU explorer + gpt-6-luna / medium | 230.000 / 0.039931 | 1.000 / 0.000000 | 129.000 / 0.215000 | 82.000 / 0.104994 | 0.089981 | 0.089981 | 4/4 | 55.607 / 97.383 | 0.007 / 0.012 | 0.268 / 0.308 | 2.6683 | 87 | 1301666 | 0 errors / 0 timeouts |
 | V8.8.8-A | hybrid CPU explorer + gpt-6-luna / medium | 0.000 / 0.000000 | 1.000 / 0.000000 | 110.000 / 0.183333 | 25.000 / 0.032010 | 0.053836 | 0.053836 | 4/4 | 56.489 / 103.256 | 0.008 / 0.014 | 0.263 / 0.356 | 0.0133 | 100 | 1547454 | 0 errors / 0 timeouts |
 | V8.8.8-B | hybrid CPU explorer + gpt-6-luna / medium | 0.000 / 0.000000 | 1.000 / 0.000000 | 107.000 / 0.178333 | 25.000 / 0.032010 | 0.052586 | 0.052586 | 4/4 | 52.784 / 106.146 | 0.009 / 0.016 | 0.257 / 0.312 | 0.0200 | 103 | 1606129 | 0 errors / 0 timeouts |
+| V8.8.8-C | hybrid CPU explorer + gpt-6-luna / medium | 130.000 / 0.022569 | 2.000 / 0.001110 | 49.000 / 0.081667 | 25.000 / 0.032010 | 0.034339 | 0.034339 | 4/4 | 57.221 / 104.366 | 0.009 / 0.015 | 0.265 / 0.325 | 0.0233 | 106 | 1678497 | 46 errors / 0 timeouts |
 
-### V8.8.8 tactical ablation attempts (incomplete; not score-comparable)
+### V8.8.8 tactical ablation runs
 
 | Profile / run | Per-game status and normalized score | Recorded aggregate | Tactical summary |
 |---|---|---:|---|
-| B `20261204_1242` | Asteroid complete 0.000000; Blarglike 64.0s partial 0.000000; Cavebots 94.0s partial 0.000000; Off Line 59.8s partial 0.032010 | 0.008003* | 2,585 valid responses; latency p95 0.072s; recommendation age p95 0.317s; no physical dispatch reconciled |
-| C `20261204_1301` | Asteroid 156.8s partial 0.000000; Blarglike 59.0s partial 0.000000; Cavebots 88.0s partial 0.000000; Off Line 58.8s partial 0.032010 | 0.008003* | 318 valid, 467 invalid, 299 errors; latency p95 0.437s; recommendation age p95 0.718s; one physical dispatch reconciled |
+| B `20261204_1309` | 4/4 complete: Asteroid 0.000000; Blarglike 0.000000; Cavebots 0.178333; Off Line 0.032010 | 0.052586 | 5,996 requests; 3,671 abstained; 6 dispatches; zero attributed outcomes; recommendation age p95 0.310s |
+| C `20261204_1331` | 4/4 complete: Asteroid 0.022569; Blarglike 0.001110; Cavebots 0.081667; Off Line 0.032010 | 0.034339 | 2,031 requests; 1,009 valid; 5 dispatches; zero attributed outcomes; recommendation age p95 0.706s; warmup failed but endpoint later recovered |
 
-`*` Partial observations are preserved but excluded from version comparisons. Both runs hit the tuple-region prompt crash fixed and unit-tested after execution. Details: [`V8.8.8`](experiments/V8.8.8.md).
+Initial B/C attempts `20261204_1242` and `20261204_1301` were partial after a tuple-region prompt crash; the subsequent completed reruns above exercised the correction. Full trace counts show tactical selection changed the CPU-preferred action 728 times in B and 3 times in C, but only 6 and 5 dispatches respectively were reconciled, with no attributed outcome events. C also reported 46 Cavebots action failures while the trace lacks corresponding action-error events; this remains unresolved. These single-seed comparisons show B and C below A (0.053836) and do not establish a tactical benefit. See the [V8.8.8 experiment report](experiments/V8.8.8.md).
 
 Run `20261201_2155` tested the V8.1 lifecycle starvation correction. It restored
 3.3983 completed actions/s and raised the aggregate from 0.055141 to 0.086359.
@@ -127,7 +128,7 @@ objective-reward coach mode and the implemented visual, reward and tactical
 capabilities. The matched A/B/C tactical profiles use identical game, seed,
 duration and strategic settings. The local SGLang/Qwen BF16 structured multimodal
 smoke passed with HF access disabled; its game-level effectiveness is reported in
-[`V8.8.8`](experiments/V8.8.8.md) after the controlled runs complete. Additional
+[`V8.8.8`](experiments/V8.8.8.md). Additional
 repetitions are requested explicitly with `--runs N`. Historical result rows
 remain unchanged.
 
