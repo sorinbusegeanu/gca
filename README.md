@@ -54,6 +54,8 @@ measured results from the previous baseline.
 | V8.8.3 | Gameplay capability corrections and ABTI reliability | Fair objective/reward discovery, source-bound lifecycle OCR, rejection attribution deduplication, ABTI correctness and verified local Qwen/SGLang multimodal smoke. See [`docs/experiments/V8.8.3.md`](docs/experiments/V8.8.3.md). |
 | V8.8.4 | Runtime and benchmark correctness | Source-frame rejection attribution, fair discovery retries, model identity readiness, lifecycle evidence arbitration, per-repetition score correctness and ABTI evidence handling. The current Git mirror is Markdown-only. See [`docs/experiments/V8.8.4.md`](docs/experiments/V8.8.4.md). |
 | V8.8.5 | Lifecycle correctness and ABTI evidence reliability | Capture-time lifecycle verification, unified evidence arbitration, streaming gzip/multipart readers and credential-value scanning. The Git-tracked ABTI mirror contains Markdown reports only. See [`docs/experiments/V8.8.5.md`](docs/experiments/V8.8.5.md). |
+| V8.8.6 | Objective-first CPU learning and causal action effects | Independent objective/novelty/control evidence, finite shared UCB and rejection filtering, repeated entity-effect relationships. See [`docs/experiments/V8.8.6.md`](docs/experiments/V8.8.6.md). |
+| V8.8.7 | Strategic objective initialization, fair request scheduling and persistent guidance | Provisional objectives, early objective understanding, indicator-health-aware retries, diagnostic/gameplay state separation, and strategic startup/effectiveness ABTI checks. See [`docs/experiments/V8.8.7.md`](docs/experiments/V8.8.7.md). |
 | V9 | Spatial understanding and world modelling (F2, F3) | Planned |
 | V10 | Persistent skills and cross-game reuse (F4, F6, F9) | Planned |
 | V11 | Performance and policy optimization (F5, F8, F9) | Planned |
@@ -297,29 +299,37 @@ V7 event cooldown, periodic review and approximate context budget are configurab
 `--strategic-context-token-budget`. See [`docs/experiments/V7.md`](docs/experiments/V7.md)
 for validation evidence, results and remaining limitations.
 
-V8.8.5 is the canonical complete-system profile: all implemented entity discovery,
+V8.8.8 is the canonical complete-system profile: all implemented entity discovery,
 tracking, dynamic CPU candidates, semantic learning, reusable behaviours,
 productive persistence, mechanics experiments, continuous capture, objective
 reward/coaching and tactical inference are enabled. It uses the corrected V8.1b
 strategic coaching contract, GPT-6-Luna medium, a separate Qwen/Qwen3.5-0.8B
 tactical model, four official games, one 300-second run per game, seed 67 and
 headless execution, with lean artifact retention by default. Both `.venv/bin/python -m tools.abti.cli benchmark` and the
-explicit `--version V8.8.5` command select this profile. Use `--runs N` for explicit
-repetitions and `--no-tactical-vlm` for a controlled ablation. Start the local
+explicit `--version V8.8.8` command select this profile. Use `--runs N` for explicit
+repetitions and `--no-tactical-vlm` for a controlled ablation. V8.8.8 compares A
+(tactical disabled), B (numeric 384px baseline) and C (structured proposals with
+a 384px overview and selective 512/768px crops). Validated new action, entity and
+spatial proposals join the shared CPU candidate pool; contextual authority is
+updated only from physical dispatch and attributed outcomes. Start the local
 tactical server with `.venv/bin/python -m tools.serve_model --model
 qwen3.5-0.8b-tactical --port 30001`, or configure `GCA_TACTICAL_ENDPOINT` / the
 `--tactical-endpoint` benchmark option. The benchmark warms the endpoint before
-timed games. The isolated SGLang/Qwen environment passed a local multimodal request
-and constrained numeric-response smoke; this verifies backend compatibility, not
-in-game effectiveness. A warm-up failure is recorded and the CPU agent continues. V8.2a/b/c
+timed games. The isolated SGLang/Qwen environment passed a local BF16 multimodal
+structured-output smoke with strict JSON-schema decoding while HF Hub access was
+disabled. This verifies backend compatibility, not in-game effectiveness. A warm-up
+failure is recorded and the CPU agent continues. V8.2a/b/c
 remain optional reward ablations (observe, learn, coach). ABTI reports tactical
-latency, request validity, recommendation age, token usage and dispatched actions
+latency, request validity, recommendation age, actual CPU decision influence,
+attributed outcomes and dispatched actions
 when present. `--artifact-profile diagnostic` enables recordings, full model records and detailed visual evidence; `--artifact-profile lean` is the default. Lean runs retain up to 100 event-selected screenshots per episode and render timelines on demand with `python -m tools.trace.render`. See
 [`docs/experiments/V8.7.md`](docs/experiments/V8.7.md), the V8.6.2 foundation
 [`docs/experiments/V8.6.2.md`](docs/experiments/V8.6.2.md),
 and [`docs/experiments/V8.8.3.md`](docs/experiments/V8.8.3.md),
 [`docs/experiments/V8.8.4.md`](docs/experiments/V8.8.4.md),
 [`docs/experiments/V8.8.5.md`](docs/experiments/V8.8.5.md),
+[`docs/experiments/V8.8.7.md`](docs/experiments/V8.8.7.md),
+[`docs/experiments/V8.8.8.md`](docs/experiments/V8.8.8.md),
 [`docs/experiments/V8.6.md`](docs/experiments/V8.6.md), the historical
 [`docs/experiments/V8.5.md`](docs/experiments/V8.5.md),
 [`docs/experiments/V8.3.md`](docs/experiments/V8.3.md),
@@ -336,6 +346,17 @@ integer `--duration` option. For example:
 This runs one 600-second episode per official game. The selected duration is
 saved in the benchmark configuration and results; ABTI marks references with a
 different duration as contextual rather than protocol-compatible.
+
+For a focused run, list the official game IDs with `--list-games`, then select one
+or more with comma-separated `--games`. For example:
+
+```bash
+.venv/bin/python -m tools.abti.cli benchmark --games off_line
+```
+
+This runs and analyses only Off Line using the current version's execution profile. Such runs are marked
+`custom_game_subset` and are excluded from the cumulative four-game benchmark
+table; ABTI comparisons are compatible only with the same selected game set.
 
 ## Project layout
 

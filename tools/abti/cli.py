@@ -13,6 +13,7 @@ from pathlib import Path
 from .analysis import (DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_REASONING,
                        _artifact_exists, _read_json, analyse_artifacts)
 from gca.gga_benchmark import DEFAULT_CURRENT_VERSION
+from gca.gga import OFFICIAL_GAME_ORDER, load_practice_games
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -67,13 +68,16 @@ def _references(version: str | None = None, exclude: Path | None = None,
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="abti", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    benchmark = sub.add_parser("benchmark", help="run four official GGA games and analyse the saved artifacts")
+    benchmark = sub.add_parser("benchmark", help="run selected official GGA games and analyse the saved artifacts")
     benchmark.add_argument("--version", default=DEFAULT_CURRENT_VERSION,
                            help=f"development benchmark version (default: {DEFAULT_CURRENT_VERSION})")
     benchmark.add_argument("--runs", type=int, default=1,
                            help="number of benchmark repetitions (default: 1)")
     benchmark.add_argument("--duration", type=_positive_int, default=300,
                            help="episode duration in seconds (positive integer; default: 300)")
+    benchmark.add_argument("--games", help="comma-separated official GGA game IDs; defaults to all four")
+    benchmark.add_argument("--list-games", action="store_true",
+                           help="list official GGA game IDs and names, then exit")
     benchmark.add_argument("--artifact-profile", choices=("lean", "diagnostic"), default="lean",
                            help="artifact volume and screenshot retention policy (default: lean)")
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
@@ -87,6 +91,11 @@ def _parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--tactical-precision", choices=("auto", "bfloat16", "float16", "float32"))
     benchmark.add_argument("--tactical-timeout-s", type=float)
     benchmark.add_argument("--tactical-startup-timeout-s", type=float)
+    benchmark.add_argument("--tactical-max-image", type=int, choices=(384, 512, 768))
+    benchmark.add_argument("--tactical-response-mode", choices=("numeric", "structured"))
+    benchmark.add_argument("--tactical-adaptive-visual-input", action=argparse.BooleanOptionalAction, default=None)
+    benchmark.add_argument("--tactical-max-visual-crops", type=int)
+    benchmark.add_argument("--tactical-max-output-tokens", type=int)
     benchmark.add_argument("--tactical-constrained-decoding", action=argparse.BooleanOptionalAction,
                            default=None)
     benchmark.add_argument("--analysis-model", default=DEFAULT_ANALYSIS_MODEL)
@@ -120,6 +129,11 @@ def _analyse_with_log(artifacts: Path, *, references: list[Path], model: str,
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "benchmark" and args.list_games:
+        games = load_practice_games()
+        for game_id in OFFICIAL_GAME_ORDER:
+            print(f"{game_id}\t{games[game_id].title}")
+        return 0
     if args.total_investigation_budget_s <= 0 or args.max_issues < 0:
         raise ValueError('investigation budget must be positive and max issues nonnegative')
     thresholds = {}
@@ -141,6 +155,16 @@ def main(argv: list[str] | None = None) -> int:
             "--model", "gpt-6-luna", "--reasoning-effort", reasoning_effort, "--seed", "67", "--runs", str(args.runs),
             "--duration-s", str(args.duration), "--benchmark-version", args.version, "--output", str(output),
             "--run-id", run_id, "--artifact-profile", args.artifact_profile]
+        if args.games:
+            selected_games = tuple(dict.fromkeys(
+                value.strip() for value in args.games.split(",") if value.strip()))
+            known_games = set(OFFICIAL_GAME_ORDER)
+            unknown_games = set(selected_games) - known_games
+            if not selected_games:
+                raise SystemExit("--games must contain at least one official GGA game ID")
+            if unknown_games:
+                raise SystemExit(f"Unknown GGA practice games: {', '.join(sorted(unknown_games))}")
+            command.extend(["--games", ",".join(selected_games)])
         if args.hybrid_config:
             command.extend(["--hybrid-config", args.hybrid_config])
         if args.tactical_vlm is not None:
@@ -150,9 +174,16 @@ def main(argv: list[str] | None = None) -> int:
                               ("--tactical-server-interpreter", args.tactical_server_interpreter),
                               ("--tactical-precision", args.tactical_precision),
                               ("--tactical-timeout-s", args.tactical_timeout_s),
-                              ("--tactical-startup-timeout-s", args.tactical_startup_timeout_s)):
+                              ("--tactical-startup-timeout-s", args.tactical_startup_timeout_s),
+                              ("--tactical-max-image", args.tactical_max_image),
+                              ("--tactical-response-mode", args.tactical_response_mode),
+                              ("--tactical-max-visual-crops", args.tactical_max_visual_crops),
+                              ("--tactical-max-output-tokens", args.tactical_max_output_tokens)):
             if value is not None:
                 command.extend([option, str(value)])
+        if args.tactical_adaptive_visual_input is not None:
+            command.append("--tactical-adaptive-visual-input" if args.tactical_adaptive_visual_input
+                           else "--no-tactical-adaptive-visual-input")
         if args.tactical_constrained_decoding is not None:
             command.append("--tactical-constrained-decoding" if args.tactical_constrained_decoding
                            else "--no-tactical-constrained-decoding")

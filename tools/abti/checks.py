@@ -31,6 +31,8 @@ CHECKS = (
     Check("T-01", "trace", "Trace schema integrity", "Trace events are valid JSON objects with required fields."),
     Check("T-02", "trace", "Trace event uniqueness and sequence integrity", "Event IDs are unique and sequence numbers increase."),
     Check("T-03", "trace", "Trace persistence errors and dropped events", "Trace writers report no drops or persistence errors."),
+    Check("T-04", "tactical", "Tactical recommendation age and processing stages", "Tactical recommendations are fresh at arbitration and retain unique stage timing samples."),
+    Check("T-05", "tactical", "Tactical decision influence and outcome evidence", "Agreement is distinct from changed decisions, dispatched actions and attributed outcomes."),
     Check("R-01", "runtime", "Screenshot capture latency", "Capture latency stays within the configured threshold."),
     Check("R-02", "runtime", "Decision latency", "Decision latency stays within the configured threshold."),
     Check("R-03", "runtime", "Observation-to-action latency", "Observation-to-action latency stays within the configured threshold."),
@@ -48,6 +50,7 @@ CHECKS = (
     Check("F6-03", "macro", "Macro horizon", "Adapted scheduled duration fits the configured macro horizon."),
     Check("F7-07", "runtime", "Dispatch reconciliation", "Supported completed commands have a matching physical dispatch."),
     Check("F9-04", "adaptation", "Rejection penalty attribution", "Attributed rejections have plausible preceding dispatch evidence."),
+    Check("F9-05", "adaptation", "Contextual learning retention and trial interruption", "Scene changes preserve learned knowledge, compatible contexts reuse evidence, and interrupted trials retain duration and reason."),
     Check("F6-04", "macro", "Macro rejection reasons", "Rejection and expiry records include a specific reason."),
     Check("M-05", "model", "Inference latency outliers", "Responses stay within their request deadline and any configured latency limit."),
     Check("F2-01", "perception", "Screenshot availability and integrity", "Referenced observation screenshots exist and decode."),
@@ -56,6 +59,8 @@ CHECKS = (
     Check("E-02", "F7", "Recovery exhaustion", "The fraction of observed lifecycle time spent exhausted stays below the configured limit."),
     Check("E-03", "F4", "Rejection attribution", "Recognized rejection cue onsets are attributed to actual actions when evidence supports it."),
     Check("E-04", "F1", "Objective initialization latency", "Primary objectives are committed within the configured time."),
+    Check("E-05", "F1/F5", "Strategic initialization latency", "A provisional objective precedes the first decision; objective reasoning starts within 2s, validated objectives within 15s, and actionable guidance within 20s of the first informative observation."),
+    Check("E-06", "F5/F8", "Strategic intervention effectiveness", "Applicable strategic guidance is followed by agent-visible objective progress within the configured observation window; report association, not causation."),
     Check("V82-01", "reward", "Indicator discovery and objective association", "Discovered indicators have valid objective IDs, visible regions, and source observations."),
     Check("V82-02", "reward", "Indicator measurement integrity", "Measurements include finite values, confidence, timestamps, and source regions."),
     Check("V82-03", "reward", "Indicator temporal consistency", "Change events have ordered, scene-consistent source observations and stable identities."),
@@ -69,7 +74,7 @@ CHECKS = (
 )
 CHECK_BY_ID = {check.check_id: check for check in CHECKS}
 OFFICIAL_GAMES = OFFICIAL_GAME_ORDER
-DEFAULT_THRESHOLDS = {"R-01": 0.5, "R-02": 2.0, "R-03": 2.0, "R-09": 8.0, "R-10": 8.0, "E-01": 0.5, "E-02": 0.25, "E-03": 0.5, "E-04": 60.0, "E-02-min-attempts": 3, "E-02-min-success": 0.2, "V82-09": 0.02, "V82-10-min-pairs": 3, "V82-10-min-agreement": 0.5, "V82-10-horizon-s": 15.0}
+DEFAULT_THRESHOLDS = {"R-01": 0.5, "R-02": 2.0, "R-03": 2.0, "R-09": 8.0, "R-10": 8.0, "E-01": 0.5, "E-02": 0.25, "E-03": 0.5, "E-04": 60.0, "E-05-request-s": 2.0, "E-05-objective-s": 15.0, "E-05-guidance-s": 20.0, "E-06-horizon-s": 20.0, "E-02-min-attempts": 3, "E-02-min-success": 0.2, "V82-09": 0.02, "V82-10-min-pairs": 3, "V82-10-min-agreement": 0.5, "V82-10-horizon-s": 15.0}
 
 
 def _all_events(events: Any) -> list[dict[str, Any]]:
@@ -102,23 +107,31 @@ def _result(check: Check, status: str, explanation: str, *, occurrences: list[di
 
 
 def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
-    expected: dict[str, Any] = {"games": list(OFFICIAL_GAMES),
+    custom_subset = config.get("benchmark_scope") == "custom_game_subset"
+    selected_games = list(config.get("games") or []) if custom_subset else list(OFFICIAL_GAMES)
+    expected: dict[str, Any] = {"games": selected_games,
         "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna"}
+    if custom_subset:
+        expected["benchmark_scope"] = "custom_game_subset"
     version = str(config.get("benchmark_version") or "")
     v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
     v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
-    if version in {"V8.7", "V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4", "V8.8.5"}:
+    v888_variants = {"V8.8.8", "V8.8.8-A", "V8.8.8-B", "V8.8.8-C"}
+    tactical_enabled_expected = version != "V8.8.8-A"
+    capability_names = ["entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
+        "semantic_learning", "reusable_behaviors", "productive_persistence",
+        "mechanics_experiments", "continuous_capture"]
+    if tactical_enabled_expected:
+        capability_names.append("tactical_vlm")
+    if version in {"V8.7", "V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4", "V8.8.5", "V8.8.6", "V8.8.7", *v888_variants}:
         expected.update({"agent": "hybrid", "hybrid_config": "V8.1",
             "hybrid_response_mode": "v8.1b-coaching",
             "response_contract_version": "gca-v8.1b-minimal-v1",
             "objective_reward_mode": "coach", "backend": "codex_cli",
             "reasoning_effort": "medium", "model_thinking": "medium",
             "repeat_seed_policy": "same base seed for every repetition",
-            "capabilities": {name: True for name in (
-                "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
-                "semantic_learning", "reusable_behaviors", "productive_persistence",
-                "mechanics_experiments", "continuous_capture", "tactical_vlm")}})
-        if version in {"V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4", "V8.8.5"}:
+            "capabilities": {name: True for name in capability_names}})
+        if version in {"V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4", "V8.8.5", "V8.8.6", "V8.8.7", *v888_variants}:
             expected["artifact_profile"] = "lean"
     elif v82_base:
         expected.update({"runs": 1, "agent": "hybrid", "hybrid_config": "V8.1",
@@ -152,6 +165,10 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
                 "action_rejection_feedback": True,
                 "ocr_backend": "optional local tesseract"}
     mismatches = []
+    if custom_subset and (not selected_games or len(selected_games) != len(set(selected_games))
+                          or not set(selected_games).issubset(OFFICIAL_GAMES)):
+        mismatches.append({"field": "games", "actual": selected_games,
+                           "expected": "a nonempty unique subset of official GGA games"})
     for key, value in expected.items():
         actual = config.get(key)
         if key == "games":
@@ -176,10 +193,21 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     if artifact_profile not in {"lean", "diagnostic"}:
         mismatches.append({"field": "artifact_profile", "actual": artifact_profile,
                            "expected": "lean or diagnostic"})
-    if version in {"V8.7", "V8.8", "V8.8.1"}:
+    if version in {"V8.7", "V8.8", "V8.8.1", *v888_variants}:
         tactical = config.get("tactical_vlm") or {}
-        for key, value in {"enabled": True, "model": "Qwen/Qwen3.5-0.8B",
-                           "precision": "bfloat16", "thinking": "off"}.items():
+        expected_tactical = {"enabled": tactical_enabled_expected, "model": "Qwen/Qwen3.5-0.8B",
+            "precision": "bfloat16", "thinking": "off"}
+        if version in v888_variants:
+            is_improved = version in {"V8.8.8", "V8.8.8-C"}
+            is_baseline = version == "V8.8.8-A"
+            expected_tactical.update({"response_mode": "structured" if is_improved else "numeric",
+                "adaptive_visual_input": is_improved,
+                "max_image_size": [768, 768] if is_improved else [384, 384]})
+            if is_improved:
+                expected_tactical["max_output_tokens"] = 128
+            if is_baseline:
+                expected_tactical["enabled"] = False
+        for key, value in expected_tactical.items():
             if tactical.get(key) != value:
                 mismatches.append({"field": f"tactical_vlm.{key}",
                     "actual": tactical.get(key), "expected": value})
@@ -319,6 +347,95 @@ def _objective_reward_checks(flat: list[dict[str, Any]], config: dict[str, Any],
     for row in statuses:
         row["roadmap_milestone"] = "V8.2"
     return statuses
+
+
+def _strategic_effectiveness_checks(flat: list[dict[str, Any]],
+                                   thresholds: dict[str, float]) -> list[dict[str, Any]]:
+    by_episode: dict[str, list[dict[str, Any]]] = {}
+    for event in flat:
+        by_episode.setdefault(_episode_ref(event), []).append(event)
+    startup: dict[str, Any] = {}
+    startup_failures: list[dict[str, Any]] = []
+    for episode, events in by_episode.items():
+        events.sort(key=lambda row: (row.get("sequence", 0), row.get("timestamp_monotonic", 0)))
+        decisions = [row for row in events if row.get("event_type") == "agent.decision"]
+        provisional = next((row for row in events if row.get("event_type") == "objective.provisional"), None)
+        first_decision = decisions[0] if decisions else None
+        first_observation = next((row for row in events if row.get("event_type") == "observation.available"), None)
+        first_info_event = first_observation or first_decision
+        first_info_t = (first_info_event.get("timestamp_monotonic") if first_info_event else None)
+        routed = [row for row in events if row.get("event_type") == "capability.request_routed"
+            and _payload(row).get("request_type") == "objective_understanding"]
+        initialized = next((row for row in events if row.get("event_type") == "objective.initialized"), None)
+        guidance = next((row for row in events if row.get("event_type") == "strategy.state_modified"
+            and _payload(row).get("component") == "tactical_guidance"), None)
+        first_decision_time = float(first_info_t) if isinstance(first_info_t, (int, float)) else None
+        request_delay = (float(routed[0].get("timestamp_monotonic", 0)) - first_decision_time
+            if routed and first_decision_time is not None else None)
+        objective_delay = _payload(initialized).get("latency_s") if initialized else None
+        guidance_delay = (float(guidance.get("timestamp_monotonic", 0)) - first_decision_time
+            if guidance and first_decision_time is not None else None)
+        row = {"provisional_before_first_decision": bool(provisional and first_decision and
+            provisional.get("sequence", 0) < first_decision.get("sequence", 0) and
+            _payload(provisional).get("available_before_decision")),
+            "objective_request_delay_s": request_delay,
+            "validated_objective_delay_s": objective_delay,
+            "actionable_guidance_delay_s": guidance_delay,
+            "first_observation_id": (_payload(provisional).get("first_observation_id") if provisional else None)}
+        startup[episode] = row
+        if (not row["provisional_before_first_decision"] or
+                request_delay is None or request_delay > thresholds["E-05-request-s"] or
+                not isinstance(objective_delay, (int, float)) or objective_delay > thresholds["E-05-objective-s"] or
+                not isinstance(guidance_delay, (int, float)) or guidance_delay > thresholds["E-05-guidance-s"]):
+            startup_failures.append({"episode_id": episode, "game_id": events[0].get("game_id") if events else None,
+                "event_id": (initialized or provisional or (routed[0] if routed else {})).get("event_id"),
+                "observed": row})
+    startup_status = ("INSUFFICIENT_EVIDENCE" if not startup else
+        "WARNING" if startup_failures else "PASS")
+
+    horizon = float(thresholds["E-06-horizon-s"])
+    guidance_events = [row for row in flat if row.get("event_type") == "strategy.guidance_influence"
+        and (_payload(row).get("applicable") or _payload(row).get("candidate_scores_modified") or
+             _payload(row).get("action_selection_changed"))]
+    progress_events = [row for row in flat if row.get("event_type") in {
+        "learning.objective_reward", "reward.objective_event"} and
+        _payload(row).get("classification") == "beneficial" and
+        _payload(row).get("attributed_execution_ids")]
+    associations = []
+    effectiveness_failures = []
+    for guidance_event in guidance_events:
+        ep = _episode_ref(guidance_event)
+        start = guidance_event.get("elapsed_gameplay_s")
+        subsequent = [event for event in progress_events if _episode_ref(event) == ep and
+            isinstance(start, (int, float)) and isinstance(event.get("elapsed_gameplay_s"), (int, float)) and
+            0 <= float(event["elapsed_gameplay_s"]) - float(start) <= horizon]
+        associations.append({"episode_id": ep, "guidance_event_id": guidance_event.get("event_id"),
+            "guidance_request_id": (guidance_event.get("correlations") or {}).get("request_id"),
+            "objective_progress_events": [event.get("event_id") for event in subsequent]})
+        if not subsequent:
+            effectiveness_failures.append({"event_id": guidance_event.get("event_id"),
+                "episode_id": guidance_event.get("episode_id"),
+                "game_id": guidance_event.get("game_id"),
+                "timestamp_monotonic": guidance_event.get("timestamp_monotonic"),
+                "elapsed_gameplay_s": guidance_event.get("elapsed_gameplay_s")})
+    positive = sum(bool(row["objective_progress_events"]) for row in associations)
+    observed = {"applicable_guidance_events": len(guidance_events),
+        "guidance_followed_by_attributed_progress": positive,
+        "association_rate": positive / len(associations) if associations else None,
+        "horizon_s": horizon, "associations": associations[:32],
+        "interpretation": "temporal association only; no causal claim"}
+    effectiveness_status = "INSUFFICIENT_EVIDENCE" if not guidance_events else "PASS" if positive else "WARNING"
+    return [
+        _result(CHECK_BY_ID["E-05"], startup_status,
+            "Per-episode objective initialization timing compared with 2s/15s/20s targets.",
+            occurrences=startup_failures, observed={"episodes": startup,
+                "targets_s": {"request": thresholds["E-05-request-s"],
+                    "objective": thresholds["E-05-objective-s"],
+                    "guidance": thresholds["E-05-guidance-s"]}}),
+        _result(CHECK_BY_ID["E-06"], effectiveness_status,
+            "Applicable strategic guidance followed by attributable beneficial objective reward within the window.",
+            occurrences=effectiveness_failures, observed=observed),
+    ]
 
 
 def _reward_score_alignment(flat: list[dict[str, Any]], *, min_pairs: int,
@@ -605,6 +722,46 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             "in_episode_parse_failures": in_episode_parse_failures,
             "post_episode_parse_failures": len(post_episode_parse_failures)}))
 
+    tactical_cfg = config.get("tactical_vlm") or {}
+    tactical_metrics = ((results.get("hybrid_metrics") or {}).get("tactical_vlm") or {})
+    if not tactical_cfg.get("enabled"):
+        checks.append(_result(CHECK_BY_ID["T-04"], "NOT_APPLICABLE",
+            "Tactical inference is explicitly disabled in this configuration."))
+        checks.append(_result(CHECK_BY_ID["T-05"], "NOT_APPLICABLE",
+            "Tactical inference is explicitly disabled in this configuration."))
+    else:
+        stage_rows = tactical_metrics.get("stage_latency_s") or {}
+        age = stage_rows.get("capture_to_arbitration_s") or tactical_metrics.get("recommendation_age_s") or {}
+        age_p95 = age.get("p95") if isinstance(age, dict) else None
+        submitted = int(tactical_metrics.get("submitted", 0) or 0)
+        successful = int(tactical_metrics.get("valid", 0) or 0)
+        timing_present = bool(stage_rows and isinstance(age_p95, (int, float)))
+        freshness_status = ("FAIL" if isinstance(age_p95, (int, float)) and age_p95 >= .2 else
+            "PASS" if timing_present and successful else
+            "WARNING" if submitted and not successful else "INSUFFICIENT_EVIDENCE")
+        checks.append(_result(CHECK_BY_ID["T-04"], freshness_status,
+            f"Capture-to-arbitration p95 is {age_p95 if age_p95 is not None else 'unavailable'} s; "
+            f"successful requests {successful}/{submitted}; stage samples "
+            f"{sum(int((row or {}).get('count', 0) or 0) for row in stage_rows.values() if isinstance(row, dict))}.",
+            observed={"stage_latency_s": stage_rows, "recommendation_age_s": age,
+                "submitted": submitted, "successful": successful}))
+        selections = tactical_metrics.get("selection_events") or []
+        recommendations = tactical_metrics.get("recommendation_events") or []
+        outcomes = tactical_metrics.get("outcome_events") or []
+        changed = sum(bool(row.get("changed_cpu_decision")) for row in selections if isinstance(row, dict))
+        dispatched = int(tactical_metrics.get("dispatched", 0) or 0)
+        result = {"recommendations": len(recommendations), "cpu_agreement": int(tactical_metrics.get("cpu_agreement", 0) or 0),
+            "selected": int(tactical_metrics.get("selected", 0) or 0), "changed_cpu_decision": changed,
+            "dispatched": dispatched, "outcomes": len(outcomes),
+            "outcomes_by_class": {label: sum(row.get("classification") == label for row in outcomes
+                if isinstance(row, dict)) for label in ("positive", "negative", "neutral", "unknown")},
+            "abstention_reasons": tactical_metrics.get("abstention_reasons", {}),
+            "visual_view_counts": tactical_metrics.get("visual_view_counts", {})}
+        checks.append(_result(CHECK_BY_ID["T-05"], "PASS" if outcomes else
+            "WARNING" if successful and dispatched else "INSUFFICIENT_EVIDENCE",
+            "Reports recommendation agreement, changed selections, physical dispatch and attributed outcome separately.",
+            observed=result))
+
     requests = [e for e in flat if e.get("event_type") == "model.request.created"]
     responses = [e for e in flat if e.get("event_type") == "model.response"]
     response_ids = {str((e.get("correlations") or {}).get("request_id") or _payload(e).get("request_id")) for e in responses}
@@ -838,7 +995,37 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     checks.append(_result(CHECK_BY_ID["E-04"], "WARNING" if any(v > thresholds["E-04"] for v in valid.values()) else
         "PASS" if valid and len(valid) == (objective.get("observed") or {}).get("episodes_with_decisions") else "INSUFFICIENT_EVIDENCE",
         f"First committed objective per episode, threshold {thresholds['E-04']} seconds.", observed=valid))
+    checks.extend(_strategic_effectiveness_checks(flat, thresholds))
     for row in checks[-4:]:
         row["roadmap_milestone"] = "V8.0" if row["check_id"] == "E-04" else "V8.1"
     checks.extend(_objective_reward_checks(flat, config, thresholds))
+    context_rows = [row for row in flat if row.get("event_type") in {
+        "learning.scene_transition", "learning.context_reused", "learning.context_invalidated",
+        "learning.action_trial"}]
+    malformed_context_rows = []
+    for row in context_rows:
+        payload = _payload(row)
+        event_type = row.get("event_type")
+        if event_type == "learning.scene_transition" and payload.get("learning_preserved") is not True:
+            malformed_context_rows.append(row)
+        elif event_type == "learning.context_reused" and (
+                not payload.get("source_context") or not payload.get("requested_context") or
+                not isinstance(payload.get("similarity_confidence"), (int, float))):
+            malformed_context_rows.append(row)
+        elif event_type == "learning.context_invalidated" and (
+                not payload.get("candidate_id") or not payload.get("reward_event_id") or
+                not payload.get("reason")):
+            malformed_context_rows.append(row)
+        elif event_type == "learning.action_trial" and payload.get("event") == "ended" and (
+                not payload.get("interruption_reason") or
+                not isinstance(payload.get("actual_duration_s"), (int, float))):
+            malformed_context_rows.append(row)
+    checks.append(_result(CHECK_BY_ID["F9-05"],
+        "FAIL" if malformed_context_rows else "PASS" if context_rows else "INSUFFICIENT_EVIDENCE",
+        "Context retention, compatible knowledge reuse, and interruptible trial lifecycle evidence.",
+        occurrences=malformed_context_rows, observed={"events": len(context_rows),
+            "malformed": len(malformed_context_rows),
+            "scene_transitions": sum(row.get("event_type") == "learning.scene_transition" for row in context_rows),
+            "context_reuses": sum(row.get("event_type") == "learning.context_reused" for row in context_rows),
+            "trial_events": sum(row.get("event_type") == "learning.action_trial" for row in context_rows)}))
     return checks

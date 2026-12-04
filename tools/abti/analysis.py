@@ -779,9 +779,28 @@ def _reference_info(results: dict[str, Any], config: dict[str, Any], references:
                 int(tactical_metrics.get("valid", 0) or 0) > 0)
             return bool(tactical_cfg.get("enabled") and ownership_available and
                 warmup_available and successful_gameplay)
-        capability_compatible = (
-            (config.get("capabilities") or {}) == (old_config.get("capabilities") or {}) and
-            tactical_operational(config, current_metrics) == tactical_operational(old_config, old_metrics))
+        current_version = str(config.get("benchmark_version") or "")
+        old_version = str(old_config.get("benchmark_version") or "")
+        matched_tactical_versions = {"V8.8.8-A", "V8.8.8-B", "V8.8.8-C"}
+        tactical_ablation_pair = (current_version in matched_tactical_versions and
+                                  old_version in matched_tactical_versions)
+        if tactical_ablation_pair:
+            current_caps = dict(config.get("capabilities") or {})
+            old_caps = dict(old_config.get("capabilities") or {})
+            current_caps.pop("tactical_vlm", None)
+            old_caps.pop("tactical_vlm", None)
+            current_is_a = current_version == "V8.8.8-A"
+            old_is_a = old_version == "V8.8.8-A"
+            treatment_ready = (
+                (not (config.get("tactical_vlm") or {}).get("enabled") if current_is_a else
+                 tactical_operational(config, current_metrics)) and
+                (not (old_config.get("tactical_vlm") or {}).get("enabled") if old_is_a else
+                 tactical_operational(old_config, old_metrics)))
+            capability_compatible = current_caps == old_caps and treatment_ready
+        else:
+            capability_compatible = (
+                (config.get("capabilities") or {}) == (old_config.get("capabilities") or {}) and
+                tactical_operational(config, current_metrics) == tactical_operational(old_config, old_metrics))
         expected = (protocol_same and current_complete and old_complete and capability_compatible and
                     not current_invalid and not _profile_mismatches(old_config))
         old_rows = _result_game_rows(old)
@@ -811,6 +830,7 @@ def _reference_info(results: dict[str, Any], config: dict[str, Any], references:
             "reference_status": old.get("status", "unknown"),
             "reference_complete": old_complete, "current_complete": current_complete,
             "capability_compatible": capability_compatible,
+            "tactical_ablation_comparison": tactical_ablation_pair,
             "current_tactical_operational": tactical_operational(config, current_metrics),
             "reference_tactical_operational": tactical_operational(old_config, old_metrics),
             "classification": "controlled_comparison" if expected else
@@ -877,7 +897,8 @@ def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malform
     return {"episodes": len(events_by_episode), "events": total, "malformed_lines": malformed}, games
 
 
-def _score_distributions(results: dict[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
+def _score_distributions(results: dict[str, Any], games: list[str] | tuple[str, ...] | None = None
+                        ) -> dict[str, dict[str, dict[str, Any]]]:
     runs = [row for row in results.get("runs", []) if isinstance(row, dict)]
     def summarize(values: list[float]) -> dict[str, Any]:
         if not values:
@@ -892,7 +913,7 @@ def _score_distributions(results: dict[str, Any]) -> dict[str, dict[str, dict[st
     aggregate_values = [float(run["aggregate_score"]) for run in runs
         if isinstance(run.get("aggregate_score"), (int, float)) and math.isfinite(run["aggregate_score"])]
     result["Aggregate"]["normalized"] = summarize(aggregate_values)
-    for game in OFFICIAL_GAME_ORDER:
+    for game in (games or OFFICIAL_GAME_ORDER):
         game_runs = [item for run in runs for item in run.get("games", [])
                      if isinstance(item, dict) and item.get("game_id") == game]
         result[game] = {}
@@ -907,13 +928,14 @@ def _benchmark_report(data: dict[str, Any]) -> str:
     benchmark, config, metrics = data["benchmark"], data["benchmark"]["config"], data["benchmark"]["metrics"]
     lines = ["# Benchmark Report", "", "## Configuration", "", f"- Validity: **{data['configuration_validity']}**",
         f"- Version / run: `{config.get('benchmark_version')}` / `{config.get('run_id')}`",
+        f"- Scope: `{config.get('benchmark_scope', 'standard_four_game')}`",
         f"- Games / duration / runs / seed / headless: `{config.get('games')}` / `{config.get('duration_s_per_game')}s` / `{config.get('runs')}` / `{config.get('seed')}` / `{config.get('headless')}`",
         f"- Execution profile: `{config.get('hybrid_config') or config.get('agent')}` / `{config.get('hybrid_response_mode') or 'N/A'}`",
         f"- Artifact profile: `{config.get('artifact_profile', 'diagnostic (legacy)')}`",
         f"- Model: `{config.get('model')}` / `{config.get('reasoning_effort') or config.get('model_thinking')}`; backend `{config.get('backend')}`",
         f"- Source revision: `{config.get('source_revision') or 'N/A'}`", "", "## Scores", "",
         "| Game | Status | Raw | Normalized | Duration (s) | Model calls | Errors | Timeouts |", "|---|---|---:|---:|---:|---:|---:|---:|"]
-    for game in OFFICIAL_GAME_ORDER:
+    for game in (config.get("games") or OFFICIAL_GAME_ORDER):
         row = benchmark["games"].get(game,{})
         lines.append(f"| {game} | {row.get('status','missing')} | {row.get('raw_score','N/A')} | {row.get('normalized_score','N/A')} | {row.get('duration_s','N/A')} | {row.get('model_calls','N/A')} | {row.get('execution_errors',0)} | {row.get('decision_timeouts',0)} |")
     distributions = data.get("score_distributions") or {}
@@ -938,7 +960,9 @@ def _benchmark_report(data: dict[str, Any]) -> str:
             value = row.get(key)
             lines.append(f"- {key}: `{json.dumps(value, sort_keys=True) if value is not None else 'N/A'}`")
         lines.append("")
-    lines += ["", f"Official aggregate: **{benchmark.get('aggregate_score','N/A')}**; scoring coverage `{benchmark.get('scoring_coverage','N/A')}`.", "",
+    aggregate_label = ("Selected-game mean (custom subset)" if
+        config.get("benchmark_scope") == "custom_game_subset" else "Official aggregate")
+    lines += ["", f"{aggregate_label}: **{benchmark.get('aggregate_score','N/A')}**; scoring coverage `{benchmark.get('scoring_coverage','N/A')}`.", "",
         "## Performance and inference", "", "| Metric | Value |", "|---|---|"]
     for key in ("latency_s","effective_actions","effective_actions_per_s","model_calls","tokens","execution_errors","decision_timeouts","episodes","duration_s"):
         if key in metrics: lines.append(f"| {key} | `{json.dumps(metrics[key],sort_keys=True) if isinstance(metrics[key],(dict,list)) else metrics[key]}` |")
@@ -975,11 +999,30 @@ def _benchmark_report(data: dict[str, Any]) -> str:
                 f"{frequencies.get('tactical_successful', 'N/A')} |")
     tactical = (benchmark.get("hybrid_metrics") or {}).get("tactical_vlm")
     if tactical:
+        recommendation_events = tactical.get("recommendation_events") or []
+        selection_events = tactical.get("selection_events") or []
+        outcome_events = tactical.get("outcome_events") or []
+        proposal_kinds: dict[str, int] = {}
+        for event in recommendation_events:
+            kind = str(event.get("kind") or "unknown")
+            proposal_kinds[kind] = proposal_kinds.get(kind, 0) + 1
+        changed_decisions = sum(bool(event.get("changed_cpu_decision"))
+                                for event in selection_events)
+        outcome_classes: dict[str, int] = {}
+        for event in outcome_events:
+            label = str(event.get("classification") or "unknown")
+            outcome_classes[label] = outcome_classes.get(label, 0) + 1
+        stages = tactical.get("stage_latency_s") or {}
         lines += ["", "## Tactical VLM", "",
             f"Server `{(config.get('tactical_vlm') or {}).get('server_ownership', 'unknown')}`; warm-up `{((config.get('tactical_vlm') or {}).get('warmup') or {}).get('status', 'not recorded')}`; model `{(config.get('tactical_vlm') or {}).get('model', 'N/A')}`; startup error `{(config.get('tactical_vlm') or {}).get('server_error', 'none')}`.",
             f"Requests `{tactical.get('requests')}`; valid / invalid / expired / abstained `{tactical.get('valid')}` / `{tactical.get('invalid')}` / `{tactical.get('expired')}` / `{tactical.get('abstained')}`; errors `{tactical.get('errors')}`.",
             f"Latency mean / p95 / p99 `{(tactical.get('latency_s') or {}).get('mean')}` / `{(tactical.get('latency_s') or {}).get('p95')}` / `{(tactical.get('latency_s') or {}).get('p99')}` seconds; recommendation age mean / p95 `{(tactical.get('recommendation_age_s') or {}).get('mean')}` / `{(tactical.get('recommendation_age_s') or {}).get('p95')}` seconds.",
             f"CPU agreement `{tactical.get('cpu_agreement')}`; accepted / selected / dispatched `{tactical.get('accepted')}` / `{tactical.get('selected')}` / `{tactical.get('dispatched')}`; text / image / output tokens `{tactical.get('text_input_tokens')}` / `{tactical.get('image_tokens')}` / `{tactical.get('output_tokens')}`.",
+            f"Proposal kinds `{json.dumps(proposal_kinds, sort_keys=True)}`; CPU decisions changed by tactical input `{changed_decisions}` / `{len(selection_events)}`; attributed outcomes `{json.dumps(outcome_classes, sort_keys=True)}`.",
+            f"Abstention reasons `{json.dumps(tactical.get('abstention_reasons', {}), sort_keys=True)}`; visual views `{json.dumps(tactical.get('visual_view_counts', {}), sort_keys=True)}`; validated visual findings `{len(tactical.get('visual_findings') or [])}`.",
+            "Processing latency (mean / p95 / p99 seconds): " + "; ".join(
+                f"{name} {stats.get('mean', 'N/A')} / {stats.get('p95', 'N/A')} / {stats.get('p99', 'N/A')}"
+                for name, stats in sorted(stages.items())),
             f"GPU telemetry available: `{tactical.get('gpu_telemetry_available')}`."]
     storage = benchmark.get("artifact_storage") or {}
     lines += ["", "## Artifact and instrumentation footprint", "",
@@ -1531,7 +1574,7 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
     checks=run_checks(events_by_episode,config=config,results=results,references=refs,malformed=malformed,thresholds=thresholds,episode_paths=episode_paths)
     trace_summary, per_game = _summarize_trace(events_by_episode, malformed)
     games=_result_games(results)
-    score_distributions = _score_distributions(results)
+    score_distributions = _score_distributions(results, config.get("games"))
     for game,row in games.items():
         summary = per_game.setdefault(game, {})
         hybrid = row.get("hybrid") or {}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import math
 from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -19,6 +20,7 @@ from harnesses.base import ActionOutcome, HarnessObservation
 class VisualMemoryItem:
     t: float
     observation_id: str
+    captured_at_monotonic_s: float | None
     screenshot: Path
     scene_id: str | None
     fingerprint: str
@@ -53,6 +55,122 @@ class ActionEffect:
     trial_id: str | None = None
     objective_id: str | None = None
     target_id: str | None = None
+    causal_status: str = "unknown"
+    attribution_confidence: float = 0.0
+    entity_changes: tuple[dict[str, Any], ...] = ()
+    source_capture_timestamp: float | None = None
+    post_observation_id: str | None = None
+    post_capture_timestamp: float | None = None
+    physical_dispatch_ids: tuple[str, ...] = ()
+    pre_entities: tuple[dict[str, Any], ...] = ()
+    post_entities: tuple[dict[str, Any], ...] = ()
+
+
+class ActionEffectRelationshipMemory:
+    """Episode-local repeated evidence linking dispatched actions to entity changes."""
+
+    def __init__(self, *, capacity: int = 256):
+        self.capacity = max(16, int(capacity))
+        self.relationships: dict[str, dict[str, Any]] = {}
+        self.environmental_motion: dict[str, list[float]] = {}
+
+    def reset(self) -> None:
+        self.relationships.clear()
+        self.environmental_motion.clear()
+
+    @staticmethod
+    def _role(row: dict[str, Any]) -> str:
+        return str(row.get("semantic_role") or row.get("entity_type") or "entity")
+
+    def observe(self, *, previous: dict[str, dict[str, Any]], current: dict[str, dict[str, Any]],
+                dispatches: list[dict[str, Any]], scene_id: str,
+                timestamp_uncertain: bool = False) -> tuple[list[dict[str, Any]], str, float]:
+        changes: list[dict[str, Any]] = []
+        for track_id in set(previous) | set(current):
+            before, after = previous.get(track_id), current.get(track_id)
+            if before is None:
+                changes.append({"track_id": track_id, "role": self._role(after or {}),
+                                "effect": "appeared", "delta": None})
+            elif after is None:
+                changes.append({"track_id": track_id, "role": self._role(before),
+                                "effect": "disappeared", "delta": None})
+            else:
+                old, new = before.get("centroid"), after.get("centroid")
+                if (isinstance(old, (list, tuple)) and isinstance(new, (list, tuple)) and
+                        len(old) >= 2 and len(new) >= 2):
+                    dx, dy = float(new[0]) - float(old[0]), float(new[1]) - float(old[1])
+                    if math.hypot(dx, dy) >= 2.0:
+                        changes.append({"track_id": track_id, "role": self._role(after),
+                                        "effect": "displaced", "delta": [dx, dy]})
+        # No dispatched action is an environmental observation, never a positive
+        # action reward. It establishes a per-role autonomous-motion baseline.
+        if not dispatches:
+            for change in changes:
+                delta = change.get("delta")
+                if change["effect"] == "displaced" and delta:
+                    values = self.environmental_motion.setdefault(change["role"], [0.0, 0.0, 0.0])
+                    values[0] += float(delta[0]); values[1] += float(delta[1]); values[2] += 1.0
+            return changes, "environmental" if changes else "unknown", 0.0
+        trials = {str(item.get("trial_id") or item.get("candidate_trial_id") or
+                      item.get("execution_id") or "") for item in dispatches}
+        trials.discard("")
+        if timestamp_uncertain or len(trials) != 1:
+            return changes, "uncertain", 0.0
+        if not changes:
+            candidates = {str(item.get("candidate_id") or "") for item in dispatches}
+            for record in self.relationships.values():
+                if record["scene_id"] == scene_id and record["candidate_id"] in candidates:
+                    record["contradictions"] += 1
+                    record["confidence"] = max(.05, float(record["confidence"]) - .16)
+            return [], "neutral", .55
+        supported_changes = []
+        action_text = " ".join(str(item.get(name, "")) for item in dispatches
+                                for name in ("action", "key", "candidate_id")).casefold()
+        for change in changes:
+            if change["role"] == "player":
+                supported_changes.append(change)
+                continue
+            delta = change.get("delta") or (0.0, 0.0)
+            magnitude = math.hypot(float(delta[0]), float(delta[1]))
+            baseline = self.environmental_motion.get(change["role"])
+            baseline_magnitude = (math.hypot(baseline[0] / baseline[2], baseline[1] / baseline[2])
+                                  if baseline and baseline[2] else 0.0)
+            interaction = any(word in action_text for word in
+                              ("attack", "shoot", "click", "interact", "fire"))
+            if interaction and magnitude > baseline_magnitude + 1.0:
+                supported_changes.append(change)
+        if not supported_changes:
+            return changes, "uncertain", .25
+        changes = supported_changes
+        confidence = .55 if len(dispatches) == 1 else .65
+        for dispatch in dispatches:
+            candidate = str(dispatch.get("candidate_id") or "")
+            if not candidate:
+                continue
+            for change in changes:
+                key = f"{scene_id}|{candidate}|{change['role']}|{change['effect']}"
+                record = self.relationships.setdefault(key, {"candidate_id": candidate,
+                    "scene_id": scene_id, "role": change["role"], "effect": change["effect"],
+                    "support": 0, "contradictions": 0, "confidence": 0.0,
+                    "last_observation_id": None})
+                record["support"] += 1
+                record["confidence"] = min(.98, .45 + .12 * record["support"] -
+                                           .18 * record["contradictions"])
+        if len(self.relationships) > self.capacity:
+            weakest = min(self.relationships, key=lambda key: (
+                self.relationships[key]["confidence"], self.relationships[key]["support"]))
+            self.relationships.pop(weakest, None)
+        return changes, "action_attributed", confidence
+
+    def preferences(self, scene_id: str) -> dict[str, float]:
+        result: dict[str, float] = {}
+        for item in self.relationships.values():
+            if item["scene_id"] != scene_id or item["support"] < 2 or item["confidence"] < .65:
+                continue
+            candidate = item["candidate_id"]
+            result[candidate] = max(result.get(candidate, 0.0),
+                                   min(.25, float(item["confidence"]) * .25))
+        return result
 
 
 class TemporalVisualMemory:
@@ -74,6 +192,8 @@ class TemporalVisualMemory:
         self._seen_event_ids: set[str] = set()
         self._seen_order: deque[str] = deque(maxlen=10_000)
         self.last_batch_effects: list[ActionEffect] = []
+        self.action_effect_relationships = ActionEffectRelationshipMemory()
+        self._last_entity_snapshot: dict[str, dict[str, Any]] = {}
 
     def _remember_id(self, value: str) -> bool:
         if value in self._seen_event_ids:
@@ -108,6 +228,8 @@ class TemporalVisualMemory:
         self._seen_event_ids.clear()
         self._seen_order.clear()
         self.last_batch_effects.clear()
+        self.action_effect_relationships.reset()
+        self._last_entity_snapshot.clear()
 
     def mark_strategically_relevant(self, observation_id: str) -> None:
         """Pin a bounded representative screenshot used to start a VLM strategy request."""
@@ -135,7 +257,8 @@ class TemporalVisualMemory:
             self._representative.pop(removable)
 
     def observe(self, observation: HarnessObservation, *, visual_features: Any = None,
-                require_dispatched_input: bool = False) -> ActionEffect | None:
+                require_dispatched_input: bool = False,
+                entities: list[dict[str, Any]] | None = None) -> ActionEffect | None:
         self.last_batch_effects = []
         if observation.screenshot_path is None and observation.visual_frame is None:
             return None
@@ -152,14 +275,19 @@ class TemporalVisualMemory:
         current = VisualMemoryItem(
             t=observation.t,
             observation_id=observation.observation_id or f"step:{observation.step_index}",
+            captured_at_monotonic_s=observation.captured_at_monotonic_s,
             screenshot=Path(screenshot_path),
             scene_id=observation.scene_id,
             fingerprint=fingerprint,
         )
         previous = self._last
+        current_entities = {str(row.get("track_id")): dict(row) for row in (entities or ())
+                            if isinstance(row, dict) and row.get("track_id") and
+                            float(row.get("confidence", 0.0)) >= .6 and
+                            int(row.get("missed_observations", 0)) == 0}
         effect = None
-        if previous is not None and observation.action_outcome is not None:
-            outcome = observation.action_outcome
+        if previous is not None:
+            outcome = observation.action_outcome or ActionOutcome()
             for event in outcome.execution_events:
                 event_id = str(event.get("event_id") or (
                     f"{event.get('execution_id')}:{event.get('state')}:{event.get('completed_at_monotonic_s', event.get('started_at_monotonic_s', event.get('scheduled_at_monotonic_s')))}"))
@@ -167,6 +295,27 @@ class TemporalVisualMemory:
                     self._execution_history.append({**event, "event_id": event_id,
                                                     "observation_interval": observation.observation_id})
             changed = current.fingerprint != previous.fingerprint
+            dispatches = []
+            capture_s = observation.captured_at_monotonic_s
+            executions_by_id = {str(item.get("execution_id")): item
+                for item in outcome.execution_events if item.get("execution_id")}
+            for event in outcome.input_events:
+                stamp = next((event.get(name) for name in ("input_dispatch_monotonic_s",
+                    "dispatch_monotonic_s", "dispatched_at_monotonic_s")
+                    if isinstance(event.get(name), (int, float))), None)
+                if stamp is not None and capture_s is not None and stamp <= capture_s:
+                    execution = executions_by_id.get(str(event.get("execution_id")), {})
+                    dispatches.append({**execution, **event})
+            for event in outcome.execution_events:
+                if not (event.get("held_keys") or event.get("held_buttons")):
+                    continue
+                stamp = event.get("started_at_monotonic_s")
+                if stamp is not None and capture_s is not None and stamp <= capture_s:
+                    dispatches.append(dict(event))
+            entity_changes, causal_status, causal_confidence = self.action_effect_relationships.observe(
+                previous=self._last_entity_snapshot, current=current_entities,
+                dispatches=dispatches, scene_id=str(observation.scene_id or "unknown"),
+                timestamp_uncertain=observation.capture_timestamp_uncertain)
             scene_changed = bool(current.scene_id and previous.scene_id and
                                 current.scene_id != previous.scene_id)
             if not scene_changed and self._last_observed_scene is not None:
@@ -260,6 +409,17 @@ class TemporalVisualMemory:
                     trial_id=(str(execution.get("trial_id") or execution.get("candidate_trial_id") or "") or None),
                     objective_id=(str(execution.get("objective_id") or "") or None),
                     target_id=(str(target_id or "") or None),
+                    causal_status=causal_status,
+                    attribution_confidence=causal_confidence,
+                    entity_changes=tuple(entity_changes),
+                    source_capture_timestamp=(previous.captured_at_monotonic_s if previous else None),
+                    post_observation_id=current.observation_id,
+                    post_capture_timestamp=observation.captured_at_monotonic_s,
+                    physical_dispatch_ids=tuple(str(item.get("physical_dispatch_id") or
+                        item.get("event_id")) for item in dispatches
+                        if item.get("physical_dispatch_id") or item.get("event_id")),
+                    pre_entities=tuple(self._last_entity_snapshot.values()),
+                    post_entities=tuple(current_entities.values()),
                 )
                 self._effects.append(effect)
                 self.last_batch_effects.append(effect)
@@ -278,6 +438,7 @@ class TemporalVisualMemory:
                 # Preserve the episode's initial image and newest strategic landmarks.
                 self._representative.pop(1 if len(self._representative) > 1 else 0)
         self._last = current
+        self._last_entity_snapshot = current_entities
         self._last_observed_scene = observation.scene_id
         return effect
 

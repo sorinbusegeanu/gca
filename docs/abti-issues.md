@@ -17,6 +17,13 @@ structured analysis. Integrate updates here after review.
 | V883-03 · Managed Qwen server warm-up cannot find ninja | DEFECT / high | F7 | 20261203_1738 / 20261203_1738 | All four games | V8.8.3 / V8.8.3 | fixed; local backend smoke passed | No |
 | V883-04 · Cavebots missed-boundary cause unmeasured | INVESTIGATION / high | F7 | 20261203_1738 / 20261203_1738 | Cavebots | V8.8.3 / V8.8.3 | investigating | Yes |
 | V883-05 · Persistent rejection cues can be re-credited | DEFECT / medium | F4, F9 | 20261203_1738 / 20261203_1738 | Cavebots | V8.8.3 / V8.8.3 | implemented; benchmark verification pending | No |
+| V886-01 · Objective regression masked by visual novelty/control | DEFECT / high | F8, F9 | 20261204 / 20261204_0754 | All games | V8.8.6 / V8.8.6 | implemented; unit-tested; live reward influence unverified (no objective reward events) | Yes |
+| V886-02 · Candidate scoring bypasses rejection eligibility | DEFECT / high | F4, F7, F9 | 20261204 / 20261204_0754 | All games | V8.8.6 / V8.8.6 | implemented; unit-tested; live rejection effect unverified (cue unattributed) | Yes |
+| V886-03 · Visual difference used as action-effect evidence | CAPABILITY_GAP / high | F3, F4, F8, F9 | 20261204 / 20261204_0754 | All games | V8.8.6 / V8.8.6 | implemented; unit-tested; no confirmed action/entity relationships in live trace | Yes |
+| V887-01 · Objective indicator discovery does not reach healthy measurement and reward learning | CAPABILITY_GAP / high | F1, F2, F8, F9 | 20261204 / 20261204_0917 | All games | V8.8.5 / V8.8.7 | 10 definitions registered and 328 records emitted, but zero valid measurements, attributed rewards or CPU updates; current-image alias and partial-objective validation corrected after this run; live verification pending | Yes |
+| V887-02 · Focused strategic requests dominate routine coaching | DEFECT / high | F5, F7 | 20261204 / 20261204_0917 | All games | V8.8.5 / V8.8.7 | 87 requests: 39 strategy reassessment, 17 indicator, 15 lifecycle, 10 objective, 4 routine coaching, 2 mechanics; fairness slots exist but routine coaching remains low; refine from fresh evidence | Yes |
+| V887-03 · Diagnostic responses replace or expire persistent gameplay guidance | DEFECT / high | F5, F7, F9 | 20261204 / 20261204_0917 | All games | V8.8.5 / V8.8.7 | state isolation passes tests; 2,942 candidate-score changes and 1,753 selection changes were recorded; objective-progress effectiveness unverified because no attributable rewards | Yes |
+| V887-04 · Strategic objective and guidance initialization is too slow | PERFORMANCE / high | F1, F5 | 20261204 / 20261204_0917 | All games | V8.8.5 / V8.8.7 | provisional objective preceded all first decisions; validated objective in 3/4 episodes at 25.2–94.8s, guidance in 17.4–36.2s; E-05 targets not consistently met | Yes |
 
 ## V81-01 · Coaching duration omission
 
@@ -275,3 +282,58 @@ look like implementation defects (for example R-09/R-10 with no qualifying
 failure events). The summary now prioritizes only FAIL/WARNING outcomes and lists
 insufficient-evidence checks separately under “Evidence gaps for future
 validation.” A focused regression verifies the distinction.
+
+## V8.8.6 CPU learning corrections
+
+The CPU selector previously gave untried actions infinite UCB scores, allowed
+mechanics preferences to inject million-point scores, and had separate survival,
+behavior, mechanics and stagnation paths with inconsistent rejection filtering.
+Objective reward was consulted only when a CPU visual trial count was already
+nonzero. Generic visual change or stagnation could also enter ineffective-action
+assessment despite not establishing objective benefit or failure.
+
+V8.8.6 centralizes finite candidate scores and rejection eligibility, ranks
+objective progress independently of CPU visual trials, records unavailable
+measurement state as unknown, and bounds exploration and controllability. The
+entity-effect learner compares tracked state changes with idle environmental
+motion and requires repeated, uniquely dispatched trial evidence before a
+relationship affects later selection. V886-01–03 remain open until benchmark
+evidence establishes objective pipeline availability, rejection impact and
+causal attribution behavior in gameplay.
+
+### Run `20261204_0754` evidence update
+
+The four 300-second episodes completed with 4/4 score coverage and aggregate
+`0.06581506081946223`. This run did not provide an equivalent operational
+comparison with V8.8.5: tactical SGLang failed to start, resulting in zero tactical
+requests and 5,996 skips. Objective and indicator discovery requests ran in all
+games. Seven distinct indicators have authoritative registration events across
+Asteroid Capitalist (2), Cavebots (3) and Off Line (2); Blarglike recorded 25
+accepted proposals without a registration event. There were zero objective reward
+events and no objective-attributed learning updates. Three games had no confirmed
+active gameplay, and Off Line was recovery-exhausted for 98.6% of its episode.
+
+The result summary reports 6,226 action-effect samples and 1,157
+learned-penalty selection changes. Embedded decision traces contain 6,230 action
+effect records, no entity changes, and no confirmed causal action/entity
+relationships. The one Cavebots cue described the defeat outcome rather than
+rejection of an action; it had no eligible dispatch and was correctly left
+unattributed. Per-candidate score components were not retained in the lean trace,
+so live influence is not directly auditable. These are limitations of this
+validation run, not evidence that the deterministic fixes failed. Keep all three
+issues open and require an operationally matched run with objective measurements,
+attributed effects, rejection opportunities and persisted score-component evidence.
+
+## V8.8.8 tactical evaluation
+
+V8.8.8 adds deterministic ABTI checks T-04 and T-05. T-04 records the complete
+tactical processing stages and compares p95 capture-to-arbitration age with the
+initial 200ms target. T-05 distinguishes CPU agreement from changed selections,
+physical dispatches and attributed positive/negative/neutral/unknown outcomes;
+it also summarizes abstention reasons and adaptive visual coverage. The matched
+A/B/C benchmark runs will establish whether each enabled server was operational.
+An enabled-but-failed tactical server is retained as a degraded run and excluded
+from operational tactical comparisons. The 512px and 768px crops are bundled in
+profile C, so this experiment does not attribute a score difference to one crop
+resolution independently. See `docs/experiments/V8.8.8.md` for implementation
+and validation status.

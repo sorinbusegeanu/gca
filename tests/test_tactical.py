@@ -14,36 +14,55 @@ from harnesses.cpu.frames import CapturedFrame, preprocess_frame
 from harnesses.cpu.adaptive_explorer import AdaptiveExplorer
 from harnesses.tactical import (
     TACTICAL_SYSTEM_PROMPT, TacticalConfig, TacticalHTTPClient, TacticalServerManager, TacticalWorker,
-    build_tactical_context, encode_tactical_image, parse_tactical_alias,
+    build_tactical_context, build_tactical_views, encode_tactical_image,
+    parse_tactical_alias, parse_tactical_response, TacticalRecommendation,
 )
 
 
-def test_tactical_profile_is_sglang_bf16_and_v883_is_canonical():
+def test_tactical_profile_is_sglang_bf16_and_v888_is_canonical():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V8.8.5"
+    assert DEFAULT_CURRENT_VERSION == "V8.8.8"
     profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True
     assert _version_execution_profile("V8.7")["capabilities"]["tactical_vlm"] is True
 
 
+def test_v888_matched_profiles_keep_only_tactical_variant_different():
+    a = _version_execution_profile("V8.8.8-A")
+    b = _version_execution_profile("V8.8.8-B")
+    c = _version_execution_profile("V8.8.8-C")
+    assert a["capabilities"]["tactical_vlm"] is False and a["tactical_vlm"] is False
+    assert b["capabilities"]["tactical_vlm"] is True and b["tactical_response_mode"] == "numeric"
+    assert b["tactical_max_image"] == 384 and not b["tactical_adaptive_visual_input"]
+    assert c["tactical_response_mode"] == "structured" and c["tactical_adaptive_visual_input"]
+    assert c["tactical_max_image"] == 768 and c["tactical_max_output_tokens"] == 128
+    for field in ("games", "runs", "duration_s_per_game", "model", "reasoning_effort", "seed"):
+        assert a.get(field) == b.get(field) == c.get(field)
+
+
 def test_tactical_server_interpreter_prefers_explicit_then_isolated_environment(tmp_path, monkeypatch):
     from gca.gga_benchmark import _tactical_server_interpreter
     isolated = tmp_path / ".venv-sglang" / "bin" / "python"
     isolated.parent.mkdir(parents=True)
-    isolated.touch()
-    isolated.chmod(0o755)
+    target = tmp_path / "system" / "python3"
+    target.parent.mkdir()
+    target.touch()
+    target.chmod(0o755)
+    isolated.symlink_to(target)
     monkeypatch.delenv("GCA_TACTICAL_SERVER_PYTHON", raising=False)
     assert _tactical_server_interpreter(SimpleNamespace(tactical_server_interpreter=None),
-        project_root=tmp_path) == str(isolated.resolve())
+        project_root=tmp_path) == str(isolated)
+    assert Path(_tactical_server_interpreter(SimpleNamespace(tactical_server_interpreter=None),
+        project_root=tmp_path)).is_symlink()
     external = tmp_path / "cuda-python"
     external.touch()
     assert _tactical_server_interpreter(SimpleNamespace(
-        tactical_server_interpreter=str(external)), project_root=tmp_path) == str(external.resolve())
+        tactical_server_interpreter=str(external)), project_root=tmp_path) == str(external)
 
 
 def test_current_profile_uses_v883_all_four_games_300s_seed67_and_lean():
@@ -52,6 +71,34 @@ def test_current_profile_uses_v883_all_four_games_300s_seed67_and_lean():
     assert profile["repeat_same_seed"] is True
     assert profile["artifact_profile"] == "lean" and profile["tactical_vlm"] is True
     assert all(profile["capabilities"].values())
+
+
+@pytest.mark.parametrize(("version", "mode", "enabled", "adaptive", "size"), [
+    ("V8.8.8-A", "numeric", False, False, 384),
+    ("V8.8.8-B", "numeric", True, False, 384),
+    ("V8.8.8-C", "structured", True, True, 768),
+])
+def test_abti_accepts_matched_tactical_profiles(version, mode, enabled, adaptive, size):
+    from tools.abti.checks import _profile_mismatches
+    profile = _version_execution_profile(version)
+    config = {
+        "benchmark_version": version,
+        "games": ["asteroid_capitalist", "blarglike", "cavebots", "off_line"],
+        "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna",
+        "agent": "hybrid", "hybrid_config": "V8.1",
+        "hybrid_response_mode": "v8.1b-coaching",
+        "response_contract_version": "gca-v8.1b-minimal-v1",
+        "objective_reward_mode": "coach", "backend": "codex_cli",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "repeat_seed_policy": "same base seed for every repetition", "artifact_profile": "lean",
+        "capabilities": profile["capabilities"],
+        "tactical_vlm": {"enabled": enabled, "model": "Qwen/Qwen3.5-0.8B",
+            "precision": "bfloat16", "thinking": "off", "response_mode": mode,
+            "adaptive_visual_input": adaptive, "max_image_size": [size, size],
+            **({"max_output_tokens": 128} if adaptive else {})},
+        "duration_s_per_game": 300,
+    }
+    assert _profile_mismatches(config) == []
 
 
 def test_abti_accepts_recorded_v87_dual_model_configuration():
@@ -133,6 +180,76 @@ def test_compact_prompt_and_multimodal_http_payload_are_bounded():
     assert payload["regex"] == "^(?:0|1|2)$"
     assert sum(part["type"] == "image_url" for part in payload["messages"][1]["content"]) == 1
     assert payload["messages"][0]["content"] == TACTICAL_SYSTEM_PROMPT
+
+
+def test_structured_tactical_payload_uses_json_schema_and_multiple_visual_views():
+    captured = {}
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"choices": [{"message": {"content": '{"kind":"candidate","id":"1"}'}}],
+                    "usage": {}}
+    def post(url, *, json, timeout):
+        captured["payload"] = json
+        return Response()
+    config = TacticalConfig(enabled=True, response_mode="structured", max_image_size=(768, 768),
+                            adaptive_visual_input=True, max_output_tokens=64)
+    client = TacticalHTTPClient(config, post=post)
+    images = (("overview", "data:image/jpeg;base64,AA=="),
+              ("player entity p1 region .2,.2,.3,.3", "data:image/jpeg;base64,AA=="))
+    text, _ = client.request(text="Goal: move. Actions: 1 right", image_views=images,
+        candidate_count=1, candidate_ids=("1",), response_mode="structured")
+    assert text == '{"kind":"candidate","id":"1"}'
+    payload = captured["payload"]
+    assert payload["response_format"]["type"] == "json_schema"
+    schema = payload["response_format"]["json_schema"]["schema"]
+    candidate_branch = next(item for item in schema["oneOf"]
+                            if item["properties"]["kind"]["const"] == "candidate")
+    assert candidate_branch["properties"]["id"]["enum"] == ["1"]
+    assert payload["response_format"]["json_schema"]["strict"] is True
+    content = payload["messages"][1]["content"]
+    assert sum(item["type"] == "image_url" for item in content) == 2
+    assert any("player entity" in item.get("text", "") for item in content)
+
+
+@pytest.mark.parametrize("response, expected", [
+    ('{"kind":"candidate","id":"2"}', "candidate"),
+    ('{"kind":"action","action":{"action":"press_key","key":"ArrowRight"}}', "action"),
+    ('{"kind":"entity","entity_id":"target-1","mode":"avoid"}', "entity"),
+    ('{"kind":"target","x":0.75,"y":0.25,"mode":"interact"}', "target"),
+    ('{"kind":"move","direction":"left"}', "move"),
+    ('{"kind":"abstain","reason":"insufficient_visual_evidence"}', "abstain"),
+])
+def test_structured_response_contract_accepts_safe_decision_kinds(response, expected):
+    parsed = parse_tactical_response(response, {"1", "2"}, mode="structured")
+    assert parsed["kind"] == expected
+
+
+@pytest.mark.parametrize("response", [
+    '{"kind":"candidate","id":"9"}',
+    '{"kind":"move","direction":"teleport"}',
+    '{"kind":"target","x":1.1,"y":0.5}',
+    '{"kind":"abstain","reason":"guess"}',
+    '{"kind":"action","action":{"action":"report_broken"}}',
+])
+def test_structured_response_contract_rejects_invalid_candidates_and_coordinates(response):
+    with pytest.raises(ValueError):
+        parse_tactical_response(response, {"1", "2"}, mode="structured")
+
+
+def test_tactical_overview_and_crops_keep_full_viewport_coordinates_and_scale_details():
+    image = Image.new("RGB", (1280, 720), "black")
+    views = build_tactical_views(image, max_size=(768, 768), entities=(
+        {"track_id": "player-1", "semantic_role": "player", "bbox": (630, 350, 650, 370), "confidence": .95},
+        {"track_id": "enemy-1", "semantic_role": "threat", "bbox": (800, 300, 820, 320), "confidence": .9},
+    ), ui_regions=((.75, .0, .2, .1, "health"),), max_crops=3)
+    assert len(views) == 4
+    assert views[0][0] == "overview"
+    overview = Image.open(BytesIO(base64.b64decode(views[0][1].split(",", 1)[1])))
+    player = Image.open(BytesIO(base64.b64decode(views[1][1].split(",", 1)[1])))
+    assert overview.size == (384, 216)
+    assert max(player.size) == 768
+    assert "full-frame region" in views[1][0]
 
 
 def test_tactical_health_check_requires_the_configured_served_model():
@@ -231,6 +348,112 @@ def test_worker_recommendation_is_fresh_contextual_and_consumed_once():
                                  current_candidates=current, now_s=11.0) is None
         await worker.close()
     asyncio.run(scenario())
+
+
+def test_structured_worker_resolves_candidate_alias_and_preserves_proposal_and_abstention_reason():
+    async def scenario():
+        client = _FakeClient(response='{"kind":"candidate","id":"2"}')
+        worker = TacticalWorker(TacticalConfig(enabled=True, response_mode="structured",
+            max_output_tokens=64), client)
+        observation = _observation()
+        candidates = (("left", {"action": "press_key", "key": "ArrowLeft"}),
+                      ("right", {"action": "press_key", "key": "ArrowRight"}))
+        worker.submit(observation, objective="collect", candidates=candidates)
+        await worker._task
+        rec = worker.take_valid(observation, scene_id="", objective="collect",
+            current_candidates=({"id":"left","action":candidates[0][1]},
+                                {"id":"right","action":candidates[1][1]}), now_s=11)
+        assert rec is not None and rec.candidate_id == "right" and rec.selected_alias == 2
+        await worker.close()
+
+        abstain = _FakeClient(response='{"kind":"abstain","reason":"no_suitable_action"}')
+        worker = TacticalWorker(TacticalConfig(enabled=True, response_mode="structured",
+            max_output_tokens=64), abstain)
+        worker.submit(observation, objective="collect", candidates=())
+        await worker._task
+        rec = worker.take_valid(observation, scene_id="", objective="collect",
+            current_candidates=(), now_s=11)
+        assert rec is not None and rec.kind == "abstain"
+        assert rec.abstention_reason == "no_suitable_action"
+        await worker.close()
+    asyncio.run(scenario())
+
+
+def test_hybrid_validates_and_registers_safe_action_proposals_and_maps_target_coordinates():
+    from harnesses.hybrid import HybridHarness
+    harness = object.__new__(HybridHarness)
+    harness.explorer = AdaptiveExplorer()
+    harness.explorer.viewport = (1000, 500)
+    harness.explorer._allowed_keys = {"ArrowRight", "ArrowLeft"}
+    harness.explorer._continuous_keys = set()
+    harness.explorer._allow_mouse = True
+    harness.explorer.candidates = []
+    harness._current_entity_evidence = lambda: []
+    observation = SimpleNamespace(episode_id="episode-a")
+    action_rec = SimpleNamespace(kind="action", candidate_id=None,
+        proposal={"kind":"action", "action":{"action":"press_key", "key":"ArrowRight"}},
+        entity_id=None)
+    candidate_id, action, reason = harness._resolve_tactical_recommendation(action_rec,
+        observation, "scene")
+    assert reason is None and action["key"] == "ArrowRight"
+    assert candidate_id in {item["id"] for item in harness.explorer.action_candidates()}
+    target_rec = SimpleNamespace(kind="target", candidate_id=None,
+        proposal={"kind":"target", "x":.75, "y":.25, "mode":"interact"}, entity_id=None)
+    _candidate, target_action, reason = harness._resolve_tactical_recommendation(target_rec,
+        observation, "scene")
+    assert reason is None and target_action["x"] == 750 and target_action["y"] == 125
+    edge_rec = SimpleNamespace(kind="action", candidate_id=None,
+        proposal={"kind":"action", "action":{"action":"click", "x":1.0, "y":1.0}},
+        entity_id=None)
+    _candidate, edge_action, reason = harness._resolve_tactical_recommendation(
+        edge_rec, observation, "scene")
+    assert reason is None and edge_action["x"] == 999 and edge_action["y"] == 499
+    invalid_rec = SimpleNamespace(kind="action", candidate_id=None,
+        proposal={"kind":"action", "action":{"action":"press_key", "key":"flying"}},
+        entity_id=None)
+    _candidate, _action, reason = harness._resolve_tactical_recommendation(invalid_rec,
+        observation, "scene")
+    assert reason and reason.startswith("action_validation_failed")
+
+
+def test_entity_proposal_requires_fresh_track_and_registers_context_bound_candidate():
+    from harnesses.hybrid import HybridHarness
+    harness = object.__new__(HybridHarness)
+    harness.explorer = AdaptiveExplorer()
+    harness.explorer.viewport = (100, 50)
+    harness.explorer._allowed_keys = {"ArrowLeft"}
+    harness.explorer._continuous_keys = set()
+    harness.explorer._allow_mouse = True
+    harness.explorer.candidates = []
+    harness._current_entity_evidence = lambda: [{"track_id":"resource-1", "scene_id":"scene-a",
+        "confidence":.9, "missed_observations":0, "centroid":(80, 25),
+        "bbox":(75,20,85,30), "semantic_role":"resource"}]
+    rec = SimpleNamespace(kind="entity", candidate_id=None, entity_id="resource-1",
+        proposal={"kind":"entity", "entity_id":"resource-1", "mode":"interact"})
+    candidate, action, reason = harness._resolve_tactical_recommendation(rec,
+        SimpleNamespace(episode_id="e"), "scene-a")
+    assert reason is None and action["action"] == "click"
+    assert harness.explorer._tactical_candidates
+    stale = SimpleNamespace(kind="entity", candidate_id=None, entity_id="missing",
+        proposal={"kind":"entity", "entity_id":"missing", "mode":"interact"})
+    assert harness._resolve_tactical_recommendation(stale, SimpleNamespace(episode_id="e"),
+        "scene-a")[2] == "entity_missing_stale_or_inapplicable"
+
+
+def test_tactical_authority_adapts_to_contextual_outcomes_and_can_interrupt():
+    from harnesses.hybrid import HybridHarness
+    harness = object.__new__(HybridHarness)
+    harness.explorer = AdaptiveExplorer()
+    harness._tactical_outcome_stats = {}
+    rec = SimpleNamespace(objective_id="goal", scene_id="scene", source_capture_s=__import__("time").monotonic(), kind="candidate")
+    assert harness._tactical_authority_for(rec, "move:right")[0] == "advisory"
+    harness._tactical_outcome_stats["goal|scene|move:right"] = {"positive":4,"negative":0}
+    assert harness._tactical_authority_for(rec, "move:right")[0] == "preferred"
+    harness._tactical_outcome_stats["goal|scene|move:left"] = {"positive":0,"negative":4}
+    assert harness._tactical_authority_for(rec, "move:left")[0] == "advisory"
+    harness.explorer._active_trial_candidate_id = "move:left"
+    harness.explorer.set_tactical_recommendation("move:right", weight=.5, authority="intervention")
+    assert harness.explorer._trial_interruption_reason == "fresh_tactical_recommendation"
 
 
 def test_unavailable_tactical_endpoint_has_terminal_request_record_without_static_prompt():

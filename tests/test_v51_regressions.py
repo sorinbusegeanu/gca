@@ -76,7 +76,10 @@ def test_v51_structured_guidance_is_staged_then_applied_to_cpu(tmp_path):
                                    "maximize visible progress", source_scene_id="ep:0",
                                    candidate_ids=tuple(ids))
         proposal = await harness.propose(request, observation)
-        assert harness.strategic_state == {}  # background proposal has no side effect
+        # Activation exposes the required provisional public objective. The
+        # asynchronous proposal must not commit additional state before decide.
+        assert "provisional_objective" in harness.strategic_state
+        assert "scene_state" not in harness.strategic_state
         harness._proposal = proposal
         result = await harness.decide(observation)
         assert harness.strategic_state["scene_state"]["objective"] == "survive"
@@ -138,13 +141,13 @@ def test_v51_memory_requires_dispatched_inputs_and_deduplicates_execution_events
     assert len(memory._execution_history) == 3
 
 
-def test_v51_ineffective_memory_is_contextual_and_visual_activity_weakens_penalty():
+def test_v51_ineffective_memory_requires_failure_not_visual_stagnation():
     from harnesses.vlm.temporal_memory import ActionEffect
     harness = HybridHarness(model_id="codex-player", response_mode="v5.1-structured")
     harness._episode_id = "ep"
     harness.scene_id = "s1"
     base = dict(observation_id="o", t=1, actions=(), completed=False, errors=(),
-        visual_change=False, scene_changed=False, assessment="stagnant",
+        visual_change=False, scene_changed=False, assessment="failed",
         episode_id="ep", scene_id="s1", context_key="quiet", controller_id=harness.controller_id,
         candidate_id="c1", actual_input=True, execution_id="e")
     harness.temporal_memory._effects.extend(ActionEffect(**{**base, "execution_id": f"e{i}"})
@@ -153,9 +156,8 @@ def test_v51_ineffective_memory_is_contextual_and_visual_activity_weakens_penalt
     assert harness._ineffective_penalties("s2") == {}
     harness.temporal_memory._effects.append(ActionEffect(**{**base, "assessment": "changed",
                                                             "execution_id": "success"}))
-    # Visual change is weak controllability evidence, not proof of objective
-    # success; it should reduce the contextual penalty without erasing it.
-    assert 0 < harness._ineffective_penalties("s1")["c1"] < 0.9
+    # Visual change is not evidence that an explicitly failed action worked.
+    assert harness._ineffective_penalties("s1")["c1"] == pytest.approx(.9)
 
 
 def test_v51_ineffective_memory_filters_current_visual_context():
@@ -164,7 +166,7 @@ def test_v51_ineffective_memory_filters_current_visual_context():
     harness._episode_id = "ep"
     harness.scene_id = "s1"
     base = dict(observation_id="o", t=1, actions=(), completed=True, errors=(),
-        visual_change=False, scene_changed=False, assessment="stagnant", episode_id="ep",
+        visual_change=False, scene_changed=False, assessment="failed", episode_id="ep",
         scene_id="s1", controller_id=harness.controller_id, candidate_id="c1",
         actual_input=True)
     harness.temporal_memory._effects.extend(

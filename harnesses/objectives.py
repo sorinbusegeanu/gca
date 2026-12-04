@@ -131,6 +131,75 @@ def validate_objective_model(value: Any, *, observation_ids: set[str] | None = N
     return result
 
 
+def validate_objective_model_components(value: Any, *, observation_ids: set[str] | None = None
+                                       ) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Validate the required objective and each optional claim independently.
+
+    A malformed optional indicator or intermediate objective must not discard a
+    usable primary objective and other independently valid discoveries.
+    """
+    allowed = set(OBJECTIVE_SCHEMA["properties"])
+    if not isinstance(value, dict) or "primary" not in value or set(value) - allowed:
+        raise ValueError("objective_model must contain primary and no unknown fields")
+    candidate = copy.deepcopy(value)
+    errors: list[dict[str, str]] = []
+    optional_lists = ("success_conditions", "failure_conditions", "constraints",
+                      "progress_indicators", "unknowns", "resources", "intermediate")
+    for name in optional_lists:
+        if not isinstance(candidate.get(name), list):
+            errors.append({"component": name, "reason": f"{name} must be an array"})
+            candidate[name] = []
+        elif len(candidate[name]) > 6:
+            errors.append({"component": name, "reason": f"{name} exceeded six entries; excess entries ignored"})
+            candidate[name] = candidate[name][:6]
+    if not isinstance(candidate.get("refinement_reason", ""), str) or len(
+            candidate.get("refinement_reason", "")) > 240:
+        errors.append({"component": "refinement_reason", "reason":
+                       "refinement_reason was invalid; empty value used"})
+        candidate["refinement_reason"] = ""
+    candidate.setdefault("current_id", "")
+
+    primary_model = {
+        **{key: [] for key in optional_lists},
+        "primary": candidate.get("primary"), "current_id": "",
+        "refinement_reason": candidate["refinement_reason"],
+    }
+    # The primary objective is the required anchor for all objective-linked
+    # evidence. If it is invalid, callers may retain their existing model.
+    primary_model = validate_objective_model(primary_model, observation_ids=observation_ids)
+    retained: dict[str, list[Any]] = {name: [] for name in optional_lists}
+    for name in optional_lists:
+        for index, item in enumerate(candidate[name]):
+            trial = copy.deepcopy(primary_model)
+            trial[name] = [item]
+            if name == "intermediate":
+                trial["current_id"] = ""
+            try:
+                validate_objective_model(trial, observation_ids=observation_ids)
+            except (TypeError, ValueError) as exc:
+                errors.append({"component": f"{name}[{index}]", "reason": str(exc)[:240]})
+            else:
+                retained[name].append(item)
+
+    result = {**primary_model, **retained}
+    current_id = candidate.get("current_id", "")
+    valid_intermediate_ids = {item["id"] for item in retained["intermediate"]
+                              if isinstance(item, dict) and isinstance(item.get("id"), str)}
+    if not isinstance(current_id, str) or (current_id and current_id not in valid_intermediate_ids):
+        errors.append({"component": "current_id", "reason":
+                       "current_id did not reference a retained intermediate objective; cleared"})
+        current_id = ""
+    result["current_id"] = current_id
+    try:
+        validated = validate_objective_model(result, observation_ids=observation_ids)
+    except (TypeError, ValueError) as exc:
+        # The only remaining non-optional field is refinement_reason.
+        errors.append({"component": "refinement_reason", "reason": str(exc)[:240]})
+        result["refinement_reason"] = ""
+        validated = validate_objective_model(result, observation_ids=observation_ids)
+    return validated, errors
+
+
 def _text_key(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().casefold())
 

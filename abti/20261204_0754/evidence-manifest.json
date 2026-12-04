@@ -1,0 +1,77 @@
+{
+  "analysis_revision": "c57f0f9e123eb545c8b20e6fb395c72777cbdc65978684259b0e9b9de09b0b2a",
+  "benchmark_source_revision": "95dfab3ee13e1ec7c6b16044e52cba59bfe8164d",
+  "benchmark_version": "V8.8.6",
+  "files": [
+    {
+      "bytes": 7319,
+      "path": "config.json",
+      "sha256": "95476b5f30122f7bf42de2355d7c6e83e5b79db2667f67300b148e13b0efc4fa",
+      "source": "/home/zodrak/gca/data/experiments/V8.8.6/20261204_0754/config.json"
+    },
+    {
+      "bytes": 13839056,
+      "path": "results.json",
+      "sha256": "b5513339b3440581e8b970930673b0c552bd9ffd16eaa8218f00b9e56d66713b",
+      "source": "/home/zodrak/gca/data/experiments/V8.8.6/20261204_0754/results.json"
+    },
+    {
+      "bytes": 24881092,
+      "path": "episodes/20261204_0754_r01_asteroid_capitalist/trace.jsonl",
+      "sha256": "90e8206fd5d7ce3d1aba80fb93cd04ee5595906b0aa4f7524cf46fec145b7d5e",
+      "source": "/home/zodrak/gca/data/experiments/V8.8.6/20261204_0754/episodes/20261204_0754_r01_asteroid_capitalist/trace.jsonl"
+    },
+    {
+      "bytes": 587,
+      "path": "episodes/20261204_0754_r01_asteroid_capitalist/trace_metrics.json",
+      "sha256": "fa8a81303e1e099d25c9a2d187404f99f05d66564ea808df3fc86af4d043667e",
+      "source": "/home/zodrak/gca/data/experiments/V8.8.6/20261204_0754/episodes/20261204_0754_r01_asteroid_capitalist/trace_metrics.json"
+    },
+    {
+      "bytes": 24255374,
+      "path": "episodes/20261204_0754_r01_blarglike/trace.jsonl",
+      "sha256": "3190dbf33378f3e87487f7a71ad89853ca6e48a6eb450449edf7a8982037fe01",
+      "source": "/home/zodrak/gca/data/experiments/V8.8.6/20261204_0754/episodes/20261204_0754_r01_blarglike/trace.jsonl"
+    },
+    {
+      "bytes": 588,
+      "path": "episodes/20261204_0754_r01_blarglike/trace_metrics.json",
+      "sha256": "6582c6abac23475246797c1774bfe56c45291a5399dacb7accfe8bd29e89deeb",
+      "source": "/home/zodrak/gca/data/experiments/V8.8.6/20261204_0754/episodes/20261204_0754_r01_blarglike/trace_metrics.json"
+    },
+    {
+      "bytes": 25797502,
+      "path": "episodes/20261204_0754_r01_cavebots/trace.jsonl",
+      "sha256": "2cd36040815347f2eed6da05b3ca1a1deacb2ceecc36564d6fee8cf0640b43d7",
+      "source": "/home/zodrak/gca/data/experiments/V8.8.6/20261204_0754/episodes/20261204_0754_r01_cavebots/trace.jsonl"
+    },
+    {
+      "bytes": 586,
+      "path": "episodes/20261204_0754_r01_cavebots/trace_metrics.json",
+      "sha256": "8fe3d2ddb6c8c57c3b741bf85904810b3920e33e140e7c470e9e944205cc20b1",
+      "source": "/home/zodrak/gca/data/experiments/V8.8.6/20261204_0754/episodes/20261204_0754_r01_cavebots/trace_metrics.json"
+    },
+    {
+      "bytes": 18869167,
+      "path": "episodes/20261204_0754_r01_off_line/trace.jsonl",
+      "sha256": "961a68681cdf0504e37ee7c16527404dd8a879ff1ef79300feac8d04e697750a",
+      "source": "/home/zodrak/gca/data/experiments/V8.8.6/20261204_0754/episodes/20261204_0754_r01_off_line/trace.jsonl"
+    },
+    {
+      "bytes": 591,
+      "path": "episodes/20261204_0754_r01_off_line/trace_metrics.json",
+      "sha256": "927f0867eed990c3e1d338a9e46b2a1fb3941b7a553b5faf251c862065bfd7a5",
+      "source": "/home/zodrak/gca/data/experiments/V8.8.6/20261204_0754/episodes/20261204_0754_r01_off_line/trace_metrics.json"
+    },
+    {
+      "bytes": 1192,
+      "path": "implementation-revision.json",
+      "sha256": "a004ad633f66a73e354f067df3c359e5650a827ff89fac805350a5a65c6fe1c2",
+      "source": "generated from benchmark and ABTI provenance manifests"
+    }
+  ],
+  "published_from": "/home/zodrak/gca/data/experiments/V8.8.6/20261204_0754",
+  "run_id": "20261204_0754",
+  "source_diff_sha256": "4daf7675c664a6c351ef732b1ea4b52a03163f30f3b36e589b392843c2c82ccd",
+  "source_tree_dirty": true
+}

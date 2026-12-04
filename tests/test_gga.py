@@ -79,7 +79,8 @@ def test_priority_evidence_victim_and_physical_tactical_dispatch_deduplication()
             self.events.append((kind, payload, kwargs))
 
     harness = SimpleNamespace(metrics={"tactical": {"dispatched": 0,
-        "dispatch_event_count": 0}})
+        "dispatch_event_count": 0}}, records=[])
+    harness.record_tactical_dispatch = lambda record: harness.records.append(record)
     sink, seen = Sink(), set()
     context = {"tactical_request_id": "req-1", "candidate_id": "candidate-2",
         "execution_id": "child-1", "parent_execution_id": "program-1",
@@ -139,15 +140,15 @@ def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
-def test_unversioned_standard_gga_dry_run_resolves_canonical_v885(tmp_path, capsys):
+def test_unversioned_standard_gga_dry_run_resolves_canonical_v888(tmp_path, capsys):
     import asyncio
     import json
     from gca.gga_benchmark import run_gga_benchmark
     args = parser().parse_args(["--suite", "gga-practice", "--dry-run",
-        "--output", str(tmp_path / "default-v88")])
+        "--output", str(tmp_path / "default-v888")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.8.5"
+    assert config["benchmark_version"] == "V8.8.8"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300
@@ -155,6 +156,21 @@ def test_unversioned_standard_gga_dry_run_resolves_canonical_v885(tmp_path, caps
     assert config["agent"] == "hybrid" and config["hybrid_config"] == "V8.1"
     assert config["model"] == "gpt-6-luna" and config["reasoning_effort"] == "medium"
     assert config["hybrid_response_mode"] == "v8.1b-coaching"
+
+
+def test_versioned_gga_dry_run_accepts_one_game_as_custom_scope(tmp_path, capsys):
+    import asyncio
+    import json
+    from gca.gga_benchmark import run_gga_benchmark
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.5",
+        "--games", "off_line", "--dry-run", "--output", str(tmp_path / "one-game")])
+    assert asyncio.run(run_gga_benchmark(args)) == 0
+    config = json.loads(capsys.readouterr().out)
+    assert config["benchmark_version"] == "V8.8.5"
+    assert config["games"] == ["off_line"]
+    assert config["benchmark_scope"] == "custom_game_subset"
+    assert config["duration_s_per_game"] == 300
+    assert config["hybrid_config"] == "V8.1"
 
 
 def test_v86_profile_setup_uses_model_profile_path_before_gameplay(tmp_path, monkeypatch):
@@ -202,7 +218,13 @@ def test_tactical_aggregation_keeps_every_repeated_game_episode():
     rows = [
         {"run_id": "run-1", "game_id": "cavebots", "hybrid": {
             "tactical": {"requests": 2, "submitted": 2, "valid": 2,
-                "latency_s": [.2], "recommendation_age_s": [.1]}}},
+                "latency_s": [.2], "recommendation_age_s": [.1],
+                "queue_wait_s": [.01], "preprocessing_s": [.02],
+                "inference_latency_s": [.03], "capture_to_completion_s": [.05],
+                "abstention_reasons": {"no_useful_action": 1},
+                "visual_view_counts": {"overview": 1, "crop": 2},
+                "selection_events": [{"changed_cpu_decision": True}],
+                "outcome_events": [{"classification": "positive"}]}}},
         {"run_id": "run-2", "game_id": "cavebots", "hybrid": {
             "tactical": {"requests": 3, "submitted": 3, "valid": 1,
                 "latency_s": [.4], "recommendation_age_s": [.3]}}},
@@ -211,6 +233,11 @@ def test_tactical_aggregation_keeps_every_repeated_game_episode():
     assert summary["requests"] == 5
     assert summary["valid"] == 3
     assert len(summary["per_game"]) == 2
+    assert summary["stage_latency_s"]["queue_wait_s"]["mean"] == .01
+    assert summary["abstention_reasons"] == {"no_useful_action": 1}
+    assert summary["visual_view_counts"] == {"overview": 1, "crop": 2}
+    assert summary["selection_events"][0]["changed_cpu_decision"] is True
+    assert summary["outcome_events"][0]["classification"] == "positive"
 
 
 def test_sample_frames_archives_capture_bytes_without_waiting_for_capture_path(tmp_path):

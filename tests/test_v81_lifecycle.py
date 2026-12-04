@@ -801,8 +801,10 @@ def test_accepted_visual_findings_are_stored_in_episode_memory(tmp_path: Path):
     harness = HybridHarness(model_id="codex-player", response_mode="v8.1-coaching")
     harness._episode_id = "ep"
     proposal = SimpleNamespace(
-        request=SimpleNamespace(episode_id="ep", observation_id="ep:1",
+        request=SimpleNamespace(episode_id="ep", request_id="request-1", observation_id="ep:1",
+            request_type="minimal_coaching",
             source_scene_id="scene:1", source_screenshot_path=str(image_path)),
+        guidance=None,
         staged_strategic_update={"persistent_knowledge": {}, "scene_state": {},
             "visual_findings": [{"kind": "rejection", "label": "can't dig",
                 "meaning": "The target cannot be dug", "region": [0, 0, 1, 1],

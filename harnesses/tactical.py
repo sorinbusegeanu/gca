@@ -26,6 +26,7 @@ from pathlib import Path
 
 import requests
 from PIL import Image
+from harnesses.actions import validate_competition_actions
 
 
 TACTICAL_SYSTEM_PROMPT = (
@@ -33,6 +34,89 @@ TACTICAL_SYSTEM_PROMPT = (
     "Advance the goal, avoid threats and continue actions that work. Change approach when an action is ineffective.\n"
     "Return only one available action ID. Return 0 if no action is clearly useful."
 )
+TACTICAL_STRUCTURED_SYSTEM_PROMPT = (
+    "Choose an immediate game action from the screenshot and context. Advance the goal, avoid threats, "
+    "and change approach when actions fail. Return one JSON object: candidate with numeric id, action "
+    "with a supported action object, entity with entity_id and mode, target with normalized x/y and mode, "
+    "move with direction, or abstain with a reason. Use only shown controls and current evidence."
+)
+
+TACTICAL_ACTION_SCHEMA: dict[str, Any] = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "kind": {"type": "string", "enum": ["candidate", "action", "entity", "target", "move", "abstain"]},
+        "id": {"type": "string"},
+        "action": {"type": "object"},
+        "entity_id": {"type": "string"},
+        "mode": {"type": "string", "enum": ["approach", "avoid", "interact"]},
+        "direction": {"type": "string", "enum": ["left", "right", "up", "down"]},
+        "x": {"type": "number", "minimum": 0, "maximum": 1},
+        "y": {"type": "number", "minimum": 0, "maximum": 1},
+        "reason": {"type": "string", "enum": ["insufficient_visual_evidence", "no_useful_intervention", "unclear_objective", "no_suitable_action", "model_uncertain"]},
+        "findings": {"type": "array", "maxItems": 1, "items": {"type": "object",
+            "additionalProperties": False, "properties": {
+                "entity_id": {"type": "string"}, "semantic_role": {"type": "string"},
+                "bbox": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 4, "maxItems": 4},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            }, "required": ["semantic_role", "bbox", "confidence"]}},
+    }, "required": ["kind"],
+}
+
+
+def _structured_decoding_schema(candidate_ids: tuple[str, ...]) -> dict[str, Any]:
+    """A discriminated schema avoids asking the model for unrelated fields."""
+    findings = TACTICAL_ACTION_SCHEMA["properties"]["findings"]
+    normalized_coordinate = {"type": "number", "minimum": 0, "maximum": 1}
+    action_schema = {"oneOf": [
+        {"type": "object", "additionalProperties": False,
+         "properties": {"action": {"const": "press_key"},
+                        "key": {"type": "string", "minLength": 1, "maxLength": 24}},
+         "required": ["action", "key"]},
+        {"type": "object", "additionalProperties": False,
+         "properties": {"action": {"const": "press_keys"},
+                        "keys": {"type": "array", "items": {"type": "string"},
+                                 "minItems": 1, "maxItems": 4}},
+         "required": ["action", "keys"]},
+        {"type": "object", "additionalProperties": False,
+         "properties": {"action": {"const": "click"}, "x": normalized_coordinate,
+                        "y": normalized_coordinate}, "required": ["action", "x", "y"]},
+        {"type": "object", "additionalProperties": False,
+         "properties": {"action": {"const": "click_hold"}, "x": normalized_coordinate,
+                        "y": normalized_coordinate,
+                        "button": {"type": "string", "enum": ["left", "middle", "right"]}},
+         "required": ["action", "x", "y"]},
+        {"type": "object", "additionalProperties": False,
+         "properties": {"action": {"const": "mouse_move"}, "x": normalized_coordinate,
+                        "y": normalized_coordinate}, "required": ["action", "x", "y"]},
+    ]}
+    branches = [
+        {"type": "object", "additionalProperties": False,
+         "properties": {"kind": {"const": "candidate"},
+                        "id": {"type": "string", "enum": list(candidate_ids) or [""]},
+                        "findings": findings}, "required": ["kind", "id"]},
+        {"type": "object", "additionalProperties": False,
+         "properties": {"kind": {"const": "action"}, "action": action_schema,
+                        "findings": findings}, "required": ["kind", "action"]},
+        {"type": "object", "additionalProperties": False,
+         "properties": {"kind": {"const": "entity"}, "entity_id": {"type": "string"},
+                        "mode": {"type": "string", "enum": ["approach", "avoid", "interact"]},
+                        "findings": findings}, "required": ["kind", "entity_id", "mode"]},
+        {"type": "object", "additionalProperties": False,
+         "properties": {"kind": {"const": "target"},
+                        "x": {"type": "number", "minimum": 0, "maximum": 1},
+                        "y": {"type": "number", "minimum": 0, "maximum": 1},
+                        "mode": {"type": "string", "enum": ["approach", "avoid", "interact"]},
+                        "findings": findings}, "required": ["kind", "x", "y"]},
+        {"type": "object", "additionalProperties": False,
+         "properties": {"kind": {"const": "move"},
+                        "direction": {"type": "string", "enum": ["left", "right", "up", "down"]},
+                        "findings": findings}, "required": ["kind", "direction"]},
+        {"type": "object", "additionalProperties": False,
+         "properties": {"kind": {"const": "abstain"},
+                        "reason": TACTICAL_ACTION_SCHEMA["properties"]["reason"],
+                        "findings": findings}, "required": ["kind", "reason"]},
+    ]
+    return {"oneOf": branches}
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +127,9 @@ class TacticalConfig:
     timeout_s: float = 2.5
     recommendation_ttl_s: float = 2.0
     max_image_size: tuple[int, int] = (384, 384)
+    response_mode: str = "numeric"
+    adaptive_visual_input: bool = False
+    max_visual_crops: int = 4
     max_output_tokens: int = 16
     max_candidates: int = 12
     max_recent_actions: int = 5
@@ -55,9 +142,13 @@ class TacticalConfig:
             raise ValueError("tactical model and endpoint must be non-empty")
         if self.timeout_s <= 0 or self.recommendation_ttl_s <= 0:
             raise ValueError("tactical timeout and recommendation TTL must be positive")
-        if any(value < 1 or value > 384 for value in self.max_image_size):
-            raise ValueError("tactical image dimensions must be in 1..384")
-        if not 1 <= self.max_output_tokens <= 16 or not 1 <= self.max_candidates <= 12:
+        if any(value < 1 or value > 768 for value in self.max_image_size):
+            raise ValueError("tactical image dimensions must be in 1..768")
+        if self.response_mode not in {"numeric", "structured"}:
+            raise ValueError("tactical response mode must be numeric or structured")
+        if not 0 <= self.max_visual_crops <= 6:
+            raise ValueError("tactical visual crops must be in 0..6")
+        if not 1 <= self.max_output_tokens <= (128 if self.response_mode == "structured" else 16) or not 1 <= self.max_candidates <= 12:
             raise ValueError("tactical output and candidate limits exceed supported budgets")
         if not 0 <= self.max_recent_actions <= 5 or not 0 <= self.max_mechanics <= 3:
             raise ValueError("tactical recent actions/mechanics exceed prompt limits")
@@ -81,6 +172,11 @@ class TacticalRecommendation:
     latency_s: float
     usage: dict[str, Any]
     candidate_mapping: tuple[tuple[int, str], ...]
+    kind: str = "candidate"
+    proposal: Mapping[str, Any] | None = None
+    abstention_reason: str | None = None
+    entity_id: str | None = None
+    visual_findings: tuple[Mapping[str, Any], ...] = ()
 
 
 def describe_action(action: dict[str, Any]) -> str:
@@ -104,6 +200,7 @@ def describe_action(action: dict[str, Any]) -> str:
 def build_tactical_context(*, objective: str, guidance: str = "",
                            mechanics: tuple[str, ...] = (), player: str | None = None,
                            targets: tuple[str, ...] = (), threats: tuple[str, ...] = (),
+                           obstacles: tuple[str, ...] = (),
                            recent: tuple[str, ...] = (),
                            candidates: tuple[tuple[int, dict[str, Any]], ...]) -> str:
     lines = [f"Goal: {objective[:120] or 'make useful progress'}."]
@@ -114,6 +211,7 @@ def build_tactical_context(*, objective: str, guidance: str = "",
         lines.append(f"Player: {player[:60]}.")
     lines.extend(f"Target: {item[:70]}." for item in targets[:3])
     lines.extend(f"Threat: {item[:70]}." for item in threats[:3])
+    lines.extend(f"Constraint: {item[:70]}." for item in obstacles[:2])
     lines.extend(f"Recent: {item[:90]}" for item in recent[:5])
     lines.append("Actions:")
     lines.extend(f"{alias} {describe_action(action)}" for alias, action in candidates)
@@ -121,9 +219,18 @@ def build_tactical_context(*, objective: str, guidance: str = "",
     return "\n".join(lines)
 
 
-def encode_tactical_image(image: Image.Image, *, max_size: tuple[int, int] = (384, 384)) -> tuple[str, tuple[int, int]]:
+def encode_tactical_image(image: Image.Image, *, max_size: tuple[int, int] = (384, 384),
+                          upscale: bool = False) -> tuple[str, tuple[int, int]]:
     rgb = image.convert("RGB")
-    rgb.thumbnail(max_size, Image.Resampling.LANCZOS)
+    if upscale:
+        scale = min(max_size[0] / max(1, rgb.width), max_size[1] / max(1, rgb.height))
+        if scale > 1:
+            rgb = rgb.resize((max(1, round(rgb.width*scale)), max(1, round(rgb.height*scale))),
+                             Image.Resampling.LANCZOS)
+        else:
+            rgb.thumbnail(max_size, Image.Resampling.LANCZOS)
+    else:
+        rgb.thumbnail(max_size, Image.Resampling.LANCZOS)
     output = BytesIO()
     rgb.save(output, format="JPEG", quality=80, optimize=True)
     return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii"), rgb.size
@@ -139,6 +246,127 @@ def parse_tactical_alias(text: str, candidate_count: int) -> int:
     return alias
 
 
+def parse_tactical_response(text: str, candidate_ids: set[str], *,
+                            mode: str = "numeric") -> dict[str, Any]:
+    """Parse the bounded tactical response; semantic action validation happens at runtime."""
+    if mode == "numeric":
+        alias = parse_tactical_alias(text, len(candidate_ids))
+        return {"kind": "candidate" if alias else "abstain", "alias": alias,
+                "reason": None if alias else "no_useful_intervention"}
+    try:
+        value = json.loads(text)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("tactical response must be a JSON object") from exc
+    if not isinstance(value, dict) or value.get("kind") not in {
+            "candidate", "action", "entity", "target", "move", "abstain"}:
+        raise ValueError("tactical response has an unsupported decision kind")
+    kind = value["kind"]
+    allowed = {
+        "candidate": {"kind", "id"}, "action": {"kind", "action"},
+        "entity": {"kind", "entity_id", "mode"},
+        "target": {"kind", "x", "y", "mode"},
+        "move": {"kind", "direction"}, "abstain": {"kind", "reason"},
+    }[kind] | {"findings"}
+    if set(value) - allowed:
+        raise ValueError("tactical response contains unexpected fields")
+    if kind == "candidate" and (not isinstance(value.get("id"), str) or value["id"] not in candidate_ids):
+        raise ValueError("tactical response selected an unavailable candidate")
+    if kind == "action" and not isinstance(value.get("action"), dict):
+        raise ValueError("tactical action proposal must be an action object")
+    if kind == "action":
+        try:
+            normalized = validate_competition_actions([value["action"]],
+                viewport=(100000, 100000), max_actions=1).actions[0]
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ValueError(f"tactical action proposal violates the action contract: {exc}") from exc
+        value["action"] = normalized
+    if kind == "entity" and (not isinstance(value.get("entity_id"), str) or
+                              value.get("mode") not in {"approach", "avoid", "interact"}):
+        raise ValueError("tactical entity proposal is incomplete")
+    if kind == "target":
+        if any(not isinstance(value.get(key), (int, float)) or isinstance(value.get(key), bool)
+               or not 0 <= float(value[key]) <= 1 for key in ("x", "y")):
+            raise ValueError("tactical target coordinates must be normalized to [0,1]")
+        if value.get("mode", "interact") not in {"approach", "avoid", "interact"}:
+            raise ValueError("tactical target mode is invalid")
+    if kind == "move" and value.get("direction") not in {"left", "right", "up", "down"}:
+        raise ValueError("tactical movement direction is invalid")
+    if kind == "abstain" and value.get("reason") not in {
+            "insufficient_visual_evidence", "no_useful_intervention", "unclear_objective",
+            "no_suitable_action", "model_uncertain"}:
+        raise ValueError("tactical abstention reason is invalid")
+    findings = value.get("findings", [])
+    if not isinstance(findings, list) or len(findings) > 4:
+        raise ValueError("tactical visual findings must be a list of at most four items")
+    for finding in findings:
+        if not isinstance(finding, dict) or set(finding) - {"entity_id", "semantic_role", "bbox", "confidence"}:
+            raise ValueError("tactical visual finding has an invalid schema")
+        box = finding.get("bbox")
+        confidence = finding.get("confidence")
+        if (not isinstance(finding.get("semantic_role"), str) or not finding["semantic_role"].strip() or
+                not isinstance(box, list) or len(box) != 4 or
+                any(not isinstance(part, (int, float)) or isinstance(part, bool) or not 0 <= float(part) <= 1
+                    for part in box) or box[2] <= box[0] or box[3] <= box[1] or
+                not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or
+                not 0 <= float(confidence) <= 1):
+            raise ValueError("tactical visual finding has invalid bounds or confidence")
+    value.setdefault("reason", "no_useful_intervention" if kind == "abstain" else None)
+    return value
+
+
+def build_tactical_views(image: Image.Image, *, max_size: tuple[int, int] = (384, 384),
+                         entities: tuple[Mapping[str, Any], ...] = (),
+                         ui_regions: tuple[tuple[float, float, float, float, str], ...] = (),
+                         max_crops: int = 4) -> tuple[tuple[str, str], ...]:
+    """Create a frame overview and bounded normalized crops for salient evidence."""
+    source = image.convert("RGB")
+    views: list[tuple[str, Image.Image]] = [("overview", source.copy())]
+    width, height = source.size
+    ordered = sorted((item for item in entities if isinstance(item, Mapping)),
+        key=lambda item: (0 if str(item.get("semantic_role", "")).casefold() in {"player", "threat", "enemy"} else 1,
+                          -float(item.get("confidence", 0.0))))
+    for item in ordered:
+        if len(views) - 1 >= max_crops:
+            break
+        bbox = item.get("bbox")
+        if not isinstance(bbox, (tuple, list)) or len(bbox) != 4:
+            continue
+        x0, y0, x1, y1 = (float(part) for part in bbox)
+        pad_x, pad_y = max(24, (x1-x0)*1.25), max(24, (y1-y0)*1.25)
+        bounds = (max(0, int(x0-pad_x)), max(0, int(y0-pad_y)),
+                  min(width, int(x1+pad_x)), min(height, int(y1+pad_y)))
+        if bounds[2] - bounds[0] < 2 or bounds[3] - bounds[1] < 2:
+            continue
+        role, ident = str(item.get("semantic_role", "entity")), str(item.get("track_id", "unknown"))
+        normalized_box = tuple(value / max(1, dimension) for value, dimension in zip(
+            bounds, (width, height, width, height)))
+        views.append((f"{role} entity {ident} full-frame region " +
+            ",".join(f"{value:.3f}" for value in normalized_box), source.crop(bounds)))
+    for x, y, w, h, label in ui_regions:
+        if len(views) - 1 >= max_crops:
+            break
+        bounds = (int(max(0, min(1, x))*width), int(max(0, min(1, y))*height),
+                  int(max(0, min(1, x+w))*width), int(max(0, min(1, y+h))*height))
+        if bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+            normalized_box = (bounds[0]/max(1,width), bounds[1]/max(1,height),
+                              bounds[2]/max(1,width), bounds[3]/max(1,height))
+            views.append((f"{str(label)[:32]} full-frame region " +
+                ",".join(f"{value:.3f}" for value in normalized_box), source.crop(bounds)))
+    encoded = []
+    for label, view in views:
+        limit = max_size
+        if label == "overview":
+            limit = (min(384, max_size[0]), min(384, max_size[1]))
+        elif "player" in label.casefold() or "threat" in label.casefold() or "enemy" in label.casefold():
+            limit = max_size
+        else:
+            limit = (min(512, max_size[0]), min(512, max_size[1]))
+        data_url, _ = encode_tactical_image(view, max_size=limit,
+            upscale=label != "overview")
+        encoded.append((label, data_url))
+    return tuple(encoded)
+
+
 class TacticalHTTPClient:
     """Persistent OpenAI-compatible HTTP client; request runs off the event loop."""
     def __init__(self, config: TacticalConfig, *, post: Callable[..., Any] | None = None):
@@ -146,23 +374,40 @@ class TacticalHTTPClient:
         self._session = requests.Session()
         self._post_override = post
 
-    def request(self, *, text: str, image_data_url: str, candidate_count: int) -> tuple[str, dict[str, Any]]:
+    def request(self, *, text: str, image_data_url: str | None = None,
+                image_views: tuple[tuple[str, str], ...] = (),
+                candidate_count: int, candidate_ids: tuple[str, ...] = (),
+                response_mode: str | None = None) -> tuple[str, dict[str, Any]]:
+        mode = response_mode or self.config.response_mode
+        images = tuple(image_views)
+        if not images and image_data_url:
+            images = (("overview", image_data_url),)
+        content: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        for label, data_url in images:
+            if data_url:
+                content.append({"type": "text", "text": f"Visual: {label}."})
+                content.append({"type": "image_url", "image_url": {"url": data_url}})
         aliases = "|".join(str(value) for value in range(candidate_count + 1))
         payload = {
             "model": self.config.model,
             "messages": [
-                {"role": "system", "content": TACTICAL_SYSTEM_PROMPT},
-                {"role": "user", "content": [
-                    {"type": "text", "text": text},
-                    {"type": "image_url", "image_url": {"url": image_data_url}},
-                ]},
+                {"role": "system", "content": (TACTICAL_STRUCTURED_SYSTEM_PROMPT
+                    if mode == "structured" else TACTICAL_SYSTEM_PROMPT)},
+                {"role": "user", "content": content},
             ],
             "temperature": 0,
             "max_tokens": self.config.max_output_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
         }
         if self.config.constrained_decoding:
-            payload["regex"] = rf"^(?:{aliases})$"
+            if mode == "numeric":
+                payload["regex"] = rf"^(?:{aliases})$"
+            else:
+                payload["response_format"] = {"type": "json_schema", "json_schema": {
+                    # SGLang treats strict=false as prompt-only for ordinary
+                    # chat renderers; strict=true activates its JSON grammar.
+                    "name": "tactical_action", "strict": True,
+                    "schema": _structured_decoding_schema(candidate_ids)}}
         url = self.config.endpoint.rstrip("/") + "/chat/completions"
         response = (self._post_override or self._session.post)(url, json=payload,
             timeout=self.config.timeout_s)
@@ -308,7 +553,7 @@ class TacticalWorker:
         self.recommendation: TacticalRecommendation | None = None
         self.metrics: dict[str, Any] = {
             "requests": 0, "valid": 0, "invalid": 0, "expired": 0,
-            "abstained": 0, "errors": 0, "latency_s": [],
+            "abstained": 0, "errors": 0, "latency_s": [], "superseded": 0,
             "submitted": 0, "skipped": 0, "health_checks": 0, "recoveries": 0,
             "text_input_tokens": 0, "image_tokens": 0, "image_tokens_available": False,
             "output_tokens": 0, "recommendation_age_s": [],
@@ -322,7 +567,7 @@ class TacticalWorker:
         self._closed = False
         self._generation = 0
         self._consumed: set[str] = set()
-        self._last_frame_encoded: tuple[str, int, str] | None = None
+        self._last_frame_encoded: tuple[str, int, tuple[tuple[str, str], ...]] | None = None
         self.available = bool(config.enabled)
         self.unavailable_reason: str | None = None
         self._health_check_after_s = 0.0
@@ -349,10 +594,15 @@ class TacticalWorker:
         started = time.monotonic()
         image_data_url, _ = await asyncio.to_thread(encode_tactical_image,
             Image.new("RGB", (32, 32), "black"), max_size=self.config.max_image_size)
-        text, _ = await asyncio.to_thread(self.client.request, text="Actions:\n0 abstain",
-            image_data_url=image_data_url,
-            candidate_count=0)
-        parse_tactical_alias(text, 0)
+        prompt = ("Goal: warmup.\nActions:\n0 abstain" if self.config.response_mode == "numeric"
+                  else "Goal: warmup.\nNo useful action is needed.")
+        text, _ = await asyncio.to_thread(self.client.request, text=prompt,
+            image_data_url=image_data_url, candidate_count=0, candidate_ids=(),
+            response_mode=self.config.response_mode)
+        if self.config.response_mode == "numeric":
+            parse_tactical_alias(text, 0)
+        elif parse_tactical_response(text, set(), mode="structured").get("kind") != "abstain":
+            raise ValueError("tactical structured warmup must safely abstain")
         return {"latency_s": time.monotonic() - started, "response": text.strip()}
 
     def reset_episode(self, episode_id: str | None = None) -> None:
@@ -369,7 +619,7 @@ class TacticalWorker:
         # harness's sequential per-game episode resets.
         self.metrics = {
             "requests": 0, "valid": 0, "invalid": 0, "expired": 0,
-            "abstained": 0, "errors": 0, "latency_s": [],
+            "abstained": 0, "errors": 0, "latency_s": [], "superseded": 0,
             "submitted": 0, "skipped": 0, "health_checks": 0, "recoveries": 0,
             "text_input_tokens": 0, "image_tokens": 0, "image_tokens_available": False,
             "output_tokens": 0, "recommendation_age_s": [],
@@ -384,10 +634,14 @@ class TacticalWorker:
                guidance: str = "",
                mechanics: tuple[str, ...] = (), player: str | None = None,
                targets: tuple[str, ...] = (), threats: tuple[str, ...] = (),
+               obstacles: tuple[str, ...] = (),
                recent: tuple[str, ...] = (),
                candidates: tuple[tuple[str, dict[str, Any]], ...],
-               cpu_candidate_id: str | None = None, scene_id: str = "") -> None:
-        if self._closed or not self.config.enabled or observation.visual_frame is None or not candidates:
+               cpu_candidate_id: str | None = None, scene_id: str = "",
+               entities: tuple[Mapping[str, Any], ...] = (),
+               ui_regions: tuple[tuple[float, float, float, float, str], ...] = (),
+               previous_image: Any | None = None) -> None:
+        if self._closed or not self.config.enabled or observation.visual_frame is None:
             return
         limited = candidates[:self.config.max_candidates]
         aliases = tuple((index + 1, str(item[0])) for index, item in enumerate(limited))
@@ -395,15 +649,29 @@ class TacticalWorker:
                         for index, item in enumerate(limited))
         text = build_tactical_context(objective=objective, guidance=guidance,
             mechanics=mechanics[:self.config.max_mechanics], player=player,
-            targets=targets, threats=threats, recent=recent[:self.config.max_recent_actions],
+            targets=targets, threats=threats, obstacles=obstacles,
+            recent=recent[:self.config.max_recent_actions],
             candidates=actions)
+        if self.config.response_mode == "structured":
+            text += "\nSpatial x/y are normalized to the full screenshot, including cropped views."
         frame = observation.visual_frame
         request_id = uuid.uuid4().hex
+        if self._latest_pending is not None:
+            old = self._latest_pending
+            self.metrics["superseded"] = int(self.metrics.get("superseded", 0)) + 1
+            self._emit_event("tactical.request.skipped", {
+                "request_id": old[1], "episode_id": old[2], "observation_id": old[3],
+                "source_frame_id": old[4], "source_capture_s": old[5],
+                "state": "skipped", "reason": "superseded_by_newer_frame"})
         self._latest_pending = (self._generation, request_id, observation.episode_id,
             observation.observation_id, frame.frame_id, frame.captured_at_monotonic_s,
             bool(frame.timestamp_uncertain), str(scene_id), str(objective_id or objective), text,
             tuple((alias, candidate_id, action) for (alias, candidate_id), (_, action)
-                  in zip(aliases, actions)), frame, cpu_candidate_id)
+                  in zip(aliases, actions)), frame, cpu_candidate_id,
+            tuple(dict(item) for item in entities), tuple(ui_regions), previous_image,
+            time.monotonic())
+        # A newer frame invalidates a completed but not-yet-consumed older answer.
+        self.recommendation = None
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run_pending())
 
@@ -412,7 +680,8 @@ class TacticalWorker:
             item = self._latest_pending
             self._latest_pending = None
             (generation, request_id, episode_id, observation_id, frame_id, capture_s,
-             timestamp_uncertain, scene_id, objective, text, mapping, frame, cpu_id) = item
+             timestamp_uncertain, scene_id, objective, text, mapping, frame, cpu_id,
+             entities, ui_regions, previous_image, queued_at) = item
             started = time.monotonic()
             recovery_pending = False
             http_task: asyncio.Task | None = None
@@ -420,6 +689,8 @@ class TacticalWorker:
                 "request_id": request_id, "state": "sent", "episode_id": episode_id,
                 "observation_id": observation_id, "source_frame_id": frame_id,
                 "source_capture_s": capture_s, "scene_id": scene_id,
+                "queued_at_s": queued_at,
+                "frame_available_age_s": max(0.0, queued_at - float(capture_s)),
                 # The static prompt is defined once by the tactical protocol;
                 # traces retain its version rather than copying it per request.
                 "objective_id": objective, "prompt_version": "tactical-v1",
@@ -454,25 +725,56 @@ class TacticalWorker:
                     recovery_pending = True
                     self.set_available(True)
                 cached = self._last_frame_encoded
+                preprocess_started = time.monotonic()
                 if cached is None or cached[0] != episode_id or cached[1] != frame_id:
-                    def prepare_image() -> tuple[str, tuple[int, int]]:
-                        return encode_tactical_image(frame.rgb_image(),
+                    def prepare_image() -> tuple[tuple[str, str], ...]:
+                        if self.config.adaptive_visual_input:
+                            views = list(build_tactical_views(frame.rgb_image(),
+                                max_size=self.config.max_image_size, entities=entities,
+                                ui_regions=ui_regions, max_crops=self.config.max_visual_crops))
+                            if previous_image is not None and len(views) < self.config.max_visual_crops + 1:
+                                try:
+                                    old = (previous_image.copy() if isinstance(previous_image, Image.Image)
+                                           else Image.open(previous_image).convert("RGB"))
+                                    old_url, _ = encode_tactical_image(old,
+                                        max_size=self.config.max_image_size)
+                                    views.append(("previous frame for motion comparison", old_url))
+                                except (OSError, ValueError):
+                                    pass
+                            return tuple(views)
+                        data_url, _ = encode_tactical_image(frame.rgb_image(),
                             max_size=self.config.max_image_size)
-                    data_url, size = await asyncio.to_thread(prepare_image)
-                    self._last_frame_encoded = (episode_id, frame_id, data_url)
+                        return (("overview", data_url),)
+                    image_views = await asyncio.to_thread(prepare_image)
+                    self._last_frame_encoded = (episode_id, frame_id, image_views)
                 else:
-                    data_url = cached[2]
+                    image_views = cached[2]
+                preprocess_done = time.monotonic()
+                self.metrics.setdefault("preprocessing_s", []).append(preprocess_done - preprocess_started)
+                self.metrics.setdefault("visual_view_counts", {})
+                for label, _ in image_views:
+                    view_key = "overview" if label == "overview" else "crop"
+                    self.metrics["visual_view_counts"][view_key] = int(
+                        self.metrics["visual_view_counts"].get(view_key, 0)) + 1
+                event_record["preprocessing_started_at_s"] = preprocess_started
+                event_record["preprocessing_completed_at_s"] = preprocess_done
                 if request_id not in self._recorded_request_ids:
                     self._recorded_request_ids.add(request_id)
                     event_record["state"] = "submitted"
+                    event_record["inference_submitted_at_s"] = time.monotonic()
                     self.metrics["submitted"] += 1
                     self.metrics["events"].append(event_record)
                     if len(self.metrics["events"]) > 64:
                         del self.metrics["events"][:-64]
                     self._emit_event("tactical.request", event_record)
+                inference_started = time.monotonic()
+                event_record["inference_started_at_s"] = inference_started
                 http_task = asyncio.create_task(asyncio.to_thread(
-                    self.client.request, text=text, image_data_url=data_url,
-                    candidate_count=len(mapping)))
+                    self.client.request, text=text,
+                    image_views=image_views, image_data_url=image_views[0][1] if image_views else None,
+                    candidate_count=len(mapping),
+                    candidate_ids=tuple(str(alias) for alias, _, _ in mapping),
+                    response_mode=self.config.response_mode))
                 try:
                     response, usage = await asyncio.wait_for(asyncio.shield(http_task),
                         timeout=self.config.timeout_s + .25)
@@ -482,8 +784,14 @@ class TacticalWorker:
                     with contextlib.suppress(Exception):
                         await http_task
                     raise
-                alias = parse_tactical_alias(response, len(mapping))
+                parsed = parse_tactical_response(response,
+                    {str(alias) for alias, _, _ in mapping},
+                    mode=self.config.response_mode)
+                alias = int(parsed.get("alias", parsed.get("id", 0)
+                    if parsed.get("kind") == "candidate" else 0))
                 completed = time.monotonic()
+                event_record["inference_completed_at_s"] = completed
+                self.metrics.setdefault("inference_latency_s", []).append(completed-inference_started)
                 if generation != self._generation:
                     continue
                 if recovery_pending:
@@ -491,11 +799,17 @@ class TacticalWorker:
                     self._emit_event("tactical.endpoint_recovered", {
                         "episode_id": episode_id, "request_id": request_id,
                         "state": "inference_succeeded"})
-                candidate_id = next((candidate_id for candidate_alias, candidate_id, _ in mapping
-                                     if candidate_alias == alias), None)
+                if parsed.get("kind") == "candidate" and self.config.response_mode == "structured":
+                    candidate_id = next((cid for a, cid, _ in mapping
+                                         if str(a) == str(parsed["id"])), None)
+                else:
+                    candidate_id = next((cid for candidate_alias, cid, _ in mapping
+                                         if candidate_alias == alias), None)
                 action = next((dict(candidate_action) for candidate_alias, _, candidate_action in mapping
                                if candidate_alias == alias), None)
-                if alias == 0:
+                if parsed.get("kind") == "action":
+                    action = dict(parsed["action"])
+                if parsed.get("kind") == "abstain" or alias == 0 and parsed.get("kind") == "candidate":
                     self.metrics["abstained"] += 1
                 if alias and timestamp_uncertain:
                     # Recommendation can still be considered for immediate control, but causal
@@ -506,6 +820,9 @@ class TacticalWorker:
                 self.metrics["requests"] += 1
                 self.metrics["valid"] += 1
                 self.metrics["latency_s"].append(completed - started)
+                self.metrics.setdefault("capture_to_completion_s", []).append(
+                    max(0.0, completed - float(capture_s)))
+                self.metrics.setdefault("queue_wait_s", []).append(max(0.0, started - queued_at))
                 input_tokens = int(usage.get("prompt_tokens", usage.get("input_tokens", 0)) or 0)
                 if image_tokens is not None:
                     self.metrics["text_input_tokens"] += max(0, input_tokens - int(image_tokens))
@@ -515,11 +832,19 @@ class TacticalWorker:
                 if image_tokens is not None:
                     self.metrics["image_tokens"] += int(image_tokens)
                     self.metrics["image_tokens_available"] = True
+                if parsed.get("kind") == "abstain":
+                    self.metrics.setdefault("abstention_reasons", {})
+                    reason = str(parsed.get("reason") or "model_uncertain")
+                    self.metrics["abstention_reasons"][reason] = self.metrics["abstention_reasons"].get(reason, 0) + 1
                 self.recommendation = TacticalRecommendation(request_id, str(episode_id),
                     int(frame_id), float(capture_s), str(scene_id), str(objective),
                     candidate_id, action, alias,
                     float(capture_s) + self.config.recommendation_ttl_s, completed,
-                    completed - started, dict(usage), tuple((a, cid) for a, cid, _ in mapping))
+                    completed - started, dict(usage), tuple((a, cid) for a, cid, _ in mapping),
+                    str(parsed.get("kind", "candidate")),
+                    MappingProxyType(dict(parsed)) if parsed.get("kind") != "candidate" else None,
+                    parsed.get("reason"), parsed.get("entity_id"),
+                    tuple(MappingProxyType(dict(item)) for item in parsed.get("findings", ())))
                 if candidate_id and candidate_id == cpu_id:
                     self.metrics["cpu_agreement"] += 1
                 event_record.update({
@@ -527,6 +852,7 @@ class TacticalWorker:
                     "candidate_id": candidate_id, "latency_s": completed - started,
                     "usage": usage, "validation": "valid",
                     "image_tokens": image_tokens,
+                    "decision": parsed,
                 })
                 if request_id not in self._recorded_response_ids:
                     self._recorded_response_ids.add(request_id)
@@ -570,6 +896,8 @@ class TacticalWorker:
             return None
         age = now - rec.source_capture_s
         self.metrics["recommendation_age_s"].append(age)
+        self.metrics.setdefault("capture_to_arbitration_s", []).append(max(0.0, age))
+        self.metrics.setdefault("arbitration_at_s", []).append(now)
         if age < 0 or now > rec.expires_at_s:
             self.metrics["expired"] += 1
             self._consumed.add(rec.request_id)
@@ -580,9 +908,19 @@ class TacticalWorker:
             self.metrics["invalid"] += 1
             self._consumed.add(rec.request_id)
             return None
+        if rec.kind == "abstain":
+            self._consumed.add(rec.request_id)
+            self.metrics.setdefault("abstentions_delivered", 0)
+            self.metrics["abstentions_delivered"] += 1
+            return rec
+        if rec.candidate_id is None and (rec.action is None or rec.kind not in {"action", "target", "move", "entity"}):
+            self._consumed.add(rec.request_id)
+            self.metrics["invalid"] += 1
+            return None
         if rec.candidate_id is None:
             self._consumed.add(rec.request_id)
-            return None
+            self.metrics["accepted"] += 1
+            return rec
         current = next((item for item in current_candidates if item.get("id") == rec.candidate_id), None)
         if current is None:
             self.metrics["invalid"] += 1

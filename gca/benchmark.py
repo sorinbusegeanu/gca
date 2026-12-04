@@ -501,12 +501,15 @@ def parser() -> argparse.ArgumentParser:
                         default="bfloat16", help="dtype for a benchmark-managed tactical SGLang server")
     result.add_argument("--tactical-startup-timeout-s", type=float, default=600.0)
     result.add_argument("--tactical-timeout-s", type=float, default=2.5)
-    result.add_argument("--tactical-max-image", type=int, default=384)
+    result.add_argument("--tactical-max-image", type=int, choices=(384, 512, 768), default=None)
+    result.add_argument("--tactical-response-mode", choices=("numeric", "structured"), default=None)
+    result.add_argument("--tactical-adaptive-visual-input", action=argparse.BooleanOptionalAction, default=None)
+    result.add_argument("--tactical-max-visual-crops", type=int, default=None)
     result.add_argument("--tactical-ttl-s", type=float, default=2.0)
     result.add_argument("--tactical-max-candidates", type=int, default=12)
     result.add_argument("--tactical-max-recent-actions", type=int, default=5)
     result.add_argument("--tactical-max-mechanics", type=int, default=3)
-    result.add_argument("--tactical-max-output-tokens", type=int, default=16)
+    result.add_argument("--tactical-max-output-tokens", type=int, default=None)
     result.add_argument("--tactical-constrained-decoding", action=argparse.BooleanOptionalAction,
                         default=True, help="use SGLang regex decoding when supported by the endpoint")
     result.add_argument("--controller-decision-budget-ms", type=float, default=150.0,

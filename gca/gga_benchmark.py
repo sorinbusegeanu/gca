@@ -72,20 +72,26 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.8.5"
+DEFAULT_CURRENT_VERSION = "V8.8.8"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
 def _tactical_server_interpreter(args: Any, *, project_root: Path = PROJECT_ROOT) -> str:
+    def preserve_environment_path(value: str | Path) -> str:
+        # Do not resolve python symlinks: a venv's `bin/python` commonly points
+        # at the system executable while its directory determines the packages.
+        path = Path(value).expanduser()
+        return str(path if path.is_absolute() else (Path.cwd() / path))
+
     configured = getattr(args, "tactical_server_interpreter", None)
     if configured:
-        return str(Path(configured).expanduser().resolve())
+        return preserve_environment_path(configured)
     configured = os.environ.get("GCA_TACTICAL_SERVER_PYTHON")
     if configured:
-        return str(Path(configured).expanduser().resolve())
+        return preserve_environment_path(configured)
     isolated = project_root / ".venv-sglang" / "bin" / "python"
     if isolated.is_file() and os.access(isolated, os.X_OK):
-        return str(isolated.resolve())
+        return preserve_environment_path(isolated)
     return sys.executable
 
 
@@ -239,6 +245,19 @@ def _record_tactical_physical_dispatch(harness: HybridHarness, dispatched: dict[
         "observation_id": dispatched.get("source_observation_id"),
         "input_event_id": dispatched.get("event_id"), "input_event": event.get("event"),
         "action": dispatched.get("action"), "input_dispatch_monotonic_s": event_at}
+    recommendation = getattr(harness, "last_trace", {}).get("tactical_recommendation") or {}
+    record["objective_id"] = recommendation.get("objective_id")
+    record["scene_id"] = recommendation.get("scene_id")
+    record["changed_cpu_decision"] = bool(recommendation.get("changed_cpu_decision"))
+    record["arbitrated_at_monotonic_s"] = recommendation.get("arbitrated_at_monotonic_s")
+    if isinstance(record["arbitrated_at_monotonic_s"], (int, float)):
+        dispatch_latency = max(0.0, event_at - float(record["arbitrated_at_monotonic_s"]))
+        record["arbitration_to_dispatch_s"] = dispatch_latency
+        metrics_existing = harness.metrics.get("tactical") or {}
+        metrics_existing.setdefault("arbitration_to_dispatch_s", []).append(dispatch_latency)
+    else:
+        record["arbitration_to_dispatch_s"] = None
+    harness.record_tactical_dispatch(record)
     metrics = harness.metrics.get("tactical") or {}
     metrics["dispatched"] = int(metrics.get("dispatched", 0)) + 1
     metrics["dispatch_event_count"] = int(metrics.get("dispatch_event_count", 0)) + 1
@@ -417,6 +436,26 @@ _VERSION_EXECUTION_PROFILES = {
             "reusable_behaviors": True, "productive_persistence": True,
             "mechanics_experiments": True, "continuous_capture": True,
             "tactical_vlm": True}},
+    "V8.8.6": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid", "tactical_vlm": True, "artifact_profile": "lean",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True,
+            "tactical_vlm": True}},
+    "V8.8.7": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": "coach",
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid", "tactical_vlm": True, "artifact_profile": "lean",
+        "capabilities": {"entity_discovery": True, "entity_tracking": True,
+            "dynamic_cpu_candidates": True, "semantic_learning": True,
+            "reusable_behaviors": True, "productive_persistence": True,
+            "mechanics_experiments": True, "continuous_capture": True,
+            "tactical_vlm": True}},
     "V8.2a": {"hybrid_config": "V8.1", "model": "gpt-6-luna",
         "reasoning_effort": "medium", "response_mode": "v8.1b-coaching",
         "objective_reward_mode": "observe", "duration_s_per_game": 300.0,
@@ -439,6 +478,24 @@ _VERSION_EXECUTION_PROFILES = {
         "reasoning_effort": "medium", "response_mode": "v7.1-coaching",
         "duration_s_per_game": 300.0, "agent": "hybrid"},
 }
+
+# Matched tactical-effectiveness protocol. These profiles intentionally share
+# every gameplay setting; A removes only the tactical worker, B retains its
+# existing numeric 384px contract, and C enables structured proposals and crops.
+_V888_COMMON = {**_VERSION_EXECUTION_PROFILES["V8.8.7"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V8.8.7"]["capabilities"])}
+_VERSION_EXECUTION_PROFILES["V8.8.8-A"] = {**_V888_COMMON,
+    "tactical_vlm": False, "capabilities": {**_V888_COMMON["capabilities"], "tactical_vlm": False},
+    "tactical_response_mode": "numeric", "tactical_max_image": 384,
+    "tactical_adaptive_visual_input": False}
+_VERSION_EXECUTION_PROFILES["V8.8.8-B"] = {**_V888_COMMON,
+    "tactical_vlm": True, "tactical_response_mode": "numeric", "tactical_max_image": 384,
+    "tactical_adaptive_visual_input": False}
+_VERSION_EXECUTION_PROFILES["V8.8.8-C"] = {**_V888_COMMON,
+    "tactical_vlm": True, "tactical_response_mode": "structured", "tactical_max_image": 768,
+    "tactical_adaptive_visual_input": True, "tactical_max_visual_crops": 4,
+    "tactical_max_output_tokens": 128}
+_VERSION_EXECUTION_PROFILES["V8.8.8"] = _VERSION_EXECUTION_PROFILES["V8.8.8-C"]
 
 
 def _version_execution_profile(version: Any) -> dict[str, Any]:
@@ -507,11 +564,12 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
     seed_valid = base_seed == int(v82_seed_label.group(2)) if v82_seed_label else base_seed == 67
     duration_valid = (isinstance(duration_s, (int, float)) and not isinstance(duration_s, bool)
         and math.isfinite(float(duration_s)) and duration_s > 0)
-    if (not duration_valid or selected_ids != OFFICIAL_GAME_ORDER
+    if (not duration_valid or not selected_ids
+            or not set(selected_ids).issubset(OFFICIAL_GAME_ORDER)
             or not runs_valid or not seed_valid or getattr(args, "headless", True) is not True):
         repetition_rule = f"at least {expected_runs}"
         seed_rule = (f"seed {v82_seed_label.group(2)}" if v82_seed_label else "seed 67")
-        raise SystemExit(f"{version} requires four official games, a positive duration per game, {repetition_rule} run(s), {seed_rule}, headless")
+        raise SystemExit(f"{version} requires official games, a positive duration per game, {repetition_rule} run(s), {seed_rule}, headless")
     features = _v51_features(args)
     if getattr(args, "v6_controller_generation_probe", False):
         raise SystemExit(f"{version} requires controller generation disabled")
@@ -3069,11 +3127,24 @@ def _aggregate_tactical_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
             continue
         episode_key = f"{row.get('run_id') or 'run'}:{row.get('game_id') or 'unknown'}"
         per_game[episode_key] = {key: value for key, value in tactical.items()
-            if key not in {"events", "dispatch_events", "selection_events", "request_events"}}
+            if key not in {"events", "dispatch_events", "request_events"}}
     latency = [float(value) for metrics in per_game.values()
                for value in metrics.get("latency_s", [])]
     ages = [float(value) for metrics in per_game.values()
             for value in metrics.get("recommendation_age_s", [])]
+    stage_samples = {
+        "queue_wait_s": [float(value) for metrics in per_game.values()
+                         for value in metrics.get("queue_wait_s", [])],
+        "preprocessing_s": [float(value) for metrics in per_game.values()
+                            for value in metrics.get("preprocessing_s", [])],
+        "inference_s": [float(value) for metrics in per_game.values()
+                        for value in metrics.get("inference_latency_s", [])],
+        "capture_to_completion_s": [float(value) for metrics in per_game.values()
+                                     for value in metrics.get("capture_to_completion_s", [])],
+        "capture_to_arbitration_s": ages,
+        "arbitration_to_dispatch_s": [float(value) for metrics in per_game.values()
+                                       for value in metrics.get("arbitration_to_dispatch_s", [])],
+    }
     request_event_count = sum(int(metrics.get("request_event_count", 0))
                               for metrics in per_game.values())
     dispatch_event_count = sum(int(metrics.get("dispatch_event_count", 0))
@@ -3093,9 +3164,22 @@ def _aggregate_tactical_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "selected": sum(int(item.get("selected", 0)) for item in per_game.values()),
         "dispatched": sum(int(item.get("dispatched", 0)) for item in per_game.values()),
         "cpu_agreement": sum(int(item.get("cpu_agreement", 0)) for item in per_game.values()),
+        "abstention_reasons": _sum_nested_counts(per_game.values(), "abstention_reasons"),
+        "visual_view_counts": _sum_nested_counts(per_game.values(), "visual_view_counts"),
+        "visual_findings": [finding for metrics in per_game.values()
+                            for finding in metrics.get("visual_findings", [])],
+        "outcome_events": [event for metrics in per_game.values()
+                           for event in metrics.get("outcome_events", [])],
+        "recommendation_events": [event for metrics in per_game.values()
+                                  for event in metrics.get("recommendation_events", [])],
+        "selection_events": [event for metrics in per_game.values()
+                             for event in metrics.get("selection_events", [])],
         "latency_s": {**_latency_distribution(latency),
                       "p99": _percentile(latency, .99)},
         "recommendation_age_s": _latency_distribution(ages),
+        "stage_latency_s": {name: {**_latency_distribution(values),
+                                    "p99": _percentile(values, .99)}
+                             for name, values in stage_samples.items()},
         "text_input_tokens": sum(int(item.get("text_input_tokens", 0)) for item in per_game.values()),
         "reported_input_tokens": sum(int(item.get("reported_input_tokens", 0)) for item in per_game.values()),
         "image_tokens": (sum(int(item.get("image_tokens", 0)) for item in per_game.values())
@@ -3106,6 +3190,18 @@ def _aggregate_tactical_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "dispatch_event_count": dispatch_event_count,
         "per_game": per_game,
     }
+
+
+def _sum_nested_counts(rows, key: str) -> dict[str, int]:
+    result: dict[str, int] = {}
+    for row in rows:
+        values = row.get(key)
+        if not isinstance(values, dict):
+            continue
+        for name, count in values.items():
+            if isinstance(count, (int, float)) and not isinstance(count, bool):
+                result[str(name)] = result.get(str(name), 0) + int(count)
+    return result
 
 
 async def _sample_gpu(stop: asyncio.Event, samples: list[dict[str, Any]],
@@ -3260,14 +3356,14 @@ async def run_gga_benchmark(args) -> int:
         re.IGNORECASE) if benchmark_version else None
     required_seed = int(seed_label.group(1)) if seed_label else 67
     if benchmark_version and (
-        selected_ids != OFFICIAL_GAME_ORDER
+        (not selected_ids or not set(selected_ids).issubset(OFFICIAL_GAME_ORDER))
         or not math.isfinite(duration_s) or duration_s <= 0
         or run_count < int(_version_execution_profile(benchmark_version).get("runs", 1))
         or base_seed != required_seed
     ):
         expected_runs = int(_version_execution_profile(benchmark_version).get("runs", 1))
         raise SystemExit(
-            "version-table runs require all four official games, a positive duration, "
+            "version-profile runs require official games, a positive duration, "
             f"{expected_runs} run(s), and seed 67"
         )
     run_id = _slug(args.run_id) if args.run_id else datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -3277,6 +3373,8 @@ async def run_gga_benchmark(args) -> int:
         print(json.dumps({
             "suite": "gga-practice",
             "games": list(selected_ids),
+            "benchmark_scope": ("standard_four_game" if selected_ids == OFFICIAL_GAME_ORDER
+                                else "custom_game_subset"),
             "duration_s_per_game": duration_s,
             "duration_override_s": _duration_override_s(duration_s, execution_profile),
             "runs": run_count,
@@ -3371,6 +3469,17 @@ async def run_gga_benchmark(args) -> int:
     tactical_endpoint_external = bool(getattr(args, "tactical_endpoint", None) or
                                       os.environ.get("GCA_TACTICAL_ENDPOINT"))
     tactical_enabled = bool(agent_kind == "hybrid" and getattr(args, "tactical_vlm", False))
+    tactical_response_mode = (getattr(args, "tactical_response_mode", None) or
+        execution_profile.get("tactical_response_mode", "numeric"))
+    tactical_max_image = int(getattr(args, "tactical_max_image", None) or
+        execution_profile.get("tactical_max_image", 384))
+    tactical_adaptive_visual = (getattr(args, "tactical_adaptive_visual_input", None)
+        if getattr(args, "tactical_adaptive_visual_input", None) is not None else
+        bool(execution_profile.get("tactical_adaptive_visual_input", False)))
+    tactical_max_crops = int(getattr(args, "tactical_max_visual_crops", None) or
+        execution_profile.get("tactical_max_visual_crops", 4))
+    tactical_output_tokens = int(getattr(args, "tactical_max_output_tokens", None) or
+        execution_profile.get("tactical_max_output_tokens", 16))
     git_status = subprocess.run(["git", "status", "--porcelain"], cwd=PROJECT_ROOT,
         capture_output=True, text=True, check=False).stdout.splitlines()
     git_diff = subprocess.run(["git", "diff", "--binary", "HEAD"], cwd=PROJECT_ROOT,
@@ -3397,11 +3506,14 @@ async def run_gga_benchmark(args) -> int:
         "startup_timeout_s": float(getattr(args, "tactical_startup_timeout_s", 600.0)),
         "timeout_s": float(getattr(args, "tactical_timeout_s", 2.5)),
         "recommendation_ttl_s": float(getattr(args, "tactical_ttl_s", 2.0)),
-        "max_image_size": [int(getattr(args, "tactical_max_image", 384))] * 2,
+        "max_image_size": [tactical_max_image] * 2,
+        "response_mode": tactical_response_mode,
+        "adaptive_visual_input": tactical_adaptive_visual,
+        "max_visual_crops": tactical_max_crops,
         "max_candidates": int(getattr(args, "tactical_max_candidates", 12)),
         "max_recent_actions": int(getattr(args, "tactical_max_recent_actions", 5)),
         "max_mechanics": int(getattr(args, "tactical_max_mechanics", 3)),
-        "max_output_tokens": int(getattr(args, "tactical_max_output_tokens", 16)),
+        "max_output_tokens": tactical_output_tokens,
         "constrained_decoding": bool(getattr(args, "tactical_constrained_decoding", True)),
         "warmup": "pending" if tactical_enabled else "disabled",
     }
@@ -3409,6 +3521,8 @@ async def run_gga_benchmark(args) -> int:
         "suite": "GGA public practice",
         "run_id": run_id,
         "games": list(selected_ids),
+        "benchmark_scope": ("standard_four_game" if selected_ids == OFFICIAL_GAME_ORDER
+                            else "custom_game_subset"),
         "duration_s_per_game": duration_s,
         "artifact_profile": artifact_profile,
         "duration_override_s": _duration_override_s(duration_s, execution_profile),
@@ -3620,12 +3734,14 @@ async def run_gga_benchmark(args) -> int:
                 "endpoint": tactical_endpoint,
                 "timeout_s": float(getattr(args, "tactical_timeout_s", 2.5)),
                 "recommendation_ttl_s": float(getattr(args, "tactical_ttl_s", 2.0)),
-                "max_image_size": (int(getattr(args, "tactical_max_image", 384)),
-                                    int(getattr(args, "tactical_max_image", 384))),
+                "max_image_size": (tactical_max_image, tactical_max_image),
+                "response_mode": tactical_response_mode,
+                "adaptive_visual_input": tactical_adaptive_visual,
+                "max_visual_crops": tactical_max_crops,
                 "max_candidates": int(getattr(args, "tactical_max_candidates", 12)),
                 "max_recent_actions": int(getattr(args, "tactical_max_recent_actions", 5)),
                 "max_mechanics": int(getattr(args, "tactical_max_mechanics", 3)),
-                "max_output_tokens": int(getattr(args, "tactical_max_output_tokens", 16)),
+                "max_output_tokens": tactical_output_tokens,
                 "constrained_decoding": bool(getattr(args, "tactical_constrained_decoding", True)),
             },
         ) if agent_kind == "hybrid" else VLMHarness(
@@ -4169,6 +4285,9 @@ async def run_gga_benchmark(args) -> int:
                 "or native model inference recorded errors.",
                 file=sys.stderr,
             )
+        elif selected_ids != OFFICIAL_GAME_ORDER:
+            print("Skipping cumulative benchmark-table update for a custom game subset.",
+                  file=sys.stderr)
         elif protocol is not None:
             row_label = append_gga_run_result_row(
                 results, benchmark_version, protocol=protocol)

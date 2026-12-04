@@ -324,7 +324,8 @@ def test_v7_proposal_is_staged_then_accepted_as_persistent_coaching(tmp_path):
             triggering_events=({"event_id": "evt", "kind": "episode_start",
                                  "monotonic_s": now},))
         proposal = await harness.propose(request, observation)
-        assert harness.strategic_state == {}
+        assert "provisional_objective" in harness.strategic_state
+        assert "scene_state" not in harness.strategic_state
         assert proposal.guidance.decision == "adjust"
         harness._proposal = proposal
         await harness.decide(observation)

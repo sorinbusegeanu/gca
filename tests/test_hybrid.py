@@ -279,13 +279,12 @@ def test_active_program_completion_predicate_requests_immediate_cpu_handoff():
     assert harness._pending_execution_interrupt_reason == "objective_condition_completed"
 
 
-def test_visual_constraints_accumulate_by_actual_trial_and_are_contextual():
+def test_visual_novelty_or_stagnation_alone_does_not_create_action_penalty():
     from harnesses.vlm.temporal_memory import ActionEffect
     harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
         response_mode="v8.1b-coaching")
     harness._episode_id = "ep"
     candidate = "action:semantic:approach:target:bot:track-1"
-    other_context_candidate = "action:semantic:approach:target:bot:track-2"
     for index in range(2):
         harness.temporal_memory._effects.append(ActionEffect(
             observation_id=f"o{index}", t=float(index), actions=(), completed=True,
@@ -294,17 +293,15 @@ def test_visual_constraints_accumulate_by_actual_trial_and_are_contextual():
             controller_id=harness.controller_id, candidate_id=candidate,
             execution_id=f"exec-{index}", actual_input=True, trial_id=f"trial-{index}",
             target_id="target:bot:track-1"))
-    assert harness._ineffective_penalties("scene", "ctx")[candidate] > 0
+    assert candidate not in harness._ineffective_penalties("scene", "ctx")
     assert harness._ineffective_penalties("scene", "unrelated") == {}
-    # Independent visual progress weakens, rather than erases, the learned constraint.
+    # Visual change cannot create objective success or offset missing evidence.
     harness.temporal_memory._effects.append(ActionEffect(
         observation_id="o3", t=3.0, actions=(), completed=True, errors=(),
         visual_change=True, scene_changed=False, assessment="changed", episode_id="ep",
         scene_id="scene", context_key="ctx", controller_id=harness.controller_id,
         candidate_id=candidate, execution_id="exec-3", actual_input=True, trial_id="trial-3"))
-    weakened = harness._ineffective_penalties("scene", "ctx")[candidate]
-    assert 0 < weakened < .6
-    assert other_context_candidate not in harness._ineffective_penalties("scene", "ctx")
+    assert candidate not in harness._ineffective_penalties("scene", "ctx")
 
 
 def test_dynamic_response_schemas_are_cached_per_contract_and_candidate_set():

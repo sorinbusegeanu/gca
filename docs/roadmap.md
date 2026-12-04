@@ -1,6 +1,6 @@
-# GCA Development Roadmap — Revision 2.13
+# GCA Development Roadmap — Revision 2.18
 
-**Revision date:** 2026-12-03
+**Revision date:** 2026-12-04
 **Status:** Authoritative development roadmap  
 **Supersedes:** Revision 2.0 and revision 1.0; prior revisions are preserved in `roadmap-revision-1.0.md` and Git history.
 
@@ -23,6 +23,11 @@
 | 2.11 | 2026-12-03 | Corrects objective/reward discovery starvation, lifecycle evidence freshness, rejection onset attribution and ABTI reporting; validates the local Qwen/SGLang multimodal configuration and makes V8.8.3 canonical. |
 | 2.12 | 2026-12-03 | Corrects rejection source-frame attribution, objective discovery retry/reset behavior, tactical model identity readiness, lifecycle HUD arbitration, repeated-run scoring and ABTI raw-evidence/visual-throughput reporting; makes V8.8.4 canonical. |
 | 2.13 | 2026-12-03 | Verifies lifecycle transitions against evidence capture times, adds gzip/multipart ABTI readers and value-aware credential scanning, and makes V8.8.5 canonical. The Git-tracked report mirror retains Markdown only; benchmark artifacts stay under data/experiments. |
+| 2.14 | 2026-12-04 | Separates objective exploitation from novelty and controllability, unifies finite candidate scoring and rejection eligibility, adds repeated action/entity-effect learning, and makes V8.8.6 canonical for matched gameplay validation. |
+| 2.15 | 2026-12-04 | Records V8.8.6 benchmark and ABTI evidence; leaves objective reward, rejection selection and confirmed causal-effect validation open because runtime evidence was unavailable or inconclusive. |
+| 2.16 | 2026-12-04 | Adds V8.8.7 strategic objective initialization, fair inference scheduling, durable component-scoped guidance, and ABTI checks for initialization timing and subsequent progress associations. |
+| 2.17 | 2026-12-04 | Records the V8.8.7 four-game benchmark and ABTI evidence, including tactical-server fallback, objective timing failures, indicator measurement gaps, and the post-run response-provenance correction. |
+| 2.18 | 2026-12-04 | Adds V8.8.8 structured tactical proposals, adaptive multi-view input, contextual authority and outcome learning; adds ABTI checks for tactical stage latency and actual decision influence. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -88,6 +93,9 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.8.3 | Gameplay capability corrections and ABTI reliability | Implemented with focused regressions; local Qwen multimodal smoke passed. Gameplay effectiveness, four-game lifecycle behavior, rejection attribution and measured Cavebots latency await benchmark evidence. |
 | V8.8.4 | Runtime and benchmark correctness | Implemented with deterministic regression tests; full gameplay behavior, visual throughput and score comparisons require a later authorized benchmark. |
 | V8.8.5 | Lifecycle correctness and ABTI evidence reliability | Implemented with deterministic lifecycle, artifact-reader, sensitive-field and publication-recovery tests; gameplay validation is unchanged and not part of this initiative. |
+| V8.8.6 | Objective-first CPU learning and causal action effects | Implemented; 688 unit tests pass. One 4/4 benchmark completed with tactical SGLang unavailable. ABTI found no objective reward events or confirmed entity/action relationships, so gameplay-effectiveness validation remains open (`experiments/V8.8.6.md`). |
+| V8.8.7 | Strategic objective initialization and guidance management | Four-game benchmark and ABTI completed; provisional goals and guidance influence were observed, but objective indicators produced no valid attributed learning. Tactical server was unavailable, so comparison with operational V8.8.5 is historical only. Post-run alias/partial-validation correction is unit-tested (`experiments/V8.8.7.md`). |
+| V8.8.8 | Tactical proposals, adaptive visual evidence and outcome-calibrated authority | Implemented with mocked regression coverage and a local SGLang structured multimodal smoke. The matched A/B/C four-game benchmarks and ABTI comparisons determine gameplay effectiveness; see `experiments/V8.8.8.md`. |
 | V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
 | V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
 | V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
@@ -395,6 +403,31 @@ For planned capabilities, each initiative must additionally:
 - **Backfill:** Retained local benchmark evidence is republished with compact gzip/multipart representations, prioritizing `20261203_1844`; individual reports record the actual backfill coverage and any withheld or missing evidence.
 - **Validation:** Deterministic tests cover delayed OCR, lifecycle evidence arbitration, gzip/multipart integrity, harmless credential fields, interrupted publication and partial-to-complete updates. The full unit-suite result is recorded in `experiments/V8.8.5.md`. No gameplay or inference validation is part of this milestone.
 
+### V8.8.6 — Objective-first CPU learning and causal action effects (F4/F8/F9)
+
+- **Objective reward:** Objective progress, controllability and visual exploration are separate evidence components. Unknown objective evidence remains explicit; bounded novelty, controllability and advice cannot rescue a confirmed objective regression. Objective reward can rank dynamic candidates without visual trial counts. Positive, negative, neutral and unknown outcomes are counted independently, and repeated observations of one trial update one normalized trial estimate.
+- **Action selection:** All CPU, mechanics, survival, behavior, tactical and stagnation choices share finite UCB scoring and candidate rejection eligibility. Confirmed strong rejection excludes a candidate while applicable alternatives exist; if all candidates are penalized, the least-penalized alternative remains selectable. Decision traces expose objective, exploration, controllability, strategic, tactical, mechanics, causal and rejection score terms.
+- **Causal effects:** Episode-local learning compares tracked entity snapshots across observations, uses idle intervals as environmental-motion evidence, requires physical dispatch provenance and unique trial attribution, preserves ambiguous effects as unknown, and increases confidence only with repeated support. Confirmed relationships influence future candidate ranking and action duration. Indicator changes continue through the objective reward attribution pipeline.
+- **Dependencies:** V8.2 objective indicators and reward attribution; V8.3 contextual action identities; V8.6 frame/entity provenance; V8.8.5 lifecycle/action evidence timestamps.
+- **Validation:** Focused regressions cover objective progress versus regression, unknown outcomes, no-visual-trial ranking, finite scoring, rejection in normal and stagnation selection, repeated outcome accounting, idle animation, attributable and ambiguous entity effects, delayed capture provenance, and learned preferences. Four-game benchmark evidence and ABTI comparison with V8.8.5 are in `experiments/V8.8.6.md`; score changes are associations, not causal proof. The explicitly requested `20261204_0754` report mirror also publishes checksummed raw config, results and episode traces; this is a run-specific exception to the Markdown-only mirror policy for prior runs.
+
+### V8.8.7 — Strategic objective initialization, fair scheduling and guidance management (F1/F5/F8)
+
+- **Hypothesis:** Initializing an agent-visible provisional objective before the first decision, scheduling validated objective understanding early, and keeping diagnostic findings separate from active gameplay strategy will reduce unproductive startup time and prevent capability investigations from erasing or starving useful guidance.
+- **Scope:** Adapt the initial strategic response to preserve independently valid objective, sub-objective, approach, action guidance, indicator claims and mechanics hypotheses. Register indicator definitions only after objective association, current observation provenance and extraction contract validation. Correlate discovery, registration, measurement, reward, attribution and learning with their originating request. Keep bounded objective/indicator retries, indicator health confirmation, diagnostic low-yield ranking, request fairness, persistent strategy and independently fresh tactical guidance. Record expected deliverables and validation criteria for all strategic requests.
+- **ABTI:** Adds E-05 startup timing thresholds (provisional objective before first decision, objective request within 2s, validated objective within 15s, actionable guidance within 20s) and E-06 temporal association between applicable strategic guidance and subsequent attributed beneficial progress. E-06 reports association only and does not claim causality.
+- **Dependencies:** V8.8.5 strategic minimal-coaching integration and the V8.8.6 objective/reward evidence pipeline.
+- **Acceptance:** Production adapter and component-validation regressions pass. Run `20261204_0917` provided a provisional objective before each first decision, recorded 87 strategic requests, and showed 2,942 candidate-score changes and 1,753 changed selections. It did not meet startup timing consistently and produced zero valid attributed objective rewards or CPU reward updates. The tactical server failed to start, making V8.8.5 comparison historical rather than controlled. The post-run provenance/partial-validation fix awaits a subsequent authorized gameplay validation.
+
+### V8.8.8 — Tactical action proposals, adaptive visual evidence and outcome-calibrated arbitration (F2/F5/F7/F8/F9)
+
+- **Hypothesis:** Letting the fast tactical model add safe action candidates, inspect high-resolution crops, and earn authority from verified outcomes will improve immediate gameplay decisions beyond fixed CPU candidate selection and static tactical preference.
+- **Scope:** Keep numeric candidate selection as the low-latency control. Add a discriminated structured response for candidate, keyboard/mouse action, tracked entity, normalized target, movement direction, optional corroboration findings and reasoned abstention. Validate against the live controls, scene, target freshness, viewport, duration and action contract before registering proposals in the shared CPU pool. Provide a 384px overview, up to four 512/768px target and UI crops, normalized coordinates, fresh entity identifiers and optional temporal evidence. Adjust advisory/preferred/intervention authority using contextual, physically dispatched outcomes, target evidence, recommendation age, CPU alternative confidence, mechanics and urgency. Keep the CPU executor authoritative and inference asynchronous.
+- **Experiments:** A disables tactical inference; B uses the numeric 384px baseline; C uses structured proposals and adaptive overview/crop inputs with up to 768px detail. All other profile fields, games, duration, seed, run count, strategic model, artifact profile and implementation revision are matched. B/C are considered operational only when the local model server is ready and successful gameplay inference is recorded.
+- **ABTI:** T-04 reports queue, preprocessing, inference, capture-to-completion, capture-to-arbitration and arbitration-to-dispatch latency against a 200ms p95 capture-to-arbitration target. T-05 separates CPU agreement from changed selection, dispatch, attributed outcome class, abstention reasons, visual findings and view counts.
+- **Dependencies:** V8.6 immutable frame provenance and visual workers; V8.7 local tactical HTTP/SGLang inference; V8.8 bounded lean trace and benchmark artifacts; V8.8.6 objective/causal learning; V8.8.7 provisional objective and durable guidance.
+- **Validation:** Unit fixtures cover all proposal types, invalid controls, crop coordinate transforms, target freshness, authority adaptation/interruption, outcome attribution and abstention. A local cached-model SGLang smoke validates BF16 multimodal structured decoding with HF offline mode. The A/B/C four-game reports determine score, progress, latency, GPU and decision effects. Resolution effects are mixed within C's overview-plus-crops policy; standalone 512-versus-768 causal effects are not inferred from this three-profile comparison.
+
 ### V9 — Spatial understanding and world modelling (F2/F3)
 
 - **Scope:** Build game-independent image algorithms for interface/object detection, position, movement, appearance and state; track multiple entities; model spatial relationships, obstacles and navigable regions; maintain confidence/provenance-aware episode-local world state; update from screenshots and actual action effects; discover and reuse visual algorithms across games.
@@ -463,7 +496,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. New canonical development uses V8.8.5; ABTI's default version follows the central benchmark profile constant.
+Completed run labels and experiment identities remain immutable. New canonical development uses V8.8.7; ABTI's default version follows the central benchmark profile constant.
 
 ## Roadmap-aware ABTI and progression
 

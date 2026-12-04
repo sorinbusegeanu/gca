@@ -61,11 +61,99 @@ def test_summary_does_not_rank_insufficient_evidence_as_a_fix():
 
 
 def test_registry_contains_stable_checks_including_v82_reward_lifecycle():
-    assert len(CHECKS)==42
-    assert [c.check_id for c in CHECKS]==["B-01","B-02","B-03","B-04","T-01","T-02","T-03",
+    assert len(CHECKS)==47
+    assert [c.check_id for c in CHECKS]==["B-01","B-02","B-03","B-04","T-01","T-02","T-03","T-04","T-05",
         "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08","R-09","R-10","R-11","R-12",
-        "F2-02","F5-03","F6-03","F7-07","F9-04","F6-04","M-05","F2-01","F1-01","E-01","E-02","E-03","E-04",
+        "F2-02","F5-03","F6-03","F7-07","F9-04","F9-05","F6-04","M-05","F2-01","F1-01","E-01","E-02","E-03","E-04","E-05","E-06",
         "V82-01","V82-02","V82-03","V82-04","V82-05","V82-06","V82-07","V82-08","V82-09","V82-10"]
+
+
+def test_tactical_abti_checks_distinguish_age_decision_influence_and_attributed_outcomes():
+    from tools.abti.checks import run_checks
+    from gca.gga import OFFICIAL_GAME_ORDER
+    config = standard_config() | {"tactical_vlm": {"enabled": True}}
+    config["games"] = list(OFFICIAL_GAME_ORDER)
+    results = standard_results(config) | {"hybrid_metrics": {"tactical_vlm": {
+        "submitted": 3, "valid": 3, "selected": 2, "dispatched": 1,
+        "cpu_agreement": 1, "recommendation_age_s": {"p95": .23, "count": 3},
+        "stage_latency_s": {"capture_to_arbitration_s": {"p95": .23, "count": 3}},
+        "selection_events": [{"changed_cpu_decision": True},
+                             {"changed_cpu_decision": False}],
+        "outcome_events": [{"classification": "positive"}],
+        "abstention_reasons": {"insufficient_visual_evidence": 1},
+        "visual_view_counts": {"overview": 3, "crop": 2}}}}
+    found = {row["check_id"]: row for row in run_checks([], config=config,
+        results=results, references=[])}
+    assert found["T-04"]["status"] == "FAIL"
+    assert found["T-05"]["status"] == "PASS"
+    assert found["T-05"]["observed"]["changed_cpu_decision"] == 1
+    assert found["T-05"]["observed"]["cpu_agreement"] == 1
+
+
+def test_matched_tactical_ablation_profiles_compare_only_when_enabled_backend_operated(tmp_path):
+    import json
+    from tools.abti.analysis import _reference_info
+    games = list(OFFICIAL_GAME_ORDER)
+    base_caps = {name: True for name in ("entity_discovery", "entity_tracking",
+        "dynamic_cpu_candidates", "semantic_learning", "reusable_behaviors",
+        "productive_persistence", "mechanics_experiments", "continuous_capture")}
+    def config(version, enabled, mode, size, adaptive):
+        return {"benchmark_version": version, "run_id": version, "games": games,
+            "duration_s_per_game": 300, "runs": 1, "seed": 67, "headless": True,
+            "model": "gpt-6-luna", "agent": "hybrid", "hybrid_config": "V8.1",
+            "hybrid_response_mode": "v8.1b-coaching",
+            "response_contract_version": "gca-v8.1b-minimal-v1", "objective_reward_mode": "coach",
+            "backend": "codex_cli", "reasoning_effort": "medium", "model_thinking": "medium",
+            "repeat_seed_policy": "same base seed for every repetition", "artifact_profile": "lean",
+            "capabilities": base_caps | {"tactical_vlm": enabled},
+            "tactical_vlm": {"enabled": enabled, "model": "Qwen/Qwen3.5-0.8B",
+                "precision": "bfloat16", "thinking": "off", "response_mode": mode,
+                "adaptive_visual_input": adaptive, "max_image_size": [size,size],
+                **({"max_output_tokens": 128} if adaptive else {})}}
+    def results():
+        rows = [{"game_id": game, "status": "complete", "raw_score": 1,
+                 "normalized_score": .1} for game in games]
+        return {"status": "complete", "aggregate_score": .1,
+                "runs": [{"run_id": "run", "games": rows}]}
+    refs = []
+    for version, enabled, mode, size, adaptive, operational in (
+        ("V8.8.8-A", False, "numeric", 384, False, False),
+        ("V8.8.8-B", True, "numeric", 384, False, True),
+        ("V8.8.8-C", True, "structured", 768, True, True)):
+        path = tmp_path / version
+        path.mkdir()
+        cfg = config(version, enabled, mode, size, adaptive)
+        cfg["tactical_vlm"]["server_ownership"] = "disabled" if not enabled else "managed_local"
+        cfg["tactical_vlm"]["warmup"] = {"status": "disabled" if not enabled else "ready"}
+        (path / "config.json").write_text(json.dumps(cfg))
+        payload = results() | {"hybrid_metrics": {"tactical_vlm": {
+            "submitted": 1 if operational else 0, "requests": 1 if operational else 0,
+            "valid": 1 if operational else 0}}}
+        (path / "results.json").write_text(json.dumps(payload))
+        refs.append((path, cfg, operational))
+    metrics = {"tactical_vlm": {"submitted": 1, "requests": 1, "valid": 1}}
+    current = results() | {"config": refs[1][1], "hybrid_metrics": metrics}
+    comparisons = _reference_info(current, refs[1][1], [refs[0][0], refs[2][0]])
+    assert all(row["compatible"] for row in comparisons)
+    # A fallback run with tactical enabled is not a valid tactical treatment.
+    failed = current | {"hybrid_metrics": {"tactical_vlm": {"submitted": 0, "valid": 0}}}
+    assert not _reference_info(failed, refs[1][1], [refs[0][0]])[0]["compatible"]
+
+
+def test_f9_05_checks_learning_retention_context_reuse_and_trial_lifecycle():
+    trace = events(
+        ("learning.scene_transition", {"learning_preserved": True}),
+        ("learning.context_reused", {"requested_context": "new", "source_context": "general",
+            "similarity_confidence": .64}),
+        ("learning.context_invalidated", {"candidate_id": "move", "reward_event_id": "r2",
+            "reason": "contradictory attributed evidence"}),
+        ("learning.action_trial", {"event": "ended", "interruption_reason": "threat",
+            "actual_duration_s": .4}),
+    )
+    checks = {row["check_id"]: row for row in run_checks(trace, config=standard_config(),
+        results=standard_results(), references=[])}
+    assert checks["F9-05"]["status"] == "PASS"
+    assert checks["F9-05"]["observed"]["events"] == 4
 
 
 def test_v82_checks_reconcile_indicator_reward_dispatch_and_learning():
@@ -265,10 +353,37 @@ def test_codex_investigation_partial_status_records_coverage_and_limits(tmp_path
 def test_standard_configuration_and_scores_pass():
     result=standard_results()
     rows=run_checks({},config=result["config"],results=result,references=[],malformed=[])
-    assert len(rows)==42
+    assert len(rows)==47
     assert {r["check_id"]:r["status"] for r in rows}["B-01"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-02"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-03"]=="PASS"
+
+
+def test_strategic_startup_and_guidance_progress_checks():
+    from tools.abti.checks import _strategic_effectiveness_checks, DEFAULT_THRESHOLDS
+    def event(seq, kind, t, payload=None):
+        return {"sequence": seq, "event_type": kind, "timestamp_monotonic": t,
+            "elapsed_gameplay_s": t - 100, "game_id": "asteroid_capitalist",
+            "episode_id": "ep-1", "event_id": f"e{seq}",
+            "correlations": {"request_id": "req-1"}, "payload": payload or {}}
+    events = [
+        event(1, "observation.available", 100.0, {"observation_id": "obs-0"}),
+        event(2, "objective.provisional", 100.01, {"available_before_decision": True,
+            "first_observation_id": "obs-0"}),
+        event(3, "capability.request_routed", 100.2, {"request_type": "objective_understanding"}),
+        event(4, "agent.decision", 100.3),
+        event(5, "objective.initialized", 110.0, {"latency_s": 10.0}),
+        event(6, "strategy.state_modified", 115.0, {"component": "tactical_guidance"}),
+        event(7, "strategy.guidance_influence", 115.0, {"applicable": True,
+            "candidate_scores_modified": True}),
+        event(8, "learning.objective_reward", 120.0, {"classification": "beneficial",
+            "attributed_execution_ids": ["dispatch-1"]}),
+    ]
+    result = {row["check_id"]: row for row in
+        _strategic_effectiveness_checks(events, DEFAULT_THRESHOLDS)}
+    assert result["E-05"]["status"] == "PASS"
+    assert result["E-06"]["status"] == "PASS"
+    assert "no causal claim" in result["E-06"]["observed"]["interpretation"]
 
 
 @pytest.mark.parametrize("duration", [600, 137])
@@ -774,7 +889,15 @@ def test_abti_benchmark_report_includes_artifacts_tactical_and_request_counts():
                 "warmup": {"status": "complete"}, "model": "Qwen/Qwen3.5-0.8B"}},
             "games": {}, "metrics": {}, "aggregate_score": .1, "scoring_coverage": .25,
             "hybrid_metrics": {"tactical_vlm": {"requests": 1, "valid": 1, "latency_s": {},
-                "recommendation_age_s": {}}},
+                "recommendation_age_s": {}, "accepted": 1, "selected": 1,
+                "dispatched": 1, "cpu_agreement": 1,
+                "abstention_reasons": {"insufficient_evidence": 1},
+                "visual_view_counts": {"overview": 1, "crop": 2},
+                "recommendation_events": [{"kind": "action"}],
+                "selection_events": [{"changed_cpu_decision": True}],
+                "outcome_events": [{"classification": "positive"}],
+                "stage_latency_s": {"capture_to_arbitration_s": {
+                    "mean": .12, "p95": .18, "p99": .19}}}},
             "artifact_storage": {"total_bytes": 100, "total_mib": .001,
                 "bytes_by_category": {"trace": 100}, "instrumentation_overhead_s": .01,
                 "instrumentation_overhead_mean_ms_per_decision": .1}}}
@@ -787,7 +910,8 @@ def test_abti_benchmark_report_includes_artifacts_tactical_and_request_counts():
             "strategic_requests": .2, "tactical_submitted": .2, "tactical_successful": .1}}]
     report = analysis._benchmark_report(data)
     for term in ("Qwen/Qwen3.5-0.8B", "objective_understanding", "0.001 MiB", "0.01 s",
-                 "19.4", "20.1", "entities", "0.1"):
+                 "19.4", "20.1", "entities", "0.1", "CPU decisions changed",
+                 "insufficient_evidence", "capture_to_arbitration_s", "positive"):
         assert term in report
 
 
@@ -937,7 +1061,7 @@ def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path,
     monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
     # Exit at the mocked gameplay failure; this test only verifies invocation.
     assert abti_cli.main(["benchmark", "--run-id", "default"]) == 1
-    assert abti_cli.main(["benchmark", "--version", "V8.8.5", "--runs", "1",
+    assert abti_cli.main(["benchmark", "--version", "V8.8.8", "--runs", "1",
                           "--run-id", "explicit"]) == 1
     def semantic_args(command):
         result = []
@@ -953,7 +1077,7 @@ def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path,
         return result
     assert semantic_args(commands[0]) == semantic_args(commands[1])
     for command in commands:
-        assert command[command.index("--benchmark-version") + 1] == "V8.8.5"
+        assert command[command.index("--benchmark-version") + 1] == "V8.8.8"
         assert command[command.index("--runs") + 1] == "1"
         assert command[command.index("--duration-s") + 1] == "300"
         assert command[command.index("--artifact-profile") + 1] == "lean"
@@ -1025,7 +1149,43 @@ def test_abti_forwards_explicit_600_second_duration(tmp_path, monkeypatch):
     assert abti_cli.main(["benchmark", "--duration", "600", "--run-id", "long"]
         ) == 1
     assert commands[0][commands[0].index("--duration-s") + 1] == "600"
-    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.8.5"
+    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.8.8"
+
+
+def test_abti_forwards_selected_game_and_lists_official_games(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
+    commands = []
+    class FailedProcess:
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            self.stdout = iter(())
+        def wait(self):
+            return 1
+    monkeypatch.setattr(abti_cli.subprocess, "Popen", FailedProcess)
+    assert abti_cli.main(["benchmark", "--games", "off_line", "--run-id", "one-game"]) == 1
+    assert commands[0][commands[0].index("--games") + 1] == "off_line"
+
+    assert abti_cli.main(["benchmark", "--list-games"]) == 0
+    listed = capsys.readouterr().out
+    assert "off_line\t" in listed and "asteroid_capitalist\t" in listed
+
+
+def test_abti_rejects_unknown_game_before_launch(tmp_path, monkeypatch):
+    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
+    monkeypatch.setattr(abti_cli.subprocess, "Popen",
+        lambda *args, **kwargs: pytest.fail("benchmark process must not start"))
+    with pytest.raises(SystemExit, match="Unknown GGA practice games"):
+        abti_cli.main(["benchmark", "--games", "not-a-game"])
+
+
+def test_custom_subset_profile_check_uses_only_selected_game_set():
+    from tools.abti.checks import _profile_mismatches
+    config = standard_config() | {"benchmark_version": "V8.8.5",
+        "benchmark_scope": "custom_game_subset", "games": ["off_line"]}
+    mismatches = _profile_mismatches(config)
+    assert not any(item["field"] == "games" for item in mismatches)
+    config["games"] = ["off_line", "off_line"]
+    assert any(item["field"] == "games" for item in _profile_mismatches(config))
 
 
 def test_abti_cli_duration_requires_positive_integer():

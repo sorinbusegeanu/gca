@@ -9,6 +9,8 @@ From the repository root:
 ```bash
 .venv/bin/python -m tools.abti.cli benchmark --version V8.6
 .venv/bin/python -m tools.abti.cli benchmark --duration 600
+.venv/bin/python -m tools.abti.cli benchmark --games off_line
+.venv/bin/python -m tools.abti.cli benchmark --list-games
 .venv/bin/python -m tools.abti.cli analyse data/experiments/V8/<run-id> --reference data/experiments/V7-300s/<run-id>
 ```
 
@@ -20,17 +22,44 @@ configuration and results, and shown for both sides of each comparison. Duration
 is part of reference compatibility, so 300-second and 600-second results are
 contextual rather than controlled comparisons against each other.
 
+Use `--list-games` to print the official game IDs and names. `--games` accepts a
+comma-separated subset, for example `--games asteroid_capitalist,off_line`.
+Subset runs keep the selected version's execution profile but are marked
+`custom_game_subset`; they are excluded from the cumulative four-game benchmark
+table and only compare compatibly against the same game subset.
+
 The run writes `benchmark-report.md`, `trace-analysis.md`, and `improvements.md` in both `data/experiments/<version>/<run-id>/abti/` and `abti/<run-id>/`. `analysis.json` beside the run reports stores compact comparisons, per-game summaries, check results, and investigation duration/token usage. Historical report files are archived once under each report directory's `legacy/` subfolder when a report set is regenerated.
 
-The Git-tracked `abti/<run-id>/` directory contains Markdown reports only. Traces, configs, results, screenshots, and machine-readable analysis remain in `data/experiments/<version>/<run-id>/`; report publication never copies raw traces into `abti/`. This keeps the report mirror small and avoids duplicating large gameplay logs. ABTI's artifact reader still supports plain JSON/JSONL, gzip, and ordered multipart gzip when reading a benchmark artifact source, and validates published SHA-256 manifests when one is present. Missing, corrupt, or incomplete source evidence is reported during analysis.
+The Git-tracked `abti/<run-id>/` directory normally contains Markdown reports only. This initiative explicitly publishes raw traces, config and results for its new V8.8.7 run; historical report mirrors remain unchanged. ABTI's artifact reader still supports plain JSON/JSONL, gzip, and ordered multipart gzip when reading a benchmark artifact source, and validates published SHA-256 manifests when one is present. Missing, corrupt, or incomplete source evidence is reported during analysis.
 
 Credential scanning remains available for explicit raw-evidence publication workflows. Empty, null, boolean, environment-reference and recognized redacted values in credential-named fields are allowed; actual credential values are reported by field location and detection category without exposing the value. Corrupt gzip streams, missing chunks, incomplete sets and checksum mismatches are explicit analysis errors.
 
-Raw benchmark evidence remains available at its source under `data/experiments/`. The report mirror is intentionally limited to Markdown, so raw evidence is not backfilled into `abti/`; use the source benchmark directory for trace inspection. The original `.gitignore` exclusions for `data/` and `results/` remain unchanged.
+Raw benchmark evidence remains available under `data/experiments/`. Runs `20261204_0754` and `20261204_0917` are explicit, run-specific raw-publication exceptions: their Git mirrors include original config/results and authoritative episode JSONL traces with SHA-256 manifests. The original `.gitignore` exclusions for `data/` and `results/` remain unchanged.
 
 ## Deterministic checks
 
-The registry contains 42 deterministic checks: `B-01`–`B-04` (benchmark configuration, coverage, score calculation and reference compatibility), `T-01`–`T-03` (trace schema, event integrity and persistence), `R-01`–`R-12` (runtime, model, lifecycle and action integrity), five targeted F/M/E checks for freshness, macro horizon, dispatch, rejection attribution and inference latency, plus `V82-01`–`V82-10` for objective reward discovery, extraction, temporal consistency, semantics, attribution, learning, isolation, runtime and offline score alignment. Checks distinguish correctness failures from anomalies and return insufficient evidence when deterministic verification is unavailable. Runtime thresholds can be overridden through the analysis API.
+The strategic startup extension adds **E-05** (provisional objective before the
+first decision; objective request within 2 s; validated objective within 15 s;
+actionable guidance within 20 s of the first informative observation) and **E-06**
+(applicable guidance followed by attributed beneficial objective progress within
+a configurable 20 s window). E-06 reports temporal association, not causality.
+Each strategic route records the intended deliverable and later validation
+criterion, while correlated outcome events distinguish committed findings from
+empty, invalid, timed-out and cancelled requests.
+
+The registry contains 47 deterministic checks: `B-01`–`B-04` (benchmark configuration, coverage, score calculation and reference compatibility), `T-01`–`T-05` (trace integrity, persistence, tactical processing-stage freshness, and tactical decision/outcome reconciliation), `R-01`–`R-12` (runtime, model, lifecycle and action integrity), targeted F/M/E checks including freshness, macro horizon, dispatch, rejection attribution, context retention and trial interruption, inference latency, strategic startup and intervention effectiveness, plus `V82-01`–`V82-10` for objective reward discovery, extraction, temporal consistency, semantics, attribution, learning, isolation, runtime and offline score alignment. `F9-05` validates scene-transition retention, hierarchical context reuse and action-trial lifecycle evidence when those events are present. Checks distinguish correctness failures from anomalies and return insufficient evidence when deterministic verification is unavailable. Runtime thresholds can be overridden through the analysis API.
+
+`T-04` reports unique queue, image preprocessing, inference, capture-to-completion,
+capture-to-arbitration and arbitration-to-physical-dispatch latency samples. Its
+initial tactical freshness target is p95 capture-to-arbitration below 200 ms.
+`T-05` keeps model/CPU agreement distinct from a changed CPU choice, actual
+physical dispatch and attributed outcome. It also records outcome classes,
+abstention reason codes, candidate/view coverage and validated visual findings.
+The A/B/C V8.8.8 profiles are compared as a controlled tactical ablation only
+when common capabilities and benchmark protocol match and enabled tactical
+profiles have ready, successful gameplay inference. A fallback run remains
+valuable gameplay evidence but is not classified as an operational tactical
+treatment.
 
 ABTI extracts official per-game scores and aggregate, evaluator score progression for diagnosis only, action counts/durations, model calls/tokens, latency metrics, errors and timeouts. Reference comparison checks protocol compatibility and labels incompatible runs as contextual. It does not estimate missing measurements.
 

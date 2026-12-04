@@ -82,6 +82,8 @@ its per-game results are recorded in `docs/experiments/V8.0.md`.
 | V8.8.3 | hybrid CPU explorer + gpt-6-luna / medium | 130.000 / 0.022569 | 1.000 / 0.000000 | 263.000 / 0.438333 | 38.000 / 0.048656 | 0.127390 | 0.127390 | 4/4 | 55.538 / 105.471 | 0.011 / 0.013 | 0.267 / 0.321 | 4.0317 | 89 | 1283904 | 0 errors / 0 timeouts |
 | V8.8.4 | hybrid CPU explorer + gpt-6-luna / medium | 140.000 / 0.024306 | 1.000 / 0.000000 | 135.000 / 0.225000 | 27.000 / 0.034571 | 0.070969 | 0.070969 | 4/4 | 54.523 / 103.392 | 0.009 / 0.012 | 0.265 / 0.316 | 4.0283 | 95 | 1362696 | 0 errors / 0 timeouts |
 | V8.8.5 | hybrid CPU explorer + gpt-6-luna / medium | 190.000 / 0.032986 | 2.000 / 0.001110 | 92.000 / 0.153333 | 53.000 / 0.067862 | 0.063823 | 0.063823 | 4/4 | 53.850 / 101.410 | 0.012 / 0.014 | 0.267 / 0.316 | 4.0333 | 93 | 1411346 | 0 errors / 0 timeouts |
+| V8.8.6 | hybrid CPU explorer + gpt-6-luna / medium | 180.000 / 0.031250 | 1.000 / 0.000000 | 120.000 / 0.200000 | 25.000 / 0.032010 | 0.065815 | 0.065815 | 4/4 | 56.303 / 101.958 | 0.007 / 0.013 | 0.270 / 0.318 | 2.6017 | 97 | 1235904 | 0 errors / 0 timeouts |
+| V8.8.7 | hybrid CPU explorer + gpt-6-luna / medium | 230.000 / 0.039931 | 1.000 / 0.000000 | 129.000 / 0.215000 | 82.000 / 0.104994 | 0.089981 | 0.089981 | 4/4 | 55.607 / 97.383 | 0.007 / 0.012 | 0.268 / 0.308 | 2.6683 | 87 | 1301666 | 0 errors / 0 timeouts |
 
 Run `20261201_2155` tested the V8.1 lifecycle starvation correction. It restored
 3.3983 completed actions/s and raised the aggregate from 0.055141 to 0.086359.
@@ -108,14 +110,15 @@ See the [control run 2 report](experiments/V8.1b-control-run2.md) and updated
 [V8.1f report](experiments/V8.1f.md). The V8.1f-run2 ABTI analysis used GPT-6-Luna
 medium; ABTI defaults are now GPT-6-Luna medium.
 
-V8.6 is the current complete-system profile and defaults to one four-game,
+V8.8.8 is the current canonical profile and defaults to one four-game,
 300-second run at seed 67. It retains GPT-6-Luna medium, V8.1b coaching,
-objective-reward coach mode and all-enabled capabilities, including V8.3
-contextual learning/mechanics, V8.4 sustained execution/reactive behavior, and
-V8.5 adaptive strategy reassessment, and V8.6 event-driven frame processing.
-Additional repetitions are requested explicitly with `--runs N`. Historical
-result rows remain unchanged. No canonical V8.6 gameplay run has completed, so
-no V8.6 score row or performance claim is present.
+objective-reward coach mode and the implemented visual, reward and tactical
+capabilities. The matched A/B/C tactical profiles use identical game, seed,
+duration and strategic settings. The local SGLang/Qwen BF16 structured multimodal
+smoke passed with HF access disabled; its game-level effectiveness is reported in
+[`V8.8.8`](experiments/V8.8.8.md) after the controlled runs complete. Additional
+repetitions are requested explicitly with `--runs N`. Historical result rows
+remain unchanged.
 
 ## Metric definitions and historical availability
 

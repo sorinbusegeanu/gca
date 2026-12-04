@@ -310,7 +310,7 @@ def test_objective_proposal_commit_and_episode_isolation(tmp_path: Path):
         proposal = await harness.propose(req, obs)
         assert proposal.guidance.immediate_objective == "move right"
         assert not harness.metrics["objective_validation_errors"]
-        assert harness.strategic_state == {}
+        assert harness.strategic_state == {}  # no activation: proposal parsing is side-effect-free
         harness._commit_strategic_update(proposal)
         assert harness.strategic_state["objective_model"]["current_id"] == "move"
         assert harness.strategic_state["scene_state"]["addressed_objective_id"] == "move"
@@ -341,6 +341,7 @@ def test_objectives_survive_scene_state_reset_and_reset_on_new_game():
         harness.strategic_state["scene_state"] = {}
         assert harness.strategic_state["objective_model"]["primary"]["text"] == "reach exit"
         await harness.activate(context)
-        assert harness.strategic_state == {}
+        assert set(harness.strategic_state) == {"provisional_objective"}
+        assert harness.strategic_state["provisional_objective"]["status"] == "provisional"
         await harness.close()
     asyncio.run(run())

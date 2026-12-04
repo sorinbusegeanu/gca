@@ -48,6 +48,7 @@ class StrategicEventDetector:
 
     PRIORITY = {
         "episode_start": 100, "controller_failure": 95, "objective_completed": 94,
+        "objective_initialized": 80,
         "death_or_restart": 90,
         "controller_handoff": 88,
         "scene_change": 85, "strategy_failure": 83, "strategy_regression": 82,

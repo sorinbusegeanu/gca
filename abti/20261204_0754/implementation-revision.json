@@ -1,0 +1,33 @@
+{
+  "analysis_git_revision": "95dfab3ee13e1ec7c6b16044e52cba59bfe8164d",
+  "analysis_revision": "c57f0f9e123eb545c8b20e6fb395c72777cbdc65978684259b0e9b9de09b0b2a",
+  "benchmark_version": "V8.8.6",
+  "run_id": "20261204_0754",
+  "source_diff_sha256": "4daf7675c664a6c351ef732b1ea4b52a03163f30f3b36e589b392843c2c82ccd",
+  "source_revision": "95dfab3ee13e1ec7c6b16044e52cba59bfe8164d",
+  "source_tree_dirty": true,
+  "source_tree_status": [
+    " M README.md",
+    " M docs/abti-issues.md",
+    " M docs/roadmap.md",
+    " M docs/trace-analysis/ABTI.md",
+    " M gca/gga_benchmark.py",
+    " M harnesses/cpu/adaptive_explorer.py",
+    " M harnesses/hybrid.py",
+    " M harnesses/vlm/temporal_memory.py",
+    " M tests/test_abti.py",
+    " M tests/test_capabilities.py",
+    " M tests/test_cpu_explorer.py",
+    " M tests/test_gga.py",
+    " M tests/test_hybrid.py",
+    " M tests/test_tactical.py",
+    " M tests/test_v51_regressions.py",
+    " M tests/test_v81_simplified_coaching.py",
+    " M tools/abti/analysis.py",
+    " M tools/abti/checks.py",
+    " M tools/abti/cli.py",
+    "?? abti/20261204_0730/",
+    "?? docs/experiments/V8.8.6.md",
+    "?? tests/test_cpu_causal_learning.py"
+  ]
+}

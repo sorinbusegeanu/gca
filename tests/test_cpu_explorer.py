@@ -37,6 +37,19 @@ def _observation(path: Path, index: int, *, episode: str = "episode") -> Harness
     )
 
 
+def _confirmed_outcome(proposal, controller, execution_id="exec"):
+    from harnesses.base import ActionOutcome
+    return ActionOutcome(
+        input_events=({"event_id": f"{execution_id}:input", "execution_id": execution_id,
+                       "candidate_id": proposal.candidate_id,
+                       "physical_dispatch_id": f"{execution_id}:dispatch",
+                       "input_dispatch_monotonic_s": 100.1},),
+        execution_events=({"event_id": f"{execution_id}:running", "execution_id": execution_id,
+                           "candidate_id": proposal.candidate_id,
+                           "trial_id": proposal.candidate_trial_id,
+                           "controller_id": controller.controller_id, "state": "running"},))
+
+
 def _frame(path: Path, value: int, *, stripe: bool = False) -> None:
     image = Image.new("RGB", (160, 90), (value, value, value))
     if stripe:
@@ -202,12 +215,13 @@ def test_assessment_and_learning_never_read_evaluator_state(tmp_path: Path) -> N
         controller = AdaptiveExplorer(ExplorerConfig(seed=3))
         await controller.activate(_context())
         first = _observation(path, 0)
-        await controller.decide(first)
+        proposal = await controller.decide(first)
         second = HarnessObservation(
             step_index=1, t=0.2, screenshot_path=path, remaining_s=500,
             episode_id="episode", observation_id="episode:1",
             captured_at_monotonic_s=100.2,
             policy_state={"trusted_evaluator_score": 999999},
+            action_outcome=_confirmed_outcome(proposal, controller),
         )
         await controller.decide(second)
         return controller, controller._last_signal
@@ -225,15 +239,200 @@ def test_context_reset_clears_episode_local_learning(tmp_path: Path) -> None:
     async def run() -> AdaptiveExplorer:
         controller = AdaptiveExplorer()
         await controller.activate(_context())
-        await controller.decide(_observation(path, 0))
-        await controller.decide(_observation(path, 1))
+        first = await controller.decide(_observation(path, 0))
+        await controller.decide(replace(_observation(path, 1),
+            action_outcome=_confirmed_outcome(first, controller)))
         assert controller.stats
         await controller.activate(_context(18))
         return controller
 
     controller = asyncio.run(run())
     assert controller.stats == {}
-    assert controller._decision_index == 0
+
+
+def test_meaningful_scene_transition_preserves_learned_statistics(tmp_path: Path) -> None:
+    dark, light = tmp_path / "dark.png", tmp_path / "light.png"
+    _frame(dark, 0)
+    _frame(light, 250)
+
+    async def run() -> AdaptiveExplorer:
+        controller = AdaptiveExplorer()
+        await controller.activate(_context())
+        await controller.decide(_observation(dark, 0))
+        controller.stats[("ctx|objective=collection", "learned-action")] = [1.5, 3.0]
+        controller.objective_reward_stats[("ctx|objective=collection", "learned-action")] = [.8, 1.0, 1.0]
+        controller.context_duration_levels[("ctx|objective=collection", "learned-action")] = 2
+        controller.set_mechanics_preferences({"learned-action": .4})
+        controller.set_effect_preferences({"learned-action": .2})
+        controller._active_trial_candidate_id = "old-scene-action"
+        controller._active_trial_id = "trial-old-scene"
+        controller._active_trial_context_key = "ctx|objective=collection"
+        controller._active_trial_started_at_s = time.monotonic() - .1
+        controller._active_trial_max_duration_s = .8
+        await controller.decide(_observation(light, 1))
+        await controller.decide(_observation(light, 2))
+        return controller
+
+    controller = asyncio.run(run())
+    assert controller.stats[("ctx|objective=collection", "learned-action")] == [1.5, 3.0]
+    assert controller.objective_reward_stats[("ctx|objective=collection", "learned-action")] == [.8, 1.0, 1.0]
+    assert controller.context_duration_levels[("ctx|objective=collection", "learned-action")] == 2
+    assert controller._mechanics_preferences["learned-action"] == .4
+    assert controller._effect_preferences["learned-action"] == .2
+    assert any(event["kind"] == "scene_transition" and event["learning_preserved"]
+               for event in controller._knowledge_events)
+    assert any(event.get("interruption_reason") == "confirmed_scene_transition"
+               for event in controller._knowledge_events)
+
+
+def test_context_keys_are_stable_for_visual_animation_and_distinguish_gameplay_state():
+    from types import SimpleNamespace
+    explorer = AdaptiveExplorer()
+    explorer._context_dimensions.update({"objective": "collect_crystals", "lifecycle": "active",
+        "player": "cell_1_1", "target": "crystal_right_up_near", "threat": "unknown"})
+    first = explorer._context_key(SimpleNamespace(difference=.2, novelty=.8, motion_x=2, motion_y=1))
+    # Pixel motion, animation and novelty do not fragment the semantic context.
+    second = explorer._context_key(SimpleNamespace(difference=.0, novelty=.1, motion_x=-1, motion_y=0))
+    assert first == second
+    explorer._context_dimensions["threat"] = "enemy_left_up_near"
+    threatened = explorer._context_key(None)
+    assert threatened != first
+    assert "threat=enemy_left_up_near" in threatened
+
+
+def test_visual_candidates_populate_structured_gameplay_context():
+    explorer = AdaptiveExplorer()
+    explorer.viewport = (800, 600)
+    entity = {"track_id": "coin-4", "entity_type": "coin", "semantic_role": "resource",
+        "centroid": (600, 300), "confidence": .95, "missed_observations": 0, "timestamp_s": 1}
+    explorer.update_visual_candidates([entity], player_position=(200, 300),
+        lifecycle_state="active", objective_id="collect", health_value=.8,
+        indicator_states={"crystals": 3}, timestamp_s=1,
+        gameplay_context={"strategy": "approach resource", "execution": "cpu",
+            "mechanics": ["arrows move"], "controls": ["ArrowLeft", "ArrowRight"]})
+    first = explorer._context_key(None)
+    assert "objective=collect" in first and "lifecycle=active" in first
+    assert "target=coin_right_level_far" in first and "health=high" in first
+    assert "strategy=approach_resource" in first and "mechanics=arrows_move" in first
+    explorer.update_visual_candidates([entity], player_position=(205, 305),
+        lifecycle_state="active", objective_id="collect", health_value=.8,
+        indicator_states={"crystals": 3}, timestamp_s=1.2,
+        gameplay_context={"strategy": "approach resource", "execution": "cpu",
+            "mechanics": ["arrows move"], "controls": ["ArrowLeft", "ArrowRight"]})
+    assert explorer._context_key(None) == first
+    explorer.update_visual_candidates([entity], player_position=(205, 305),
+        lifecycle_state="active", objective_id="survive", health_value=.8,
+        timestamp_s=1.4)
+    assert explorer._context_key(None) != first
+
+
+def test_positive_objective_progress_keeps_productive_trial_despite_visual_stagnation(tmp_path: Path):
+    from types import SimpleNamespace
+    from harnesses.runtime import AssessmentSignal
+    path = tmp_path / "screen.png"
+    _frame(path, 10)
+
+    async def run():
+        controller = AdaptiveExplorer(ExplorerConfig(objective_reward_enabled=True))
+        await controller.activate(_context())
+        features = SimpleNamespace(scene_change=False, perceptual_hash="0000000000000000",
+            novelty=0.0, difference=0.0)
+        controller.assessor.last_features = features
+        async def assess(_previous, observation):
+            controller.assessor.last_features = features
+            return AssessmentSignal(observation.observation_id,
+                observation.captured_at_monotonic_s or observation.t,
+                stagnated=True, new_evidence=True)
+        controller.assessor.assess = assess
+        first = await controller.decide(_observation(path, 0))
+        original = first.candidate_id
+        accepted = controller.apply_objective_reward(event_id="progress-1", candidate_id=original,
+            context_key=first.candidate_context_key, reward=.7, confidence=.9,
+            source_observation_id="obs-1", trial_ids=(first.candidate_trial_id,),
+            physical_dispatch_ids=("dispatch-1",))
+        assert accepted
+        second = await controller.decide(_observation(path, 1))
+        return controller, original, second
+
+    controller, original, second = asyncio.run(run())
+    assert second.candidate_id == original
+    assert controller.last_trial_event["event"] == "started"
+
+
+def test_small_animation_does_not_create_scene_transition_or_clear_context_learning(tmp_path: Path):
+    plain, animated = tmp_path / "plain.png", tmp_path / "animated.png"
+    _frame(plain, 12)
+    _frame(animated, 12, stripe=True)
+
+    async def run():
+        controller = AdaptiveExplorer()
+        await controller.activate(_context())
+        await controller.decide(_observation(plain, 0))
+        controller.stats[("ctx|objective=collection", "move")] = [.5, 1.0]
+        await controller.decide(_observation(animated, 1))
+        await controller.decide(_observation(animated, 2))
+        return controller
+
+    controller = asyncio.run(run())
+    assert controller._scene_generation == 0
+    assert controller.stats[("ctx|objective=collection", "move")] == [.5, 1.0]
+
+
+def test_contradictory_objective_evidence_records_context_revalidation():
+    explorer = AdaptiveExplorer(ExplorerConfig(objective_reward_enabled=True))
+    candidate = "move-right"
+    assert explorer.apply_objective_reward(event_id="positive", candidate_id=candidate,
+        context_key="ctx|objective=reach_exit", reward=.6, confidence=.9,
+        source_observation_id="o1", trial_ids=("t1",), physical_dispatch_ids=("d1",))
+    assert explorer.apply_objective_reward(event_id="negative", candidate_id=candidate,
+        context_key="ctx|objective=reach_exit", reward=-.6, confidence=.9,
+        source_observation_id="o2", trial_ids=("t2",), physical_dispatch_ids=("d2",))
+    event = next(item for item in explorer._knowledge_events
+        if item["kind"] == "context_knowledge_invalidated")
+    assert event["reward_event_id"] == "negative"
+    assert event["reason"] == "contradictory attributed objective evidence"
+
+
+def test_hierarchical_context_reuses_compatible_learning_and_duration():
+    explorer = AdaptiveExplorer()
+    action_id = "action:approach-crystal"
+    context = "ctx|objective=collect|lifecycle=active|target=crystal_right_near|threat=unknown|player=cell_2_1|strategy=unknown|execution=cpu|health=unknown|indicators=unknown|mechanics=unknown|controls=arrows"
+    generalization = "ctx|objective=collect|lifecycle=active|target=crystal_right_near|threat=unknown"
+    explorer.stats[(generalization, action_id)] = [.9, 2.0]
+    explorer.context_duration_levels[(generalization, action_id)] = 1
+    learned = explorer._trial_stat(context, action_id)
+    assert learned == [.63, 1.4]  # 70% context transfer confidence.
+    assert explorer._duration_level(context, action_id) == 1
+    chain = explorer._context_chain(context)
+    assert chain.index(generalization) < chain.index("ctx|objective=collect")
+
+
+def test_fresh_tactical_recommendation_interrupts_active_trial(tmp_path: Path):
+    path = tmp_path / "screen.png"
+    _frame(path, 40)
+
+    async def run():
+        controller = AdaptiveExplorer()
+        await controller.activate(_context())
+        controller._select = lambda context, force_explore: (0, "test baseline")
+        first = await controller.decide(_observation(path, 0))
+        active = first.candidate_id
+        tactical_index = next(index for index, candidate in enumerate(controller.candidates)
+            if controller._action_id(index, candidate) != active)
+        tactical_id = controller._action_id(tactical_index, controller.candidates[tactical_index])
+        controller.set_tactical_recommendation(tactical_id, weight=.4)
+        second = await controller.decide(_observation(path, 1))
+        return controller, active, tactical_id, second
+
+    controller, active, tactical_id, proposal = asyncio.run(run())
+    assert active != tactical_id
+    assert proposal.candidate_id == tactical_id
+    assert proposal.release_inputs
+    interrupted = next(event for event in reversed(controller._knowledge_events)
+        if event.get("kind") == "trial_interrupted")
+    assert interrupted["interruption_reason"] == "fresh_tactical_recommendation"
+    assert interrupted["replacement_candidate_id"] == tactical_id
+    assert controller._decision_index == 2
 
 
 def test_proposal_is_episode_and_time_bound(tmp_path: Path) -> None:
@@ -340,6 +539,6 @@ def test_visual_entity_candidates_have_stable_semantic_ids_and_hierarchical_cont
     assert click_id in second
     assert approach_id in second
     assert second[click_id]["x"] != first[click_id]["x"]
-    assert explorer._trial_stat("moving:novel:right:stilly:roles=resource", approach_id)[1] == 2
+    assert explorer._trial_stat("moving:novel:right:stilly:roles=resource", approach_id)[1] == 1.1
     assert explorer.last_survival_signal.health_loss
     assert "health-loss" in explorer._semantic_context

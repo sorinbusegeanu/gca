@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "run_id": "20261204_0917",
+  "version": "V8.8.7",
+  "benchmark_status": "complete",
+  "analysis_status": "limited",
+  "deterministic_checks": 44,
+  "benchmark_source_revision": "95dfab3ee13e1ec7c6b16044e52cba59bfe8164d",
+  "benchmark_source_fingerprint": "3513043df1201bafe8cfb7cdcd4fcb2e4250d11fe012770b72f3677f6c9391f0",
+  "analysis_revision": "bcb792bbeb092d09f831219b2ea429343bd9e8abe7a497103bf57198ba22988f",
+  "raw_artifacts": [
+    {
+      "path": "config.json",
+      "size_bytes": 7567,
+      "sha256": "74a6255fb0e4b2e88a75e7b34e2ac00a3678acac110d56c063e536a8b0c8d5e5"
+    },
+    {
+      "path": "results.json",
+      "size_bytes": 15141777,
+      "sha256": "18f9d67395a79576038c253e16cef76f6fb1f3200c22c06c33c4be1b8f0dba8e"
+    },
+    {
+      "path": "episodes/20261204_0917_r01_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 24874600,
+      "sha256": "4ab0f1157e4d44ccd63c2098a72583a2851972157af6896a24b40190030e6aae"
+    },
+    {
+      "path": "episodes/20261204_0917_r01_blarglike/trace.jsonl",
+      "size_bytes": 24783774,
+      "sha256": "000622f09bb3ebb679126d6dc4623fd7385be8dfdfa8a84bb1e2cb03683c6a0c"
+    },
+    {
+      "path": "episodes/20261204_0917_r01_cavebots/trace.jsonl",
+      "size_bytes": 26491480,
+      "sha256": "6b3b091ff9b88d37d0603795ac42ccaa87be352359390358a4f63d5b3fd725cc"
+    },
+    {
+      "path": "episodes/20261204_0917_r01_off_line/trace.jsonl",
+      "size_bytes": 20173013,
+      "sha256": "e055a65de43dacf3d232ecba53ff22285f3466c3337fec77832db8a0e0d56540"
+    },
+    {
+      "path": "episodes/20261204_0917_r01_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 589,
+      "sha256": "181ca3be67871672cab900e9e8a7e8e6425bf4d671aa21c680c77a454d13da31"
+    },
+    {
+      "path": "episodes/20261204_0917_r01_blarglike/trace_metrics.json",
+      "size_bytes": 587,
+      "sha256": "4cf0fc6315d1f8d7eb18ebc421a52a25ae2a40eba363dc46480c09bfb8bb325d"
+    },
+    {
+      "path": "episodes/20261204_0917_r01_cavebots/trace_metrics.json",
+      "size_bytes": 586,
+      "sha256": "4f2b40d81db1539717a5ab34be54718059d6140f3e7e1803cd9ce981155486e3"
+    },
+    {
+      "path": "episodes/20261204_0917_r01_off_line/trace_metrics.json",
+      "size_bytes": 588,
+      "sha256": "fb6dc9f5556f693f37722db8f038e60bed6d1fc988dff7fa447e91463791a803"
+    }
+  ],
+  "reports": [
+    {
+      "path": "abti-summary.md",
+      "size_bytes": 6127,
+      "sha256": "f477d9272ee8ed42b90a9e8b1157c17104044f0361e7e03c8b242af77894f01e"
+    },
+    {
+      "path": "benchmark-report.md",
+      "size_bytes": 11973,
+      "sha256": "d61d011b674a37b6df37a6ddd8390d8e65fca765243e3e0aed1c4f880029a9fa"
+    },
+    {
+      "path": "trace-analysis.md",
+      "size_bytes": 43038,
+      "sha256": "bd882271794862a160c7f8aceedd30383381a2cd4c225459b420469c04424dbc"
+    },
+    {
+      "path": "improvements.md",
+      "size_bytes": 31511,
+      "sha256": "090dd4a8f9ab0e56083ef4ebc1b636a28ac2f4a39e88daeb5bb2f359881f88ca"
+    }
+  ],
+  "status": "complete"
+}
