@@ -10,6 +10,7 @@ import re
 import shutil
 import time
 import hashlib
+import math
 from collections import deque
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -571,6 +572,11 @@ class VisualLifecycleManager:
         self._ownership_timed_out = False
         self._escalated_key: tuple[Any, ...] | None = None
         self._gameplay_activity_streak = 0
+        self._gameplay_activity_last_identity: tuple[Any, ...] | None = None
+        self._gameplay_activity_last_capture_s: float | None = None
+        self._gameplay_activity_scene_id: str | None = None
+        self._gameplay_activity_idle_baseline: deque[tuple[float, float, float]] = deque(maxlen=8)
+        self._gameplay_activity_last_dispatch_s: float | None = None
         self.metrics = self._new_metrics()
 
     @staticmethod
@@ -611,6 +617,11 @@ class VisualLifecycleManager:
         self._ownership_timed_out = False
         self._escalated_key = None
         self._gameplay_activity_streak = 0
+        self._gameplay_activity_last_identity = None
+        self._gameplay_activity_last_capture_s = None
+        self._gameplay_activity_scene_id = None
+        self._gameplay_activity_idle_baseline.clear()
+        self._gameplay_activity_last_dispatch_s = None
         self.metrics = self._new_metrics()
 
     @staticmethod
@@ -954,33 +965,106 @@ class VisualLifecycleManager:
                           not _START.search(self._text) and not _FAIL.search(self._text) and
                           not _SUCCESS.search(self._text) and not _LOADING.search(self._text) and
                           not _OVERLAY.search(self._text) and not visual_blocks_active)
-        # Generic, agent-visible activity can confirm play when OCR or learned
-        # lifecycle templates are absent. Require a real dispatched/held control
-        # and two consecutive changed playfield observations; static menu counters
-        # and background animation without interaction do not qualify.
-        dispatches = _dispatch_events(observation)
-        dispatched_before_capture = any(
-            isinstance(item.get("input_dispatch_monotonic_s"), (int, float)) and
-            (current_capture is None or item["input_dispatch_monotonic_s"] <= current_capture)
-            for item in dispatches)
+        # Generic gameplay confirmation requires unique, certain feature frames
+        # captured after physical input and activity above an input-free
+        # animation baseline. A held-state flag alone is not causal evidence.
+        feature_frame_id = getattr(features, "source_frame_id", None)
+        if feature_frame_id is None:
+            feature_frame_id = current_frame
+        feature_capture = getattr(features, "source_capture_monotonic_s", None)
+        if feature_capture is None:
+            feature_capture = current_capture
+        feature_episode = getattr(features, "source_episode_id", None) or observation.episode_id
+        feature_scene = getattr(features, "source_scene_id", None) or scene_id
+        feature_uncertain = bool(capture_uncertain or
+            getattr(features, "source_timestamp_uncertain", False))
+        feature_identity = (feature_episode,
+            feature_frame_id if feature_frame_id is not None else observation.observation_id)
+        feature_valid = bool(features is not None and feature_capture is not None and
+            isinstance(feature_capture, (int, float)) and math.isfinite(float(feature_capture)) and
+            not feature_uncertain and feature_episode == observation.episode_id and
+            feature_scene == scene_id and
+            (current_capture is None or feature_capture <= current_capture + .001))
+        if self._gameplay_activity_scene_id != scene_id:
+            self._gameplay_activity_streak = 0
+            self._gameplay_activity_last_identity = None
+            self._gameplay_activity_last_capture_s = None
+            self._gameplay_activity_idle_baseline.clear()
+            self._gameplay_activity_scene_id = scene_id
+        dispatch_times = []
+        allowed_game_controls = {self._canonical(str(key)) for key in controls - lifecycle}
+        for event in _dispatch_events(observation):
+            timestamp = event.get("input_dispatch_monotonic_s")
+            kind = str(event.get("event", "")).casefold()
+            key = self._canonical(str(event.get("key", "")))
+            valid_key = kind in {"keydown", "key_down", "keyboarddown"} and key in allowed_game_controls
+            valid_mouse = allow_mouse and kind in {"mousedown", "mouse_down", "mousemove", "mouse_move"}
+            if (isinstance(timestamp, (int, float)) and math.isfinite(float(timestamp)) and
+                    (valid_key or valid_mouse) and feature_capture is not None and
+                    float(timestamp) <= feature_capture):
+                dispatch_times.append(float(timestamp))
+        if dispatch_times:
+            latest_dispatch = max(dispatch_times)
+            self._gameplay_activity_last_dispatch_s = max(
+                latest_dispatch, self._gameplay_activity_last_dispatch_s or latest_dispatch)
         held_state = getattr(observation, "held_state", None)
-        held_control = bool(
-            isinstance(held_state, dict) and
+        held_control = bool(isinstance(held_state, dict) and
             (held_state.get("keys") or held_state.get("buttons") or
              held_state.get("held_keys") or held_state.get("held_buttons")))
+        confirmed_input_interval = bool(feature_capture is not None and
+            self._gameplay_activity_last_dispatch_s is not None and
+            self._gameplay_activity_last_dispatch_s <= feature_capture and
+            (held_control or feature_capture - self._gameplay_activity_last_dispatch_s <= 1.0))
+        duplicate_or_out_of_order = bool(feature_valid and (
+            feature_identity == self._gameplay_activity_last_identity or
+            (self._gameplay_activity_last_capture_s is not None and
+             float(feature_capture) <= self._gameplay_activity_last_capture_s)))
+        if feature_valid and not duplicate_or_out_of_order:
+            self._gameplay_activity_last_identity = feature_identity
+            self._gameplay_activity_last_capture_s = float(feature_capture)
         screen_activity = bool(features is not None and
             not bool(getattr(features, "static", False)) and
             float(getattr(features, "difference", 0.0) or 0.0) >= .025 and
             float(getattr(features, "changed_fraction", 0.0) or 0.0) >= .02)
-        explicit_title = bool((text_state == "title") or
-            (visual is not None and visual.get("label") == "title"))
-        if (screen_activity and (dispatched_before_capture or held_control) and
-                not explicit_title and not visual_blocks_active and
-                text_state not in {"failure", "success", "loading", "overlay"} and
-                not capture_uncertain):
-            self._gameplay_activity_streak += 1
+        baseline = list(self._gameplay_activity_idle_baseline)
+        if baseline:
+            ordered_difference = sorted(item[0] for item in baseline)
+            ordered_changed = sorted(item[1] for item in baseline)
+            ordered_motion = sorted(item[2] for item in baseline)
+            baseline_difference = ordered_difference[len(ordered_difference) // 2]
+            baseline_changed = ordered_changed[len(ordered_changed) // 2]
+            baseline_motion = ordered_motion[len(ordered_motion) // 2]
         else:
+            baseline_difference = baseline_changed = baseline_motion = float("inf")
+        try:
+            motion_level = math.hypot(float(getattr(features, "motion_x", 0.0)),
+                                      float(getattr(features, "motion_y", 0.0)))
+            observed_difference = float(getattr(features, "difference", 0.0))
+            observed_changed = float(getattr(features, "changed_fraction", 0.0))
+        except (TypeError, ValueError):
+            motion_level = observed_difference = observed_changed = 0.0
+        exceeds_idle_baseline = bool(baseline and
+            observed_difference >= max(.025, baseline_difference + .015) and
+            observed_changed >= max(.02, baseline_changed + .01) and
+            (motion_level >= baseline_motion + .25 or
+             observed_difference >= baseline_difference + .05))
+        explicit_title = bool(text_state == "title" or
+            (visual is not None and visual.get("label") == "title"))
+        explicit_non_gameplay = bool((visual and visual.get("label") in {
+            "title", "loading", "overlay", "failure", "success"}) or
+            text_state in {"title", "failure", "success", "loading", "overlay"})
+        if explicit_non_gameplay:
             self._gameplay_activity_streak = 0
+        elif (feature_valid and not duplicate_or_out_of_order and confirmed_input_interval and
+              screen_activity and exceeds_idle_baseline and not explicit_title and
+              not visual_blocks_active):
+            self._gameplay_activity_streak += 1
+        elif feature_valid and not duplicate_or_out_of_order:
+            self._gameplay_activity_streak = 0
+        if (feature_valid and not duplicate_or_out_of_order and not confirmed_input_interval and
+                not held_control):
+            self._gameplay_activity_idle_baseline.append((observed_difference,
+                observed_changed, motion_level))
         activity_confirmation = self._gameplay_activity_streak >= 2
         if activity_confirmation:
             evidence.append("two changing agent-visible playfield frames followed actual input")

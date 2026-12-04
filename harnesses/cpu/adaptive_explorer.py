@@ -353,6 +353,68 @@ class AdaptiveExplorer:
         roles = set()
         threat_tracks = []
         width, height = self.viewport
+        # Revalidate the player from the same entity snapshot used to create
+        # relative candidates. Never trust a stale caller-supplied position if
+        # the snapshot contains no eligible player track.
+        player_tracks = []
+        decision_capture = timestamp_s
+        for entity in entities:
+            role = str(entity.get("semantic_role", "")).casefold()
+            if role not in {"player", "avatar"}:
+                continue
+            try:
+                confidence = float(entity.get("confidence", 0.0))
+                missed = int(entity.get("missed_observations", 0))
+                center = entity.get("centroid")
+                captured = float(entity.get("captured_at_monotonic_s",
+                    entity.get("timestamp_s", decision_capture)))
+                comparison_time = float(decision_capture if decision_capture is not None else captured)
+                x, y = float(center[0]), float(center[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if (confidence < .55 or missed != 0 or not math.isfinite(captured) or
+                    not math.isfinite(comparison_time) or comparison_time < captured - .001 or
+                    comparison_time - captured > .6 or not math.isfinite(x) or
+                    not math.isfinite(y) or not (0 <= x < width and 0 <= y < height) or
+                    (entity.get("scene_id") is not None and
+                     str(entity.get("scene_id")) != self._current_scene_id) or
+                    (entity.get("episode_id") is not None and self._episode_id is not None and
+                     str(entity.get("episode_id")) != self._episode_id)):
+                continue
+            player_tracks.append((confidence, captured, entity))
+        if player_tracks:
+            selected_player = max(player_tracks, key=lambda row: (row[0], row[1]))[2]
+            player_position = tuple(float(value) for value in selected_player["centroid"])
+            velocity = selected_player.get("velocity")
+            try:
+                player_velocity = tuple(float(value) for value in velocity)
+                if (len(player_velocity) != 2 or
+                        not all(math.isfinite(value) for value in player_velocity)):
+                    player_velocity = None
+            except (TypeError, ValueError):
+                player_velocity = None
+        elif any(str(entity.get("semantic_role", "")).casefold() in {"player", "avatar"}
+                 for entity in entities):
+            player_position = None
+            player_velocity = None
+        try:
+            if (player_position is not None and
+                    (len(player_position) != 2 or
+                     not all(math.isfinite(float(value)) for value in player_position) or
+                     not (0 <= float(player_position[0]) < width and
+                          0 <= float(player_position[1]) < height))):
+                player_position = None
+                player_velocity = None
+            elif player_position is not None:
+                player_position = (float(player_position[0]), float(player_position[1]))
+                if (player_velocity is None or len(player_velocity) != 2 or
+                        not all(math.isfinite(float(value)) for value in player_velocity)):
+                    player_velocity = None
+                else:
+                    player_velocity = tuple(float(value) for value in player_velocity)
+        except (TypeError, ValueError):
+            player_position = None
+            player_velocity = None
         for entity in entities:
             raw_role = str(entity.get("semantic_role", "entity")).casefold()
             role = {"avatar": "player", "enemy": "threat", "hazard": "threat",
@@ -364,12 +426,26 @@ class AdaptiveExplorer:
             center = entity.get("centroid")
             if not isinstance(center, (list, tuple)) or len(center) != 2:
                 continue
-            x, y = float(center[0]), float(center[1])
-            confidence = float(entity.get("confidence", .5))
-            missed = int(entity.get("missed_observations", 0))
-            observed_at = float(entity.get("timestamp_s", timestamp_s or time.monotonic()))
+            try:
+                x, y = float(center[0]), float(center[1])
+                confidence = float(entity.get("confidence", .5))
+                missed = int(entity.get("missed_observations", 0))
+                observed_at = float(entity.get("captured_at_monotonic_s",
+                    entity.get("timestamp_s", timestamp_s or time.monotonic())))
+                decision_capture = float(timestamp_s or observed_at)
+            except (TypeError, ValueError):
+                continue
+            if (role == "player" and confidence < .55) or (
+                    entity.get("scene_id") is not None and
+                    str(entity.get("scene_id")) != self._current_scene_id) or (
+                    entity.get("episode_id") is not None and self._episode_id is not None and
+                    str(entity.get("episode_id")) != self._episode_id):
+                continue
             if (not (0 <= x < width and 0 <= y < height) or confidence < .35 or
-                    missed > 0 or float(timestamp_s or observed_at) - observed_at > .6):
+                    not math.isfinite(x) or not math.isfinite(y) or
+                    not math.isfinite(confidence) or not math.isfinite(observed_at) or
+                    not math.isfinite(decision_capture) or missed > 0 or
+                    decision_capture < observed_at - .001 or decision_capture - observed_at > .6):
                 continue
             roles.add(role)
             if role == "threat":
@@ -484,12 +560,17 @@ class AdaptiveExplorer:
                     if str(row.get("_candidate_key", "")) != key]
                 continue
             required_entity = candidate.get("_tactical_entity_id")
+            mode = candidate.get("_tactical_entity_mode")
+            if mode in {"approach", "avoid"} and player_position is None:
+                self._tactical_candidates.pop(key, None)
+                self.candidates = [row for row in self.candidates
+                    if str(row.get("_candidate_key", "")) != key]
+                continue
             if required_entity and str(required_entity) not in entities_by_id:
                 self._tactical_candidates.pop(key, None)
                 continue
             if required_entity:
                 track = entities_by_id[str(required_entity)]
-                mode = candidate.get("_tactical_entity_mode")
                 if mode == "interact" and track.get("centroid"):
                     candidate = {**candidate,
                         "x": float(track["centroid"][0]) / max(1, width),

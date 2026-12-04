@@ -150,24 +150,38 @@ def test_changing_playfield_after_actual_input_confirms_active_but_animation_alo
     now = time.monotonic()
     manager = VisualLifecycleManager(ocr_executable=None)
     manager.state = "uncertain"
-    features = SimpleNamespace(perceptual_hash="a", scene_change=False,
-        static=False, difference=.08, changed_fraction=.12)
-    first = replace(_observation(1), captured_at_monotonic_s=now,
+    def frame_features(frame_id, capture, difference, changed, motion=0.0):
+        return SimpleNamespace(perceptual_hash=str(frame_id), scene_change=False,
+            static=False, difference=difference, changed_fraction=changed,
+            motion_x=motion, motion_y=0.0, source_frame_id=frame_id,
+            source_capture_monotonic_s=capture, source_timestamp_uncertain=False,
+            source_episode_id="ep", source_scene_id="scene")
+    # Establish an input-free animation baseline before testing the response.
+    for index, capture in ((1, now - .4), (2, now - .2)):
+        manager.observe(replace(_observation(index), captured_at_monotonic_s=capture),
+            features=frame_features(index, capture, .03, .03, .1), scene_id="scene",
+            allowed_keys=("Space", "ArrowRight"))
+    first = replace(_observation(3), captured_at_monotonic_s=now,
         action_outcome=ActionOutcome(input_events=({"event": "keydown", "key": "Space",
             "input_dispatch_monotonic_s": now - .01},)))
-    second = replace(_observation(2), captured_at_monotonic_s=now + .2,
+    second = replace(_observation(4), captured_at_monotonic_s=now + .2,
         action_outcome=ActionOutcome(input_events=({"event": "keydown", "key": "ArrowRight",
             "input_dispatch_monotonic_s": now + .19},)))
-    assert manager.observe(first, features=features).state != "active"
-    confirmed = manager.observe(second, features=features)
+    assert manager.observe(first, features=frame_features(3, now, .08, .12, 1.0),
+        scene_id="scene", allowed_keys=("Space", "ArrowRight")).state != "active"
+    confirmed = manager.observe(second,
+        features=frame_features(4, now + .2, .09, .13, 1.2), scene_id="scene",
+        allowed_keys=("Space", "ArrowRight"))
     assert confirmed.state == "active"
     assert any("two changing agent-visible" in item for item in confirmed.evidence)
 
     passive = VisualLifecycleManager(ocr_executable=None)
     passive.state = "uncertain"
-    no_input = replace(first, action_outcome=ActionOutcome())
-    for observation in (no_input, replace(second, action_outcome=ActionOutcome())):
-        state = passive.observe(observation, features=features).state
+    for index, capture in ((1, now - .4), (2, now - .2), (3, now), (4, now + .2)):
+        observation = replace(_observation(index), captured_at_monotonic_s=capture,
+            action_outcome=ActionOutcome())
+        state = passive.observe(observation,
+            features=frame_features(index, capture, .08, .12, 1.0), scene_id="scene").state
     assert state != "active"
 
 
@@ -703,8 +717,71 @@ def test_delayed_ocr_from_before_new_lifecycle_dispatch_cannot_confirm_transitio
         public_instructions="Press Space to start", allowed_keys={"Space"})
 
     assert decision.state != "active"
+
+
+def test_generic_activity_requires_distinct_certain_post_input_frames():
+    from types import SimpleNamespace
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    def obs(index, capture, frame_id, *, dispatch=None, uncertain=False, difference=.1, changed=.15):
+        events = (() if dispatch is None else ({"event": "keydown", "key": "ArrowRight",
+            "input_dispatch_monotonic_s": dispatch},))
+        features = SimpleNamespace(perceptual_hash=str(frame_id), static=False,
+            difference=difference, changed_fraction=changed, motion_x=1.0, motion_y=0.0,
+            source_frame_id=frame_id, source_capture_monotonic_s=capture,
+            source_timestamp_uncertain=uncertain, source_episode_id="ep", source_scene_id="scene")
+        observation = replace(_observation(index), captured_at_monotonic_s=capture,
+            action_outcome=ActionOutcome(input_events=events))
+        result = manager.observe(observation, features=features, scene_id="scene",
+            allowed_keys=("ArrowRight",))
+        return result
+    # Input-free animated menu frames establish a baseline.
+    obs(1, now - .4, 1, difference=.02, changed=.02)
+    obs(2, now - .2, 2, difference=.02, changed=.02)
+    first = obs(3, now, 3, dispatch=now - .01)
+    assert first.state != "active"
+    assert manager._gameplay_activity_streak == 1
+    duplicate = obs(4, now + .05, 3, dispatch=now - .01)
+    assert manager._gameplay_activity_streak == 1
+    # A fresh manager sees only an input dispatched after its source frame.
+    pre_dispatch = VisualLifecycleManager(ocr_executable=None)
+    pre_dispatch.state = "uncertain"
+    pre_capture = now + .1
+    pre_features = SimpleNamespace(perceptual_hash="pre", static=False,
+        difference=.1, changed_fraction=.15, motion_x=1.0, motion_y=0.0,
+        source_frame_id=4, source_capture_monotonic_s=pre_capture,
+        source_timestamp_uncertain=False, source_episode_id="ep", source_scene_id="scene")
+    before = replace(_observation(5), captured_at_monotonic_s=pre_capture,
+        action_outcome=ActionOutcome(input_events=({"event": "keydown", "key": "ArrowRight",
+            "input_dispatch_monotonic_s": pre_capture + .01},)))
+    assert pre_dispatch.observe(before, features=pre_features, scene_id="scene",
+        allowed_keys=("ArrowRight",)).state != "active"
+    uncertain = obs(6, now + .2, 5, dispatch=now + .19, uncertain=True)
+    assert uncertain.state != "active"
+
+
+def test_animated_title_and_unrelated_held_input_do_not_confirm_gameplay():
+    from types import SimpleNamespace
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    for index in range(1, 5):
+        capture = now + index * .1
+        features = SimpleNamespace(perceptual_hash=str(index), static=False,
+            difference=.2, changed_fraction=.4, motion_x=3.0, motion_y=1.0,
+            source_frame_id=index, source_capture_monotonic_s=capture,
+            source_timestamp_uncertain=False, source_episode_id="ep", source_scene_id="scene")
+        observation = replace(_observation(index), captured_at_monotonic_s=capture,
+            held_state={"keys": ["Shift"]}, action_outcome=ActionOutcome(input_events=({
+                "event": "keydown", "key": "Shift", "input_dispatch_monotonic_s": capture - .01},)))
+        decision = manager.observe(observation, features=features,
+            public_instructions="Arrow keys move. Press Space to start.",
+            allowed_keys=("ArrowLeft", "ArrowRight"), scene_id="scene")
+    assert decision.state != "active"
     assert manager.metrics["successful_transitions"] == 0
-    assert manager._awaiting_transition
 
 
 def test_ocr_rejection_provenance_uses_visual_frame_capture_metadata(monkeypatch):

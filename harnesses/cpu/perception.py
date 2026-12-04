@@ -208,42 +208,120 @@ def subtract_background(mask: Image.Image, background_ranges: Iterable[dict], *,
 
 
 def connected_components(mask: Image.Image, *, min_area: int = 1,
-                         max_components: int = 256) -> list[VisualComponent]:
-    """Extract 4-connected foreground components from a binary mask."""
+                         max_components: int = 256, deadline_s: float | None = None,
+                         progress: dict | None = None) -> list[VisualComponent]:
+    """Extract 4-connected foreground components, optionally across bounded slices.
+
+    When ``progress`` is supplied, the first mask is copied into immutable bytes
+    and all scan/flood-fill cursors are retained there. Callers must not associate
+    components with tracks until ``progress['complete']`` is true.
+    """
+    import time
     if min_area < 1:
         raise ValueError("min_area must be positive")
     if max_components < 1:
         raise ValueError("max_components must be positive")
     width, height = mask.size
-    pixels = mask.convert("L").tobytes()
-    seen = bytearray(width * height)
-    components: list[VisualComponent] = []
-    for index, value in enumerate(pixels):
-        if value == 0 or seen[index]:
+    signature = (width, height, min_area, max_components)
+    state = progress if progress is not None else {}
+    if state.get("signature") != signature or "source_mask" not in state:
+        state.clear()
+        binary_mask = mask.convert("L").point([0] + [255] * 255)
+        state.update({"signature": signature, "source_mask": bytes(binary_mask.tobytes()),
+            "scan_position": 0, "visited": bytearray(width * height),
+            "flood_queue": [], "flood_cursor": 0, "neighbor_cursor": 0,
+            "current_accumulated": False, "components": [],
+            "component": None, "complete": False})
+    pixels = state["source_mask"]
+    seen = state["visited"]
+    components = state["components"]
+    deadline_reached = lambda: deadline_s is not None and time.perf_counter() >= deadline_s
+    while not state["complete"]:
+        if deadline_reached():
+            break
+        pending = state["flood_queue"]
+        cursor = int(state["flood_cursor"])
+        if cursor >= len(pending):
+            component = state.get("component")
+            if component is not None:
+                area, sx, sy, min_x, min_y, max_x, max_y, seed = component
+                if area >= min_area:
+                    components.append(VisualComponent(area,
+                        (min_x, min_y, max_x + 1, max_y + 1),
+                        (sx / area, sy / area), 1.0, seed))
+                state["component"] = None
+                state["flood_queue"] = []
+                state["flood_cursor"] = 0
+                state["neighbor_cursor"] = 0
+                state["current_accumulated"] = False
+                if len(components) >= max_components:
+                    state["complete"] = True
+                    break
+            scan = int(state["scan_position"])
+            # Masks produced by the perception pipeline are binary. ``bytes.find``
+            # skips long empty spans in optimized C code, while still preserving
+            # the resumable scan cursor and bounding Python work per slice.
+            while scan < width * height:
+                if deadline_reached():
+                    state["scan_position"] = scan
+                    return list(components)
+                foreground = pixels.find(b"\xff", scan)
+                if foreground < 0:
+                    scan = width * height
+                    break
+                if not seen[foreground]:
+                    scan = foreground
+                    break
+                scan = foreground + 1
+            state["scan_position"] = scan
+            if scan >= width * height:
+                state["complete"] = True
+                break
+            if deadline_reached():
+                break
+            x, y = scan % width, scan // width
+            seen[scan] = 1
+            state["flood_queue"] = [scan]
+            state["flood_cursor"] = 0
+            state["neighbor_cursor"] = 0
+            state["current_accumulated"] = False
+            state["component"] = [0, 0, 0, x, y, x, y, (x, y)]
             continue
-        seen[index] = 1
-        queue = [index]
-        area = sx = sy = 0
-        min_x = max_x = index % width
-        min_y = max_y = index // width
-        while queue:
-            current = queue.pop()
+        while cursor < len(pending):
+            if deadline_reached():
+                state["flood_cursor"] = cursor
+                return list(components)
+            current = pending[cursor]
             x, y = current % width, current // width
-            area += 1; sx += x; sy += y
-            min_x = min(min_x, x); max_x = max(max_x, x)
-            min_y = min(min_y, y); max_y = max(max_y, y)
-            for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            component = state["component"]
+            if not state["current_accumulated"]:
+                component[0] += 1; component[1] += x; component[2] += y
+                component[3] = min(component[3], x); component[4] = min(component[4], y)
+                component[5] = max(component[5], x); component[6] = max(component[6], y)
+                state["current_accumulated"] = True
+            neighbors = ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1))
+            neighbor_cursor = int(state["neighbor_cursor"])
+            while neighbor_cursor < len(neighbors):
+                if deadline_reached():
+                    state["neighbor_cursor"] = neighbor_cursor
+                    state["flood_cursor"] = cursor
+                    return list(components)
+                nx, ny = neighbors[neighbor_cursor]
+                neighbor_cursor += 1
+                state["neighbor_cursor"] = neighbor_cursor
                 if 0 <= nx < width and 0 <= ny < height:
                     neighbor = ny * width + nx
                     if pixels[neighbor] and not seen[neighbor]:
                         seen[neighbor] = 1
-                        queue.append(neighbor)
-        if area >= min_area:
-            components.append(VisualComponent(area, (min_x, min_y, max_x + 1, max_y + 1),
-                (sx / area, sy / area), 1.0, (index % width, index // width)))
-            if len(components) >= max_components:
-                break
-    return components
+                        pending.append(neighbor)
+            cursor += 1
+            state["flood_cursor"] = cursor
+            state["neighbor_cursor"] = 0
+            state["current_accumulated"] = False
+        state["flood_cursor"] = cursor
+        # The next outer iteration finalizes the component only after its queue
+        # has been fully consumed.
+    return list(components)
 
 
 def connected_component_mask(mask: Image.Image, seed: tuple[int, int]) -> Image.Image:

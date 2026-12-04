@@ -328,6 +328,56 @@ def test_obstacle_semantic_role_populates_obstacle_context_bucket():
     assert "obstacle=wall_right_level_near" in explorer._context_key(None)
 
 
+def test_unreliable_player_track_removes_position_actions_but_keeps_mouse_target():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=12))
+    explorer.viewport = (200, 100)
+    explorer._base_candidates = [{"_candidate_key": "base:left", "action": "set_keys",
+        "keys": ["ArrowLeft"]}]
+    explorer._allowed_keys = {"ArrowLeft", "ArrowRight"}
+    explorer._allow_mouse = True
+    now = 10.0
+    bad_player = {"track_id": "bad-player", "entity_type": "player", "semantic_role": "player",
+        "centroid": (20, 50), "confidence": .9, "missed_observations": 1,
+        "captured_at_monotonic_s": now, "timestamp_s": now}
+    target = {"track_id": "gem", "entity_type": "gem", "semantic_role": "resource",
+        "centroid": (150, 50), "confidence": .9, "missed_observations": 0,
+        "captured_at_monotonic_s": now, "timestamp_s": now}
+    explorer.update_visual_candidates([bad_player, target], player_position=(20, 50),
+        timestamp_s=now, scene_id="scene")
+    keys = [row.get("_candidate_key", "") for row in explorer.candidates]
+    assert not any(key.startswith(("approach:", "avoid:")) for key in keys)
+    assert "click:resource:gem:gem" in keys
+    assert keys[0] == "base:left"
+
+
+def test_best_valid_player_track_supplies_relative_position_and_losing_track_clears_it():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=12))
+    explorer.viewport = (200, 100)
+    explorer._base_candidates = []
+    explorer._allowed_keys = {"ArrowLeft", "ArrowRight"}
+    now = 20.0
+    players = [
+        {"track_id": "weak", "entity_type": "player", "semantic_role": "player",
+         "centroid": (20, 50), "confidence": .6, "missed_observations": 0,
+         "captured_at_monotonic_s": now},
+        {"track_id": "strong", "entity_type": "player", "semantic_role": "player",
+         "centroid": (80, 50), "confidence": .95, "missed_observations": 0,
+         "captured_at_monotonic_s": now},
+    ]
+    target = {"track_id": "gem", "entity_type": "gem", "semantic_role": "resource",
+        "centroid": (150, 50), "confidence": .9, "missed_observations": 0,
+        "captured_at_monotonic_s": now}
+    explorer.update_visual_candidates([*players, target], player_position=(5, 5),
+        timestamp_s=now)
+    assert explorer._context_dimensions["player"] == "cell_1_1"
+    stale = [{**players[1], "missed_observations": 1}]
+    explorer.update_visual_candidates([*stale, target], player_position=(80, 50),
+        timestamp_s=now + .1)
+    assert explorer._context_dimensions["player"] == "unknown"
+    assert not any(row.get("_candidate_key", "").startswith("approach:")
+        for row in explorer.candidates)
+
+
 def test_action_effectiveness_adapts_trial_duration() -> None:
     controller = AdaptiveExplorer(ExplorerConfig(durations_s=(0.2, 0.4, 0.8)))
     controller._update_duration_level("move", 0.7, False)

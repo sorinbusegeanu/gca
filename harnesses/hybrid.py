@@ -6006,8 +6006,11 @@ class HybridHarness:
                     observation.episode_id or "legacy", captured, captured,
                     buffer.getvalue(), source_format="png", source="legacy_path"))
             entities = HybridHarness._process_visual_entity_frame(self, frame)[0] if frame else []
-        entities = [item for item in entities
-                    if HybridHarness._entity_row_is_fresh(item, decision_time)]
+            # Legacy path-based observations have no capture-time scene metadata;
+            # these synchronous detections are grounded in this current decision.
+            for row in entities:
+                if row.get("scene_id") is None:
+                    row["scene_id"] = scene_id
         matched_labels = [normalize_lifecycle_label(row.get("label"))
             for row in (visual_matches or ()) if row.get("kind") == "lifecycle"]
         lifecycle = matched_labels[0] if matched_labels else self.lifecycle_manager.state
@@ -6027,11 +6030,54 @@ class HybridHarness:
                 entity["bbox"] = tuple(round(value * (scale_x if index % 2 == 0 else scale_y))
                                        for index, value in enumerate(entity["bbox"]))
                 entity["coordinate_space"] = "viewport_pixels"
-            entity["freshness_s"] = max(0.0, (observation.captured_at_monotonic_s or observation.t) -
-                float(entity.get("track_timestamp_s", observation.captured_at_monotonic_s or observation.t)))
-        player_entity = next((item for item in entities
-                       if item["semantic_role"] == "player"), None)
-        player = player_entity.get("centroid") if player_entity else None
+        observation_capture = observation.captured_at_monotonic_s or observation.t
+        expected_revisions = getattr(self, "_entity_detector_revisions", {})
+        # Revalidate after all synchronous recognition and candidate preparation
+        # work, immediately before deriving any position-dependent action.
+        decision_time = time.monotonic()
+        entities = [item for item in entities
+            if HybridHarness._entity_row_is_fresh(item, decision_time) and
+               item.get("episode_id", observation.episode_id) == observation.episode_id and
+               item.get("scene_id") == scene_id and
+               item.get("captured_at_monotonic_s", item.get("timestamp_s", observation_capture)) <=
+                    observation_capture + .001 and
+               (str(item.get("entity_type")) not in expected_revisions or
+                item.get("detector_revision") == expected_revisions.get(str(item.get("entity_type"))))]
+        for entity in entities:
+            entity["freshness_s"] = max(0.0, decision_time - float(
+                entity.get("captured_at_monotonic_s", entity.get("track_timestamp_s", observation_capture))))
+        width, height = self.explorer.viewport
+        player_candidates = []
+        for entity in entities:
+            role = str(entity.get("semantic_role", "")).casefold()
+            center = entity.get("centroid")
+            if (role not in {"player", "avatar"} or
+                    float(entity.get("confidence", 0.0)) < .55 or
+                    int(entity.get("missed_observations", 0)) != 0 or
+                    not isinstance(center, (list, tuple)) or len(center) != 2):
+                continue
+            try:
+                x, y = float(center[0]), float(center[1])
+            except (TypeError, ValueError):
+                continue
+            if (not math.isfinite(x) or not math.isfinite(y) or
+                    not (0 <= x < width and 0 <= y < height)):
+                continue
+            player_candidates.append((float(entity["confidence"]),
+                float(entity.get("captured_at_monotonic_s", entity.get("timestamp_s", 0.0))), entity))
+        player_entity = (max(player_candidates, key=lambda item: (item[0], item[1]))[2]
+                         if player_candidates else None)
+        player = tuple(float(value) for value in player_entity["centroid"]) if player_entity else None
+        player_velocity = None
+        if player_entity:
+            raw_velocity = player_entity.get("velocity")
+            if isinstance(raw_velocity, (tuple, list)) and len(raw_velocity) == 2:
+                try:
+                    velocity = tuple(float(value) for value in raw_velocity)
+                    if all(math.isfinite(value) for value in velocity):
+                        player_velocity = velocity
+                except (TypeError, ValueError):
+                    pass
         health_measurement = next((measurement for measurement in self.objective_reward_engine.last_measurements
                        if self.objective_reward_engine.indicators.get(measurement.indicator_id) and
                        self.objective_reward_engine.indicators[measurement.indicator_id].category == "health" and
@@ -6076,8 +6122,7 @@ class HybridHarness:
         execution_phase = ("generated_controller" if context_program is not None else
             "reusable_behavior" if getattr(self, "_active_reusable_behavior", None) else "cpu")
         self.explorer.update_visual_candidates(entities, player_position=player,
-            player_velocity=(tuple(player_entity.get("velocity", (0.0, 0.0)))
-                if player_entity else None),
+            player_velocity=player_velocity,
             lifecycle_state=self.lifecycle_manager.state,
             health_value=float(health) if health is not None else None,
             health_indicator_id=health_measurement.indicator_id if health_measurement else None,
@@ -6119,7 +6164,7 @@ class HybridHarness:
             worker = getattr(self, "entity_worker", None)
             if worker is not None and worker.episode_id != frame.episode_id:
                 return [], 0.0
-            current_scene_id = getattr(self, "scene_id", None)
+            current_scene_id = getattr(self, "scene_id", None) or frame.source_scene_id
             scene_id = getattr(frame, "source_scene_id", None) or current_scene_id
             # Queued work from a prior scene must never be relabelled with the
             # scene that happens to be current when the worker gets to it.
@@ -6137,13 +6182,19 @@ class HybridHarness:
             if descriptions:
                 detector_start = int(getattr(self, "_entity_detector_cursor", 0)) % len(descriptions)
                 rotated = list(descriptions[detector_start:] + descriptions[:detector_start])
+                def tracker_has_pending(tracker: Any) -> bool:
+                    if tracker is None:
+                        return False
+                    pending_flag = getattr(tracker, "has_pending_search", None)
+                    if pending_flag is not None:
+                        return bool(pending_flag)
+                    return bool(getattr(tracker, "_template_progress", {}) or
+                                getattr(tracker, "_component_progress", {}))
                 pending = [item for item in descriptions
-                    if getattr(self.visual_entity_trackers.get(item.entity_type),
-                               "_template_progress", {})]
-                pending.sort(key=lambda item: min(
-                    (float(state.get("source_timestamp_s", 0.0)) for state in
-                     self.visual_entity_trackers[item.entity_type]._template_progress.values()),
-                    default=0.0))
+                    if tracker_has_pending(self.visual_entity_trackers.get(item.entity_type))]
+                pending_cursor = int(getattr(self, "_entity_pending_cursor", 0))
+                pending_start = pending_cursor % len(pending) if pending else 0
+                pending_rotated = pending[pending_start:] + pending[:pending_start]
                 pending_types = {item.entity_type for item in pending}
                 if len(descriptions) == 1:
                     scheduled = rotated[:1]
@@ -6153,15 +6204,15 @@ class HybridHarness:
                     # so a single-slot budget cannot starve either class.
                     turn = int(getattr(self, "_entity_detector_schedule_tick", 0))
                     self._entity_detector_schedule_tick = turn + 1
-                    if pending and turn % 2 == 0:
-                        scheduled = pending[:1]
+                    if pending_rotated and turn % 2 == 0:
+                        scheduled = pending_rotated[:1]
                         round_robin_types = set()
                     else:
                         scheduled = rotated[:1]
                         round_robin_types = {scheduled[0].entity_type}
                 else:
                     pending_slots = min(len(pending), max(1, detector_budget // 2))
-                    pending_selected = pending[:pending_slots]
+                    pending_selected = pending_rotated[:pending_slots]
                     remaining_slots = detector_budget - len(pending_selected)
                     round_robin = [item for item in rotated
                         if item.entity_type not in {row.entity_type for row in pending_selected}]
@@ -6172,20 +6223,24 @@ class HybridHarness:
                 scheduled = ()
                 round_robin_types = set()
             processed_detectors = 0
-            round_robin_processed = 0
-            round_robin_advance = 0
             detector_deadline_s = max(.001, float(getattr(self, "entity_detector_budget_s", .012)))
-            detector_loop_started = time.perf_counter()
-            processing_deadline = detector_loop_started + detector_deadline_s
             detector_slice_s = detector_deadline_s / max(1, len(scheduled))
             scale_x = self.explorer.viewport[0] / max(1, image.width)
             scale_y = self.explorer.viewport[1] / max(1, image.height)
             for description in scheduled:
-                if time.perf_counter() >= processing_deadline:
-                    break
                 tracker = self.visual_entity_trackers.get(description.entity_type)
                 if tracker is None:
                     continue
+                if description.entity_type in round_robin_types:
+                    for position, rotated_item in enumerate(rotated):
+                        if rotated_item.entity_type == description.entity_type:
+                            self._entity_detector_cursor = (detector_start + position + 1) % len(descriptions)
+                            break
+                if description.entity_type in pending_types and pending_rotated:
+                    for position, pending_item in enumerate(pending_rotated):
+                        if pending_item.entity_type == description.entity_type:
+                            self._entity_pending_cursor = (pending_start + position + 1) % len(pending)
+                            break
                 scaled_description = description
                 if image.size != original_size:
                     area_scale = image.width * image.height / (original_size[0] * original_size[1])
@@ -6194,8 +6249,7 @@ class HybridHarness:
                         max_area=(max(1, round(description.max_area * area_scale))
                                   if description.max_area is not None else None))
                 try:
-                    detector_deadline = min(processing_deadline,
-                        time.perf_counter() + detector_slice_s)
+                    detector_deadline = time.perf_counter() + detector_slice_s
                     tracks = tracker.update(image, scaled_description,
                         observation_id=f"frame:{frame.episode_id}:{frame.frame_id}",
                         timestamp_s=frame.captured_at_monotonic_s, scene_id=scene_id,
@@ -6203,15 +6257,12 @@ class HybridHarness:
                 except Exception:
                     logger.exception("entity detector failed: type=%s episode=%s frame=%s",
                         description.entity_type, frame.episode_id, frame.frame_id)
+                    clear_pending = getattr(tracker, "clear_pending", None)
+                    if callable(clear_pending):
+                        clear_pending()
                     processed_detectors += 1
                     continue
                 processed_detectors += 1
-                if description.entity_type in round_robin_types:
-                    round_robin_processed += 1
-                    for position, rotated_item in enumerate(rotated):
-                        if rotated_item.entity_type == description.entity_type:
-                            round_robin_advance = position + 1
-                            break
                 for track in tracks:
                     if track.confidence >= .35:
                         # Tracker coordinates are in the bounded processing
@@ -6246,8 +6297,6 @@ class HybridHarness:
                 # their own last valid result until their tracks age out.
                 self._entity_detection_results[description.entity_type] = [
                     row for row in entities if row["entity_type"] == description.entity_type]
-            if descriptions and round_robin_processed:
-                self._entity_detector_cursor = (detector_start + round_robin_advance) % len(descriptions)
             now = frame.captured_at_monotonic_s
             combined = []
             valid_types = {item.entity_type for item in descriptions}
@@ -6269,7 +6318,10 @@ class HybridHarness:
         try:
             source_time = float(row.get("captured_at_monotonic_s",
                 row.get("track_timestamp_s", row.get("timestamp_s"))))
+            decision_time_s = float(decision_time_s)
         except (TypeError, ValueError):
+            return False
+        if not math.isfinite(source_time) or not math.isfinite(decision_time_s):
             return False
         age = decision_time_s - source_time
         return -0.001 <= age <= max_age_s
@@ -6288,7 +6340,6 @@ class HybridHarness:
         episode_id = self._episode_id
         if worker is None or not episode_id or not worker.is_alive:
             return []
-        now = time.monotonic()
         lifecycle = normalize_lifecycle_label(self.lifecycle_manager.state)
         descriptions = {item.entity_type: item for item in self.visual_entity_descriptions}
         revisions = getattr(self, "_entity_detector_revisions", {})
@@ -6296,9 +6347,15 @@ class HybridHarness:
         with getattr(self, "_entity_worker_lock", contextlib.nullcontext()):
             rows = [dict(row) for group in getattr(self, "_entity_detection_results", {}).values()
                     for row in group]
+        now = time.monotonic()
         output = []
+        viewport = getattr(self.explorer, "viewport", (0, 0))
         for row in rows:
-            seen_at = float(row.get("track_timestamp_s", row.get("captured_at_monotonic_s", 0.0)))
+            try:
+                seen_at = float(row.get("captured_at_monotonic_s",
+                    row.get("track_timestamp_s", row.get("timestamp_s"))))
+            except (TypeError, ValueError):
+                continue
             description = descriptions.get(row.get("entity_type"))
             if (description is None or row.get("detector_revision") !=
                     revisions.get(str(row.get("entity_type")))):
@@ -6306,6 +6363,18 @@ class HybridHarness:
             lifecycle_applicable = (description is not None and
                 (not description.applicable_lifecycle_states or
                  lifecycle in description.applicable_lifecycle_states))
+            role = str(row.get("semantic_role", "")).casefold()
+            center = row.get("centroid")
+            if role in {"player", "avatar"}:
+                try:
+                    px, py = float(center[0]), float(center[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if (float(row.get("confidence", 0.0)) < .55 or
+                        int(row.get("missed_observations", 0)) != 0 or
+                        len(viewport) != 2 or not math.isfinite(px) or not math.isfinite(py) or
+                        not (0 <= px < viewport[0] and 0 <= py < viewport[1])):
+                    continue
             if (row.get("episode_id") != episode_id or row.get("scene_id") != self.scene_id or
                     (latest_observation_time is not None and
                      float(row.get("captured_at_monotonic_s", seen_at)) > latest_observation_time + .001) or

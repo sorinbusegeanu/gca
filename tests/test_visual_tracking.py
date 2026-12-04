@@ -23,6 +23,69 @@ def test_object_tracker_stable_identity_motion_and_occlusion():
     assert not tracker.update(empty, description, observation_id="o5", timestamp_s=5)
 
 
+def test_incomplete_color_detection_does_not_count_as_missed_observation():
+    import time
+    description = VisualEntityDescription("orb", "target",
+        ({"lower": [240, 0, 0], "upper": [255, 20, 20]},), min_area=4)
+    tracker = ObjectTracker()
+    image = Image.new("RGB", (64, 32), "black")
+    ImageDraw.Draw(image).rectangle((5, 10, 10, 15), fill=(250, 0, 0))
+    first = tracker.update(image, description, observation_id="o1", timestamp_s=1)[0]
+    tracker.update(image, description, observation_id="o2", timestamp_s=1.1,
+        deadline_s=time.perf_counter() - 1)
+    assert tracker.tracks[first.track_id].missed_observations == 0
+    assert tracker._component_progress["orb"]["source_observation_id"] == "o2"
+
+
+def test_expired_color_detection_state_restarts_on_fresh_source_frame():
+    import time
+    description = VisualEntityDescription("orb", "target",
+        ({"lower": [240, 0, 0], "upper": [255, 20, 20]},), min_area=4)
+    tracker = ObjectTracker()
+    first = Image.new("RGB", (64, 32), "black")
+    ImageDraw.Draw(first).rectangle((5, 10, 10, 15), fill=(250, 0, 0))
+    tracker.update(first, description, observation_id="old", timestamp_s=1,
+        deadline_s=time.perf_counter() - 1)
+    new = Image.new("RGB", (64, 32), "black")
+    ImageDraw.Draw(new).rectangle((30, 10, 35, 15), fill=(250, 0, 0))
+    tracks = tracker.update(new, description, observation_id="fresh", timestamp_s=1.7)
+    assert tracks and tracks[0].last_observation_id == "fresh"
+
+
+def test_failing_detector_advances_round_robin_cursor_and_keeps_other_results():
+    from io import BytesIO
+    from types import SimpleNamespace
+    import threading
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.hybrid import HybridHarness
+
+    image = Image.new("RGB", (32, 24), "black")
+    ImageDraw.Draw(image).rectangle((8, 8, 12, 12), fill=(250, 0, 0))
+    data = BytesIO(); image.save(data, format="PNG")
+    descriptions = [VisualEntityDescription(f"entity{i}", "target",
+        ({"lower": [240, 0, 0], "upper": [255, 20, 20]},), min_area=1)
+        for i in range(3)]
+    class BadTracker:
+        has_pending_search = False
+        def update(self, *_args, **_kwargs): raise RuntimeError("fixture failure")
+        def clear_pending(self): self.cleared = True
+    good = ObjectTracker()
+    harness = SimpleNamespace(visual_entity_descriptions=descriptions,
+        visual_entity_trackers={"entity0": BadTracker(), "entity1": good, "entity2": ObjectTracker()},
+        _entity_detection_results={}, _entity_worker_lock=threading.RLock(), entity_worker=None,
+        scene_id="scene", lifecycle_manager=SimpleNamespace(state="active"),
+        explorer=SimpleNamespace(viewport=(32, 24)), entity_detector_budget=1,
+        entity_detector_budget_s=.05, _entity_detector_cursor=0)
+    frame = preprocess_frame(CapturedFrame(1, "episode", 1.0, 1.0, data.getvalue(),
+        source_format="png", source_scene_id="scene"))
+    HybridHarness._process_visual_entity_frame(harness, frame)
+    assert harness._entity_detector_cursor == 1
+    # Next fair opportunity advances past the failed detector.
+    HybridHarness._process_visual_entity_frame(harness, replace(frame, frame_id=2,
+        captured_at_monotonic_s=1.1))
+    assert harness._entity_detector_cursor == 2
+
+
 def test_tracker_reset_renews_identity_namespace():
     description = VisualEntityDescription("orb", "target",
         ({"lower": [240, 0, 0], "upper": [255, 20, 20]},), min_area=4)

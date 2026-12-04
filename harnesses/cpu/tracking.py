@@ -136,6 +136,8 @@ class ObjectTracker:
         self._next_id = 1
         self._id_namespace = uuid.uuid4().hex[:10]
         self._template_progress: dict[str, dict[str, Any]] = {}
+        self._component_progress: dict[str, dict[str, Any]] = {}
+        self._detector_signature: str | None = None
         self._track_scene_id: str | None = None
         self._track_geometry: tuple[Any, ...] | None = None
         self._has_track_context = False
@@ -145,9 +147,20 @@ class ObjectTracker:
         self._next_id = 1
         self._id_namespace = uuid.uuid4().hex[:10]
         self._template_progress.clear()
+        self._component_progress.clear()
+        self._detector_signature = None
         self._track_scene_id = None
         self._track_geometry = None
         self._has_track_context = False
+
+    @property
+    def has_pending_search(self) -> bool:
+        return bool(self._template_progress or self._component_progress)
+
+    def clear_pending(self) -> None:
+        """Discard resumable detector work after invalidation or a processing error."""
+        self._template_progress.clear()
+        self._component_progress.clear()
 
     def update(self, image: Image.Image, description: VisualEntityDescription, *,
                observation_id: str, timestamp_s: float, scene_id: str | None = None,
@@ -156,6 +169,14 @@ class ObjectTracker:
         if description.applicable_scenes and scene_id not in description.applicable_scenes:
             self.reset()
             return []
+        definition_signature = repr((description.entity_type, description.semantic_role,
+            description.color_ranges, description.color_space, description.min_area,
+            description.max_area, description.region, description.shape,
+            description.recognition_method, description.template_screenshot,
+            description.template_region, description.template_threshold))
+        if self._detector_signature is not None and definition_signature != self._detector_signature:
+            self.reset()
+        self._detector_signature = definition_signature
         geometry = (image.size, description.region)
         if (self._has_track_context and
                 (scene_id != self._track_scene_id or geometry != self._track_geometry)):
@@ -208,20 +229,46 @@ class ObjectTracker:
                 return list(self.tracks.values())
             return self._associate(components, description, source_observation_id,
                 source_timestamp_s, frame_id=progress.get("source_frame_id"))
-        if description.recognition_method == "edges":
-            edges = image.convert("L").filter(ImageFilter.FIND_EDGES)
-            threshold = 32
-            mask = edges.point([255 if value >= threshold else 0 for value in range(256)])
-        elif description.recognition_method == "color" and description.color_ranges:
-            mask = color_mask(image, description.color_ranges, color_space=description.color_space)
-        else:
+        if description.recognition_method not in {"edges", "color"} or (
+                description.recognition_method == "color" and not description.color_ranges):
             return list(self.tracks.values())
-        components = connected_components(mask, min_area=description.min_area, max_components=128)
+        progress = self._component_progress.get(description.entity_type)
+        if progress is not None:
+            source_age = timestamp_s - float(progress["source_timestamp_s"])
+            if (source_age < 0 or source_age > .6 or
+                    progress["source_scene_id"] != scene_id or
+                    progress["source_geometry"] != geometry or
+                    progress["detector_signature"] != definition_signature):
+                self._component_progress.pop(description.entity_type, None)
+                progress = None
+        if progress is None:
+            if description.recognition_method == "edges":
+                edges = image.convert("L").filter(ImageFilter.FIND_EDGES)
+                threshold = 32
+                mask = edges.point([255 if value >= threshold else 0 for value in range(256)])
+            else:
+                mask = color_mask(image, description.color_ranges,
+                    color_space=description.color_space)
+            progress = {"source_mask": mask.copy(), "source_timestamp_s": float(timestamp_s),
+                "source_observation_id": observation_id, "source_frame_id": frame_id,
+                "source_scene_id": scene_id, "source_geometry": geometry,
+                "detector_signature": definition_signature, "component_state": {}}
+            self._component_progress[description.entity_type] = progress
+        components = connected_components(progress["source_mask"],
+            min_area=description.min_area, max_components=128,
+            deadline_s=deadline_s, progress=progress["component_state"])
+        if not progress["component_state"].get("complete", False):
+            return list(self.tracks.values())
+        self._component_progress.pop(description.entity_type, None)
         components = [component for component in components
             if (description.max_area is None or component.area <= description.max_area)
             and self._shape_matches(component, description.shape)]
-        return self._associate(components, description, observation_id, timestamp_s,
-                               offset_x, offset_y, frame_id=frame_id)
+        source_timestamp_s = float(progress["source_timestamp_s"])
+        if timestamp_s - source_timestamp_s > .6:
+            return list(self.tracks.values())
+        return self._associate(components, description,
+            str(progress["source_observation_id"]), source_timestamp_s,
+            offset_x, offset_y, frame_id=progress.get("source_frame_id"))
 
     @staticmethod
     def _shape_matches(component: VisualComponent, shape: str) -> bool:
@@ -252,54 +299,114 @@ class ObjectTracker:
                 progress["complete"] = True
             return []
         from .perception import OBSERVATION_IMAGE_CACHE
-        try:
-            template_image = OBSERVATION_IMAGE_CACHE.load(description.template_screenshot)
-        except (OSError, ValueError):
-            if progress is not None:
-                progress["complete"] = True
-                progress["invalid_reason"] = "template_unavailable"
-            return []
-        tx, ty, tw, th = description.template_region
-        template = template_image.crop((int(tx*template_image.width), int(ty*template_image.height),
-            int((tx+tw)*template_image.width), int((ty+th)*template_image.height))).convert("L")
-        if not template.width or not template.height:
-            if progress is not None:
-                progress["complete"] = True
-                progress["invalid_reason"] = "template_region_empty"
-            return []
-        roi = image.convert("L")
-        width, height = roi.width, roi.height
-        if width < 8 or height < 8:
-            if progress is not None:
-                progress["complete"] = True
-                progress["invalid_reason"] = "search_region_too_small"
-            return []
-        # Discovery templates are stored at source screenshot resolution while
-        # detector frames may be reduced (for example, to 512x512 pixels).
-        # Bring the template into the detector's frame coordinate space before
-        # applying the small scale pyramid for genuine gameplay size changes.
-        if source_processing_size is not None:
-            processing_width, processing_height = source_processing_size
-            expected_w = max(1, round(template.width * processing_width / max(1, template_image.width)))
-            expected_h = max(1, round(template.height * processing_height / max(1, template_image.height)))
-            if (expected_w, expected_h) != template.size:
-                template = template.resize((expected_w, expected_h), Image.Resampling.BILINEAR)
-        coarse_scale = 2
-        coarse_roi = roi.resize((max(1, width // coarse_scale),
-                                 max(1, height // coarse_scale)), Image.Resampling.BILINEAR)
-        # A bounded three-scale search keeps the complete pass inside the visual
-        # worker's freshness horizon while still covering common resize drift.
-        scales = (.8, 1.0, 1.25)
         state = progress if progress is not None else {}
-        signature = (width, height, description.template_screenshot, description.template_region,
-                     description.template_threshold, description.min_area, description.max_area)
-        if state.get("signature", signature) != signature:
+        width, height = image.size
+        template_stat = None
+        try:
+            from pathlib import Path
+            stat = Path(description.template_screenshot).stat()
+            template_stat = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            pass
+        signature = (width, height, source_processing_size, description.template_screenshot,
+            template_stat, description.template_region, description.template_threshold,
+            description.min_area, description.max_area, description.shape)
+        if state.get("signature") != signature:
             source_frame = {key: state[key] for key in (
                 "source_image", "source_observation_id", "source_timestamp_s",
                 "source_scene_id", "source_geometry", "source_frame_id") if key in state}
             state.clear()
             state.update(source_frame)
-        state["signature"] = signature
+            state["signature"] = signature
+        state.setdefault("complete", False)
+        prepared = state.setdefault("prepared", {})
+        if "template" not in prepared:
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return []
+            try:
+                template_image = OBSERVATION_IMAGE_CACHE.load(description.template_screenshot)
+            except (OSError, ValueError):
+                state["complete"] = True
+                state["invalid_reason"] = "template_unavailable"
+                return []
+            tx, ty, tw, th = description.template_region
+            template = template_image.crop((int(tx*template_image.width), int(ty*template_image.height),
+                int((tx+tw)*template_image.width), int((ty+th)*template_image.height))).convert("L")
+            if not template.width or not template.height:
+                state["complete"] = True
+                state["invalid_reason"] = "template_region_empty"
+                return []
+            if source_processing_size is not None:
+                processing_width, processing_height = source_processing_size
+                expected_w = max(1, round(template.width * processing_width / max(1, template_image.width)))
+                expected_h = max(1, round(template.height * processing_height / max(1, template_image.height)))
+                if (expected_w, expected_h) != template.size:
+                    template = template.resize((expected_w, expected_h), Image.Resampling.BILINEAR)
+            prepared["template"] = template
+            prepared["source_template_size"] = template_image.size
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return []
+        template = prepared["template"]
+        if "roi" not in prepared:
+            prepared["roi"] = image.convert("L")
+        roi = prepared["roi"]
+        width, height = roi.size
+        if width < 8 or height < 8:
+            state["complete"] = True
+            state["invalid_reason"] = "search_region_too_small"
+            return []
+        coarse_scale = 2
+        if "coarse_roi" not in prepared:
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return []
+            prepared["coarse_roi"] = roi.resize((max(1, width // coarse_scale),
+                max(1, height // coarse_scale)), Image.Resampling.BILINEAR)
+        coarse_roi = prepared["coarse_roi"]
+        # A bounded three-scale search keeps the complete pass inside the visual
+        # worker's freshness horizon while still covering common resize drift.
+        scales = (.8, 1.0, 1.25)
+        if "coarse_pixels" not in prepared:
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return []
+            prepared["coarse_pixels"] = coarse_roi.load()
+        prepared_scales = prepared.setdefault("scales", {})
+        def covered_positions(limit: int, window: int, step: int) -> tuple[int, ...]:
+            last = max(0, limit - window)
+            values = list(range(0, last + 1, step))
+            if not values or values[-1] != last:
+                values.append(last)
+            return tuple(values)
+        for scale_index, scale in enumerate(scales):
+            if scale_index in prepared_scales:
+                continue
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return []
+            tw, th = max(8, round(template.width*scale)), max(8, round(template.height*scale))
+            if tw > width or th > height:
+                prepared_scales[scale_index] = {"size": (tw, th), "skipped": True}
+                continue
+            candidate = template.resize((tw, th), Image.Resampling.BILINEAR)
+            coarse_candidate = candidate.resize((max(3, tw//coarse_scale),
+                max(3, th//coarse_scale)), Image.Resampling.BILINEAR)
+            coarse_tw, coarse_th = coarse_candidate.size
+            step_x, step_y = max(2, coarse_tw // 2), max(2, coarse_th // 2)
+            grid_x = covered_positions(coarse_roi.width, coarse_tw, step_x)
+            grid_y = covered_positions(coarse_roi.height, coarse_th, step_y)
+            sample_x = sorted({round(i*(coarse_tw-1)/3) for i in range(4)})
+            sample_y = sorted({round(i*(coarse_th-1)/3) for i in range(4)})
+            sample_offsets = [(sx, sy) for sy in sample_y for sx in sample_x]
+            coarse_candidate_pixels = coarse_candidate.load()
+            candidate_samples = [coarse_candidate_pixels[sx, sy] for sx, sy in sample_offsets]
+            template_mean = sum(candidate_samples) / len(candidate_samples)
+            template_std = math.sqrt(sum((value-template_mean)**2 for value in candidate_samples) /
+                                     len(candidate_samples))
+            prepared_scales[scale_index] = {"size": (tw, th), "candidate": candidate,
+                "coarse_candidate": coarse_candidate, "coarse_tw": coarse_tw,
+                "coarse_th": coarse_th, "grid_x": grid_x, "grid_y": grid_y,
+                "candidate_samples": candidate_samples, "sample_offsets": sample_offsets,
+                "template_std": template_std}
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return []
         state.setdefault("scale_index", 0)
         state.setdefault("coarse_cursor", 0)
         state.setdefault("coarse_hits", [])
@@ -321,35 +428,21 @@ class ObjectTracker:
         state.setdefault("region_peak_cursor", 0)
         state["complete"] = False
         for scale_index in range(int(state["scale_index"]), len(scales)):
-            scale = scales[scale_index]
-            tw, th = max(8, round(template.width*scale)), max(8, round(template.height*scale))
+            scale_data = prepared_scales[scale_index]
+            tw, th = scale_data["size"]
+            if scale_data.get("skipped"):
+                state["scale_index"] = scale_index + 1; state["coarse_cursor"] = 0
+                continue
             if tw > width or th > height:
                 state["scale_index"] = scale_index + 1; state["coarse_cursor"] = 0
                 continue
-            candidate = template.resize((tw, th), Image.Resampling.BILINEAR)
-            coarse_candidate = candidate.resize((max(3, tw//coarse_scale),
-                max(3, th//coarse_scale)), Image.Resampling.BILINEAR)
-            coarse_tw, coarse_th = coarse_candidate.size
-            step_x, step_y = max(2, coarse_tw // 2), max(2, coarse_th // 2)
-            def covered_positions(limit: int, window: int, step: int) -> tuple[int, ...]:
-                last = max(0, limit - window)
-                values = list(range(0, last + 1, step))
-                if not values or values[-1] != last:
-                    values.append(last)
-                return tuple(values)
-            grid_x = covered_positions(coarse_roi.width, coarse_tw, step_x)
-            grid_y = covered_positions(coarse_roi.height, coarse_th, step_y)
+            coarse_tw, coarse_th = scale_data["coarse_tw"], scale_data["coarse_th"]
+            grid_x, grid_y = scale_data["grid_x"], scale_data["grid_y"]
             grid_width, grid_count = len(grid_x), len(grid_x) * len(grid_y)
-            coarse_pixels = coarse_roi.load()
-            candidate_pixels = coarse_candidate.load()
-            sample_x = sorted({round(i*(coarse_tw-1)/3) for i in range(4)})
-            sample_y = sorted({round(i*(coarse_th-1)/3) for i in range(4)})
-            candidate_samples = [candidate_pixels[sx, sy]
-                for sy in sample_y for sx in sample_x]
-            template_mean = sum(candidate_samples) / len(candidate_samples)
-            template_std = math.sqrt(sum((value-template_mean)**2 for value in candidate_samples) /
-                                     len(candidate_samples))
-            sample_offsets = [(sx, sy) for sy in sample_y for sx in sample_x]
+            coarse_pixels = prepared["coarse_pixels"]
+            candidate_samples = scale_data["candidate_samples"]
+            template_std = scale_data["template_std"]
+            sample_offsets = scale_data["sample_offsets"]
             start = int(state["coarse_cursor"]) if scale_index == int(state["scale_index"]) else 0
             for position_index in range(start, grid_count):
                 if deadline_s is not None and time.perf_counter() >= deadline_s:
@@ -469,8 +562,9 @@ class ObjectTracker:
                 state["refine_cursor"] = point_index
                 return []
             scale_index, x, y = state["refine_points"][point_index]
-            tw, th = max(8, round(template.width*scales[scale_index])), max(8, round(template.height*scales[scale_index]))
-            candidate = template.resize((tw, th), Image.Resampling.BILINEAR)
+            scale_data = prepared_scales[scale_index]
+            tw, th = scale_data["size"]
+            candidate = scale_data["candidate"]
             patch = roi.crop((x, y, x+tw, y+th))
             diff = ImageStat.Stat(ImageChops.difference(patch, candidate)).mean[0]
             pstd, tstd = ImageStat.Stat(patch).stddev[0], ImageStat.Stat(candidate).stddev[0]

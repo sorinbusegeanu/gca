@@ -95,3 +95,34 @@ def test_source_grayscale_cache_supports_concurrent_reads(tmp_path):
         rows = list(pool.map(lambda _: cache.load_grayscale(path), range(24)))
     assert all(image.size == (120, 80) for image in rows)
     assert len(cache._grayscale) == 1
+
+
+def test_connected_components_resumes_without_losing_component_state():
+    import time
+
+    mask = Image.new("L", (80, 40), 0)
+    ImageDraw.Draw(mask).rectangle((2, 2, 35, 35), fill=255)
+    ImageDraw.Draw(mask).rectangle((55, 8, 70, 20), fill=128)
+    expected = connected_components(mask, min_area=1)
+    progress = {}
+    partial = connected_components(mask, min_area=1,
+        deadline_s=time.perf_counter() - 1, progress=progress)
+    assert partial == []
+    assert progress["complete"] is False
+    assert isinstance(progress["source_mask"], bytes)
+    # A subsequent caller image cannot replace the original source mask.
+    connected_components(Image.new("L", mask.size, 0), min_area=1, progress=progress)
+    assert progress["complete"] is True
+    assert [(row.area, row.bbox, row.centroid) for row in progress["components"]] == [
+        (row.area, row.bbox, row.centroid) for row in expected]
+
+
+def test_dense_connected_component_scanning_respects_expired_deadline():
+    import time
+
+    mask = Image.new("L", (128, 128), 255)
+    state = {}
+    connected_components(mask, deadline_s=time.perf_counter() - 1, progress=state)
+    assert not state["complete"]
+    assert state["scan_position"] == 0
+    assert state["component"] is None

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
@@ -27,6 +27,11 @@ class VisualFeatures:
     scene_change: bool
     static: bool
     repetitive: bool
+    source_frame_id: int | None = None
+    source_capture_monotonic_s: float | None = None
+    source_timestamp_uncertain: bool = False
+    source_episode_id: str | None = None
+    source_scene_id: str | None = None
 
 
 class VisualFeatureExtractor:
@@ -136,7 +141,12 @@ class VisualPerformanceAssessor:
         if self._worker_episode_id != frame.episode_id:
             self.extractor.reset()
             self._worker_episode_id = frame.episode_id
-        return self.extractor.extract_image(frame.grayscale_image()), 1.0
+        features = self.extractor.extract_image(frame.grayscale_image())
+        return replace(features, source_frame_id=frame.frame_id,
+            source_capture_monotonic_s=frame.captured_at_monotonic_s,
+            source_timestamp_uncertain=frame.timestamp_uncertain,
+            source_episode_id=frame.episode_id,
+            source_scene_id=frame.source_scene_id), 1.0
 
     def reset(self) -> None:
         self.extractor.reset()
@@ -176,8 +186,20 @@ class VisualPerformanceAssessor:
                     raise ValueError("visual worker returned an invalid feature payload")
             elif current.visual_frame is not None:
                 features = self.extractor.extract_image(current.visual_frame.grayscale_image())
+                features = replace(features,
+                    source_frame_id=current.visual_frame.frame_id,
+                    source_capture_monotonic_s=current.visual_frame.captured_at_monotonic_s,
+                    source_timestamp_uncertain=current.visual_frame.timestamp_uncertain,
+                    source_episode_id=current.visual_frame.episode_id,
+                    source_scene_id=current.visual_frame.source_scene_id)
             else:
                 features = self.extractor.extract(current.screenshot_path)
+                features = replace(features,
+                    source_frame_id=None,
+                    source_capture_monotonic_s=current.captured_at_monotonic_s,
+                    source_timestamp_uncertain=current.capture_timestamp_uncertain,
+                    source_episode_id=current.episode_id,
+                    source_scene_id=getattr(current, "scene_id", None))
         except (OSError, ValueError):
             self.last_features = None
             return AssessmentSignal(current.observation_id or str(current.step_index),
