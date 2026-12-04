@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from PIL import Image, ImageDraw
 import pytest
 
@@ -19,6 +21,18 @@ def test_object_tracker_stable_identity_motion_and_occlusion():
     assert tracker.update(empty, description, observation_id="o3", timestamp_s=3)[0].missed_observations == 1
     tracker.update(empty, description, observation_id="o4", timestamp_s=4)
     assert not tracker.update(empty, description, observation_id="o5", timestamp_s=5)
+
+
+def test_tracker_reset_renews_identity_namespace():
+    description = VisualEntityDescription("orb", "target",
+        ({"lower": [240, 0, 0], "upper": [255, 20, 20]},), min_area=4)
+    image = Image.new("RGB", (64, 32), "black")
+    ImageDraw.Draw(image).rectangle((5, 10, 10, 15), fill=(250, 0, 0))
+    tracker = ObjectTracker()
+    first = tracker.update(image, description, observation_id="o1", timestamp_s=1)[0]
+    tracker.reset()
+    second = tracker.update(image, description, observation_id="o2", timestamp_s=2)[0]
+    assert first.track_id != second.track_id
 
 
 def test_entity_track_ids_do_not_collide_after_detector_replacement():
@@ -97,6 +111,12 @@ def test_hybrid_entity_results_combine_fresh_detector_snapshots(tmp_path):
     second, _ = HybridHarness._process_visual_entity_frame(harness, captured(2, 1.1))
     assert len(first) == 1
     assert {row["entity_type"] for row in second} == {"red_item", "green_item"}
+    red_row = next(row for row in second if row["entity_type"] == "red_item")
+    green_row = next(row for row in second if row["entity_type"] == "green_item")
+    assert (red_row["observation_id"], red_row["frame_id"],
+            red_row["captured_at_monotonic_s"]) == ("frame:episode:1", 1, 1.0)
+    assert (green_row["observation_id"], green_row["frame_id"],
+            green_row["captured_at_monotonic_s"]) == ("frame:episode:2", 2, 1.1)
 
 
 def test_object_tracker_crop_offsets_and_edge_detection():
@@ -191,6 +211,70 @@ def test_template_search_discards_partial_results_from_stale_source_frame(tmp_pa
     assert all(item.last_observation_id == "new" for item in matches)
     assert any(abs(item.centroid[0]-25) <= 2 and abs(item.centroid[1]-25) <= 2
                for item in matches)
+
+
+def test_template_search_completes_within_freshness_window_and_budget(tmp_path):
+    import time
+    template = Image.new("RGB", (16, 16), "black")
+    draw = ImageDraw.Draw(template); draw.rectangle((2, 2, 5, 12), fill="white")
+    path = tmp_path / "budgeted-template.png"; template.save(path)
+    frame = Image.new("RGB", (512, 512), "black"); frame.paste(template, (400, 400))
+    description = VisualEntityDescription("budgeted", "target", min_area=40,
+        max_area=500, recognition_method="template", template_screenshot=str(path),
+        template_region=(0, 0, 1, 1), template_threshold=.9)
+    tracker = ObjectTracker()
+    matches = []
+    for index in range(13):
+        matches = tracker.update(frame, description, observation_id=f"obs-{index}",
+            timestamp_s=1.0 + index * .05, frame_id=index,
+            deadline_s=time.perf_counter() + .012)
+        if matches:
+            break
+    assert matches
+    assert matches[0].last_observation_id == "obs-0"
+    assert matches[0].last_frame_id == 0
+    assert matches[0].last_timestamp_s == 1.0
+
+
+def test_template_search_is_invalidated_on_scene_or_geometry_change(tmp_path):
+    import time
+    template = Image.new("RGB", (10, 10), "black")
+    ImageDraw.Draw(template).rectangle((1, 1, 8, 8), fill="white")
+    path = tmp_path / "scene-template.png"; template.save(path)
+    description = VisualEntityDescription("scene_target", "target", min_area=32,
+        max_area=160, recognition_method="template", template_screenshot=str(path),
+        template_region=(0, 0, 1, 1), template_threshold=.99)
+    tracker = ObjectTracker()
+    first = Image.new("RGB", (120, 120), "black")
+    tracker.update(first, description, observation_id="old", timestamp_s=1,
+        scene_id="scene-a", deadline_s=time.perf_counter()-1)
+    second = Image.new("RGB", (100, 100), "black")
+    tracker.update(second, description, observation_id="new", timestamp_s=1.1,
+        scene_id="scene-b", deadline_s=time.perf_counter()-1)
+    progress = tracker._template_progress["scene_target"]
+    assert progress["source_observation_id"] == "new"
+    assert progress["source_scene_id"] == "scene-b"
+    assert progress["source_geometry"][0] == (100, 100)
+
+
+def test_invalid_template_search_region_terminates_instead_of_resuming(tmp_path):
+    import time
+    path = tmp_path / "valid-template.png"
+    Image.new("RGB", (10, 10), "white").save(path)
+    description = VisualEntityDescription("invalid", "target", min_area=1,
+        recognition_method="template", template_screenshot=str(path),
+        template_region=(0, 0, 1, 1), template_threshold=.9)
+    tracker = ObjectTracker()
+    result = tracker.update(Image.new("RGB", (6, 6), "black"), description,
+        observation_id="small", timestamp_s=1, deadline_s=time.perf_counter()+1)
+    assert result == []
+    assert "invalid" not in tracker._template_progress
+    empty_template = replace(description, entity_type="empty_template",
+        template_region=(.2, .2, .01, .01))
+    result = tracker.update(Image.new("RGB", (100, 100), "black"), empty_template,
+        observation_id="empty", timestamp_s=2, deadline_s=time.perf_counter()+1)
+    assert result == []
+    assert "empty_template" not in tracker._template_progress
 
 
 def test_uniform_template_color_matches_identical_region(tmp_path):

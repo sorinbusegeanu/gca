@@ -93,6 +93,7 @@ class AdaptiveExplorer:
         self.objective_outcome_counts: dict[str, dict[str, int]] = {
             name: {} for name in ("positive", "negative", "neutral", "unknown")}
         self._objective_outcome_ids: set[str] = set()
+        self.unverified_objective_outcomes: list[dict[str, Any]] = []
         self.objective_evidence_state = "unknown"
         self.last_selection_scores: list[dict[str, Any]] = []
         self._candidate_contexts: dict[str, str] = {}
@@ -249,6 +250,7 @@ class AdaptiveExplorer:
         for counts in self.objective_outcome_counts.values():
             counts.clear()
         self._objective_outcome_ids.clear()
+        self.unverified_objective_outcomes.clear()
         self.objective_evidence_state = "unknown"
         self.last_selection_scores.clear()
         self._candidate_contexts.clear()
@@ -1257,7 +1259,9 @@ class AdaptiveExplorer:
     def record_objective_outcome(self, event_id: str, classification: str,
                                  *, context_key: str = "unknown",
                                  candidate_id: str | None = None,
-                                 trial_ids: tuple[str, ...] = ()) -> bool:
+                                 trial_ids: tuple[str, ...] = (),
+                                 learning_eligible: bool = False,
+                                 attribution_confidence: float = 0.0) -> bool:
         """Count objective evidence, including neutral and explicitly unknown outcomes."""
         if not event_id or event_id in self._objective_outcome_ids:
             return False
@@ -1266,15 +1270,35 @@ class AdaptiveExplorer:
         if label is None:
             return False
         self._objective_outcome_ids.add(event_id)
-        self._last_outcome_label = label
-        self._last_outcome_at_s = time.monotonic()
+        event_time = time.monotonic()
         counts = self.objective_outcome_counts[label]
         counts[context_key] = counts.get(context_key, 0) + 1
-        if candidate_id:
+        try:
+            attribution_confidence = float(attribution_confidence)
+        except (TypeError, ValueError):
+            attribution_confidence = 0.0
+        verified = bool(learning_eligible and candidate_id and trial_ids and
+            label != "unknown" and math.isfinite(attribution_confidence) and
+            attribution_confidence >= self.config.min_attribution_confidence)
+        if verified:
+            self._last_outcome_label = label
+            self._last_outcome_at_s = event_time
             self._recent_objective_by_candidate[candidate_id] = {
-                "at": self._last_outcome_at_s, "reward": 0.0,
+                "at": event_time, "reward": 0.0,
                 "classification": label, "context_key": context_key,
                 "trial_ids": tuple(trial_ids)}
+        elif candidate_id or trial_ids:
+            self.unverified_objective_outcomes.append({
+                "event_id": event_id, "candidate_id": candidate_id,
+                "trial_ids": tuple(trial_ids), "classification": label,
+                "context_key": context_key,
+                "attribution_confidence": attribution_confidence,
+                "reason": ("not_learning_eligible" if not learning_eligible else
+                    "uncertain_outcome" if label == "unknown" else
+                    "missing_candidate_or_trial" if not candidate_id or not trial_ids else
+                    "insufficient_attribution_confidence"),
+            })
+            del self.unverified_objective_outcomes[:-256]
         self.objective_evidence_state = "known" if label != "unknown" else (
             "unknown" if self.objective_evidence_state == "unknown" else self.objective_evidence_state)
         return True

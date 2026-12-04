@@ -49,6 +49,25 @@ def test_unknown_objective_and_outcome_counts_are_explicit_and_deduplicated():
     assert not explorer.record_objective_outcome("none-1", "uncertain", context_key="scene")
 
 
+def test_unverified_objective_outcome_never_becomes_persistence_evidence():
+    explorer = AdaptiveExplorer(ExplorerConfig())
+    prior_outcome = (explorer._last_outcome_label, explorer._last_outcome_at_s)
+    explorer.record_objective_outcome("weak", "beneficial", context_key="scene",
+        candidate_id="action-a", trial_ids=("trial-a",), learning_eligible=False,
+        attribution_confidence=.99)
+    assert "action-a" not in explorer._recent_objective_by_candidate
+    assert (explorer._last_outcome_label, explorer._last_outcome_at_s) == prior_outcome
+    assert explorer.unverified_objective_outcomes[-1]["reason"] == "not_learning_eligible"
+    explorer.record_objective_outcome("eligible-low-confidence", "beneficial",
+        context_key="scene", candidate_id="action-a", trial_ids=("trial-a",),
+        learning_eligible=True, attribution_confidence=.2)
+    assert "action-a" not in explorer._recent_objective_by_candidate
+    explorer.record_objective_outcome("verified", "beneficial", context_key="scene",
+        candidate_id="action-a", trial_ids=("trial-a",), learning_eligible=True,
+        attribution_confidence=.95)
+    assert explorer._recent_objective_by_candidate["action-a"]["trial_ids"] == ("trial-a",)
+
+
 def test_rejection_filter_covers_normal_and_stagnation_selection():
     explorer = AdaptiveExplorer(ExplorerConfig(seed=4))
     explorer.candidates = [{"action": "press_key", "key": "a"},

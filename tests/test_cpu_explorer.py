@@ -401,7 +401,8 @@ def test_productive_directional_input_keeps_trial_identity_across_evidence_windo
         controller.record_objective_outcome("verified-progress", "beneficial",
             context_key=controller._active_trial_context_key or "unknown",
             candidate_id=first.candidate_id,
-            trial_ids=(controller._active_trial_id,))
+            trial_ids=(controller._active_trial_id,), learning_eligible=True,
+            attribution_confidence=.95)
         original_start = controller._active_trial_started_at_s
         now[0] += .9
         second = await controller.decide(_observation(path, 1))

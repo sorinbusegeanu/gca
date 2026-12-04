@@ -3070,7 +3070,9 @@ class HybridHarness:
                         reward_event.reward_event_id, reward_event.classification,
                         context_key=reward_event.context_key or context_key,
                         candidate_id=reward_event.candidate_id,
-                        trial_ids=reward_event.attributed_trial_ids)
+                        trial_ids=reward_event.attributed_trial_ids,
+                        learning_eligible=reward_event.learning_eligible,
+                        attribution_confidence=reward_event.attribution_confidence)
                 if not any(item.valid for item in self.objective_reward_engine.last_measurements):
                     self.explorer.objective_evidence_state = "unknown"
                     self.explorer.record_objective_outcome(
@@ -6123,7 +6125,17 @@ class HybridHarness:
             detector_budget = max(1, int(getattr(self, "entity_detector_budget", 8)))
             if descriptions:
                 detector_start = int(getattr(self, "_entity_detector_cursor", 0)) % len(descriptions)
-                scheduled = (descriptions[detector_start:] + descriptions[:detector_start])[:detector_budget]
+                rotated = list(descriptions[detector_start:] + descriptions[:detector_start])
+                pending = [item for item in descriptions
+                    if getattr(self.visual_entity_trackers.get(item.entity_type),
+                               "_template_progress", {})]
+                pending.sort(key=lambda item: min(
+                    (float(state.get("source_timestamp_s", 0.0)) for state in
+                     self.visual_entity_trackers[item.entity_type]._template_progress.values()),
+                    default=0.0))
+                pending_types = {item.entity_type for item in pending}
+                scheduled = (pending + [item for item in rotated
+                    if item.entity_type not in pending_types])[:detector_budget]
             else:
                 scheduled = ()
             processed_detectors = 0
@@ -6151,7 +6163,7 @@ class HybridHarness:
                     tracks = tracker.update(image, scaled_description,
                         observation_id=f"frame:{frame.episode_id}:{frame.frame_id}",
                         timestamp_s=frame.captured_at_monotonic_s, scene_id=scene_id,
-                        deadline_s=processing_deadline)
+                        deadline_s=processing_deadline, frame_id=frame.frame_id)
                 except Exception:
                     logger.exception("entity detector failed: type=%s episode=%s frame=%s",
                         description.entity_type, frame.episode_id, frame.frame_id)
@@ -6162,6 +6174,13 @@ class HybridHarness:
                     if track.confidence >= .35:
                         # Tracker coordinates are in the bounded processing
                         # image. Publish all geometry in original viewport px.
+                        source_observation_id = track.last_observation_id
+                        source_frame_id = track.last_frame_id
+                        if source_frame_id is None and source_observation_id.startswith("frame:"):
+                            source_frame_id = source_observation_id.rsplit(":", 1)[-1]
+                            if str(source_frame_id).isdigit():
+                                source_frame_id = int(source_frame_id)
+                        source_timestamp = float(track.last_timestamp_s)
                         entities.append({"track_id": track.track_id, "entity_type": track.entity_type,
                             "detector_revision": getattr(self, "_entity_detector_revisions", {}).get(
                                 description.entity_type),
@@ -6170,10 +6189,12 @@ class HybridHarness:
                                 for index, value in enumerate(track.bbox)),
                             "centroid": (track.centroid[0] * scale_x, track.centroid[1] * scale_y),
                             "velocity": (track.velocity[0] * scale_x, track.velocity[1] * scale_y),
-                            "confidence": track.confidence, "observation_id": f"frame:{frame.episode_id}:{frame.frame_id}",
-                            "frame_id": frame.frame_id,
-                            "captured_at_monotonic_s": frame.captured_at_monotonic_s,
-                            "timestamp_s": frame.captured_at_monotonic_s,
+                            "confidence": track.confidence,
+                            "observation_id": source_observation_id,
+                            "source_observation_id": source_observation_id,
+                            "frame_id": source_frame_id,
+                            "captured_at_monotonic_s": source_timestamp,
+                            "timestamp_s": source_timestamp,
                             "missed_observations": track.missed_observations,
                             "track_timestamp_s": track.last_timestamp_s,
                             "freshness_s": max(0.0, frame.captured_at_monotonic_s-track.last_timestamp_s), "episode_id": frame.episode_id,
