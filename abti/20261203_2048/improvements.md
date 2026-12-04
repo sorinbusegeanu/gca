@@ -2,7 +2,7 @@
 
 **Counts by category**
 
-CAPABILITY_GAP (1), DEFECT (3), INVESTIGATION (3)
+CAPABILITY_GAP (2), DEFECT (2), INVESTIGATION (3)
 
 **Counts by severity**
 
@@ -10,7 +10,7 @@ high (4), medium (3)
 
 **Counts by target version**
 
-Unresolved (4), V8.1 (1), V8.2 (1), V8.8.3 (1)
+Unresolved (2), V8.1 (2), V8.2 (1), V8.3 (1), V8.8.3 (1)
 
 ## Current-version corrections
 
@@ -18,7 +18,7 @@ No issues recorded.
 
 ## Future roadmap capabilities
 
-### V81-05 — Lifecycle confirmation and recovery exhaustion persist
+### V81-05 — Lifecycle confirmation remains absent and recovery can exhaust
 
 **Category**
 
@@ -34,23 +34,23 @@ F2, F7
 
 **Affected games**
 
-All four games; especially Off Line
+Blarglike, Cavebots, Off Line
 
 **Evidence**
 
-Previously observed in V8.1 and V8.8.3. In this run, lifecycle state was uncertain for all of Blarglike and Cavebots; Off Line spent 98.6% of sampled time in recovery_exhausted, with three start attempts and no successful transition. Asteroid Capitalist was uncertain 33.12% of the time. The run reports 0 active gameplay seconds for Blarglike, Cavebots, and Off Line.
+The V8.8.5 run reports lifecycle uncertainty for 99.5% of Blarglike and 100% of Cavebots, and recovery exhaustion for 98.6% of Off Line. No active gameplay was confirmed for these games. The Off Line final frame showed an active playfield, but did not establish when the transition occurred or verify the current lifecycle corrections. The supplied register records this issue as an open progression blocker.
 
 **Source**
 
-Read-only inspection of `harnesses/lifecycle.py` (active evidence arbitration, retry cap and exhausted-state handling), `harnesses/hybrid.py` (active signature evidence construction), Off Line `trace.jsonl`, `trace_metrics.json`, and retained `frame_00000005.jpg`; roadmap V8.1 acceptance and issue register entries in `docs/abti-issues.md`. No gameplay was run and no files were modified.
+Read-only evidence: `data/experiments/V8.8.5/20261203_2048/episodes/20261203_2048_r01_{blarglike,cavebots,off_line}/trace.jsonl`; retained frames `blarglike/evidence/frame_00000004.jpg`, `cavebots/evidence/frame_00000003.jpg`, and `off_line/evidence/frame_00000005.jpg`; lifecycle decision logic in `harnesses/lifecycle.py` around lines 890–1155; authoritative V8.1 and V8.8.5 entries in `docs/roadmap.md` around lines 250–255 and 389–396.
 
 **Roadmap milestone**
 
-V8.1
+V8.1 — Visual lifecycle and rejection feedback
 
 **Candidate future roadmap associations**
 
-V8.8.3, V8.8.5
+V8.8.3 — Gameplay capability corrections and ABTI reliability, V8.8.5 — Lifecycle correctness and ABTI evidence reliability
 
 **Target version**
 
@@ -66,41 +66,119 @@ incomplete
 
 **Confirmed evidence**
 
-In the Off Line trace, the initial retained screenshot (frame_00000005.jpg) shows the title screen, “press space to start,” and a visible Score/Highscore HUD. Lifecycle decisions dispatched Space at about 0.2s, 1.6s, and 3.0s; by 4.4s the state was recovery_exhausted. Later CPU actions continued and evaluator-only score samples changed, but those scores are unavailable to the agent and cannot confirm active play. The run records zero recognized signatures for Off Line and no positive active transition. `harnesses/hybrid.py` derives positive gameplay evidence only from a matched lifecycle signature labelled active; `harnesses/lifecycle.py` also supports fresh numeric HUD OCR. After three attempts, the lifecycle manager caps retries and preserves the unresolved state as recovery_exhausted absent positive evidence.
+Read-only inspection of V8.8.5 episode traces and retained startup screenshots confirms no live active-state confirmation in Blarglike, Cavebots, or Off Line. Blarglike starts on a loading screen; its initial `r` press is physically dispatched, but subsequent lifecycle evidence is uncertain and does not confirm active play. Cavebots’ retained frame shows its title menu; lifecycle stays uncertain while ordinary CPU actions are still selected. Off Line’s retained frame shows “press space to start” with score 0, and its trace reaches `recovery_exhausted` by about 5 seconds after three dispatched lifecycle attempts; it then continues ordinary CPU actions. The benchmark’s reported active gameplay time is zero in all three. The retained Off Line frame is a startup frame, so it does not establish the timing or nature of any later playfield transition.
 
 **Cause assessment**
 
-Off Line’s active-play confirmation depended on agent-visible evidence that this run did not produce: no active lifecycle signature was recognized, and the trace does not establish fresh numeric HUD OCR. The visible title HUD itself is insufficient because active-HUD confirmation requires OCR. Meanwhile, the startup screen remained unchanged through three confirmed Space dispatches, consuming the retry allowance; the state machine then latched recovery_exhausted. Gameplay apparently proceeded afterward (evaluator scores changed and CPU actions ran), but that evaluator-only evidence cannot legitimately clear the lifecycle state. This explains this run’s Off Line behavior. The supplied Off Line trace and retained screenshot do not establish why Blarglike and Cavebots lacked active confirmation.
+The live evidence does not establish the episode’s actual lifecycle after dispatch. In particular, Off Line’s lifecycle controller exhausts its retry budget despite ordinary CPU decisions continuing; those decisions are not counted as lifecycle confirmation. The traces support a failure of bounded lifecycle recovery/verification, but do not determine whether positive gameplay cues were absent, stale, or failed to reach the lifecycle evaluator. V8.8.5’s source-timestamp freshness and arbitration changes are present, but this run cannot confirm their effectiveness on active-state evidence.
 
 **Confidence**
 
-Medium-high for the Off Line mechanism: directly supported by implementation, trace decisions and the initial retained screenshot. The specific missing signal (OCR versus an active signature that was never learned/matched) and the later visual state are not confirmed because the supplied evidence does not include OCR provenance or retained screenshots for those intervals.
+High that the requested end-to-end behavior is not demonstrated in this run; moderate on the underlying implementation cause because the relevant post-dispatch transition timing and contemporaneous screenshots are unavailable.
 
 **Updated classification proposal**
 
-{"blocks_progression": true, "category": "CAPABILITY_GAP", "functions": ["F2", "F7"], "justification": "The evidence supports the existing V8.1 lifecycle confirmation and bounded recovery scope, whose roadmap acceptance remains open and blocks progression. No roadmap reassociation is justified by this investigation; this is a proposed classification only and does not alter the persistent register.", "roadmap_milestone": "V8.1", "severity": "high", "target_version": "V8.1"}
+{"blocks_progression": true, "category": "CAPABILITY_GAP", "functions": ["F2", "F7"], "justification": "The authoritative roadmap explicitly associates V81-05 with V8.1 acceptance and progression blocking, requiring lifecycle actions to be dispatched and verified, bounded recovery, and safe CPU play under uncertainty. V8.8.3 and V8.8.5 are implementation milestones, but neither supersedes the V8.1 acceptance association. This is a proposed classification only; no persistent register was changed.", "roadmap_milestone": "V8.1 — Visual lifecycle and rejection feedback", "severity": "high", "target_version": "V8.1"}
 
 **Remaining uncertainties**
 
-The question is only partly resolved. Off Line’s retry exhaustion path and missing active confirmation signal are supported, but available artifacts do not identify whether fresh numeric HUD OCR failed to run, failed to recognize the text, or was rejected as stale; nor do they show the later gameplay screenshots needed to establish the visual basis for the evaluator score changes. The same causal explanation is not established for Blarglike or Cavebots.
+The run cannot confirm whether the current lifecycle corrections resolve active-state recognition or recovery behavior because it records no active gameplay time and lacks temporally linked evidence of the Off Line transition. This investigation is therefore incomplete; the register remains unchanged.
 
 **Proposed change**
 
-For a future approved correction, ensure an agent-visible fresh active signal can confirm play when the frame contains a numeric HUD or clear gameplay scene, while retaining the existing freshness, episode-identity and terminal/overlay precedence checks. Also avoid spending the entire retry budget on repeated unchanged startup inputs: verify dispatch and observed transition, then yield to ordinary CPU play or use a bounded alternate public start action when retries fail. Preserve provenance for OCR and active-signature evidence in the trace so the signal path can be diagnosed.
+For lifecycle-owned uncertainty, preserve a bounded verification path that uses only fresh, agent-visible evidence tied to a post-dispatch capture. When the retry budget ends without confirmation, return control to ordinary CPU decisions and keep the lifecycle state explicitly unresolved; do not treat those decisions as active confirmation. Retain dispatch-to-capture timestamps and selected screenshots around each attempted transition so later traces can determine when the screen changed. The current evidence does not justify a more specific detector or threshold change.
 
 **Regression test**
 
-No tests or gameplay were run, per the read-only investigation request. Offline regression coverage should feed a captured Off Line active frame with fresh numeric HUD OCR and verify transition to active, verify stale or pre-dispatch OCR cannot confirm it, and verify three ineffective startup attempts do not leave the controller permanently unable to accept later valid active evidence. Benchmark acceptance requires the approved standard run to record an agent-visible active transition and bounded recovery for Off Line, plus positive active evidence for Blarglike and Cavebots; retain screenshots and OCR/signature provenance around each transition.
+No tests or gameplay were run, as requested. Confirmation requires a successful authorized benchmark or equivalent saved-evidence replay covering all three affected games, with trace-linked post-dispatch observations and screenshots.
 
 **Acceptance criteria**
 
-V8.1’s documented acceptance requires lifecycle states distinguished from evidence, dispatched and verified lifecycle actions, and safe CPU play under uncertainty. Close this issue only after a valid benchmark shows positive active evidence yielding active state, bounded recovery yielding to gameplay, and the behavior is traceable to fresh agent-visible evidence. The current run does not satisfy that acceptance.
+For Blarglike, Cavebots, and Off Line, demonstrate in recorded runs that fresh positive gameplay evidence from a capture at or after dispatch yields `active`; applicable visible recovery instructions trigger no more than the configured retry limit; and unresolved uncertainty permits ordinary CPU decisions without lifecycle ownership starving them. Record dispatch and capture times, lifecycle transitions, recovery attempts/exhaustions, and evidence IDs. A saved Off Line final frame alone is insufficient.
 
-### V883-01 — Objective and indicator discovery starvation or validation
+### V81-06 — Rejection cues lack confirmed attribution and effective penalties
 
 **Category**
 
 DEFECT
+
+**Severity**
+
+high
+
+**Functional areas**
+
+F2, F4, F8, F9
+
+**Affected games**
+
+Cavebots
+
+**Evidence**
+
+The V8.8.5 run recorded 3 rejection cues, all explicitly unattributed. No qualifying failure opportunities were observed for the rejection-penalty check. This neither verifies a target-specific penalty nor demonstrates that unrelated actions were protected. The supplied register keeps the issue open pending a fresh runtime onset.
+
+**Source**
+
+Read-only inspection of the supplied run's Cavebots trace around observations 1082 and 1383; `harnesses/hybrid.py` rejection attribution and penalty application; `harnesses/lifecycle.py` `RejectionFeedback`; and `docs/roadmap.md` V8.1 acceptance criteria. No gameplay was run and no files were modified.
+
+**Roadmap milestone**
+
+V8.1 — Visual lifecycle and rejection feedback
+
+**Candidate future roadmap associations**
+
+V8.3 — Contextual learning and active mechanics discovery
+
+**Target version**
+
+V8.1
+
+**Blocks progression**
+
+True
+
+**Investigation status**
+
+incomplete
+
+**Confirmed evidence**
+
+In Cavebots, the trace records a defeat-screen cue at observation 1082 that explicitly identifies no rejected action. It is followed by `learning.rejection_unattributed` listing 50 candidate dispatches; the next decision remains CPU-selected, and no attributed rejection or penalty event follows. At observation 1383, the cue reports “Error: can't dig here” and identifies a `click_hold` at (800, 562.5) as the matching attempt, but its capture timestamp is marked uncertain. The trace records 18 candidate dispatches and `learning.rejection_unattributed`; the next decision remains CPU-selected. No `learning.rejection_attributed`, `learning.rejection_penalty_applied`, or rejection-driven selection change is present in the inspected cue intervals. The supplied E-03 summary reports three cues, all unattributed; the inspected trace excerpts confirm two onset records, and the third onset could not be confirmed in the available interval inspection.
+
+**Cause assessment**
+
+The latest relevant onset cannot pass the runtime's safe attribution checks: its capture ordering is explicitly uncertain, while the other cue does not name an action and has many eligible dispatches. The implementation deliberately declines to penalize when cue timing is uncertain or the union of eligible dispatches is not unique. Thus this run does not show whether a uniquely attributable, timestamp-valid onset produces the intended penalty and changes the next CPU selection.
+
+**Confidence**
+
+High that the inspected onsets were not attributed or penalized; low on whether the complete penalty chain works for a fresh, valid uniquely attributable onset. Confirmation is unavailable in this run.
+
+**Updated classification proposal**
+
+{"blocks_progression": true, "category": "DEFECT", "functions": ["F2", "F4", "F8", "F9"], "justification": "The authoritative roadmap assigns visual rejection attribution and matching-action selection changes to V8.1 and explicitly makes closing V81-06 an acceptance gate. This investigation leaves that gate unresolved; the candidate V8.3 association is not supported by the roadmap for this issue.", "roadmap_milestone": "V8.1 — Visual lifecycle and rejection feedback", "severity": "high", "target_version": "V8.1"}
+
+**Remaining uncertainties**
+
+A fresh cue onset with reliable capture ordering and a uniquely supported dispatch was not available in the inspected intervals. The supplied summary reports three cues, but only two onset records were confirmed in the inspected trace excerpts. Therefore the requested target-specific penalty and its effect on the next eligible CPU selection remain unverified.
+
+**Proposed change**
+
+No confirmed code defect in the penalty application chain can be established from these intervals. For a confirming runtime observation, ensure the cue has a reliable capture timestamp and matching scene, use the existing action/target hint matching to reduce eligible physical dispatches to exactly one, and retain the cue-to-dispatch-to-penalty references through the next CPU selection. Keep ambiguous or timestamp-uncertain cues unattributed and penalty-free.
+
+**Regression test**
+
+No test or gameplay run was performed, as requested. The inspected trace shows no eligible attributed onset, so it cannot validate penalty amount, duplicate suppression, unrelated-candidate protection, or changed CPU selection.
+
+**Acceptance criteria**
+
+On at least one fresh Cavebots onset with a reliable timestamp and exactly one eligible preceding physical dispatch, the runtime trace must show one cue onset, one attributed dispatch, and exactly one initial 0.8 penalty for its matching same-scene action/target. At the next eligible CPU selection, that candidate must lose selection versus the same candidate state with feedback disabled. Unrelated candidates must receive zero rejection penalty, and a persistent cue must cause zero additional attribution or penalty. Preserve trace references across the entire chain.
+
+### V883-01 — Objective indicator discovery and reward learning remain unverified in gameplay
+
+**Category**
+
+CAPABILITY_GAP
 
 **Severity**
 
@@ -116,19 +194,19 @@ All four games
 
 **Evidence**
 
-Previously observed and still open pending benchmark verification. Current V82-01 reports 0 valid objective-linked indicator discoveries out of 0; V82-02 through V82-10 have insufficient evidence. The run therefore does not establish indicator registration, reward attribution, learning influence, or objective/reward alignment.
+The V8.8.5 run registered zero indicator discoveries and recorded zero reward events, measurements, attribution events, or learning updates. The supplied follow-up identifies an adapter omission of progress_indicators; the pass-through fix and regression coverage are reported, but the current run does not verify registration, extraction, attribution, or learning. Checks V82-02 through V82-10 therefore have insufficient evidence.
 
 **Source**
 
-Read-only inspection of `data/experiments/V8.8.5/20261203_2048/episodes/*/trace.jsonl`, `results.json`, objective/indicator routing and validation in `harnesses/hybrid.py`, registration and attribution in `harnesses/rewards.py`, and V8.2 scope and acceptance in `docs/roadmap.md`. No gameplay was run and no files were changed.
+Read-only inspection of the V8.8.5 run traces and supplied per-game metrics; the retained Asteroid Capitalist screenshot; harnesses/hybrid.py adapter and reward-processing paths; harnesses/rewards.py recording and observation paths; docs/roadmap.md V8.2 scope and acceptance; docs/abti-issues.md and abti/20261203_2048/improvements.md supplied follow-up evidence. No gameplay was run and no files were changed.
 
 **Roadmap milestone**
 
-V8.2
+V8.2 — Objective-aligned reward extraction
 
 **Candidate future roadmap associations**
 
-V8.2
+
 
 **Target version**
 
@@ -144,37 +222,37 @@ incomplete
 
 **Confirmed evidence**
 
-In run `20261203_2048`, the trace records objective models for Asteroid Capitalist, Blarglike, and Off Line; their objective claims include public-instruction or screenshot provenance. Indicator discovery was routed repeatedly in all four episodes, but the results contain zero registered indicators and zero reward or learning-update records. Each of the 21 discovery attempts recorded a generic validation failure. No provenance-backed indicator or attributed reward affecting learning is demonstrated.
+The V8.8.5 run has zero indicator discoveries, measurements, reward events, attributed outcomes, and learning updates. The saved trace contains completed indicator_discovery requests and model responses with proposed progress indicators, but no reward.indicators_discovered, reward.indicator_measurement, reward.objective_event, or learning.objective_reward records. The retained Asteroid Capitalist screenshot is a loading screen, so it does not itself confirm an indicator. Current adapt_v81_minimal_response() passes progress_indicators through for indicator_discovery. The ABTI follow-up reports offline replay accepted 33 of 52 proposals, but explicitly says this cannot establish production-path behavior.
 
 **Cause assessment**
 
-Request starvation is not supported: discovery requests ran repeatedly. The confirmed failure is that none produced an accepted indicator. The artifacts do not preserve enough response detail to distinguish empty model proposals from proposals rejected by validation, so the underlying discovery failure is unresolved. Without registered indicators, the reward extraction, physical-dispatch attribution, and objective-reward learning path had no eligible input in this run.
+The supplied follow-up identifies a prior adapter omission: progress_indicators was discarded before HybridHarness.propose() could validate or stage indicators. The current adapter includes that field, consistent with the reported fix. This benchmark still provides no evidence that the corrected runtime completed registration, extraction, attribution, or learning; the original cause of the run's zero downstream records cannot be confirmed from it.
 
 **Confidence**
 
-High that this run did not produce accepted indicators or demonstrate attributed reward learning. Medium that the issue is discovery-output/validation failure rather than starvation. Low on the specific cause because raw response contents and per-attempt proposed/rejected counts are unavailable.
+High that the required end-to-end behavior remains unverified; medium-high that the prior adapter omission caused the earlier proposal loss, based on source inspection and reported regression coverage. The current run cannot establish successful production-path operation.
 
 **Updated classification proposal**
 
-{"blocks_progression": true, "category": "DEFECT", "functions": ["F1", "F8", "F9"], "justification": "The run confirms the V8.2 objective-indicator-to-reward-to-learning path produced no accepted indicator or learning evidence despite repeated discovery requests. V8.2 is the authoritative roadmap association. The specific discovery failure mechanism remains unconfirmed; this proposed classification does not modify the persistent register.", "roadmap_milestone": "V8.2", "severity": "high", "target_version": "V8.8.5"}
+{"blocks_progression": true, "category": "CAPABILITY_GAP", "functions": ["F8", "F9"], "justification": "V8.2 is the authoritative milestone for objective-aligned reward extraction and its learning dependency, explicitly including physical-execution attribution, evaluator isolation, ABTI checks, and gameplay acceptance. The observed gap is end-to-end capability evidence, not confirmation of a current defect in the adapter, which now passes the field through. F1 is omitted because the relevant V8.2 roadmap scope identifies F8/F9.", "roadmap_milestone": "V8.2", "severity": "high", "target_version": "V8.2"}
 
 **Remaining uncertainties**
 
-Raw model responses and per-attempt proposed/rejected counts are not available in the inspected artifacts, preventing confirmation of whether discovery responses were empty or invalid. Objective initialization is confirmed only in the episodes with persisted strategy.objectives records; the available evidence does not establish valid initialization across all four games.
+The supplied artifact summary and ABTI follow-up do not include the full response-to-validation event payloads needed to independently establish why each of the 52 proposals failed or was accepted in offline replay. The run shows zero downstream records but cannot distinguish among invalid proposals, empty accepted proposals, missed production-path handling, or absent measurable visual changes. No benchmark after the reported adapter fix is available, so registration, reward extraction, attribution, learning influence, and end-to-end evaluator isolation remain unconfirmed.
 
 **Proposed change**
 
-Preserve per-request proposed count, each rejected indicator and its validation reason, accepted IDs, and objective/source-observation provenance in the trace. Use those records to determine whether the empty outcome comes from the model response or validation. Then correct the confirmed branch and ensure discovery can yield usable indicators for visible, measurable HUD or playfield progress; do not relax provenance or objective-ID validation. This is a proposed correction, not a register update.
+Keep the progress_indicators pass-through and regression coverage. Before treating the fix as confirmed, trace one valid indicator proposal through adapter normalization, objective and source-observation validation, registry insertion, asynchronous measurement, reward classification, physical-execution attribution, and exactly-once CPU estimate update. Add clear rejection/empty-result reasons where the trace currently cannot distinguish invalid proposals from missing downstream processing. Preserve evaluator isolation: evaluator values may appear only in offline ABTI analysis.
 
 **Regression test**
 
-No tests or gameplay were run. Read-only evidence shows 21 discovery validation failures, zero accepted registrations, and no reward or objective-reward learning events in the supplied run artifacts.
+The existing follow-up reports regression coverage for ProgressIndicator parsing and the production proposal-to-registry path, but that coverage is not a benchmark confirmation. Run the standard four-game benchmark with V82-01 through V82-10 evidence enabled; inspect the exact proposal-to-reward trace chain and retained screenshots. This investigation did not run tests or gameplay.
 
 **Acceptance criteria**
 
-On a subsequent standard four-game run, record at least one valid objective model and one accepted, provenance-backed indicator in each game where a visible measurable indicator is available; report explicit empty-versus-rejected outcomes for every discovery request. For any attributed reward, verify its source measurement and objective, its link to a physical dispatch, and a corresponding applicable learning update; show zero duplicate updates. Preserve cases with no suitable visible indicator as explicit empty outcomes. Do not claim learning influence without the full provenance-to-update chain.
+For each benchmark episode with a valid discovered indicator, trace at least one registration and valid measurement from an identified source observation; demonstrate a measured change event, and where an eligible physical execution supports it, an attribution referencing that dispatch and one applicable CPU estimate update. Show zero duplicate updates and zero evaluator-side score leakage into gameplay inputs or reward events. Provide ABTI evidence for all V82-01–V82-10, including runtime p95 at or below 0.020 seconds and at least three offline progress/reward pairs where available. If a game presents no measurable indicator or no attributable change, record that explicitly rather than treating empty evidence as a pass.
 
-### V883-02 — Stale lifecycle OCR accepted across episodes
+### V883-02 — Stale lifecycle OCR rejection remains unverified in a live run
 
 **Category**
 
@@ -194,19 +272,19 @@ Off Line; cross-game runtime
 
 **Evidence**
 
-Previously observed in V8.8.3 and remains listed open in the supplied register. This run continues to show lifecycle problems, including Off Line recovery exhaustion, but supplies no direct evidence that stale OCR crossed episode boundaries or that the specific prior defect recurred.
+The supplied register records the stale OCR correction as implemented but pending benchmark verification. In this run lifecycle confirmation remains absent for Off Line, which was recovery-exhausted for 98.6% of the episode. The evidence does not identify stale OCR as the cause or demonstrate rejection of cross-episode evidence.
 
 **Source**
 
-data/experiments/V8.8.5/20261203_2048/episodes/20261203_2048_r01_off_line/trace.jsonl; harnesses/lifecycle.py (`_consume_ocr` and `observe`, especially episode, timestamp, and scene checks); supplied issue register. Read-only inspection; no gameplay run.
+Read-only inspection of the relevant Off Line trace records in `data/experiments/V8.8.5/20261203_2048/episodes/20261203_2048_r01_off_line/trace.jsonl`, retained `evidence/frame_00000005.jpg`, `harnesses/lifecycle.py` (OCR provenance and freshness checks), `harnesses/hybrid.py` (lifecycle evidence recording), observation construction in `gca/gga_benchmark.py`, and the V8.8.5 section of `docs/roadmap.md`. No files were changed and no gameplay was run.
 
 **Roadmap milestone**
 
-V8.8.3
+V8.8.3 — Gameplay capability corrections and ABTI reliability
 
 **Candidate future roadmap associations**
 
-V8.8.5
+V8.1 — Visual lifecycle and rejection feedback
 
 **Target version**
 
@@ -222,113 +300,35 @@ incomplete
 
 **Confirmed evidence**
 
-In the current Off Line trace, lifecycle evidence repeatedly has `capture=None` and the scene id remains `20261203_2048_r01_off_line:0`. The startup decision at 0.2002 s treats the state as `title` with confidence 0.2 and dispatches Space. The next decisions record “waiting for physical lifecycle dispatch confirmation” and “bounded transition verification”; the episode summary records three start attempts, zero successful transitions, and 295.4021 s in `recovery_exhausted`. The trace’s proposal events are episode-local, but they do not directly prove how OCR from a different episode would be handled. In `harnesses/lifecycle.py`, `_consume_ocr` rejects a source whose non-null episode id differs from the current observation; `observe` also requires a certain capture timestamp and matching scene id before OCR can verify a transition. Thus the current source code contains cross-episode guards, while the run itself provides no direct stale-OCR acceptance/rejection event. The supplied prior register identifies the historical defect but does not supply its underlying evidence here.
+In the Off Line trace, observation 20261203_2048_r01_off_line:0 records frame 5, the current episode ID, a certain CDP capture source, and capture completion at 214868.806958836. The lifecycle decision for that observation records `capture=None`; the next sampled lifecycle evidence also says `capture=None`. The retained screenshot is the title frame. I found no trace evidence that OCR from a prior episode was accepted, or that current-episode OCR confirmed active play.
 
 **Cause assessment**
 
-Current Off Line exhaustion is consistent with a separate lifecycle startup/transition failure: the run has no usable capture timestamp for lifecycle evidence, keeps classifying the fixed scene as title, and fails to confirm the start dispatch. It is not evidence of stale OCR crossing episode boundaries. Whether the runtime is rejecting actual cross-episode OCR in this run remains unconfirmed because no such source/decision pair is recorded.
+The run does not confirm the stale/cross-episode OCR defect. It does reveal an evidence-provenance mismatch: capture metadata is present on recorded observations, but absent from the lifecycle evidence string. Lifecycle implementation checks OCR age, episode, scene, timestamp certainty, and whether capture occurred after the latest dispatch; the trace does not show those checks’ inputs or outcomes. The exact point where lifecycle evidence lost the capture timestamp is unresolved.
 
 **Confidence**
 
-Medium for the separate cause being distinct from demonstrated stale OCR recurrence; high that the current trace does not establish a cross-episode OCR acceptance or rejection.
+High that this run’s lifecycle evidence omitted capture timestamps despite their presence in observation records. Low on whether OCR rejection works end-to-end in a live run or whether any stale/cross-episode OCR influenced state.
 
 **Updated classification proposal**
 
-{"blocks_progression": true, "category": "INVESTIGATION", "functions": ["F2", "F7"], "justification": "V8.8.5 is the authoritative roadmap milestone for lifecycle correctness and evidence freshness, with F2/F7 explicitly listed. Source inspection supports guards against cross-episode OCR, but the current artifact cannot confirm their runtime behavior; the Off Line exhaustion is independently consistent with missing timestamped lifecycle evidence and failed start confirmation. This read-only proposal does not update the persistent issue register.", "roadmap_milestone": "V8.8.5", "severity": "high", "target_version": "V8.8.5"}
+{"blocks_progression": true, "category": "INVESTIGATION", "functions": ["F2", "F7"], "justification": "The investigation confirms a lifecycle evidence-provenance mismatch in the V8.8.5 run but cannot resolve the requested live OCR behavior. V8.8.5 explicitly covers lifecycle evidence capture timestamps and delayed OCR; target version remains Unresolved because the evidence establishes no corrective implementation target. This is a proposal only and does not change the persistent register.", "roadmap_milestone": "V8.8.5", "severity": "high", "target_version": "Unresolved"}
 
 **Remaining uncertainties**
 
-The issue supplied no source excerpt or prior investigation artifact, and the current run lacks a trace event showing OCR from another episode being presented and rejected. Therefore cross-episode behavior is not fully confirmed in live runtime evidence. Also, the exact reason Off Line startup evidence has `capture=None` cannot be isolated from these excerpts alone.
+The trace does not expose OCR text, OCR source metadata, or the freshness and episode rejection outcomes for the relevant interval. The retained screenshot is only the initial title frame; no suitable post-dispatch frame confirms current-episode active state. This prevents determining whether stale or cross-episode OCR was rejected in the live run.
 
 **Proposed change**
 
-Keep the existing episode, capture-time, and scene identity checks as required acceptance gates. Instrument lifecycle evidence decisions with source episode id, observation id, capture timestamp validity, current episode id, and an explicit accept/reject reason so a cross-episode OCR result can be verified in a trace. Separately investigate Off Line startup confirmation: establish why lifecycle evidence has no capture timestamp and why only three start attempts yield no successful transition; use current-episode visual evidence to drive bounded retries and record the terminal reason without letting OCR decide across episode boundaries.
+Preserve and emit the authoritative OCR source observation ID, episode ID, frame ID, capture time, timestamp certainty, age/freshness decision, and dispatch-time comparison in each lifecycle evidence record. Trace the recorder’s `capture=None` path and correct the specific metadata handoff so a decision’s logged provenance matches its `HarnessObservation` and `visual_frame`. Keep OCR acceptance gated on current-episode identity and certain capture time at or after the latest physical lifecycle dispatch.
 
 **Regression test**
 
-Add a deterministic lifecycle regression that submits OCR tagged with episode A while observing episode B and asserts it cannot change state or confirm a dispatch; include matching-episode and stale-capture cases. For Off Line, validate from a saved or future controlled trace that lifecycle evidence carries a current-episode capture timestamp, that start dispatch confirmation is explicit, and that the agent either reaches active state or records a specific bounded failure reason.
+On a later authorized live recovery run, inspect the targeted title-to-play/recovery interval. Require each lifecycle decision to expose non-null capture provenance matching the current observation’s episode and frame. Verify a delayed result captured before dispatch and a result from a prior episode are rejected; verify only certain current-episode post-dispatch evidence can confirm active state. Record the confirming frame and finite dispatch-to-confirmation latency.
 
 **Acceptance criteria**
 
-For the OCR defect: zero cross-episode OCR items accepted as lifecycle transition or dispatch-confirmation evidence across the regression cases, with each rejection reason recorded. For Off Line recovery: no unbounded retrying; every start attempt must link to current-episode evidence and a dispatch result, and the trace must show either a confirmed active transition or an explicit terminal failure reason. The supplied current trace does not satisfy the confirmation requirement for either behavior.
-
-### V8.8.5-F2-01 — Lean-run screenshot references fail integrity checks
-
-**Category**
-
-DEFECT
-
-**Severity**
-
-medium
-
-**Functional areas**
-
-F2, F8
-
-**Affected games**
-
-Asteroid Capitalist
-
-**Evidence**
-
-F2-01 fails screenshot availability and integrity. Supplied evidence lists distinct observations from the first 3.33 seconds of Asteroid Capitalist; the check explanation says screenshot references were decoded, but provides no count of invalid references or specific failure mode. F2-02 screenshot freshness passes for all 5,917 eligible samples.
-
-**Source**
-
-Supplied ABTI check F2-01 for run 20261203_2048
-
-**Roadmap milestone**
-
-V8.8
-
-**Candidate future roadmap associations**
-
-V8.8, V8.8.5
-
-**Target version**
-
-Unresolved
-
-**Blocks progression**
-
-False
-
-**Investigation status**
-
-deferred
-
-**Confirmed evidence**
-
-Unavailable
-
-**Cause assessment**
-
-Not established by the supplied evidence; missing or undecodable screenshot references are implicated, but the failure mechanism is unspecified.
-
-**Confidence**
-
-Unavailable
-
-**Updated classification proposal**
-
-Unavailable
-
-**Remaining uncertainties**
-
-Unavailable
-
-**Proposed change**
-
-Unavailable
-
-**Regression test**
-
-Unavailable
-
-**Acceptance criteria**
-
-Unavailable
+At least one live Off Line recovery has traceable current-episode capture provenance for every lifecycle decision; active state is confirmed from retained, certain post-dispatch evidence with finite recovery latency; and injected or naturally delayed pre-dispatch and cross-episode OCR results are shown rejected. Until then, keep live rejection and confirmation unverified.
 
 ## Optimization opportunities
 
@@ -336,7 +336,7 @@ No issues recorded.
 
 ## Required investigations
 
-### V883-04 — Cavebots missed decision-boundary cause remains unmeasured
+### V81-02 — Decision-boundary overruns; phase attribution is available but the dominant cause remains unresolved
 
 **Category**
 
@@ -344,7 +344,7 @@ INVESTIGATION
 
 **Severity**
 
-high
+medium
 
 **Functional areas**
 
@@ -356,19 +356,19 @@ Cavebots
 
 **Evidence**
 
-Previously observed in V8.8.3 with 73 missed boundaries. This run reports 79 missed decision boundaries in Cavebots; the supplied evidence does not include the phase spans or timing attribution needed to identify the dominant cause. Aggregate decision latency is 0.011543 seconds mean and 0.013914 seconds p95, while Cavebots decision latency is 0.025330 seconds mean and 0.145271 seconds p95.
+The V8.8.5 run recorded 79 missed boundaries in Cavebots: 46 overlapped recognition, 31 CPU assessment/selection, and 2 both. The run had zero execution errors and decision timeouts. Prior register entry V883-04 concerns the same Cavebots missed-boundary investigation and is consolidated here. The evidence does not establish which phase caused the score loss or whether the recorded code optimization improves runtime.
 
 **Source**
 
-Read-only inspection of data/experiments/V8.8.5/20261203_2048/episodes/20261203_2048_r01_cavebots/trace.jsonl (missed-boundary records and decisions 1330–1395); tools/abti/scheduling.py (boundary-to-phase overlap method); docs/roadmap.md (V8.8.3 and V8.8.5 scope). No gameplay was run and no files were changed.
+Run 20261203_2048 checks R-04 and R-05; supplied ABTI issue register and V8.8.5 follow-up
 
 **Roadmap milestone**
 
-V8.8.3
+Unresolved
 
 **Candidate future roadmap associations**
 
-V8.8.5
+V8.6 — Real-time event-driven visual processing, V8.8.5 — Lifecycle correctness and ABTI evidence reliability
 
 **Target version**
 
@@ -380,84 +380,6 @@ True
 
 **Investigation status**
 
-complete
-
-**Confirmed evidence**
-
-In the Cavebots trace, the 79 missed boundaries overlap recognition on 46 ticks and CPU selection on 33 (79/79 attributed; no other phase). Across decisions 1330–1395, CPU selection averaged 0.1557 s (p95 0.2061 s; 11 above 0.2 s), visual recognition averaged 0.1442 s (p95 0.1910 s; one above 0.2 s), and total hybrid processing averaged 0.3009 s (p95 0.3964 s; maximum 0.4094 s). Thus the 0.2 s decision cadence is regularly exceeded by the combined sequential phases. The flagged event at step 1340 records a preceding hybrid total of 0.20404 s, with 0.184732 s in visual recognition and 0.018626 s in CPU selection. The provided screenshot reference is an initial-state frame, so it does not document the flagged interval.
-
-**Cause assessment**
-
-The repeated misses arise from hybrid decision processing routinely exceeding the 0.2 s cadence. Recognition accounts for the largest number of boundary overlaps (46 versus CPU's 33), but the evidence does not support attributing the repeated misses to recognition alone: both CPU selection and recognition take substantial sequential time, and their combined duration is above cadence for most inspected decisions.
-
-**Confidence**
-
-High that cumulative CPU-selection plus visual-recognition time explains the repeated misses; moderate that recognition is the single leading phase because it overlaps the largest number of missed ticks. This is overlap attribution, not an isolated phase-removal experiment.
-
-**Updated classification proposal**
-
-{"blocks_progression": true, "category": "INVESTIGATION", "functions": ["F7"], "justification": "The question is answered from persisted phase spans, but the repeated misses remain unresolved as a performance issue requiring corrective work and matched validation. V8.8.3 explicitly leaves Cavebots measured latency awaiting benchmark evidence. V8.8.5's authoritative scope covers lifecycle correctness and ABTI evidence reliability; it does not support assigning this performance issue to that milestone.", "roadmap_milestone": "V8.8.3", "severity": "high", "target_version": "Unresolved"}
-
-**Remaining uncertainties**
-
-The trace establishes overlap and phase duration association, not a counterfactual causal contribution for each phase. The supplied screenshot does not cover the flagged interval. No persistent issue register was changed.
-
-**Proposed change**
-
-Treat the measured bottleneck as combined CPU selection and visual-signature recognition. Profile and reduce both phases, prioritizing the larger recognition boundary-overlap share; preserve separate per-phase spans and report phase duration versus the 0.2 s tick so future results distinguish overlap from duration contribution. V8.8.5's supported scope is lifecycle correctness and ABTI evidence reliability, not a performance correction.
-
-**Regression test**
-
-For a subsequent authorized benchmark, report all Cavebots missed ticks by phase overlap and per-phase duration distributions. Validate the suspected cause by comparing a same-configuration Cavebots run with phase timings before and after targeted CPU/recognition optimization; no missed boundaries is the expected acceptance criterion.
-
-**Acceptance criteria**
-
-A subsequent matched Cavebots benchmark records phase spans for every decision and reports missed-boundary counts and per-phase duration mean/p95/max. The performance correction is accepted when the episode has zero missed boundaries at the 0.2 s cadence; otherwise the remaining overlaps are quantitatively attributed.
-
-### V8.8.5-R06-01 — Inference or response parsing failures occur during episodes
-
-**Category**
-
-INVESTIGATION
-
-**Severity**
-
-medium
-
-**Functional areas**
-
-F5, F7
-
-**Affected games**
-
-Asteroid Capitalist, Blarglike, Cavebots
-
-**Evidence**
-
-R-06 warns that inference failure, unexpected cancellation, or response parsing failure occurred. Evidence includes one event in Asteroid Capitalist, one in Blarglike, and multiple events at approximately 301.61 seconds in Cavebots. The check does not distinguish failure type; the aggregate records 93 model calls, 0 execution errors, and 0 decision timeouts.
-
-**Source**
-
-Supplied ABTI check R-06 and benchmark metrics for run 20261203_2048
-
-**Roadmap milestone**
-
-Unresolved
-
-**Candidate future roadmap associations**
-
-
-
-**Target version**
-
-Unresolved
-
-**Blocks progression**
-
-False
-
-**Investigation status**
-
 deferred
 
 **Confirmed evidence**
@@ -466,7 +388,7 @@ Unavailable
 
 **Cause assessment**
 
-Unknown from the supplied evidence; inference failure, cancellation, and parsing failure remain unseparated.
+Not established. Phase overlaps are measured, but the contribution of recognition versus CPU work and their relation to gameplay performance remain undetermined.
 
 **Confidence**
 
@@ -492,7 +414,7 @@ Unavailable
 
 Unavailable
 
-### V81-03 — Per-game score regressions against compatible reference
+### V81-03 — Score regression against the compatible V8.8.4 benchmark
 
 **Category**
 
@@ -508,23 +430,23 @@ F5, F8
 
 **Affected games**
 
-Cavebots
+Cavebots; aggregate comparison also includes Asteroid Capitalist, Blarglike, and Off Line
 
 **Evidence**
 
-The compatible V8.8.4 comparison shows Cavebots falling from 0.225 to 0.153333 (delta -0.071667); other games improved or remained above their V8.8.4 scores. The overall aggregate fell from 0.070969 to 0.063823. A separate historical-context comparison shows larger drops on Cavebots and Asteroid Capitalist, but is not capability-compatible. The single-run evidence does not establish cause.
+The complete V8.8.5 run scored 0.0638227595 versus 0.0709691546 for compatible V8.8.4, a decrease of 0.0071463950. Cavebots fell from 0.225 to 0.1533333; Asteroid Capitalist and Off Line improved, and Blarglike increased from 0. The supplied evidence describes a single-run comparison and does not establish cause or significance.
 
 **Source**
 
-Supplied reference comparisons, regressions, and issue register entry V81-03
+Run 20261203_2048 reference comparison and regressions; supplied ABTI issue register
 
 **Roadmap milestone**
 
-V8.1
+Unresolved
 
 **Candidate future roadmap associations**
 
-V8.8.5
+V8.8.5 — Lifecycle correctness and ABTI evidence reliability
 
 **Target version**
 
@@ -544,7 +466,85 @@ Unavailable
 
 **Cause assessment**
 
-Not established. The compatible comparison isolates a Cavebots regression, but does not identify a behavioral cause; the V8.1b comparison is contextual only.
+Not established. The Cavebots score decline is observed, but the trace evidence does not attribute it to a specific behavior or runtime factor.
+
+**Confidence**
+
+Unavailable
+
+**Updated classification proposal**
+
+Unavailable
+
+**Remaining uncertainties**
+
+Unavailable
+
+**Proposed change**
+
+Unavailable
+
+**Regression test**
+
+Unavailable
+
+**Acceptance criteria**
+
+Unavailable
+
+### V883-05 — Persistent rejection cue deduplication and penalty behavior remain unverified
+
+**Category**
+
+INVESTIGATION
+
+**Severity**
+
+medium
+
+**Functional areas**
+
+F4, F9
+
+**Affected games**
+
+Cavebots
+
+**Evidence**
+
+The supplied register records cue/physical-dispatch deduplication as implemented but awaiting benchmark verification. In this run all 3 rejection cues were unattributed, so the evidence cannot verify duplicate prevention for a persistent cue or confirm the expected penalty behavior.
+
+**Source**
+
+Run 20261203_2048 check E-03; supplied ABTI issue register
+
+**Roadmap milestone**
+
+V8.3 — Contextual learning and active mechanics discovery
+
+**Candidate future roadmap associations**
+
+V8.1 — Visual lifecycle and rejection feedback
+
+**Target version**
+
+V8.3
+
+**Blocks progression**
+
+False
+
+**Investigation status**
+
+deferred
+
+**Confirmed evidence**
+
+Unavailable
+
+**Cause assessment**
+
+Not established in this run because no cue had confirmed action attribution.
 
 **Confidence**
 

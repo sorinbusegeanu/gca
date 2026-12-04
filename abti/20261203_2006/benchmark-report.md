@@ -203,9 +203,7 @@ GPU telemetry available: `True`.
 
 | Reference | Current duration (s) | Reference duration (s) | Classification | Compatible | Aggregate | Delta |
 |---|---:|---:|---|---:|---:|---:|
-| V8.8.3 | 300.0 | 300.0 | controlled_comparison | True | 0.12738958689002702 | -0.05642043231611893 |
+| V8.8.5 | 300.0 | 300.0 | controlled_comparison | True | 0.06382275952672842 | 0.007146395047179677 |
 | V8.1b | 300.0 | 300.0 | historical_context | False | 0.168956 | -0.0979868454260919 |
 
-## Published raw evidence
-
-- Publication status: `complete`; files: `10`; missing/failed: `0`.
+Raw traces and machine-readable artifacts remain in the benchmark directory; the Git-tracked `abti/<run-id>/` mirror contains Markdown reports only.

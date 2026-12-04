@@ -258,6 +258,26 @@ def test_v82_indicator_discovery_is_a_bounded_focused_request_and_schemas_valida
     assert "Return an empty list only when no visible, measurable indicator" in prompt
 
 
+def test_indicator_discovery_adapter_preserves_validated_indicator_definitions():
+    from harnesses.rewards import ProgressIndicator
+
+    definition = {
+        "indicator_id": "score", "objective_id": "primary", "label": "Score",
+        "category": "score", "value_type": "numeric", "region": [0.1, 0.1, 0.2, 0.1],
+        "extraction_method": "numeric_ocr", "reward_direction": "increase",
+        "importance": 0.8, "confidence": 0.9, "applicability": "active gameplay",
+        "evidence": "Visible score counter", "expected_min": 0,
+    }
+    adapted = adapt_v81_minimal_response(
+        {"progress_indicators": [definition]}, "indicator_discovery", {"move"})
+
+    assert adapted["progress_indicators"] == [definition]
+    registered = ProgressIndicator.from_mapping(
+        adapted["progress_indicators"][0], observation_id="episode:1", screenshot_path="")
+    assert registered.indicator_id == "score"
+    assert registered.source_observation_id == "episode:1"
+
+
 def test_indicator_discovery_schema_is_codex_strict_compatible():
     from agents.codex_cli import strict_schema
     schema = structured_response_schema(
@@ -671,6 +691,27 @@ def test_uncertain_lifecycle_does_not_starve_objective_and_indicator_discovery()
     assert harness._select_v81c_request_type(None) == "indicator_discovery"
 
 
+def test_recovery_exhausted_state_gets_periodic_lifecycle_reinspection(monkeypatch):
+    import harnesses.hybrid as hybrid_module
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
+        lifecycle_enabled=True, objective_reward_mode="coach")
+    harness._episode_id = "episode"
+    harness.lifecycle_manager.state = "recovery_exhausted"
+    harness.lifecycle_manager._unresolved_state = "title"
+    harness.lifecycle_manager._evidence_key = ("title-signature",)
+    now = 1000.0
+    monkeypatch.setattr(hybrid_module.time, "monotonic", lambda: now)
+    evidence_key = repr(harness.lifecycle_manager._evidence_key)
+    harness._last_lifecycle_request_evidence = evidence_key
+    harness._last_lifecycle_request_s = now - 25.0
+    # One inspection already occurred in this recovery evidence/epoch.
+    harness._lifecycle_request_counts[
+        f"episode|0|{evidence_key}|{int(now // 60)}"] = 1
+
+    assert harness._select_mandatory_capability_request(None) == "lifecycle_recovery"
+
+
 def test_objective_and_indicator_retries_include_actionable_validation_feedback(tmp_path):
     import asyncio
     import json
@@ -717,6 +758,7 @@ def test_indicator_discovery_emits_compact_validation_diagnostics(tmp_path):
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
             objective_reward_mode="coach")
         await harness.activate(_context())
+        harness._episode_id = "indicator-episode"
         harness.strategic_state["objective_model"] = validate_objective_model(model())
 
         class Writer:
@@ -755,6 +797,60 @@ def test_indicator_discovery_emits_compact_validation_diagnostics(tmp_path):
         assert record["accepted_count"] == 0
         assert record["outcome"] == "empty_or_rejected"
         assert "indicator discovery returned no valid visible indicators" in record["rejection_reasons"]
+        await harness.close()
+
+    asyncio.run(run())
+
+
+def test_indicator_discovery_reaches_reward_registry_through_production_proposal(tmp_path):
+    import asyncio
+    import time
+    from PIL import Image
+    from harnesses.base import Decision, HarnessObservation
+    from harnesses.objectives import validate_objective_model
+    from harnesses.runtime import StrategicRequest
+    from tests.test_v80_objectives import model
+
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
+            objective_reward_mode="coach")
+        await harness.activate(_context())
+        harness._episode_id = "indicator-episode"
+        harness.strategic_state["objective_model"] = validate_objective_model(model())
+
+        definition = {
+            "indicator_id": "score", "objective_id": "move", "label": "Score",
+            "category": "score", "value_type": "numeric", "region": [0.1, 0.1, 0.2, 0.1],
+            "extraction_method": "numeric_ocr", "reward_direction": "increase",
+            "importance": 0.8, "confidence": 0.9, "applicability": "active gameplay",
+            "evidence": "Visible score counter", "expected_min": 0,
+        }
+
+        class Backend:
+            action_contract = harness.vlm.action_contract
+            _client = None
+            capture_request_id = None
+            capture_request_type = None
+            request_capture = None
+            async def step(self, _observation):
+                return Decision(structured_response={"progress_indicators": [definition]})
+            async def close(self): pass
+
+        harness.vlm = Backend()
+        screenshot = tmp_path / "indicator-proposal.png"
+        Image.new("RGB", (24, 24), "black").save(screenshot)
+        now = time.monotonic()
+        observation = HarnessObservation(0, 0.0, screenshot_path=screenshot,
+            episode_id="indicator-episode", observation_id="indicator-episode:0",
+            captured_at_monotonic_s=now)
+        request = StrategicRequest("indicator-proposal", "indicator-episode",
+            "indicator-episode:0", now, now + 60, "discover indicators",
+            request_type="indicator_discovery", source_scene_id="indicator-episode:0")
+
+        proposal = await harness.propose(request, observation)
+        assert proposal.staged_strategic_update["progress_indicators"][0]["indicator_id"] == "score"
+        harness._commit_strategic_update(proposal)
+        assert "score" in harness.objective_reward_engine.indicators
         await harness.close()
 
     asyncio.run(run())

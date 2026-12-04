@@ -113,6 +113,59 @@ def test_visual_lifecycle_match_from_another_frame_is_ignored():
     assert decision.state != "active"
 
 
+def test_lifecycle_verifies_dispatch_using_authoritative_frame_capture_time():
+    # Event-driven observations may omit the legacy observation timestamp. The
+    # immutable visual frame remains the capture-time authority.
+    first = replace(_observation(1), captured_at_monotonic_s=None,
+        visual_frame=SimpleNamespace(frame_id=41, captured_at_monotonic_s=100.0,
+            capture_timestamp_uncertain=False))
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    action = {"action": "press_key", "key": "Space", "duration": .05}
+    manager.track_strategic_dispatch(first, action)
+
+    current = replace(_observation(2), captured_at_monotonic_s=None,
+        visual_frame=SimpleNamespace(frame_id=42, captured_at_monotonic_s=101.0,
+            capture_timestamp_uncertain=False),
+        action_outcome=ActionOutcome(input_events=({
+            "event": "keydown", "key": "Space", "action": "press_key",
+            "source_observation_id": first.observation_id,
+            "input_dispatch_monotonic_s": 100.5,
+        },)))
+    decision = manager.observe(current, visual_matches=({
+        "kind": "lifecycle", "label": "active", "confidence": .98,
+        "similarity": .98, "signature_id": "active-playfield",
+        "source_frame_id": 42, "source_capture_s": 101.0,
+        "source_timestamp_uncertain": False, "source_episode_id": "ep",
+    },))
+
+    assert decision.state == "active"
+    assert manager.metrics["confirmed_lifecycle_dispatches"] == 1
+    assert manager.metrics["successful_transitions"] == 1
+
+
+def test_uncertain_visual_frame_does_not_confirm_pending_lifecycle_dispatch():
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    first = replace(_observation(1), visual_frame=SimpleNamespace(
+        frame_id=10, captured_at_monotonic_s=10.0, capture_timestamp_uncertain=False))
+    manager.track_strategic_dispatch(first,
+        {"action": "press_key", "key": "Space", "duration": .05})
+    current = replace(_observation(2), visual_frame=SimpleNamespace(
+        frame_id=11, captured_at_monotonic_s=11.0, capture_timestamp_uncertain=True),
+        action_outcome=ActionOutcome(input_events=({
+            "event": "keydown", "key": "Space", "action": "press_key",
+            "source_observation_id": first.observation_id,
+            "input_dispatch_monotonic_s": 10.5,
+        },)))
+
+    manager.observe(current)
+
+    assert manager.metrics["confirmed_lifecycle_dispatches"] == 0
+    assert manager.metrics["failed_lifecycle_dispatches"] == 0
+    assert manager._pending_action is not None
+
+
 def test_retained_game_screenshots_decode_and_stale_lifecycle_evidence_is_rejected():
     from harnesses.lifecycle import _OcrResult
 
@@ -1308,6 +1361,26 @@ def test_visual_signature_native_difference_matches_previous_pixel_score():
     actual = VisualKnowledgeMemory._similarity(signature, candidate_gray_image,
         candidate_color, box)
     assert actual == pytest.approx(expected, abs=1e-12)
+
+
+def test_rejection_signature_without_action_skips_expensive_relocation_search(tmp_path, monkeypatch):
+    from harnesses.lifecycle import VisualSignature
+
+    screenshot = tmp_path / "game.png"
+    Image.new("RGB", (80, 60), "white").save(screenshot)
+    template = Image.new("RGB", (32, 32), "black")
+    template.paste("red", (4, 4, 28, 28))
+    signature = VisualSignature("defeat", "rejection", "defeat", "terminal text",
+        (0.2, 0.2, 0.6, 0.6), "center", None, "ep:1", "scene", .99,
+        template.convert("L").tobytes(), template.tobytes(), 20.0)
+    memory = VisualKnowledgeMemory()
+    memory._items.append(signature)
+    calls = []
+    monkeypatch.setattr(VisualKnowledgeMemory, "_relocated_rejection_match",
+        staticmethod(lambda *_args: calls.append(True)))
+
+    assert memory.recognize(screenshot, scene_id="scene") == []
+    assert calls == []
 
 
 def test_saved_lifecycle_findings_accept_observed_aliases_and_missing_optional_action():

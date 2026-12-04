@@ -162,3 +162,116 @@ added. The full offline unit suite passed (477 tests after the shared cache and
 screencast changes). No live gameplay validation was started. V81-05 and V81-06
 remain open pending authorized benchmark evidence; V8.2 gameplay effectiveness
 and labelled per-game extraction accuracy remain unestablished.
+
+## V8.8.5 run 20261203_2048 follow-up
+
+This run completed all four 300-second episodes with 4/4 scoring coverage and
+aggregate normalized score `0.0638227595`. Against the compatible V8.8.4 run
+`20261203_2006` (`0.0709691546`), the aggregate decreased by `0.0071463950`
+(10.07%). Per-game normalized changes were Asteroid Capitalist `+0.0086806`,
+Blarglike `+0.0011099`, Cavebots `-0.0716667`, and Off Line `+0.0332907`.
+This is a single-run comparison and does not establish significance or cause.
+The principal score regression is Cavebots; Off Line's score improved while
+its lifecycle state remained unconfirmed.
+
+Confirmed ABTI/runtime corrections from this review:
+
+- Lean evidence retention emits a `screenshot_retained` event for each candidate
+  and a later `screenshot_evicted` event when capacity replaces it. F2-01 now
+  reconciles those events and validates only screenshots still retained at
+  episode completion. The 2048 trace retains 100 images per episode (400 total);
+  the 5,552 evictions are expected and are not missing evidence.
+- E-01 now reports the affected game's uncertainty duration and threshold branch
+  instead of reusing the E-02 recovery-exhaustion explanation.
+- `release_all_inputs()` returns per-input outcomes, but the benchmark discarded
+  that result and wrote `runtime.input_cleanup: complete` even when an individual
+  release could have failed. The producer now records the outcomes and reports
+  complete only when all inputs were released. ABTI treats old completion events
+  without those outcomes as unverified, not as proof of a stuck key or proof of
+  successful cleanup.
+- The trace contains phase timings for the missed boundaries. In this run R-04
+  attributed 79 misses to CPU selection, visual recognition, or both; the ABTI
+  investigation's claim that timing attribution was unavailable was incorrect.
+  Visual signature comparison now uses Pillow's native image difference and
+  chroma operations in place of Python per-pixel loops. This is a targeted
+  implementation optimization; benchmark-level latency improvement remains
+  unverified.
+- Indicator discovery ran 21 times and registered no indicators. The artifact
+  does not retain enough output detail to determine whether responses were
+  empty or rejected. Indicator prompts now describe normalized regions and
+  supported extraction/value combinations, and each future discovery records
+  proposed/accepted/rejected counts and bounded rejection reasons. This improves
+  diagnosis but does not resolve the 2048 run's failure retrospectively.
+- R-06 records ten parsing failures after the 300-second duration (eight
+  Cavebots, one Asteroid Capitalist, one Blarglike). Their correlated transport
+  responses completed, and the Off Line episode-end cancellation is expected.
+  ABTI now distinguishes post-duration parsing failures from errors that could
+  affect in-episode decisions, while retaining the parsing details.
+
+Lifecycle confirmation and objective indicator registration remain open
+progression blockers. The 2048 run reports no active confirmation for Blarglike,
+Cavebots, or Off Line; Off Line was recovery-exhausted for 98.6% of the episode.
+Run 2048 provides no proof that the current uncommitted lifecycle changes fix
+this behavior. The exact cause of rejected/empty indicator proposals also
+remains unknown. Rejection cues with uncertain capture timestamps and multiple
+eligible actions remain correctly unattributed; do not apply penalties without
+stronger causal evidence. The Cavebots score drop requires trace-level behavior
+analysis and a later matched validation run before attributing it to the runtime
+latency or a specific action pattern.
+
+Follow-up source inspection of run `20261203_2048` resolved the indicator
+pipeline uncertainty: `adapt_v81_minimal_response()` copied objective, lifecycle,
+mechanics, and entity fields into its normalized response but omitted
+`progress_indicators`. Thus every focused indicator response was discarded before
+`HybridHarness.propose()` could validate or stage it. The saved model responses
+contain 52 proposals across the four games; offline replay of the indicator
+validator accepts 33 and rejects the remainder for specific contract issues
+(including out-of-bounds regions, incompatible extraction/value types, and
+unrecognized primary-objective aliases). The historical trace cannot prove that
+the 33 would have produced measured rewards because the adapter bug prevented
+the production path from reaching registration. The pass-through field is now
+preserved, and regression tests exercise both real `ProgressIndicator` parsing
+and the production proposal-to-registry path. V883-01 remains open pending a
+benchmark that confirms registration, extraction, attribution, and learning.
+
+The same run's Cavebots trace attributes 79 missed boundaries to recognition
+(46), CPU assessment/selection (31), and two overlaps. Inspection of the first
+late-episode rejection recognition spike found a defeat-screen signature with no
+associated action still entering the relocated-rejection search budget, plus
+repeated reconstruction of identical Pillow templates. Recognition now skips
+spatial search for signatures without an actionable hint and caches immutable
+template images. The full-resolution matching grid is preserved because a
+coarser prototype failed the saved Cavebots replay. This narrows one avoidable
+recognition cost, but does not explain the CPU-phase spikes or establish a
+runtime reduction; keep V81-02/V883-04 open pending new timing evidence.
+
+The Off Line trace also records a final retained frame showing an active playfield
+and score 39, while lifecycle evidence remains `recovery_exhausted` after three
+Space dispatches. Source inspection found periodic lifecycle inspection keyed to
+`recovery_context_state` (`title`) instead of the manager's actual
+`recovery_exhausted` state. The scheduler now allocates periodic inspection slots
+from the actual state and reissues bounded inspection when an exhausted recovery
+remains unresolved. A fake-clock test covers the exhausted-title case. The final
+frame proves the game entered active play at some point but cannot identify the
+transition time or prove the new scheduler's live behavior; keep V81-05 open.
+
+A subsequent V8.8.5 ABTI investigation identified missing lifecycle capture-time
+provenance: event-driven observations can have `captured_at_monotonic_s=None`
+while their immutable `visual_frame` has the authoritative capture timestamp.
+Lifecycle dispatch verification and recovery-program accounting were reading the
+legacy observation field, so a real post-input frame could not confirm the
+transition. Lifecycle evidence now consistently uses the visual-frame capture
+time and frame identity, including its timestamp uncertainty flag; uncertain
+frame boundaries neither confirm nor reject a pending physical dispatch. Focused
+regressions verify successful Space dispatch followed by active evidence and
+conservative handling of uncertain timestamps. This is code-level validation;
+V81-05 remains open until a live benchmark demonstrates active confirmation and
+bounded recovery in the affected games.
+
+ABTI report-quality correction from the ten-pass review of V8.8.5 run
+`20261203_2048`: the executive summary had included `INSUFFICIENT_EVIDENCE`
+checks in its numbered “Prioritized next activities,” which made evidence gaps
+look like implementation defects (for example R-09/R-10 with no qualifying
+failure events). The summary now prioritizes only FAIL/WARNING outcomes and lists
+insufficient-evidence checks separately under “Evidence gaps for future
+validation.” A focused regression verifies the distinction.

@@ -1321,6 +1321,8 @@ def _summary_report(data: dict[str, Any]) -> str:
               for status in ("PASS", "WARNING", "FAIL", "INSUFFICIENT_EVIDENCE", "NOT_APPLICABLE")}
     findings = [row for row in checks if row.get("status") in {
         "FAIL", "WARNING", "INSUFFICIENT_EVIDENCE"}]
+    actionable = [row for row in findings if row.get("status") in {"FAIL", "WARNING"}]
+    evidence_gaps = [row for row in findings if row.get("status") == "INSUFFICIENT_EVIDENCE"]
     severity_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     findings.sort(key=lambda row: (severity_rank.get(row.get("severity"), 4),
                                    {"FAIL": 0, "WARNING": 1, "INSUFFICIENT_EVIDENCE": 2}.get(row.get("status"), 3),
@@ -1343,11 +1345,15 @@ def _summary_report(data: dict[str, Any]) -> str:
     else:
         lines.append("- No failing, warning or insufficient-evidence checks were reported.")
     lines.extend(["", "## Prioritized next activities", ""])
-    if findings:
-        for index, row in enumerate(findings, 1):
+    if actionable:
+        for index, row in enumerate(actionable, 1):
             lines.append(f"{index}. Address **{row.get('check_id')}** ({row.get('status')}): {row.get('explanation')}")
     else:
         lines.append("1. Preserve this run as the current validated baseline and review its detailed reports.")
+    if evidence_gaps:
+        lines.extend(["", "## Evidence gaps for future validation", ""])
+        for row in evidence_gaps:
+            lines.append(f"- **{row.get('check_id')}:** {row.get('explanation')}")
     lines.append("")
     return "\n".join(lines)
 

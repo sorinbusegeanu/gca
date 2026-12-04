@@ -206,6 +206,4 @@ GPU telemetry available: `True`.
 | V8.8.4 | 300.0 | 300.0 | controlled_comparison | True | 0.0709691545739081 | -0.007146395047179677 |
 | V8.1b | 300.0 | 300.0 | historical_context | False | 0.168956 | -0.10513324047327158 |
 
-## Published raw evidence
-
-- Publication status: `complete`; files: `10`; missing/failed: `0`.
+Raw traces and machine-readable artifacts remain in the benchmark directory; the Git-tracked `abti/<run-id>/` mirror contains Markdown reports only.

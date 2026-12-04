@@ -787,7 +787,9 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
     }
     if isinstance(source.get("expected_outcomes"), list):
         result["expected_outcomes"] = [str(item)[:120] for item in source["expected_outcomes"][:4]]
-    for field in ("objective_model", "addressed_objective_id", "visual_findings", "mechanics_hypotheses", "visual_entities", "lifecycle_state"):
+    for field in ("objective_model", "addressed_objective_id", "visual_findings",
+                  "progress_indicators", "mechanics_hypotheses", "visual_entities",
+                  "lifecycle_state"):
         if field in source:
             result[field] = source[field]
     for field, item in (("program_definition", program_definition or source.get("program_definition")),
@@ -2104,13 +2106,15 @@ class HybridHarness:
     def _select_mandatory_capability_request(self, observation: HarnessObservation) -> str | None:
         now = time.monotonic()
         state = self.lifecycle_manager.recovery_context_state
+        lifecycle_state = self.lifecycle_manager.state
         evidence_key = repr(self.lifecycle_manager._evidence_key)
-        if state == "active":
+        if lifecycle_state == "active":
             self._lifecycle_scheduler_was_active = True
         elif self._lifecycle_scheduler_was_active:
             self._lifecycle_recovery_epoch += 1
             self._lifecycle_scheduler_was_active = False
-        inspection_slot = int(now // 60) if state in {"uncertain", "recovery_exhausted"} else 0
+        unresolved = lifecycle_state in {"uncertain", "unknown", "recovery_exhausted"}
+        inspection_slot = int(now // 60) if unresolved else 0
         recovery_key = (f"{self._episode_id}|{self._lifecycle_recovery_epoch}|"
                         f"{evidence_key}|{inspection_slot}")
         evidence_requests = self._lifecycle_request_counts.get(recovery_key, 0)
@@ -2118,7 +2122,7 @@ class HybridHarness:
         verification_pending = bool(self.lifecycle_manager._awaiting_transition or
                                     self.lifecycle_manager._pending_action is not None)
         lifecycle_due = (evidence_requests == 0 or key_changed or
-            (state in {"uncertain", "recovery_exhausted"} and
+            (unresolved and
              now - self._last_lifecycle_request_s >= 20.0) or
             (verification_pending and now - self._last_lifecycle_request_s >= 5.0))
         if (self.lifecycle_enabled and state != "active" and lifecycle_due and

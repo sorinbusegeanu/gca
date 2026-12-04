@@ -39,6 +39,27 @@ def events(*rows):
         for i,(kind,payload) in enumerate(rows,1)]}
 
 
+def test_summary_does_not_rank_insufficient_evidence_as_a_fix():
+    report = analysis._summary_report({
+        "artifact_directory": "/tmp/run",
+        "configuration_validity": "valid",
+        "benchmark": {"status": "complete", "config": {"benchmark_version": "V8.8.5",
+            "run_id": "run"}, "aggregate_score": .1, "scoring_coverage": {"scored": 4, "total": 4},
+            "metrics": {"model_calls": 12}},
+        "checks": [
+            {"check_id": "R-09", "status": "INSUFFICIENT_EVIDENCE", "severity": "high",
+             "description": "No qualifying starvation gaps", "explanation": "No qualifying gaps."},
+            {"check_id": "E-01", "status": "WARNING", "severity": "high",
+             "description": "Lifecycle uncertainty", "explanation": "Uncertainty exceeded threshold."},
+        ],
+    })
+    prioritized = report.split("## Prioritized next activities", 1)[1].split(
+        "## Evidence gaps for future validation", 1)[0]
+    assert "Address **E-01** (WARNING)" in prioritized
+    assert "Address **R-09**" not in prioritized
+    assert "**R-09:** No qualifying gaps." in report
+
+
 def test_registry_contains_stable_checks_including_v82_reward_lifecycle():
     assert len(CHECKS)==42
     assert [c.check_id for c in CHECKS]==["B-01","B-02","B-03","B-04","T-01","T-02","T-03",
@@ -347,7 +368,43 @@ def test_missed_boundaries_action_errors_and_model_parse_failures():
     status={r["check_id"]:r["status"] for r in rows}
     assert status["R-04"]=="WARNING" and status["R-05"]=="FAIL" and status["R-06"]=="WARNING"
     inference = next(row for row in rows if row["check_id"] == "R-06")
-    assert inference["observed"] == {"failed_requests": 0, "parse_failures": 1}
+    assert inference["observed"] == {"failed_requests": 0, "parse_failures": 1,
+        "in_episode_parse_failures": 1, "post_episode_parse_failures": 0}
+
+
+def test_missed_boundary_check_exposes_measured_phase_attribution():
+    trace = {"episode": [
+        {"episode_id": "episode", "game_id": "cavebots", "event_type": "agent.decision",
+         "payload": {"observation_id": "episode:1", "decision_started_monotonic_s": 1.0,
+             "decision_completed_monotonic_s": 1.4, "hybrid": {"decision_phase_monotonic_s": {
+                 "cpu": [1.0, 1.2], "recognition": [1.2, 1.4]}}}},
+        {"episode_id": "episode", "game_id": "cavebots", "event_type": "runtime.missed_decision_boundaries",
+         "payload": {"missed": 2, "observation_id": "episode:1",
+             "scheduled_boundary_monotonic_s": 1.4,
+             "first_skipped_deadline_monotonic_s": 1.1}},
+    ]}
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=standard_config(), results=standard_results(), references=[])}
+    observed = checks["R-04"]["observed"]
+    assert observed["attributed_boundaries"] == 2
+    assert observed["phase_boundary_overlaps"] == {"cpu": 1, "recognition": 1}
+
+
+def test_inference_parse_failures_after_episode_duration_are_reported_separately():
+    trace = events(("model.response", {"request_id": "late", "state": "completed",
+            "latency_s": 8.0}),
+        ("model.inference_lifecycle", {"request_id": "late", "state": "parsing_failed",
+            "reason": "invalid situation"}))
+    # Mark the lifecycle error as post-duration while preserving its request
+    # identity and completed transport response.
+    trace["episode"][-1]["elapsed_gameplay_s"] = 301.6
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=standard_config(), results=standard_results(), references=[])}
+    result = checks["R-06"]
+    assert result["status"] == "WARNING"
+    assert result["observed"]["in_episode_parse_failures"] == 0
+    assert result["observed"]["post_episode_parse_failures"] == 1
+    assert "after the configured episode duration" in result["explanation"]
 
 
 def test_lifecycle_reconciliation_and_input_release():

@@ -5,22 +5,21 @@
 - **Benchmark status:** complete
 - **Aggregate normalized score:** 0.0709691545739081
 - **Scoring coverage:** {'scored': 4, 'total': 4}
-- **Effective checklist coverage:** 30 / 42 registered checks supported by evidence
-- **Checklist results:** 22 pass, 7 warning, 1 fail, 11 insufficient evidence, 1 not applicable
+- **Effective checklist coverage:** 29 / 42 registered checks supported by evidence
+- **Checklist results:** 23 pass, 6 warning, 0 fail, 12 insufficient evidence, 1 not applicable
 - **Model calls:** 95
 
 ## Warnings, failures and evidence gaps
 
 - **INSUFFICIENT_EVIDENCE R-09:** Action starvation — No qualifying gaps in available decision evidence.
 - **INSUFFICIENT_EVIDENCE R-10:** Lifecycle ownership — No qualifying gaps in available decision evidence.
-- **FAIL F2-01:** Screenshot availability and integrity — Decoded distinct observation screenshot references.
-- **WARNING E-01:** Lifecycle uncertainty — No recovery exhaustion branch exceeded configured thresholds (duration <= 0.500; success >= 0.200 after 3 attempts).
+- **WARNING E-01:** Lifecycle uncertainty — asteroid_capitalist: uncertain/unknown 299.600/299.600s=1.000 > 0.500 (uncertainty branch); blarglike: uncertain/unknown 298.201/299.600s=0.995 > 0.500 (uncertainty branch); cavebots: uncertain/unknown 299.606/299.606s=1.000 > 0.500 (uncertainty branch)
 - **WARNING E-02:** Recovery exhaustion — off_line: exhausted 295.399/299.599s=0.986 > 0.250 (duration branch)
 - **WARNING E-03:** Rejection attribution — Cue onset outcomes with confirmed attribution or explicit unattributed evidence.
 - **WARNING R-04:** Missed decision boundaries — 44 decision boundaries were missed.
 - **WARNING R-06:** Model inference and response parsing failures — Inference failure, unexpected cancellation or response parsing failure occurred.
-- **WARNING R-08:** Input ownership and cleanup — Inputs remained held at the end of recorded trace.
 - **WARNING V82-01:** Indicator discovery and objective association — Valid objective-linked indicator discoveries: 0/0.
+- **INSUFFICIENT_EVIDENCE R-08:** Input ownership and cleanup — Legacy cleanup was marked complete without per-input release outcomes; final held-input state is unverified.
 - **INSUFFICIENT_EVIDENCE V82-02:** Indicator measurement integrity — Measurement records include confidence, original observation and source region.
 - **INSUFFICIENT_EVIDENCE V82-03:** Indicator temporal consistency — Reward change IDs and source observation order are consistent.
 - **INSUFFICIENT_EVIDENCE V82-04:** Objective reward semantics — Reward labels are recognized and components remain normalized to [-1, 1].
@@ -35,38 +34,39 @@
 
 1. Address **R-09** (INSUFFICIENT_EVIDENCE): No qualifying gaps in available decision evidence.
 2. Address **R-10** (INSUFFICIENT_EVIDENCE): No qualifying gaps in available decision evidence.
-3. Address **F2-01** (FAIL): Decoded distinct observation screenshot references.
-4. Address **E-01** (WARNING): No recovery exhaustion branch exceeded configured thresholds (duration <= 0.500; success >= 0.200 after 3 attempts).
-5. Address **E-02** (WARNING): off_line: exhausted 295.399/299.599s=0.986 > 0.250 (duration branch)
-6. Address **E-03** (WARNING): Cue onset outcomes with confirmed attribution or explicit unattributed evidence.
-7. Address **R-04** (WARNING): 44 decision boundaries were missed.
-8. Address **R-06** (WARNING): Inference failure, unexpected cancellation or response parsing failure occurred.
-9. Address **R-08** (WARNING): Inputs remained held at the end of recorded trace.
-10. Address **V82-01** (WARNING): Valid objective-linked indicator discoveries: 0/0.
-11. Address **V82-02** (INSUFFICIENT_EVIDENCE): Measurement records include confidence, original observation and source region.
-12. Address **V82-03** (INSUFFICIENT_EVIDENCE): Reward change IDs and source observation order are consistent.
-13. Address **V82-04** (INSUFFICIENT_EVIDENCE): Reward labels are recognized and components remain normalized to [-1, 1].
-14. Address **V82-05** (INSUFFICIENT_EVIDENCE): Attributed reward events reference a physical-dispatch trace record.
-15. Address **V82-06** (INSUFFICIENT_EVIDENCE): CPU updates require attributed execution, candidate identity and applied learning evidence.
-16. Address **V82-07** (INSUFFICIENT_EVIDENCE): Each reward event is applied no more than once.
-17. Address **V82-08** (INSUFFICIENT_EVIDENCE): Reward pipeline payloads are checked for evaluator-only fields.
-18. Address **V82-09** (INSUFFICIENT_EVIDENCE): Asynchronous processing latency p95 compared with 0.020s.
-19. Address **V82-10** (INSUFFICIENT_EVIDENCE): Offline diagnostic compares reward direction with subsequent evaluator score change; evaluator-only data is never passed to gameplay.
+3. Address **E-01** (WARNING): asteroid_capitalist: uncertain/unknown 299.600/299.600s=1.000 > 0.500 (uncertainty branch); blarglike: uncertain/unknown 298.201/299.600s=0.995 > 0.500 (uncertainty branch); cavebots: uncertain/unknown 299.606/299.606s=1.000 > 0.500 (uncertainty branch)
+4. Address **E-02** (WARNING): off_line: exhausted 295.399/299.599s=0.986 > 0.250 (duration branch)
+5. Address **E-03** (WARNING): Cue onset outcomes with confirmed attribution or explicit unattributed evidence.
+6. Address **R-04** (WARNING): 44 decision boundaries were missed.
+7. Address **R-06** (WARNING): Inference failure, unexpected cancellation or response parsing failure occurred.
+8. Address **V82-01** (WARNING): Valid objective-linked indicator discoveries: 0/0.
+9. Address **R-08** (INSUFFICIENT_EVIDENCE): Legacy cleanup was marked complete without per-input release outcomes; final held-input state is unverified.
+10. Address **V82-02** (INSUFFICIENT_EVIDENCE): Measurement records include confidence, original observation and source region.
+11. Address **V82-03** (INSUFFICIENT_EVIDENCE): Reward change IDs and source observation order are consistent.
+12. Address **V82-04** (INSUFFICIENT_EVIDENCE): Reward labels are recognized and components remain normalized to [-1, 1].
+13. Address **V82-05** (INSUFFICIENT_EVIDENCE): Attributed reward events reference a physical-dispatch trace record.
+14. Address **V82-06** (INSUFFICIENT_EVIDENCE): CPU updates require attributed execution, candidate identity and applied learning evidence.
+15. Address **V82-07** (INSUFFICIENT_EVIDENCE): Each reward event is applied no more than once.
+16. Address **V82-08** (INSUFFICIENT_EVIDENCE): Reward pipeline payloads are checked for evaluator-only fields.
+17. Address **V82-09** (INSUFFICIENT_EVIDENCE): Asynchronous processing latency p95 compared with 0.020s.
+18. Address **V82-10** (INSUFFICIENT_EVIDENCE): Offline diagnostic compares reward direction with subsequent evaluator score change; evaluator-only data is never passed to gameplay.
 
-Investigation statuses: {"complete": 0, "deferred": 4, "failed": 0, "incomplete": 4, "timed_out": 0, "unnecessary": 0}
-Investigation attempt outcomes: {"complete": 0, "failed": 0, "incomplete": 4, "timed_out": 0}
+Investigation statuses: {"complete": 1, "deferred": 6, "failed": 0, "incomplete": 3, "timed_out": 0, "unnecessary": 0}
+Investigation attempt outcomes: {"complete": 1, "failed": 0, "incomplete": 3, "timed_out": 0}
 
-Classification freshness: `current`; classification duration: `40.024s`; investigation duration this resume: `262.443s`; cumulative investigation duration: `262.443s`; new calls: `4`; recorded calls: `4`; reused results: `0`; remaining budget: `597.521s`.
+Classification freshness: `current`; classification duration: `60.163s`; investigation duration this resume: `332.184s`; cumulative investigation duration: `332.184s`; new calls: `4`; recorded calls: `4`; reused results: `0`; remaining budget: `507.64s`.
 
 | Issue | Current status | Last attempt | Duration (s) | Attempts | Error |
 |---|---|---|---:|---:|---|
-| V81-05 | incomplete | incomplete | 72.523 | 1 |  |
-| V81-06 | incomplete | incomplete | 64.556 | 1 |  |
-| V883-01 | incomplete | incomplete | 78.04 | 1 |  |
-| V883-02 | incomplete | incomplete | 47.324 | 1 |  |
-| V883-04 | deferred | None | N/A | 0 |  |
+| V81-05 | incomplete | incomplete | 98.062 | 1 |  |
+| V883-01 | incomplete | incomplete | 123.937 | 1 |  |
+| V883-02 | incomplete | incomplete | 62.3 | 1 |  |
+| V883-04 | complete | complete | 47.885 | 1 |  |
+| V81-06 | deferred | None | N/A | 0 |  |
+| R06-INFERENCE-FAILURES | deferred | None | N/A | 0 |  |
+| R08-INPUT-CLEANUP | deferred | None | N/A | 0 |  |
 | V81-02 | deferred | None | N/A | 0 |  |
 | V81-03 | deferred | None | N/A | 0 |  |
 | V883-05 | deferred | None | N/A | 0 |  |
 
-Codex reported 8 distinct issues and 4 actionable improvements.
+Codex reported 10 distinct issues and 4 actionable improvements.

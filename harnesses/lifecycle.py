@@ -12,6 +12,7 @@ import time
 import hashlib
 from collections import deque
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -105,8 +106,8 @@ class VisualKnowledgeMemory:
         # channel values for every signature on every 200 ms decision.
         gray_crop = image.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
         color_crop = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR)
-        gray_template = Image.frombytes("L", (32, 32), signature.template_bytes)
-        color_template = Image.frombytes("RGB", (32, 32), signature.color_template_bytes)
+        gray_template, color_template = VisualKnowledgeMemory._template_images(
+            signature.template_bytes, signature.color_template_bytes)
         gray_similarity = 1.0 - ImageStat.Stat(
             ImageChops.difference(gray_template, gray_crop)).mean[0] / 255.0
         color_difference = ImageChops.difference(color_template, color_crop)
@@ -114,20 +115,35 @@ class VisualKnowledgeMemory:
         return 0.4 * gray_similarity + 0.6 * color_similarity
 
     @staticmethod
+    @lru_cache(maxsize=256)
+    def _template_images(gray_bytes: bytes, color_bytes: bytes):
+        """Reuse immutable Pillow templates across repeated per-frame matches."""
+        return (Image.frombytes("L", (32, 32), gray_bytes),
+                Image.frombytes("RGB", (32, 32), color_bytes))
+
+    @staticmethod
     def _has_rejection_color_evidence(signature: VisualSignature, color, box) -> bool:
         """Require a learned chromatic cue if the template contains one."""
-        template = signature.color_template_bytes
-        count = len(template) // 3
-        template_chroma = sum(max(template[i:i+3])-min(template[i:i+3]) >= 48
-                              and max(template[i:i+3]) >= 80
-                              for i in range(0, len(template), 3)) / max(1, count)
+        template = Image.frombytes("RGB", (32, 32), signature.color_template_bytes)
+        template_chroma = VisualKnowledgeMemory._chromatic_fraction(template)
         if template_chroma < .01:
             return True
         current = color.crop(box).resize((32, 32), Image.Resampling.BILINEAR).tobytes()
-        current_chroma = sum(max(current[i:i+3])-min(current[i:i+3]) >= 48
-                             and max(current[i:i+3]) >= 80
-                             for i in range(0, len(current), 3)) / max(1, count)
+        current_image = Image.frombytes("RGB", (32, 32), current)
+        current_chroma = VisualKnowledgeMemory._chromatic_fraction(current_image)
         return current_chroma >= max(.005, template_chroma * .25)
+
+    @staticmethod
+    def _chromatic_fraction(image) -> float:
+        """Fraction of visibly chromatic pixels using Pillow's native image ops."""
+        red, green, blue = image.split()
+        maximum = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        minimum = ImageChops.darker(ImageChops.darker(red, green), blue)
+        chroma = ImageChops.subtract(maximum, minimum)
+        chroma_mask = chroma.point(bytes(0 if value < 48 else 255 for value in range(256)))
+        brightness_mask = maximum.point(bytes(0 if value < 80 else 255 for value in range(256)))
+        visible = ImageChops.multiply(chroma_mask, brightness_mask)
+        return ImageStat.Stat(visible).mean[0] / 255.0
 
     @classmethod
     def _relocated_rejection_match(cls, signature, image, color):
@@ -292,6 +308,8 @@ class VisualKnowledgeMemory:
                             not self._has_rejection_color_evidence(signature, color, box)):
                         similarity = 0.0
                     if similarity < threshold and signature.kind == 'rejection':
+                        if not signature.associated_action:
+                            continue
                         prior_region = self._relocated_regions.get(signature.signature_id)
                         relocated = None
                         relocated_threshold = max(.98, threshold)
@@ -594,6 +612,19 @@ class VisualLifecycleManager:
         self.metrics = self._new_metrics()
 
     @staticmethod
+    def _capture_metadata(observation) -> tuple[float | None, bool, int | None]:
+        """Return capture provenance from the authoritative frame when present."""
+        frame = getattr(observation, "visual_frame", None)
+        frame_capture = getattr(frame, "captured_at_monotonic_s", None)
+        capture = (frame_capture if frame_capture is not None else
+                   getattr(observation, "captured_at_monotonic_s", None))
+        uncertain = bool(getattr(observation, "capture_timestamp_uncertain", False) or
+                         getattr(frame, "capture_timestamp_uncertain", False) or
+                         getattr(frame, "timestamp_uncertain", False))
+        frame_id = getattr(frame, "frame_id", getattr(frame, "frame_number", None))
+        return capture, uncertain, frame_id
+
+    @staticmethod
     def classify_text(text: str) -> str | None:
         if _SUCCESS.search(text): return "success"
         if _FAIL.search(text): return "failure"
@@ -690,12 +721,12 @@ class VisualLifecycleManager:
         program = self._recovery_program
         if program is None:
             return
-        capture = observation.captured_at_monotonic_s
+        capture, capture_uncertain, _ = self._capture_metadata(observation)
         for event in _dispatch_events(observation):
             timestamp = event.get("input_dispatch_monotonic_s")
             owner = event.get("parent_execution_id" if program.macro else "controller_id")
             if (owner != program.owner or timestamp is None or
-                    capture is None or timestamp > capture or
+                    capture is None or capture_uncertain or timestamp > capture or
                     event.get("event") not in {"keydown", "mousedown", "mousemove"}):
                 continue
             action_index = event.get("action_index")
@@ -731,7 +762,11 @@ class VisualLifecycleManager:
         if self._pending_action is None:
             return
         events = _dispatch_events(observation)
-        capture = observation.captured_at_monotonic_s
+        capture, capture_uncertain, _ = self._capture_metadata(observation)
+        # An uncertain frame boundary cannot confirm or reject a physical
+        # dispatch. Keep the pending action until a reliable observation arrives.
+        if capture_uncertain:
+            return
         matched = next((event for event in events
             if event.get("source_observation_id") == self._pending_observation_id and
                _dispatch_matches(self._pending_action, event) and capture is not None and
@@ -747,7 +782,7 @@ class VisualLifecycleManager:
             self._attempts += 1
             self._awaiting_transition = True
             self._last_dispatch_monotonic_s = matched.get("input_dispatch_monotonic_s")
-            capture = observation.captured_at_monotonic_s
+            capture, _, _ = self._capture_metadata(observation)
             dispatch = self._last_dispatch_monotonic_s
             self._last_dispatch_t = float(observation.t)
             if capture is not None and dispatch is not None:
@@ -779,7 +814,7 @@ class VisualLifecycleManager:
     def track_strategic_dispatch(self, observation, action):
         self._pending_action = action
         self._pending_observation_id = observation.observation_id
-        self._pending_capture_s = observation.captured_at_monotonic_s
+        self._pending_capture_s = self._capture_metadata(observation)[0]
 
     @staticmethod
     def _typed_action(raw, region, *, controls, lifecycle, allow_mouse, viewport):
@@ -828,8 +863,7 @@ class VisualLifecycleManager:
         ocr_after_dispatch = (self._last_dispatch_monotonic_s is None or
             ocr_timestamp_valid and ocr_capture >= self._last_dispatch_monotonic_s)
         text_state = self.classify_text(self._text) if ocr_after_dispatch else None
-        current_frame = getattr(getattr(observation, "visual_frame", None), "frame_id", None)
-        current_capture = observation.captured_at_monotonic_s
+        current_capture, capture_uncertain, current_frame = self._capture_metadata(observation)
         ranked = []
         for item in visual_matches:
             if (item.get("kind") != "lifecycle" or
@@ -892,12 +926,12 @@ class VisualLifecycleManager:
         evidence: list[str] = []
         if arbitration_reason:
             evidence.append(arbitration_reason)
-        state_evidence_capture = (visual.get("source_capture_s", observation.captured_at_monotonic_s)
+        state_evidence_capture = (visual.get("source_capture_s", current_capture)
                                   if visual else ocr_capture if text_state else None)
         state_evidence_uncertain = (bool(visual.get("source_timestamp_uncertain",
-                    observation.capture_timestamp_uncertain)) if visual else
+                    capture_uncertain)) if visual else
                     not ocr_timestamp_valid if text_state else
-                    bool(observation.capture_timestamp_uncertain))
+                    capture_uncertain)
         state_evidence_id = (visual.get("source_observation_id", observation.observation_id)
                              if visual else ocr_source.observation_id if text_state and ocr_source else
                              observation.observation_id)
@@ -937,21 +971,21 @@ class VisualLifecycleManager:
             state_evidence_confidence = .82
             evidence.append(f"fresh gameplay HUD text:{self._text_source.observation_id if self._text_source else 'unknown'}")
         capture = state_evidence_capture
-        pending_capture = capture if capture is not None else observation.captured_at_monotonic_s
+        pending_capture = capture if capture is not None else current_capture
         pending_dispatch_is_future = bool(self._pending_action and pending_capture is not None and any(
             event.get("source_observation_id") == self._pending_observation_id and
             _dispatch_matches(self._pending_action, event) and
             event.get("input_dispatch_monotonic_s") is not None and
             event["input_dispatch_monotonic_s"] > pending_capture for event in _dispatch_events(observation)))
-        positive_capture = observation.captured_at_monotonic_s
-        positive_is_current = (not observation.capture_timestamp_uncertain and
+        positive_capture = current_capture
+        positive_is_current = (not capture_uncertain and
             (self._last_dispatch_monotonic_s is None or positive_capture is not None and
              positive_capture >= self._last_dispatch_monotonic_s))
         if positive_gameplay_evidence and not pending_dispatch_is_future and positive_is_current:
             state = "active"
             capture = positive_capture
             state_evidence_capture = positive_capture
-            state_evidence_uncertain = bool(observation.capture_timestamp_uncertain)
+            state_evidence_uncertain = capture_uncertain
             state_evidence_id = observation.observation_id
             state_evidence_confidence = max(state_evidence_confidence, .95)
             evidence.append("explicit agent-visible gameplay confirmation")
@@ -1113,7 +1147,7 @@ class VisualLifecycleManager:
             if last is None or float(observation.t) - last >= self.RETRY_BACKOFF_S - 1e-9:
                 self._pending_action = action
                 self._pending_observation_id = observation.observation_id
-                self._pending_capture_s = observation.captured_at_monotonic_s
+                self._pending_capture_s = current_capture
             else:
                 action = None
         control_required = state != "active" and (

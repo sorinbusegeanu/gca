@@ -20,7 +20,7 @@ Value: `{"aggregate": 0.0709691545739081, "errors": [], "expected_aggregate": 0.
 ### B-04 — Reference benchmark compatibility: PASS
 Expected: Comparisons identify protocol-compatible references.
 Observed: Selected references are correctly marked compatible or contextual.
-Value: `[{"classification": "controlled_comparison", "compatible": true, "reference": "V8.8.3"}, {"classification": "historical_context", "compatible": false, "reference": "V8.1b"}]`
+Value: `[{"classification": "controlled_comparison", "compatible": true, "reference": "V8.8.5"}, {"classification": "historical_context", "compatible": false, "reference": "V8.1b"}]`
 
 ### T-01 — Trace schema integrity: PASS
 Expected: Trace events are valid JSON objects with required fields.
@@ -96,10 +96,11 @@ Expected: Recorded lifecycle starts resolve to completion, cancellation or expli
 Observed: Recorded requests and proposals reconcile to response/lifecycle events.
 Value: `{"missing_terminals": [], "proposals": 76, "requests": 95, "responses": 95, "unmatched": 0}`
 
-### R-08 — Input ownership and cleanup: WARNING
+### R-08 — Input ownership and cleanup: INSUFFICIENT_EVIDENCE
 Expected: Input is owned by one executor and all held inputs are released at episode end.
-Observed: Inputs remained held at the end of recorded trace.
-Value: `{"held_at_end": {"20261203_2006_r01_cavebots": ["ArrowDown"]}, "owner_conflicts": 0}`
+Observed: Legacy cleanup was marked complete without per-input release outcomes; final held-input state is unverified.
+Value: `{"held_at_end": {"20261203_2006_r01_cavebots": ["ArrowDown"]}, "legacy_cleanup_unverified": 1, "owner_conflicts": 0, "release_failures": 0}`
+Evidence: `episodes/20261203_2006_r01_cavebots/trace.jsonl` event `f3749bf92d5f4163b6dfff5e8e8cdf61` at `301.7239854170184s`.
 
 ### R-09 — Action starvation: INSUFFICIENT_EVIDENCE
 Expected: Valid gameplay opportunities do not go unserved for prolonged intervals.
@@ -156,22 +157,10 @@ Expected: Responses stay within their request deadline and any configured latenc
 Observed: Latency distributions exclude cancellations. Outliers exceed a recorded deadline or configured latency limit.
 Value: `{"deadline_comparisons": 93, "games": {"asteroid_capitalist": {"count": 25, "median_s": 6.231497, "p95_s": 17.75588}, "blarglike": {"count": 18, "median_s": 6.0352715, "p95_s": 37.80917}, "cavebots": {"count": 22, "median_s": 6.4232585, "p95_s": 26.183075}, "off_line": {"count": 28, "median_s": 6.0061535, "p95_s": 18.333422}}, "outliers": 0, "threshold_s": null}`
 
-### F2-01 — Screenshot availability and integrity: FAIL
+### F2-01 — Screenshot availability and integrity: PASS
 Expected: Referenced observation screenshots exist and decode.
-Observed: Decoded distinct observation screenshot references.
-Value: `{"failed_references": ["evidence/frame_00000005.jpg", "evidence/frame_00000007.jpg", "evidence/frame_00000009.jpg", "evidence/frame_00000011.jpg", "evidence/frame_00000013.jpg", "evidence/frame_00000015.jpg", "evidence/frame_00000017.jpg", "evidence/frame_00000019.jpg", "evidence/frame_00000021.jpg", "evidence/frame_00000022.jpg", "evidence/frame_00000024.jpg", "evidence/frame_00000026.jpg"], "inspected": 5952, "missing_or_invalid": 5552}`
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `3aa9353a20af4b02908948865cd9f918` at `1.114662423991831s`.
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `f070bd6ade764f6bb27452c7a75f7240` at `1.33225201498135s`.
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `889cb85643514ad5a68a93590269ebe7` at `1.514574000990251s`.
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `4363b9b8ef6e4f7ea7d9580346592eeb` at `1.7129490259976592s`.
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `dbcde7f2fc1941efacf63244a80d65b9` at `1.9138412559987046s`.
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `b26bd8c38ff34c32abe798924ca61f7e` at `2.113860201992793s`.
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `66a3fbb4c727468d9dfbd1048d6b350c` at `2.3140780630055815s`.
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `05a3b2004bc1446cadb6b89a481509af` at `2.5308345459925476s`.
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `34fc009ed8d344daaaf5ba68b89a2296` at `2.7146634660020936s`.
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `3c69b6341a2c474e9b20ab68feb1a996` at `2.918412686994998s`.
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `d9e62d82fc30477a970b701de95fbfe4` at `3.117380797979422s`.
-Evidence: `episodes/20261203_2006_r01_asteroid_capitalist/trace.jsonl` event `dfe9f3efe8a34bf9a617f611b23e7813` at `3.3323143019806594s`.
+Observed: Decoded screenshot references still retained at episode completion; explicit evictions are expected.
+Value: `{"failed_references": [], "inspected": 400, "intentionally_evicted": 5552, "missing_or_invalid": 0}`
 
 ### F1-01 — Primary objective initialization: PASS
 Expected: Each episode using structured objectives commits a primary objective.
@@ -180,7 +169,7 @@ Value: `{"episodes_with_decisions": 4, "first_recorded_s_by_episode": {"20261203
 
 ### E-01 — Lifecycle uncertainty: WARNING
 Expected: The fraction of observed lifecycle time in uncertain or unknown states stays below the configured limit.
-Observed: No recovery exhaustion branch exceeded configured thresholds (duration <= 0.500; success >= 0.200 after 3 attempts).
+Observed: asteroid_capitalist: uncertain/unknown 299.600/299.600s=1.000 > 0.500 (uncertainty branch); blarglike: uncertain/unknown 298.201/299.600s=0.995 > 0.500 (uncertainty branch); cavebots: uncertain/unknown 299.606/299.606s=1.000 > 0.500 (uncertainty branch)
 Value: `{"asteroid_capitalist": {"fraction": 1.0, "lifecycle_s": 299.5997, "observed_s": 299.5997}, "blarglike": {"fraction": 0.9953284394764887, "lifecycle_s": 299.60010000000005, "observed_s": 298.20050000000003}, "cavebots": {"fraction": 1.0, "lifecycle_s": 299.6059, "observed_s": 299.6059}, "off_line": {"fraction": 0.0, "lifecycle_s": 299.5995, "observed_s": 0}}`
 Evidence: `None` event `None` at `Nones`.
 Evidence: `None` event `None` at `Nones`.
@@ -262,7 +251,7 @@ Value: `{"aligned": [], "directional_agreement": null, "horizon_s": 15.0, "minim
 | F1-04 | Intermediate objectives have observable completion criteria | Unimplemented | — | — |
 | F1-05 | Objective changes have supporting evidence | Unimplemented | — | — |
 | F1-06 | Completed or obsolete objectives are retired appropriately | Unimplemented | — | — |
-| F2-01 | Screenshot availability and integrity | Covered | F2-01 | FAIL |
+| F2-01 | Screenshot availability and integrity | Covered | F2-01 | PASS |
 | F2-02 | Screenshot freshness at decision time | Partial | F2-02 | PASS |
 | F2-03 | Repeated or frozen screenshots | Unimplemented | — | — |
 | F2-04 | Black, blank or loading-screen persistence | Unimplemented | — | — |
@@ -309,10 +298,10 @@ Value: `{"aligned": [], "directional_agreement": null, "horizon_s": 15.0, "minim
 | F7-03 | Screenshot capture latency | Covered | R-01 | PASS |
 | F7-04 | Decision computation latency | Covered | R-02 | PASS |
 | F7-05 | Observation-to-action latency | Covered | R-03 | PASS |
-| F7-06 | Exclusive execution ownership | Partial | R-08 | WARNING |
+| F7-06 | Exclusive execution ownership | Missing evidence | R-08 | INSUFFICIENT_EVIDENCE |
 | F7-07 | Intended versus dispatched input consistency | Partial | F7-07 | PASS |
 | F7-08 | Execution completion and cancellation | Partial | R-07 | PASS |
-| F7-09 | Key and mouse release correctness | Partial | R-08 | WARNING |
+| F7-09 | Key and mouse release correctness | Missing evidence | R-08 | INSUFFICIENT_EVIDENCE |
 | F7-10 | Action duration and repeat timing | Unimplemented | — | — |
 | F7-11 | Fallback execution after failures | Unimplemented | — | — |
 | F7-12 | Episode termination and runtime resource cleanup | Unimplemented | — | — |

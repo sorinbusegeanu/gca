@@ -472,8 +472,10 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                             'normalized_score', 'duration_s', 'model_calls', 'tokens', 'effective_actions',
                             'execution_errors', 'decision_timeouts', 'latency_s')}
                             for game, row in stable_data.get('benchmark', {}).get('games', {}).items()}},
-                'checks': [{k: row.get(k) for k in ('check_id', 'status', 'severity', 'description',
-                           'explanation', 'evidence')} for row in stable_data.get('checks', [])],
+                'checks': [{**{k: row.get(k) for k in ('check_id', 'status', 'severity', 'description',
+                           'explanation', 'evidence')},
+                           'observed': _compact_metric(row.get('observed'))}
+                           for row in stable_data.get('checks', [])],
                 'references': stable_data.get('references'),
                 'per_game': {game: {k: _compact_metric(row.get(k)) for k in ('episode_id', 'benchmark_metrics',
                     'lifecycle_state_percent', 'lifecycle_transitions', 'active_gameplay_s',
