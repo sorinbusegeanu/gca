@@ -601,9 +601,14 @@ class TacticalWorker:
             response_mode=self.config.response_mode)
         if self.config.response_mode == "numeric":
             parse_tactical_alias(text, 0)
-        elif parse_tactical_response(text, set(), mode="structured").get("kind") != "abstain":
-            raise ValueError("tactical structured warmup must safely abstain")
-        return {"latency_s": time.monotonic() - started, "response": text.strip()}
+            response_kind = "abstain"
+        else:
+            # Warm-up only checks transport and schema validity. The response is
+            # discarded and cannot reach arbitration or the input executor.
+            parsed = parse_tactical_response(text, set(), mode="structured")
+            response_kind = str(parsed["kind"])
+        return {"latency_s": time.monotonic() - started, "response": text.strip(),
+                "response_kind": response_kind}
 
     def reset_episode(self, episode_id: str | None = None) -> None:
         if self._task is not None and not self._task.done():

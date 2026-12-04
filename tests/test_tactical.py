@@ -324,6 +324,20 @@ class _FakeClient:
         pass
 
 
+def test_structured_warmup_accepts_valid_discarded_proposal_without_executing_it():
+    async def scenario():
+        client = _FakeClient(response='{"kind":"move","direction":"right"}')
+        worker = TacticalWorker(TacticalConfig(enabled=True, response_mode="structured"), client)
+        result = await worker.warmup()
+        assert result["response_kind"] == "move"
+        assert len(client.calls) == 1
+        assert client.calls[0]["candidate_count"] == 0
+        assert worker.recommendation is None
+        assert worker.available
+        await worker.close()
+    asyncio.run(scenario())
+
+
 def test_worker_recommendation_is_fresh_contextual_and_consumed_once():
     async def scenario():
         client = _FakeClient()
