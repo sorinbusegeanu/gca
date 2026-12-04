@@ -150,6 +150,114 @@ def test_template_tracker_preserves_source_size_and_finds_multiple_instances(tmp
         (22, 14), (70, 14)}
 
 
+def test_template_is_scaled_from_source_screenshot_to_detector_resolution(tmp_path):
+    source = Image.new("RGB", (200, 100), "black")
+    patch = Image.new("RGB", (50, 40), "black")
+    draw = ImageDraw.Draw(patch)
+    draw.rectangle((3, 4, 16, 18), fill="white")
+    draw.line((27, 5, 45, 33), fill="white", width=3)
+    source.paste(patch, (50, 20))
+    path = tmp_path / "source-resolution.png"
+    source.save(path)
+    detector_patch = patch.resize((25, 20), Image.Resampling.BILINEAR)
+    frame = Image.new("RGB", (100, 50), "black")
+    frame.paste(detector_patch, (32, 14))
+    description = VisualEntityDescription("scaled", "target", min_area=300,
+        max_area=700, recognition_method="template", template_screenshot=str(path),
+        template_region=(.25, .2, .25, .4), template_threshold=.9)
+    matches = ObjectTracker._template_matches(frame, description, 0, 0,
+        source_processing_size=(100, 50))
+    assert any(abs(item.centroid[0] - 44.5) <= 2 and
+               abs(item.centroid[1] - 24) <= 2 for item in matches)
+
+
+def test_template_matching_keeps_multiple_objects_and_search_boundaries(tmp_path):
+    template = Image.new("RGB", (12, 12), "black")
+    draw = ImageDraw.Draw(template)
+    draw.rectangle((1, 2, 4, 9), fill="white")
+    draw.line((7, 1, 10, 10), fill="white", width=1)
+    path = tmp_path / "boundary-multiple.png"
+    template.save(path)
+    frame = Image.new("RGB", (96, 64), "black")
+    frame.paste(template, (0, 0))
+    frame.paste(template, (84, 52))
+    frame.paste(template, (40, 24))
+    description = VisualEntityDescription("multi", "target", min_area=100,
+        max_area=200, recognition_method="template", template_screenshot=str(path),
+        template_region=(0, 0, 1, 1), template_threshold=.98)
+    matches = ObjectTracker._template_matches(frame, description, 0, 0)
+    centroids = [item.centroid for item in matches]
+    for expected in ((6, 6), (90, 58), (46, 30)):
+        assert any(abs(x - expected[0]) <= 1 and abs(y - expected[1]) <= 1
+                   for x, y in centroids)
+
+
+def test_entity_worker_discards_frame_from_obsolete_capture_scene(tmp_path):
+    from io import BytesIO
+    from types import SimpleNamespace
+    import threading
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.hybrid import HybridHarness
+
+    image = Image.new("RGB", (32, 24), "black")
+    data = BytesIO(); image.save(data, format="PNG")
+    frame = preprocess_frame(CapturedFrame(1, "episode", 1.0, 1.0, data.getvalue(),
+        source_format="png", source_scene_id="old-scene", source_lifecycle_state="active"))
+    assert frame.source_scene_id == "old-scene"
+    assert frame.source_lifecycle_state == "active"
+    description = VisualEntityDescription("object", "target", min_area=1)
+    harness = SimpleNamespace(visual_entity_descriptions=[description],
+        visual_entity_trackers={"object": ObjectTracker()}, _entity_detection_results={},
+        _entity_worker_lock=threading.RLock(), entity_worker=None, scene_id="new-scene",
+        lifecycle_manager=SimpleNamespace(state="active"), explorer=SimpleNamespace(viewport=(32, 24)),
+        entity_detector_budget=2, entity_detector_budget_s=.02, _entity_detector_cursor=0)
+    entities, _ = HybridHarness._process_visual_entity_frame(harness, frame)
+    assert entities == []
+    assert harness._entity_detection_results == {}
+
+
+def test_entity_freshness_uses_original_source_observation_timestamp():
+    import time
+    from harnesses.hybrid import HybridHarness
+    now = time.monotonic()
+    row = {"captured_at_monotonic_s": now - .7}
+    assert not HybridHarness._entity_row_is_fresh(row, now)
+    row["captured_at_monotonic_s"] = now - .2
+    assert HybridHarness._entity_row_is_fresh(row, now)
+
+
+def test_pending_template_searches_leave_round_robin_detector_slots():
+    from io import BytesIO
+    from types import SimpleNamespace
+    import threading
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.hybrid import HybridHarness
+
+    image = Image.new("RGB", (32, 24), "black")
+    data = BytesIO(); image.save(data, format="PNG")
+    descriptions = [VisualEntityDescription(f"entity{i}", "target", min_area=1)
+        for i in range(6)]
+    calls = {item.entity_type: 0 for item in descriptions}
+    class FakeTracker:
+        def __init__(self, pending=False):
+            self._template_progress = {"pending": {"source_timestamp_s": 1.0}} if pending else {}
+        def update(self, _image, description, **_kwargs):
+            calls[description.entity_type] += 1
+            return []
+    harness = SimpleNamespace(visual_entity_descriptions=descriptions,
+        visual_entity_trackers={item.entity_type: FakeTracker(item.entity_type == "entity5")
+            for item in descriptions}, _entity_detection_results={},
+        _entity_worker_lock=threading.RLock(), entity_worker=None, scene_id="scene",
+        lifecycle_manager=SimpleNamespace(state="active"), explorer=SimpleNamespace(viewport=(32, 24)),
+        entity_detector_budget=4, entity_detector_budget_s=.05, _entity_detector_cursor=0)
+    frame = preprocess_frame(CapturedFrame(1, "episode", 1.0, 1.0, data.getvalue(),
+        source_format="png", source_scene_id="scene", source_lifecycle_state="active"))
+    HybridHarness._process_visual_entity_frame(harness, frame)
+    assert calls["entity5"] == 1
+    assert sum(calls[name] for name in calls if name != "entity5") >= 2
+    assert harness._entity_detector_cursor != 0
+
+
 def test_template_tracker_searches_beyond_first_256_positions(tmp_path):
     template = Image.new("RGB", (10, 10), "black")
     draw = ImageDraw.Draw(template)
@@ -172,11 +280,12 @@ def test_template_search_resumes_after_deadline(tmp_path, monkeypatch):
     template = Image.new("RGB", (10, 10), "black")
     draw = ImageDraw.Draw(template); draw.rectangle((1, 1, 3, 7), fill="white")
     draw.line((6, 2, 8, 8), fill="white", width=1)
-    path = tmp_path / "resume-template.png"; template.save(path)
+    source = Image.new("RGB", (120, 120), "black"); source.paste(template, (40, 40))
+    path = tmp_path / "resume-template.png"; source.save(path)
     frame = Image.new("RGB", (120, 120), "black"); frame.paste(template, (103, 103))
     description = VisualEntityDescription("resume", "target", min_area=64,
         max_area=256, recognition_method="template", template_screenshot=str(path),
-        template_region=(0, 0, 1, 1), template_threshold=.99)
+        template_region=(40/120, 40/120, 10/120, 10/120), template_threshold=.99)
     tracker = ObjectTracker()
     first = tracker.update(frame, description, observation_id="o1", timestamp_s=1,
         deadline_s=time.perf_counter() - 1)
@@ -196,10 +305,11 @@ def test_template_search_discards_partial_results_from_stale_source_frame(tmp_pa
     import time
     template = Image.new("RGB", (10, 10), "black")
     ImageDraw.Draw(template).rectangle((1, 1, 8, 8), fill="white")
-    path = tmp_path / "stale-template.png"; template.save(path)
+    source = Image.new("RGB", (120, 120), "black"); source.paste(template, (40, 40))
+    path = tmp_path / "stale-template.png"; source.save(path)
     description = VisualEntityDescription("stale", "target", min_area=32,
         max_area=160, recognition_method="template", template_screenshot=str(path),
-        template_region=(0, 0, 1, 1), template_threshold=.99)
+        template_region=(40/120, 40/120, 10/120, 10/120), template_threshold=.99)
     first = Image.new("RGB", (120, 120), "black"); first.paste(template, (100, 100))
     second = Image.new("RGB", (120, 120), "black"); second.paste(template, (20, 20))
     tracker = ObjectTracker()
@@ -217,11 +327,12 @@ def test_template_search_completes_within_freshness_window_and_budget(tmp_path):
     import time
     template = Image.new("RGB", (16, 16), "black")
     draw = ImageDraw.Draw(template); draw.rectangle((2, 2, 5, 12), fill="white")
-    path = tmp_path / "budgeted-template.png"; template.save(path)
+    source = Image.new("RGB", (512, 512), "black"); source.paste(template, (40, 40))
+    path = tmp_path / "budgeted-template.png"; source.save(path)
     frame = Image.new("RGB", (512, 512), "black"); frame.paste(template, (400, 400))
     description = VisualEntityDescription("budgeted", "target", min_area=40,
         max_area=500, recognition_method="template", template_screenshot=str(path),
-        template_region=(0, 0, 1, 1), template_threshold=.9)
+        template_region=(40/512, 40/512, 16/512, 16/512), template_threshold=.9)
     tracker = ObjectTracker()
     matches = []
     for index in range(13):
@@ -391,6 +502,7 @@ def test_obsolete_health_measurement_is_ignored_and_recovery_exhaustion_is_not_d
 
 
 def test_hybrid_configured_perception_feeds_cpu_candidates(tmp_path):
+    import time
     from types import SimpleNamespace
     from harnesses.base import HarnessObservation
     from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
@@ -410,8 +522,9 @@ def test_hybrid_configured_perception_feeds_cpu_candidates(tmp_path):
         capabilities=SimpleNamespace(dynamic_cpu_candidates=True, semantic_learning=True),
         objective_reward_engine=SimpleNamespace(last_measurements=[], indicators={}),
         lifecycle_manager=SimpleNamespace(state="active"))
+    captured_at = time.monotonic()
     observation = HarnessObservation(step_index=1, t=1, screenshot_path=path,
-        episode_id="ep", observation_id="obs-1", captured_at_monotonic_s=1.0)
+        episode_id="ep", observation_id="obs-1", captured_at_monotonic_s=captured_at)
     from harnesses.hybrid import adapt_v81_minimal_response
     discovery = adapt_v81_minimal_response({"visual_entities": [{
         "entity_type": "orb", "semantic_role": "resource", "source_observation_id": "obs-1",

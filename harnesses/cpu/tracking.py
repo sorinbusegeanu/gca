@@ -163,6 +163,7 @@ class ObjectTracker:
         self._track_scene_id = scene_id
         self._track_geometry = geometry
         self._has_track_context = True
+        detector_size = image.size
         offset_x = offset_y = 0
         if description.region is not None:
             rx, ry, rw, rh = description.region
@@ -195,7 +196,8 @@ class ObjectTracker:
             source_observation_id = str(progress["source_observation_id"])
             source_timestamp_s = float(progress["source_timestamp_s"])
             components = self._template_matches(image, description, offset_x, offset_y,
-                deadline_s=deadline_s, progress=progress)
+                deadline_s=deadline_s, progress=progress,
+                source_processing_size=detector_size)
             if not progress.get("complete", False):
                 return list(self.tracks.values())
             self._template_progress.pop(description.entity_type, None)
@@ -243,7 +245,8 @@ class ObjectTracker:
     def _template_matches(image: Image.Image, description: VisualEntityDescription,
                           offset_x: int, offset_y: int,
                           deadline_s: float | None = None,
-                          progress: dict[str, Any] | None = None) -> list[VisualComponent]:
+                          progress: dict[str, Any] | None = None,
+                          source_processing_size: tuple[int, int] | None = None) -> list[VisualComponent]:
         if not description.template_screenshot or not description.template_region:
             if progress is not None:
                 progress["complete"] = True
@@ -271,6 +274,16 @@ class ObjectTracker:
                 progress["complete"] = True
                 progress["invalid_reason"] = "search_region_too_small"
             return []
+        # Discovery templates are stored at source screenshot resolution while
+        # detector frames may be reduced (for example, to 512x512 pixels).
+        # Bring the template into the detector's frame coordinate space before
+        # applying the small scale pyramid for genuine gameplay size changes.
+        if source_processing_size is not None:
+            processing_width, processing_height = source_processing_size
+            expected_w = max(1, round(template.width * processing_width / max(1, template_image.width)))
+            expected_h = max(1, round(template.height * processing_height / max(1, template_image.height)))
+            if (expected_w, expected_h) != template.size:
+                template = template.resize((expected_w, expected_h), Image.Resampling.BILINEAR)
         coarse_scale = 2
         coarse_roi = roi.resize((max(1, width // coarse_scale),
                                  max(1, height // coarse_scale)), Image.Resampling.BILINEAR)
@@ -317,9 +330,15 @@ class ObjectTracker:
             coarse_candidate = candidate.resize((max(3, tw//coarse_scale),
                 max(3, th//coarse_scale)), Image.Resampling.BILINEAR)
             coarse_tw, coarse_th = coarse_candidate.size
-            step_x, step_y = max(4, coarse_tw), max(4, coarse_th)
-            grid_x = range(0, coarse_roi.width-coarse_tw+1, step_x)
-            grid_y = range(0, coarse_roi.height-coarse_th+1, step_y)
+            step_x, step_y = max(2, coarse_tw // 2), max(2, coarse_th // 2)
+            def covered_positions(limit: int, window: int, step: int) -> tuple[int, ...]:
+                last = max(0, limit - window)
+                values = list(range(0, last + 1, step))
+                if not values or values[-1] != last:
+                    values.append(last)
+                return tuple(values)
+            grid_x = covered_positions(coarse_roi.width, coarse_tw, step_x)
+            grid_y = covered_positions(coarse_roi.height, coarse_th, step_y)
             grid_width, grid_count = len(grid_x), len(grid_x) * len(grid_y)
             coarse_pixels = coarse_roi.load()
             candidate_pixels = coarse_candidate.load()
@@ -347,7 +366,7 @@ class ObjectTracker:
                 similarity = (1.0-diff/255.0) * contrast
                 if similarity >= max(.25, description.template_threshold-.65):
                     state["coarse_hits"].append((scale_index, similarity,
-                        x*coarse_scale, y*coarse_scale))
+                        min(width - tw, x*coarse_scale), min(height - th, y*coarse_scale)))
                     scale_hits = [row for row in state["coarse_hits"] if row[0] == scale_index]
                     if len(scale_hits) > 512:
                         if deadline_s is not None and time.perf_counter() >= deadline_s:
@@ -365,7 +384,10 @@ class ObjectTracker:
             state["refine_regions"] = []
         if state["phase"] == "select_refine_regions":
             regions = state["refine_regions"]
-            max_peaks = 2 if width * height <= 200_000 else 1
+            # Coarse hits overlap heavily. Keep enough distinct peaks for
+            # several objects while bounding the expensive full-resolution
+            # refinement work for each scale.
+            max_peaks = 8
             while int(state["region_scale_cursor"]) < len(scales):
                 scale_index = int(state["region_scale_cursor"])
                 if deadline_s is not None and time.perf_counter() >= deadline_s:
@@ -383,19 +405,36 @@ class ObjectTracker:
                     state["region_hits"] = scale_hits
                 hits = state["region_hits"]
                 peaks = state["region_peaks"]
-                while int(state["region_hit_cursor"]) < len(hits) and len(peaks) < max_peaks:
+                while int(state["region_hit_cursor"]) < len(hits):
                     if deadline_s is not None and time.perf_counter() >= deadline_s:
                         return []
                     _, _, x, y = hits[int(state["region_hit_cursor"])]
                     state["region_hit_cursor"] = int(state["region_hit_cursor"]) + 1
-                    if all(math.dist((x, y), (px, py)) > max(tw, th)*.7 for px, py in peaks):
-                        peaks.append((x, y))
+                    nearby = [index for index, peak in enumerate(peaks)
+                        if math.dist((x, y), (peak[0], peak[1])) <= max(tw, th)*.9]
+                    if nearby:
+                        # Preserve the full coarse-hit cluster around a peak.
+                        # A slightly lower-scoring hit can still be closer to
+                        # the true object edge after image resampling.
+                        index = nearby[0]
+                        px, py, x0, y0, x1, y1 = peaks[index]
+                        peaks[index] = (px, py, min(x0, x), min(y0, y),
+                                        max(x1, x), max(y1, y))
+                    elif len(peaks) < max_peaks:
+                        peaks.append((x, y, x, y, x, y))
                 while int(state["region_peak_cursor"]) < len(peaks):
                     if deadline_s is not None and time.perf_counter() >= deadline_s:
                         return []
-                    cx, cy = peaks[int(state["region_peak_cursor"])]
-                    regions.append((scale_index, max(0, cy-th), min(height-th, cy+th),
-                        max(0, cx-tw), min(width-tw, cx+tw)))
+                    cx, cy, cluster_x0, cluster_y0, cluster_x1, cluster_y1 = peaks[
+                        int(state["region_peak_cursor"])]
+                    # Coarse grid spacing is half a half-resolution template;
+                    # localization error is therefore at most roughly a
+                    # quarter of a target template. Refine that bounded
+                    # neighborhood instead of multiplying work by four.
+                    margin_x, margin_y = max(1, (tw + 3) // 4), max(1, (th + 3) // 4)
+                    regions.append((scale_index,
+                        max(0, cluster_y0-margin_y), min(height-th, cluster_y1+margin_y),
+                        max(0, cluster_x0-margin_x), min(width-tw, cluster_x1+margin_x)))
                     state["region_peak_cursor"] = int(state["region_peak_cursor"]) + 1
                 state["region_scale_cursor"] = scale_index + 1
                 state["region_hits"] = None

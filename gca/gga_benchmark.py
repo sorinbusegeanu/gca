@@ -1613,6 +1613,9 @@ async def _run_game(
                           harness.capabilities.continuous_capture else "periodic"),
         ))
         if isinstance(harness, HybridHarness):
+            manager._screenshotter.visual_context_provider = lambda: (
+                getattr(harness, "scene_id", None),
+                getattr(getattr(harness, "lifecycle_manager", None), "state", None))
             if ram_store is not None:
                 harness._materialize_screenshot_paths = ram_store.materialize_paths
                 harness._ram_screenshot_store = ram_store

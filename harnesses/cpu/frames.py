@@ -29,6 +29,8 @@ class CapturedFrame:
     source: str = "cdp_screencast"
     cdp_timestamp: float | None = None
     timestamp_uncertainty_s: float | None = None
+    source_scene_id: str | None = None
+    source_lifecycle_state: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +50,8 @@ class VisualFrame:
     source: str = "cdp_screencast"
     cdp_timestamp: float | None = None
     timestamp_uncertainty_s: float | None = None
+    source_scene_id: str | None = None
+    source_lifecycle_state: str | None = None
 
     @property
     def grayscale_size(self) -> tuple[int, int]:
@@ -89,7 +93,8 @@ def preprocess_frame(frame: CapturedFrame, *, timestamp_uncertain: bool = False)
         bytes(frame.compressed_rgb), rgb.tobytes(), canvas.tobytes(), original_size,
         (left, top, left + out_w, top + out_h), timestamp_uncertain,
         frame.source_format, frame.source, frame.cdp_timestamp,
-        frame.timestamp_uncertainty_s)
+        frame.timestamp_uncertainty_s, frame.source_scene_id,
+        frame.source_lifecycle_state)
 
 
 T = TypeVar("T")

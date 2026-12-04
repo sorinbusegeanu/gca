@@ -5977,8 +5977,9 @@ class HybridHarness:
                 semantic_learning=self.capabilities.semantic_learning)
             return
         entities = None
+        decision_time = time.monotonic()
         if getattr(self, "_entity_worker_enabled", False) and observation.visual_frame is not None:
-            result = (self.entity_worker.latest(episode_id=observation.episode_id, max_age_s=.35,
+            result = (self.entity_worker.latest(episode_id=observation.episode_id, max_age_s=.6,
                         not_after_monotonic_s=observation.captured_at_monotonic_s or observation.t)
                       if self.entity_worker else None)
             if (result is not None and result.episode_id == observation.episode_id and
@@ -5987,7 +5988,8 @@ class HybridHarness:
                 revisions = getattr(self, "_entity_detector_revisions", {})
                 entities = [dict(row) for row in result.payload
                             if isinstance(row, dict) and row.get("scene_id") == scene_id and
-                            row.get("detector_revision") == revisions.get(str(row.get("entity_type")))]
+                            row.get("detector_revision") == revisions.get(str(row.get("entity_type"))) and
+                            HybridHarness._entity_row_is_fresh(row, decision_time)]
             else:
                 entities = []
         if entities is None and getattr(self, "_entity_worker_enabled", False):
@@ -6004,6 +6006,8 @@ class HybridHarness:
                     observation.episode_id or "legacy", captured, captured,
                     buffer.getvalue(), source_format="png", source="legacy_path"))
             entities = HybridHarness._process_visual_entity_frame(self, frame)[0] if frame else []
+        entities = [item for item in entities
+                    if HybridHarness._entity_row_is_fresh(item, decision_time)]
         matched_labels = [normalize_lifecycle_label(row.get("label"))
             for row in (visual_matches or ()) if row.get("kind") == "lifecycle"]
         lifecycle = matched_labels[0] if matched_labels else self.lifecycle_manager.state
@@ -6115,8 +6119,15 @@ class HybridHarness:
             worker = getattr(self, "entity_worker", None)
             if worker is not None and worker.episode_id != frame.episode_id:
                 return [], 0.0
-            scene_id = getattr(self, "scene_id", None)
-            lifecycle_state = getattr(getattr(self, "lifecycle_manager", None), "state", None)
+            current_scene_id = getattr(self, "scene_id", None)
+            scene_id = getattr(frame, "source_scene_id", None) or current_scene_id
+            # Queued work from a prior scene must never be relabelled with the
+            # scene that happens to be current when the worker gets to it.
+            if (getattr(frame, "source_scene_id", None) is not None and
+                    frame.source_scene_id != current_scene_id):
+                return [], .5
+            lifecycle_state = (getattr(frame, "source_lifecycle_state", None) or
+                getattr(getattr(self, "lifecycle_manager", None), "state", None))
             descriptions = tuple(item for item in self.visual_entity_descriptions
                 if (not item.applicable_scenes or scene_id in item.applicable_scenes) and
                    (not item.applicable_lifecycle_states or
@@ -6134,23 +6145,46 @@ class HybridHarness:
                      self.visual_entity_trackers[item.entity_type]._template_progress.values()),
                     default=0.0))
                 pending_types = {item.entity_type for item in pending}
-                scheduled = (pending + [item for item in rotated
-                    if item.entity_type not in pending_types])[:detector_budget]
+                if len(descriptions) == 1:
+                    scheduled = rotated[:1]
+                    round_robin_types = {scheduled[0].entity_type}
+                elif detector_budget == 1:
+                    # Alternate pending-search service with ordinary rotation
+                    # so a single-slot budget cannot starve either class.
+                    turn = int(getattr(self, "_entity_detector_schedule_tick", 0))
+                    self._entity_detector_schedule_tick = turn + 1
+                    if pending and turn % 2 == 0:
+                        scheduled = pending[:1]
+                        round_robin_types = set()
+                    else:
+                        scheduled = rotated[:1]
+                        round_robin_types = {scheduled[0].entity_type}
+                else:
+                    pending_slots = min(len(pending), max(1, detector_budget // 2))
+                    pending_selected = pending[:pending_slots]
+                    remaining_slots = detector_budget - len(pending_selected)
+                    round_robin = [item for item in rotated
+                        if item.entity_type not in {row.entity_type for row in pending_selected}]
+                    rr_selected = round_robin[:remaining_slots]
+                    scheduled = pending_selected + rr_selected
+                    round_robin_types = {item.entity_type for item in rr_selected}
             else:
                 scheduled = ()
+                round_robin_types = set()
             processed_detectors = 0
+            round_robin_processed = 0
+            round_robin_advance = 0
             detector_deadline_s = max(.001, float(getattr(self, "entity_detector_budget_s", .012)))
             detector_loop_started = time.perf_counter()
             processing_deadline = detector_loop_started + detector_deadline_s
+            detector_slice_s = detector_deadline_s / max(1, len(scheduled))
             scale_x = self.explorer.viewport[0] / max(1, image.width)
             scale_y = self.explorer.viewport[1] / max(1, image.height)
             for description in scheduled:
-                if (processed_detectors and
-                        time.perf_counter() >= processing_deadline):
+                if time.perf_counter() >= processing_deadline:
                     break
                 tracker = self.visual_entity_trackers.get(description.entity_type)
                 if tracker is None:
-                    processed_detectors += 1
                     continue
                 scaled_description = description
                 if image.size != original_size:
@@ -6160,16 +6194,24 @@ class HybridHarness:
                         max_area=(max(1, round(description.max_area * area_scale))
                                   if description.max_area is not None else None))
                 try:
+                    detector_deadline = min(processing_deadline,
+                        time.perf_counter() + detector_slice_s)
                     tracks = tracker.update(image, scaled_description,
                         observation_id=f"frame:{frame.episode_id}:{frame.frame_id}",
                         timestamp_s=frame.captured_at_monotonic_s, scene_id=scene_id,
-                        deadline_s=processing_deadline, frame_id=frame.frame_id)
+                        deadline_s=detector_deadline, frame_id=frame.frame_id)
                 except Exception:
                     logger.exception("entity detector failed: type=%s episode=%s frame=%s",
                         description.entity_type, frame.episode_id, frame.frame_id)
                     processed_detectors += 1
                     continue
                 processed_detectors += 1
+                if description.entity_type in round_robin_types:
+                    round_robin_processed += 1
+                    for position, rotated_item in enumerate(rotated):
+                        if rotated_item.entity_type == description.entity_type:
+                            round_robin_advance = position + 1
+                            break
                 for track in tracks:
                     if track.confidence >= .35:
                         # Tracker coordinates are in the bounded processing
@@ -6204,8 +6246,8 @@ class HybridHarness:
                 # their own last valid result until their tracks age out.
                 self._entity_detection_results[description.entity_type] = [
                     row for row in entities if row["entity_type"] == description.entity_type]
-            if descriptions and processed_detectors:
-                self._entity_detector_cursor = (detector_start + processed_detectors) % len(descriptions)
+            if descriptions and round_robin_processed:
+                self._entity_detector_cursor = (detector_start + round_robin_advance) % len(descriptions)
             now = frame.captured_at_monotonic_s
             combined = []
             valid_types = {item.entity_type for item in descriptions}
@@ -6220,6 +6262,17 @@ class HybridHarness:
                     if row.get("episode_id") == frame.episode_id and age <= .6:
                         combined.append({**row, "freshness_s": age})
         return combined, 1.0 if combined else .5
+
+    @staticmethod
+    def _entity_row_is_fresh(row: dict[str, Any], decision_time_s: float, *,
+                             max_age_s: float = .6) -> bool:
+        try:
+            source_time = float(row.get("captured_at_monotonic_s",
+                row.get("track_timestamp_s", row.get("timestamp_s"))))
+        except (TypeError, ValueError):
+            return False
+        age = decision_time_s - source_time
+        return -0.001 <= age <= max_age_s
 
     def enable_visual_workers(self) -> tuple[VisualAlgorithmWorker, ...]:
         if self.explorer.assessor.worker is None or not self.explorer.assessor.worker.is_alive:
@@ -6256,6 +6309,7 @@ class HybridHarness:
             if (row.get("episode_id") != episode_id or row.get("scene_id") != self.scene_id or
                     (latest_observation_time is not None and
                      float(row.get("captured_at_monotonic_s", seen_at)) > latest_observation_time + .001) or
+                    not self._entity_row_is_fresh(row, now) or
                     not lifecycle_applicable or
                     float(row.get("confidence", 0.0)) < .5 or now-seen_at > .6):
                 continue

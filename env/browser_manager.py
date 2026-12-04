@@ -192,6 +192,8 @@ class CDPScreenshotter:
         self.last_capture_timing_s: dict[str, float] = {}
         self.screencast_frames: deque[ScreencastFrame] = deque(maxlen=2)
         self.frame_preprocessor = FramePreprocessor()
+        # Context is stamped with each immutable source frame when capture occurs.
+        self.visual_context_provider = None
         self.color_worker = VisualAlgorithmWorker("rgb_color_analysis", analyze_color)
         self.frame_preprocessor.subscribe(self.color_worker)
         self._screencast_handler = None
@@ -390,10 +392,12 @@ class CDPScreenshotter:
                 self.screencast_frames.append(ScreencastFrame(
                     frame_data, mapped, cdp_timestamp, self._frame_id,
                     uncertainty, received, not stable_mapping, self._episode_id))
+                scene_id, lifecycle_state = self._visual_capture_context()
                 self.frame_preprocessor.submit(CapturedFrame(
                     self._frame_id, self._episode_id, mapped, received, frame_data,
                     source_format="jpeg", source="cdp_screencast", cdp_timestamp=cdp_timestamp,
-                    timestamp_uncertainty_s=uncertainty),
+                    timestamp_uncertainty_s=uncertainty, source_scene_id=scene_id,
+                    source_lifecycle_state=lifecycle_state),
                     timestamp_uncertain=not stable_mapping)
                 self._recent_capture_timestamps.append(mapped)
                 session_id = event.get("sessionId")
@@ -490,6 +494,7 @@ class CDPScreenshotter:
                 "timestamp_uncertain": frame.timestamp_uncertain, "source": "cdp_screencast"}
         else:
             capture_started_monotonic_s = time.monotonic()
+            scene_id, lifecycle_state = self._visual_capture_context()
             result = await self._cdp_session.send(
                 "Page.captureScreenshot",
                 {"format": "png", "optimizeForSpeed": self.config.fast_png,
@@ -504,7 +509,9 @@ class CDPScreenshotter:
             self.frame_preprocessor.submit(CapturedFrame(
                 capture_frame_id, self._episode_id,
                 capture_started_monotonic_s, rpc_completed_monotonic_s, decoded,
-                source_format="png", source="periodic_cdp_screenshot"), timestamp_uncertain=False)
+                source_format="png", source="periodic_cdp_screenshot",
+                source_scene_id=scene_id, source_lifecycle_state=lifecycle_state),
+                timestamp_uncertain=False)
             metadata = {"captured_at_monotonic_s": capture_started_monotonic_s,
                 "frame_id": capture_frame_id,
                 "rpc_completed_monotonic_s": rpc_completed_monotonic_s,
@@ -584,6 +591,19 @@ class CDPScreenshotter:
             "archive_failures": self.archive_failures,
             "dropped_archive_requests": self.dropped_archive_requests}
         return ScreenshotCapture(target, metadata, visual_frame, screenshot_data)
+
+    def _visual_capture_context(self) -> tuple[str | None, str | None]:
+        provider = getattr(self, "visual_context_provider", None)
+        if not callable(provider):
+            return None, None
+        try:
+            context = provider()
+            if isinstance(context, tuple) and len(context) == 2:
+                return (str(context[0]) if context[0] is not None else None,
+                        str(context[1]) if context[1] is not None else None)
+        except Exception:
+            LOGGER.exception("could not snapshot visual capture context")
+        return None, None
 
     def _normalize_size(self, data: bytes) -> bytes:
         target_size = (self.config.width, self.config.height)
