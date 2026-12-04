@@ -144,6 +144,33 @@ def test_lifecycle_verifies_dispatch_using_authoritative_frame_capture_time():
     assert manager.metrics["successful_transitions"] == 1
 
 
+def test_changing_playfield_after_actual_input_confirms_active_but_animation_alone_does_not():
+    from types import SimpleNamespace
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    features = SimpleNamespace(perceptual_hash="a", scene_change=False,
+        static=False, difference=.08, changed_fraction=.12)
+    first = replace(_observation(1), captured_at_monotonic_s=now,
+        action_outcome=ActionOutcome(input_events=({"event": "keydown", "key": "Space",
+            "input_dispatch_monotonic_s": now - .01},)))
+    second = replace(_observation(2), captured_at_monotonic_s=now + .2,
+        action_outcome=ActionOutcome(input_events=({"event": "keydown", "key": "ArrowRight",
+            "input_dispatch_monotonic_s": now + .19},)))
+    assert manager.observe(first, features=features).state != "active"
+    confirmed = manager.observe(second, features=features)
+    assert confirmed.state == "active"
+    assert any("two changing agent-visible" in item for item in confirmed.evidence)
+
+    passive = VisualLifecycleManager(ocr_executable=None)
+    passive.state = "uncertain"
+    no_input = replace(first, action_outcome=ActionOutcome())
+    for observation in (no_input, replace(second, action_outcome=ActionOutcome())):
+        state = passive.observe(observation, features=features).state
+    assert state != "active"
+
+
 def test_uncertain_visual_frame_does_not_confirm_pending_lifecycle_dispatch():
     manager = VisualLifecycleManager(ocr_executable=None)
     manager.state = "title"

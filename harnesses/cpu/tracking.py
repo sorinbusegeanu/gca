@@ -3,12 +3,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+import logging
 import re
 from typing import Any
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from .perception import VisualComponent, color_mask, connected_components
+
+SEMANTIC_ROLES = frozenset({"player", "target", "resource", "threat", "interactable",
+                            "objective", "obstacle", "environment"})
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +47,7 @@ class VisualEntityDescription:
         entity_type, role = raw["entity_type"], raw["semantic_role"]
         if not isinstance(entity_type, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", entity_type):
             raise ValueError("entity_type must be a stable lowercase identifier")
-        if role not in {"player", "target", "resource", "threat", "interactable", "objective", "environment"}:
+        if role not in SEMANTIC_ROLES:
             raise ValueError("semantic_role is unsupported")
         if raw["source_observation_id"] != observation_id:
             raise ValueError("entity evidence must cite the source observation")
@@ -195,35 +200,65 @@ class ObjectTracker:
         width, height = roi.width, roi.height
         if width < 8 or height < 8:
             return []
+        coarse_roi = roi.resize((max(1, width // 2), max(1, height // 2)),
+                                Image.Resampling.BILINEAR)
         detections = []
-        # Preserve source dimensions and search a bounded scale pyramid.
+        # Coarse sampling covers the full ROI; refine local neighborhoods
+        # around spatially distinct coarse peaks at every supported scale.
         for scale in (.65, .8, 1.0, 1.25, 1.5, 2.0):
             tw, th = max(8, round(template.width*scale)), max(8, round(template.height*scale))
             if tw > width or th > height:
                 continue
             candidate = template.resize((tw, th), Image.Resampling.BILINEAR)
+            template_std = max(1.0, ImageStat.Stat(candidate).stddev[0])
+            def similarity_to(patch: Image.Image) -> float:
+                stats = ImageStat.Stat(ImageChops.difference(patch, candidate))
+                patch_std = ImageStat.Stat(patch).stddev[0]
+                contrast = min(template_std, patch_std) / max(template_std, patch_std, 1.0)
+                return (1.0 - stats.mean[0] / 255.0) * contrast
+            coarse_candidate = candidate.resize((max(4, tw // 2), max(4, th // 2)),
+                Image.Resampling.BILINEAR)
+            coarse_tw, coarse_th = coarse_candidate.size
+            coarse_std = max(1.0, ImageStat.Stat(coarse_candidate).stddev[0])
+            coarse_step_x, coarse_step_y = max(1, coarse_tw // 2), max(1, coarse_th // 2)
             step_x, step_y = max(1, tw//3), max(1, th//3)
-            positions = 0
-            for y in range(0, height-th+1, step_y):
-                for x in range(0, width-tw+1, step_x):
-                    positions += 1
-                    if positions > 256:
-                        break
-                    patch = roi.crop((x, y, x+tw, y+th))
-                    similarity = 1.0 - ImageStat.Stat(
-                        ImageChops.difference(patch, candidate)).mean[0] / 255.0
-                    area = tw*th
-                    component = VisualComponent(area, (x, y, x+tw, y+th),
-                        (x+tw/2, y+th/2), similarity, (x, y))
-                    if (similarity >= description.template_threshold and
-                            description.min_area <= area <= (description.max_area or width*height) and
-                            ObjectTracker._shape_matches(component, description.shape)):
-                        detections.append(VisualComponent(area,
-                            (x+offset_x, y+offset_y, x+tw+offset_x, y+th+offset_y),
-                            (x+tw/2+offset_x, y+th/2+offset_y), similarity,
-                            (x+offset_x, y+offset_y)))
-                if positions > 256:
+            coarse = []
+            coarse_width, coarse_height = coarse_roi.size
+            for y in range(0, coarse_height-coarse_th+1, coarse_step_y):
+                for x in range(0, coarse_width-coarse_tw+1, coarse_step_x):
+                    patch = coarse_roi.crop((x, y, x+coarse_tw, y+coarse_th))
+                    diff = ImageStat.Stat(ImageChops.difference(patch, coarse_candidate)).mean[0]
+                    patch_std = ImageStat.Stat(patch).stddev[0]
+                    contrast = min(coarse_std, patch_std) / max(coarse_std, patch_std, 1.0)
+                    similarity = (1.0 - diff / 255.0) * contrast
+                    if similarity >= max(.15, description.template_threshold - .5):
+                        coarse.append((similarity, x * 2, y * 2))
+            peaks: list[tuple[float, int, int]] = []
+            for peak in sorted(coarse, reverse=True):
+                if all(math.dist((peak[1], peak[2]), (old[1], old[2])) >
+                       max(tw, th) * .7 for old in peaks):
+                    peaks.append(peak)
+                if len(peaks) >= 48:
                     break
+            checked: set[tuple[int, int]] = set()
+            for _, coarse_x, coarse_y in peaks:
+                for y in range(max(0, coarse_y-step_y), min(height-th, coarse_y+step_y)+1):
+                    for x in range(max(0, coarse_x-step_x), min(width-tw, coarse_x+step_x)+1):
+                        if (x, y) in checked:
+                            continue
+                        checked.add((x, y))
+                        patch = roi.crop((x, y, x+tw, y+th))
+                        similarity = similarity_to(patch)
+                        area = tw*th
+                        component = VisualComponent(area, (x, y, x+tw, y+th),
+                            (x+tw/2, y+th/2), similarity, (x, y))
+                        if (similarity >= description.template_threshold and
+                                description.min_area <= area <= (description.max_area or width*height) and
+                                ObjectTracker._shape_matches(component, description.shape)):
+                            detections.append(VisualComponent(area,
+                                (x+offset_x, y+offset_y, x+tw+offset_x, y+th+offset_y),
+                                (x+tw/2+offset_x, y+th/2+offset_y), similarity,
+                                (x+offset_x, y+offset_y)))
         kept = []
         for item in sorted(detections, key=lambda row: row.confidence, reverse=True):
             x0,y0,x1,y1 = item.bbox

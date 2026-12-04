@@ -556,16 +556,16 @@ def test_v82_ablation_profiles_accept_single_default_and_explicit_repetitions(ve
             duration_s=300, run_count=1, base_seed=73)
 
 
-def test_canonical_v888_is_default_complete_profile_and_abti_matches():
+def test_canonical_v889_is_default_complete_profile_and_abti_matches():
     from gca.benchmark import parser
     from gca.gga import OFFICIAL_GAME_ORDER
     from gca.gga_benchmark import (DEFAULT_CURRENT_VERSION,
         _VERSION_EXECUTION_PROFILES, _resolve_version_execution_profile)
     from tools.abti.cli import _parser as abti_parser
-    assert DEFAULT_CURRENT_VERSION == "V8.8.8"
+    assert DEFAULT_CURRENT_VERSION == "V8.8.9"
     assert abti_parser().parse_args(["benchmark"]).version == DEFAULT_CURRENT_VERSION
     assert abti_parser().parse_args(["benchmark"]).runs == 1
-    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.8"])
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.9"])
     assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
     profile = _VERSION_EXECUTION_PROFILES[DEFAULT_CURRENT_VERSION]
@@ -575,7 +575,7 @@ def test_canonical_v888_is_default_complete_profile_and_abti_matches():
     assert args.hybrid_response_mode == "v8.1b-coaching"
     assert args.objective_reward_mode == "coach"
     assert all(getattr(args, name) for name in profile["capabilities"])
-    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.8",
+    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.8.9",
         "--no-continuous-capture", "--objective-reward-mode", "learn"])
     assert _resolve_version_execution_profile(ablated, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
@@ -1144,3 +1144,16 @@ def test_lifecycle_response_preserves_explicit_state_for_recovery_arbitration():
         "evidence": "Player and moving enemies are visible", "visual_findings": [], "macro": []},
         "lifecycle_recovery", set())
     assert response["lifecycle_state"] == "active"
+
+
+def test_tactical_authority_grants_bounded_outcome_exploration():
+    from types import SimpleNamespace
+    import time
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
+        capabilities={"tactical_vlm": True})
+    recommendation = SimpleNamespace(objective_id="collect", scene_id="scene",
+        source_capture_s=time.monotonic())
+    rows = [harness._tactical_authority_for(recommendation, "candidate") for _ in range(5)]
+    assert rows[:4] == [("advisory", .15, "limited_outcome_evidence")] * 4
+    assert rows[-1] == ("preferred", .28, "bounded_outcome_exploration")

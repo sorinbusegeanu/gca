@@ -19,13 +19,13 @@ from harnesses.tactical import (
 )
 
 
-def test_tactical_profile_is_sglang_bf16_and_v888_is_canonical():
+def test_tactical_profile_is_sglang_bf16_and_v889_is_canonical():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V8.8.8"
+    assert DEFAULT_CURRENT_VERSION == "V8.8.9"
     profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True
@@ -415,13 +415,17 @@ def test_hybrid_validates_and_registers_safe_action_proposals_and_maps_target_co
         proposal={"kind":"target", "x":.75, "y":.25, "mode":"interact"}, entity_id=None)
     _candidate, target_action, reason = harness._resolve_tactical_recommendation(target_rec,
         observation, "scene")
-    assert reason is None and target_action["x"] == 750 and target_action["y"] == 125
+    # Tactical candidate coordinates stay normalized until the explorer's
+    # single executor-boundary conversion.
+    assert reason is None and target_action["x"] == .75 and target_action["y"] == .25
+    assert target_action["coordinate_space"] == "normalized"
     edge_rec = SimpleNamespace(kind="action", candidate_id=None,
         proposal={"kind":"action", "action":{"action":"click", "x":1.0, "y":1.0}},
         entity_id=None)
     _candidate, edge_action, reason = harness._resolve_tactical_recommendation(
         edge_rec, observation, "scene")
-    assert reason is None and edge_action["x"] == 999 and edge_action["y"] == 499
+    assert reason is None and edge_action["x"] == 1.0 and edge_action["y"] == 1.0
+    assert edge_action["coordinate_space"] == "normalized"
     invalid_rec = SimpleNamespace(kind="action", candidate_id=None,
         proposal={"kind":"action", "action":{"action":"press_key", "key":"flying"}},
         entity_id=None)

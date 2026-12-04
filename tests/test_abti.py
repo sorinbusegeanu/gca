@@ -61,9 +61,9 @@ def test_summary_does_not_rank_insufficient_evidence_as_a_fix():
 
 
 def test_registry_contains_stable_checks_including_v82_reward_lifecycle():
-    assert len(CHECKS)==47
+    assert len(CHECKS)==48
     assert [c.check_id for c in CHECKS]==["B-01","B-02","B-03","B-04","T-01","T-02","T-03","T-04","T-05",
-        "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08","R-09","R-10","R-11","R-12",
+        "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08","R-09","R-10","R-11","R-12","R-13",
         "F2-02","F5-03","F6-03","F7-07","F9-04","F9-05","F6-04","M-05","F2-01","F1-01","E-01","E-02","E-03","E-04","E-05","E-06",
         "V82-01","V82-02","V82-03","V82-04","V82-05","V82-06","V82-07","V82-08","V82-09","V82-10"]
 
@@ -88,6 +88,39 @@ def test_tactical_abti_checks_distinguish_age_decision_influence_and_attributed_
     assert found["T-05"]["status"] == "PASS"
     assert found["T-05"]["observed"]["changed_cpu_decision"] == 1
     assert found["T-05"]["observed"]["cpu_agreement"] == 1
+
+
+def test_abti_uses_full_trace_for_opportunities_tactical_influence_and_cancellations():
+    from tools.abti.runtime_evidence import episode_runtime
+    trace = events(
+        ("agent.decision", {"action": {"action": "set_keys", "keys": ["ArrowRight"]},
+            "proposal_valid": True, "hybrid": {"lifecycle": {"state": "uncertain"}}}),
+        ("action.execution", {"state": "cancelled", "cancellation_reason": "replacement"}),
+        ("tactical.recommendation", {"kind": "candidate", "request_id": "t1"}),
+        ("tactical.recommendation_selection", {"changed_cpu_decision": True}),
+    )
+    trace["episode"][0]["elapsed_gameplay_s"] = 0.2
+    runtime = episode_runtime(trace["episode"])
+    assert runtime["cpu_opportunities"] == 1
+    assert runtime["cancelled_actions"] == 1
+
+    config = standard_config() | {"tactical_vlm": {"enabled": True}}
+    report = standard_results(config) | {"hybrid_metrics": {"tactical_vlm": {
+        "submitted": 1, "valid": 1, "stage_latency_s": {
+            "capture_to_arbitration_s": {"p95": .1, "count": 1}}}}}
+    checks = {row["check_id"]: row for row in run_checks(trace, config=config,
+        results=report, references=[])}
+    assert checks["T-05"]["observed"]["changed_cpu_decision"] == 1
+    assert checks["T-05"]["observed"]["recommendations"] == 1
+    assert checks["R-13"]["status"] == "PASS"  # One cancellation is not a persistence failure.
+
+
+def test_abti_flags_high_cancellation_rate_with_full_trace():
+    trace = events(*[("action.execution", {"state": "cancelled"}) for _ in range(25)])
+    checks = {row["check_id"]: row for row in run_checks(trace, config=standard_config(),
+        results=standard_results(), references=[])}
+    assert checks["R-13"]["status"] == "FAIL"
+    assert checks["R-13"]["observed"]["cancelled_fraction"] == 1
 
 
 def test_matched_tactical_ablation_profiles_compare_only_when_enabled_backend_operated(tmp_path):
@@ -353,7 +386,7 @@ def test_codex_investigation_partial_status_records_coverage_and_limits(tmp_path
 def test_standard_configuration_and_scores_pass():
     result=standard_results()
     rows=run_checks({},config=result["config"],results=result,references=[],malformed=[])
-    assert len(rows)==47
+    assert len(rows)==48
     assert {r["check_id"]:r["status"] for r in rows}["B-01"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-02"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-03"]=="PASS"
@@ -1085,7 +1118,7 @@ def test_benchmark_cli_streams_game_progress_and_captures_logs(tmp_path, monkeyp
     assert (run/"abti/investigation.log").read_text().count("Codex progress line")==5
 
 
-def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path, monkeypatch):
+def test_abti_default_and_explicit_v889_forward_same_single_run_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
     commands = []
     class FakeProcess:
@@ -1097,7 +1130,7 @@ def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path,
     monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
     # Exit at the mocked gameplay failure; this test only verifies invocation.
     assert abti_cli.main(["benchmark", "--run-id", "default"]) == 1
-    assert abti_cli.main(["benchmark", "--version", "V8.8.8", "--runs", "1",
+    assert abti_cli.main(["benchmark", "--version", "V8.8.9", "--runs", "1",
                           "--run-id", "explicit"]) == 1
     def semantic_args(command):
         result = []
@@ -1113,7 +1146,7 @@ def test_abti_default_and_explicit_v88_forward_same_single_run_profile(tmp_path,
         return result
     assert semantic_args(commands[0]) == semantic_args(commands[1])
     for command in commands:
-        assert command[command.index("--benchmark-version") + 1] == "V8.8.8"
+        assert command[command.index("--benchmark-version") + 1] == "V8.8.9"
         assert command[command.index("--runs") + 1] == "1"
         assert command[command.index("--duration-s") + 1] == "300"
         assert command[command.index("--artifact-profile") + 1] == "lean"
@@ -1185,7 +1218,7 @@ def test_abti_forwards_explicit_600_second_duration(tmp_path, monkeypatch):
     assert abti_cli.main(["benchmark", "--duration", "600", "--run-id", "long"]
         ) == 1
     assert commands[0][commands[0].index("--duration-s") + 1] == "600"
-    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.8.8"
+    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.8.9"
 
 
 def test_abti_forwards_selected_game_and_lists_official_games(tmp_path, monkeypatch, capsys):

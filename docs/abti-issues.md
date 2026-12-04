@@ -25,6 +25,12 @@ structured analysis. Integrate updates here after review.
 | V887-03 · Diagnostic responses replace or expire persistent gameplay guidance | DEFECT / high | F5, F7, F9 | 20261204 / 20261204_0917 | All games | V8.8.5 / V8.8.7 | state isolation passes tests; 2,942 candidate-score changes and 1,753 selection changes were recorded; objective-progress effectiveness unverified because no attributable rewards | Yes |
 | V887-04 · Strategic objective and guidance initialization is too slow | PERFORMANCE / high | F1, F5 | 20261204 / 20261204_0917 | All games | V8.8.5 / V8.8.7 | provisional objective preceded all first decisions; validated objective in 3/4 episodes at 25.2–94.8s, guidance in 17.4–36.2s; E-05 targets not consistently met | Yes |
 
+| V889-01 · Stagnation ends every CPU action trial and repeatedly cancels execution | DEFECT / critical | F7, F9 | 20261204_1215 / 20261204_1331 | All four games | V8.8.9 / V8.8.9 | corrected in code; 5,984 stagnation-driven trial ends and 5,955/5,971 cancellations in A are historical; live confirmation pending | Yes |
+| V889-02 · Lifecycle remains uncertain despite interactive gameplay | CAPABILITY_GAP / critical | F2, F7 | 20261204_1215 / 20261204_1331 | All four games | V8.8.9 / V8.8.9 | added generic post-input visual-activity confirmation with explicit-state precedence; unit-tested; live validation pending | Yes |
+| V889-03 · Discovered objective indicators receive no measurements or rewards | DEFECT / high | F1, F2, F8, F9 | 20261204_1215 / 20261204_1331 | All four games | V8.8.9 / V8.8.9 | uncertain-state extraction now requires and records indicator-specific fresh visual anchors; unit-tested; end-to-end reward attribution remains live-unverified | Yes |
+| V889-04 · ABTI opportunity, tactical influence and action cancellation accounting is incomplete | DEFECT / high | F7, F8 | 20261204_1215 / 20261204_1331 | All four games | V8.8.9 / ABTI | full-trace action opportunity and tactical influence sources corrected; R-13 added; unit-tested; historical Cavebots result-side errors remain unreconciled | Yes |
+| V889-05 · Tactical recommendations lack initial outcome evidence | CAPABILITY_GAP / high | F5, F7, F8, F9 | 20261204_1309 / 20261204_1331 | All four games | V8.8.9 / V8.8.9 | periodic bounded exploration opportunities added for fresh recommendations; no attributed outcomes in historical traces; live effectiveness pending | Yes |
+
 ## V81-01 · Coaching duration omission
 
 Seven responses lacked `trial_duration_s`. The current V8.1 contract defaults
@@ -336,3 +342,31 @@ An enabled-but-failed tactical server is retained as a degraded run and excluded
 from operational tactical comparisons. The 512px and 768px crops are bundled in
 profile C, so this experiment does not attribute a score difference to one crop
 resolution independently. A (`20261204_1215`), B (`20261204_1309`) and C (`20261204_1331`) completed all four 300-second episodes. B scored 0.052586 and C 0.034339 versus A's 0.053836. Earlier attempts (`20261204_1242`, `20261204_1301`) remain partial after a tuple-region prompt crash; completed reruns exercised the correction. Full-trace tactical selection influence was 728 changed CPU choices in B and 3 in C, but only 6 and 5 dispatches were reconciled and neither produced attributed outcome events. C's warmup validation failed before later endpoint recovery; its Cavebots results report 46 action failures without matching trace error events. These runs do not establish tactical benefit. Raw evidence is mirrored compressed for the completed runs. See `docs/experiments/V8.8.8.md` for findings and limitations.
+
+## V8.8.9 corrective evidence
+
+The V8.8.8 A/B/C traces establish a severe physical-execution collapse. A records
+5,984 `sustained_stagnation` trial-end events and 5,955 canceled executions out
+of 5,971 terminal action executions. The CPU previously ended a trial in the
+assessment stage before arbitration could apply its duration horizon. V8.8.9
+moves interruption into arbitration and gives continuous directional input a
+minimum 0.8-second observation horizon. This is regression-tested only; V889-01
+remains open pending gameplay evidence for completed actions and effective
+control time.
+
+Lifecycle activity now requires current changing visual evidence after physical
+input and does not override explicit title, overlay, loading or terminal cues.
+Objective indicators can be measured during `uncertain` lifecycle only when a
+fresh, indicator-specific anchor is observed. Measurement skips carry explicit
+reasons. These changes address the V8.8.8 zero-active-time and zero-measurement
+symptoms, but lifecycle duration, reward attribution and learning influence have
+not been verified in a new run; V889-02 and V889-03 remain open.
+
+ABTI now counts action proposals from the actual top-level decision fields and
+uses authoritative tactical trace events instead of bounded metric tails. New
+R-13 flags high cancellation rates, and per-game analysis includes held-input
+time and cancellation counts. Historical Cavebots errors that exist only in
+results.json cannot be reconstructed; the existing run remains an
+instrumentation gap. V889-04 remains open pending end-to-end reconciliation in
+new traces. Periodic tactical outcome exploration is implemented and unit-tested,
+but no tactical benefit is claimed; V889-05 remains open.

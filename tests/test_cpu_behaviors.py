@@ -38,6 +38,18 @@ def test_path_centerline_extraction_from_screenshot():
     assert all(abs(y - 15) <= 1 for _, y in points)
 
 
+def test_path_extraction_keeps_canonical_order_and_direction_is_applied_once():
+    image = Image.new("RGB", (100, 30), "black")
+    ImageDraw.Draw(image).line((4, 15, 95, 15), fill=(255, 0, 0), width=5)
+    points = extract_path_centerline(image,
+        [{"lower": [230, 0, 0], "upper": [255, 30, 30]}],
+        samples=20, forward="decreasing")
+    assert points[0][0] < points[-1][0]
+    config = FollowPathConfig({"left": "ArrowLeft", "right": "ArrowRight"}, lookahead_px=15)
+    step = follow_path_step((90, 15), points, config, forward="decreasing")
+    assert step.action["key"] == "ArrowLeft"
+
+
 def test_path_centerline_uses_connected_path_near_player_not_parallel_component():
     image = Image.new("RGB", (100, 100), "black")
     draw = ImageDraw.Draw(image)
@@ -88,3 +100,33 @@ def test_reusable_behavior_ignores_stale_or_missing_tracks():
         entities=[{"entity_type": "threat", "centroid": (30, 30),
                    "confidence": .8, "missed_observations": 1, "freshness_s": .1}],
         controls={}, allowed_keys=set()) is None
+
+
+def test_auto_path_direction_persists_and_material_change_resets_progress():
+    definition = {"behavior_type": "follow_path", "objective": "follow route",
+        "target_entity_type": None, "target_region": None, "controls": {},
+        "parameters": {"path_color_ranges": [{"lower": [230, 0, 0],
+            "upper": [255, 30, 30]}], "duration_s": .2, "horizontal": True},
+        "completion_condition": {}, "failure_condition": {}}
+    state = {}
+    path = Image.new("RGB", (100, 40), "black")
+    ImageDraw.Draw(path).line((5, 20, 95, 20), fill=(255, 0, 0), width=5)
+    definition["parameters"]["image"] = path
+    first = reusable_behavior_step(definition, player=(90, 20), entities=[],
+        controls={"left": "ArrowLeft", "right": "ArrowRight"}, allowed_keys={"ArrowLeft", "ArrowRight"},
+        viewport=(100, 40), state=state)
+    assert first["key"] == "ArrowLeft" and state["path_direction"] == "decreasing"
+    state["path_progress_px"] = 70
+    second = reusable_behavior_step(definition, player=(10, 20), entities=[],
+        controls={"left": "ArrowLeft", "right": "ArrowRight"}, allowed_keys={"ArrowLeft", "ArrowRight"},
+        viewport=(100, 40), state=state)
+    # Reaching the endpoint in the retained direction ends this behavior; it
+    # must not silently flip direction and start retracing the path.
+    assert second is None and state["path_direction"] == "decreasing"
+    changed = Image.new("RGB", (100, 40), "black")
+    ImageDraw.Draw(changed).line((5, 10, 95, 10), fill=(255, 0, 0), width=5)
+    reusable_behavior_step({**definition, "parameters": {**definition["parameters"],
+        "image": changed}},
+        player=(10, 10), entities=[], controls={"right": "ArrowRight"},
+        allowed_keys={"ArrowRight"}, viewport=(100, 40), state=state)
+    assert state["path_progress_px"] == 0 or state["path_progress_px"] < 70

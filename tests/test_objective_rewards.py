@@ -438,6 +438,38 @@ def test_reward_pipeline_has_no_evaluator_state_interface():
     assert "score_reader" not in ObjectiveRewardEngine.__init__.__code__.co_varnames
 
 
+def test_uncertain_lifecycle_measures_only_with_indicator_specific_visible_anchor(tmp_path):
+    async def run():
+        paths = [tmp_path / f"uncertain-{i}.png" for i in range(3)]
+        for path, width in zip(paths, (18, 18, 28)):
+            frame(path, width)
+        raw = indicator(applicability_conditions={
+            "lifecycle_states": ["active"], "required_anchors": ["Score HUD"],
+            "uncertain_state_anchors": ["Score HUD"]})
+        definition = ProgressIndicator.from_mapping(raw, observation_id="discover",
+            screenshot_path=str(paths[0]))
+        engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=1)
+        engine.register([definition])
+        origin = time.monotonic()
+        no_anchor = HarnessObservation(0, 0, screenshot_path=paths[0], episode_id="ep",
+            observation_id="uncertain-0", captured_at_monotonic_s=origin)
+        engine.observe(no_anchor, scene_id="s", objective_ids={"primary"},
+            lifecycle_state="uncertain")
+        assert engine.last_skips[0]["reason"] == "lifecycle_state_not_applicable:uncertain"
+
+        for step, path in enumerate(paths[1:], 1):
+            obs = HarnessObservation(step, step * .2, screenshot_path=path, episode_id="ep",
+                observation_id=f"uncertain-{step}", captured_at_monotonic_s=origin + step * .2)
+            engine.observe(obs, scene_id="s", objective_ids={"primary"},
+                lifecycle_state="uncertain", visible_anchors={"Score: 12"})
+            await asyncio.sleep(.05)
+        assert engine.metrics["scheduled"] >= 1
+        assert engine.metrics["valid_measurements"] >= 1
+        assert not engine.last_skips
+
+    asyncio.run(run())
+
+
 def test_numeric_ocr_parses_ratio_and_respects_configured_format(monkeypatch):
     from types import SimpleNamespace
     import harnesses.rewards as rewards

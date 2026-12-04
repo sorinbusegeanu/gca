@@ -52,6 +52,23 @@ def test_template_tracker_preserves_source_size_and_finds_multiple_instances(tmp
         (22, 14), (70, 14)}
 
 
+def test_template_tracker_searches_beyond_first_256_positions(tmp_path):
+    template = Image.new("RGB", (10, 10), "black")
+    draw = ImageDraw.Draw(template)
+    draw.rectangle((1, 1, 3, 7), fill="white")
+    draw.line((6, 2, 8, 8), fill="white", width=1)
+    path = tmp_path / "late-template.png"
+    template.save(path)
+    frame = Image.new("RGB", (120, 120), "black")
+    frame.paste(template, (103, 103))
+    description = VisualEntityDescription("late", "target", min_area=64,
+        max_area=256, recognition_method="template", template_screenshot=str(path),
+        template_region=(0, 0, 1, 1), template_threshold=.99)
+    matches = ObjectTracker._template_matches(frame, description, 0, 0)
+    assert any(abs(item.centroid[0] - 108) <= 1 and abs(item.centroid[1] - 108) <= 1
+               for item in matches)
+
+
 def test_visual_entity_discovery_contract_validates_evidence_and_applicability(tmp_path):
     path = tmp_path / "frame.png"
     Image.new("RGB", (20, 20), "black").save(path)
@@ -65,6 +82,17 @@ def test_visual_entity_discovery_contract_validates_evidence_and_applicability(t
     with pytest.raises(ValueError, match="source observation"):
         VisualEntityDescription.from_mapping({**row, "source_observation_id": "old"},
             observation_id="o1", source_screenshot=str(path))
+
+
+def test_obstacle_is_a_canonical_discovery_role(tmp_path):
+    path = tmp_path / "obstacle.png"
+    Image.new("RGB", (20, 20), "black").save(path)
+    row = {"entity_type": "wall", "semantic_role": "obstacle", "source_observation_id": "o1",
+        "visual_evidence": "solid barrier", "search_region": [0, 0, 1, 1],
+        "recognition_method": "color", "min_area": 2, "max_area": 100,
+        "applicability": {}, "color_ranges": [{"lower": [0, 0, 0], "upper": [10, 10, 10]}]}
+    assert VisualEntityDescription.from_mapping(row, observation_id="o1",
+        source_screenshot=str(path)).semantic_role == "obstacle"
 
 
 def test_survival_assessor_tracks_damage_threat_proximity_and_lifecycle():

@@ -103,6 +103,36 @@ def test_independent_color_worker_publishes_correlated_frame_result():
     assert not worker._thread.is_alive()
 
 
+def test_visual_worker_logs_failure_and_recovers_on_later_frame(caplog):
+    calls = []
+    def flaky(frame):
+        calls.append(frame.frame_id)
+        if len(calls) == 1:
+            raise RuntimeError("synthetic detector failure")
+        return {"ok": True}, .9
+    worker = VisualAlgorithmWorker("flaky-test", flaky, frequency_hz=100)
+    try:
+        first = preprocess_frame(_packet(1, episode="worker-recovery"))
+        second = preprocess_frame(_packet(2, episode="worker-recovery"))
+        worker.publish(first)
+        deadline = time.monotonic() + 1
+        while worker.error_count == 0 and time.monotonic() < deadline:
+            time.sleep(.005)
+        worker.publish(second)
+        deadline = time.monotonic() + 2
+        result = None
+        while time.monotonic() < deadline:
+            result = worker.latest(episode_id="worker-recovery")
+            if result and result.frame_id == 2:
+                break
+            time.sleep(.005)
+        assert result is not None and result.frame_id == 2
+        assert worker.error_count == 1
+        assert "visual worker flaky-test failed" in caplog.text
+    finally:
+        worker.close()
+
+
 def test_visual_assessment_worker_accepts_ram_only_frame_and_tracks_source():
     import asyncio
     from harnesses.base import HarnessObservation

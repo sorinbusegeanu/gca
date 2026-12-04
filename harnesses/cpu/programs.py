@@ -87,6 +87,8 @@ class ProgramOutcome:
     duration_budget_s: float = 0.0
     duration_consumed_s: float = 0.0
     recommended_window_s: float = 1.0
+    last_progress_timestamp_s: float | None = None
+    last_progress_measurement_id: str | None = None
     verification_until_s: float | None = None
     decision: str = "continue"
 
@@ -127,7 +129,9 @@ class ExecutionProgressTracker:
         return record
 
     def observe_progress(self, execution_id: str, value: float | None, *,
-                         confidence: float, timestamp_s: float) -> str:
+                         confidence: float, timestamp_s: float,
+                         measurement_id: str | None = None,
+                         minimum_interval_s: float = .5) -> str:
         record = self.records.get(execution_id)
         if record is None or record.terminal_state != "active":
             return "unknown_execution"
@@ -136,7 +140,15 @@ class ExecutionProgressTracker:
         previous = record.last_progress
         if confidence < .5:
             return "uncertain"
+        if measurement_id and measurement_id == record.last_progress_measurement_id:
+            return "duplicate"
+        if record.last_progress_timestamp_s is not None:
+            elapsed = timestamp_s - record.last_progress_timestamp_s
+            if elapsed <= 0 or elapsed < max(0.0, minimum_interval_s):
+                return "duplicate" if elapsed <= 0 else "too_soon"
         record.last_progress = value
+        record.last_progress_timestamp_s = timestamp_s
+        record.last_progress_measurement_id = measurement_id
         record.progress_observations += 1
         if previous is None:
             return "baseline"

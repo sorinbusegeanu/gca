@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.18
+# GCA Development Roadmap — Revision 2.19
 
 **Revision date:** 2026-12-04
 **Status:** Authoritative development roadmap  
@@ -28,6 +28,7 @@
 | 2.16 | 2026-12-04 | Adds V8.8.7 strategic objective initialization, fair inference scheduling, durable component-scoped guidance, and ABTI checks for initialization timing and subsequent progress associations. |
 | 2.17 | 2026-12-04 | Records the V8.8.7 four-game benchmark and ABTI evidence, including tactical-server fallback, objective timing failures, indicator measurement gaps, and the post-run response-provenance correction. |
 | 2.18 | 2026-12-04 | Adds V8.8.8 structured tactical proposals, adaptive multi-view input, contextual authority and outcome learning; adds ABTI checks for tactical stage latency and actual decision influence. |
+| 2.19 | 2026-12-04 | Adds V8.8.9 corrective work for repeated CPU action cancellation, lifecycle confirmation, objective indicator measurement, tactical outcome exploration and full-trace ABTI reconciliation. Unit validation is complete; gameplay validation was deliberately not rerun. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -96,6 +97,7 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.8.6 | Objective-first CPU learning and causal action effects | Implemented; 688 unit tests pass. One 4/4 benchmark completed with tactical SGLang unavailable. ABTI found no objective reward events or confirmed entity/action relationships, so gameplay-effectiveness validation remains open (`experiments/V8.8.6.md`). |
 | V8.8.7 | Strategic objective initialization and guidance management | Four-game benchmark and ABTI completed; provisional goals and guidance influence were observed, but objective indicators produced no valid attributed learning. Tactical server was unavailable, so comparison with operational V8.8.5 is historical only. Post-run alias/partial-validation correction is unit-tested (`experiments/V8.8.7.md`). |
 | V8.8.8 | Tactical proposals, adaptive visual evidence and outcome-calibrated authority | Implemented and evaluated in matched 4/4 runs. A scored 0.053836, B 0.052586 and C 0.034339. B/C produced few confirmed dispatches and no attributed outcome events; C warmup failed before endpoint recovery and reported unexplained Cavebots execution errors. Tactical benefit is not demonstrated; see `experiments/V8.8.8.md`. |
+| V8.8.9 | Restore gameplay execution and correct evidence accounting | Implemented; 740 unit tests pass. Benchmark validation intentionally pending. Historical V8.8.8 traces confirmed 5,984 stagnation-driven trial ends in A, near-total cancellation of action executions, zero active lifecycle time and zero objective measurements. See `experiments/V8.8.9.md`. |
 | V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
 | V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
 | V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
@@ -427,6 +429,14 @@ For planned capabilities, each initiative must additionally:
 - **ABTI:** T-04 reports queue, preprocessing, inference, capture-to-completion, capture-to-arbitration and arbitration-to-dispatch latency against a 200ms p95 capture-to-arbitration target. T-05 separates CPU agreement from changed selection, dispatch, attributed outcome class, abstention reasons, visual findings and view counts.
 - **Dependencies:** V8.6 immutable frame provenance and visual workers; V8.7 local tactical HTTP/SGLang inference; V8.8 bounded lean trace and benchmark artifacts; V8.8.6 objective/causal learning; V8.8.7 provisional objective and durable guidance.
 - **Validation:** Unit fixtures cover all proposal types, invalid controls, crop coordinate transforms, target freshness, authority adaptation/interruption, outcome attribution and abstention. A local cached-model SGLang smoke validates BF16 multimodal structured decoding with HF offline mode. The A/B/C four-game reports determine score, progress, latency, GPU and decision effects. Resolution effects are mixed within C's overview-plus-crops policy; standalone 512-versus-768 causal effects are not inferred from this three-profile comparison.
+
+### V8.8.9 — Restore gameplay execution and correct evidence accounting (F2/F4/F7/F8/F9)
+
+- **Hypothesis:** Keeping CPU action trials alive long enough to observe outcomes, confirming active play from fresh post-input visual change, measuring independently anchored indicators during lifecycle uncertainty, and reconciling full-trace decisions with execution records will restore effective control and make ABTI evidence trustworthy.
+- **Scope:** Defer stagnation-driven trial termination to unified action arbitration; keep directional `set_keys` ownership for a minimum 0.8-second evidence window and avoid releasing unchanged held input at a decision boundary. Confirm active gameplay only after two changing agent-visible frames following actual dispatched/held input, unless higher-specificity title/terminal evidence applies. Allow objective extraction during lifecycle uncertainty only when current OCR/visual anchors support that specific indicator; trace skip reasons. Preserve tactical recommendation provenance and periodically allow fresh, applicable recommendations to influence execution for outcome collection. Add full-trace action-cancellation reporting, top-level decision-action opportunity accounting, full-trace tactical decision influence, and held-input control-time reporting. Include cancellation reason in executor outcomes.
+- **Dependencies:** V8.8.5 immutable evidence, V8.8.6 CPU objective/rejection learning, V8.8.7 persistent objectives/guidance and V8.8.8 tactical recommendations.
+- **Implementation evidence:** V8.8.8 trace reconstruction found 5,984 `sustained_stagnation` trial ends in A; 5,955 of 5,971 terminal action executions were canceled, with 16 completed. All four games recorded zero confirmed active gameplay and no indicator measurements/rewards. ABTI read `hybrid.cpu_action` although the actual selected action was at the decision payload's top level, and bounded tactical metrics hid decisions present in the trace.
+- **Validation status:** Focused deterministic regressions and the complete unit suite validate code paths. Per owner instruction, no benchmark was rerun. Therefore restored gameplay control, lifecycle time, objective reward attribution, tactical effectiveness, score impact and runtime latency remain unverified. The historical Cavebots error/result mismatch cannot be reconstructed from missing trace events; new cancellation reasons improve future evidence.
 
 ### V9 — Spatial understanding and world modelling (F2/F3)
 

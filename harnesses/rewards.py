@@ -762,6 +762,8 @@ class ObjectiveRewardEngine:
         self._confirmed_measurements: dict[str, IndicatorMeasurement] = {}
         self.events: deque[RewardEvent] = deque(maxlen=256)
         self.last_measurements: list[IndicatorMeasurement] = []
+        self.last_skips: list[dict[str, Any]] = []
+        self._last_skip_reason: dict[str, str] = {}
         self.execution_history: deque[dict[str, Any]] = deque(maxlen=128)
         self._pending: dict[str, asyncio.Task] = {}
         self._previous_screenshot: str | None = None
@@ -780,12 +782,14 @@ class ObjectiveRewardEngine:
             "unattributed": 0, "applied_learning_updates": 0, "duplicate_updates": 0,
             "processing_latency_s": [], "applicability_rejections": 0,
             "revision_stale_results": 0, "rediscovery_requests": 0}
+        self.metrics["skip_reasons"] = {}
 
     def reset(self) -> None:
         for task in self._pending.values():
             task.cancel()
         self._pending.clear(); self.indicators.clear(); self.measurements.clear()
         self.events.clear(); self.last_measurements.clear(); self.execution_history.clear(); self._pending_values.clear()
+        self.last_skips.clear(); self._last_skip_reason.clear()
         self._first_changed_measurements.clear()
         self._confirmed_measurements.clear()
         self._seen_changes.clear(); self._previous_screenshot = None; self._previous_frame = None
@@ -895,6 +899,7 @@ class ObjectiveRewardEngine:
                 lifecycle_state: str | None = None,
                 visible_anchors: set[str] | None = None) -> list[RewardEvent]:
         """Schedule current screenshot work and return only already-finished results."""
+        self.last_skips = []
         if not self.enabled or not self.indicators or not (observation.visual_frame is not None or observation.screenshot_path):
             return []
         now = time.monotonic(); screenshot = str(observation.screenshot_archive_path or observation.screenshot_path or
@@ -929,8 +934,13 @@ class ObjectiveRewardEngine:
             self._pending.pop(key, None)
             try:
                 measurement = task.result()
-            except (asyncio.CancelledError, Exception):
+            except asyncio.CancelledError:
+                continue
+            except Exception as exc:
                 ident = key.split("|", 1)[0]
+                self.last_skips.append({"indicator_id": ident,
+                    "observation_id": observation.observation_id,
+                    "reason": f"extraction_failed:{type(exc).__name__}"})
                 health = self.extraction_health.get(ident)
                 if health is not None:
                     health["invalid"] += 1
@@ -942,6 +952,9 @@ class ObjectiveRewardEngine:
             indicator = self.indicators.get(measurement.indicator_id)
             if indicator is None or measurement.indicator_revision != indicator.revision:
                 self.metrics["revision_stale_results"] += 1
+                self.last_skips.append({"indicator_id": measurement.indicator_id,
+                    "observation_id": measurement.observation_id,
+                    "reason": "indicator_revision_changed"})
                 continue
             if (measurement.episode_id != observation.episode_id or
                     measurement.lifecycle_epoch != self._lifecycle_epoch or
@@ -952,6 +965,10 @@ class ObjectiveRewardEngine:
                     visible_anchors=set(measurement.visible_anchors),
                     has_screenshot=bool(measurement.screenshot_path))):
                 self.metrics["applicability_rejections"] += 1
+                reason = ("episode_changed" if measurement.episode_id != observation.episode_id else
+                    "lifecycle_epoch_or_applicability_changed")
+                self.last_skips.append({"indicator_id": measurement.indicator_id,
+                    "observation_id": measurement.observation_id, "reason": reason})
                 continue
             if (now - measurement.captured_at_monotonic_s > self.max_measurement_age_s or
                     (measurement.scene_id is not None and measurement.scene_id != scene_id)):
@@ -961,6 +978,9 @@ class ObjectiveRewardEngine:
                     health["invalid"] += 1; health["consecutive_failures"] += 1
                     health["recent"].append(False)
                     health["valid_rate"] = sum(health["recent"]) / len(health["recent"])
+                self.last_skips.append({"indicator_id": measurement.indicator_id,
+                    "observation_id": measurement.observation_id,
+                    "reason": "stale_measurement"})
                 continue
             self.metrics["valid_measurements" if measurement.valid else "invalid_measurements"] += 1
             health = self.extraction_health.setdefault(measurement.indicator_id, {
@@ -1129,9 +1149,19 @@ class ObjectiveRewardEngine:
                         visible_anchors=visible_anchors, has_screenshot=True):
                     self.extraction_health[ident]["last_applicable"] = False
                     self.extraction_health[ident].setdefault("last_inapplicable_at", now)
+                    reason = self._applicability_reason(indicator, scene_id=scene_id,
+                        lifecycle_state=lifecycle_state, objective_ids=objective_ids,
+                        visible_anchors=visible_anchors, has_screenshot=True)
+                    self.metrics["applicability_rejections"] += 1
+                    reasons = self.metrics.setdefault("skip_reasons", {})
+                    reasons[reason] = int(reasons.get(reason, 0)) + 1
+                    self.last_skips.append({"indicator_id": ident,
+                        "observation_id": observation.observation_id,
+                        "lifecycle_state": lifecycle_state, "reason": reason})
                     continue
                 self.extraction_health[ident]["last_applicable"] = True
                 self.extraction_health[ident]["last_inapplicable_at"] = None
+                self._last_skip_reason.pop(ident, None)
                 health = self.extraction_health[ident]
                 health["last_applicable_observation_id"] = observation.observation_id
                 health["last_applicable_at"] = float(observation.captured_at_monotonic_s or now)
@@ -1209,23 +1239,52 @@ class ObjectiveRewardEngine:
     def _applicable(self, indicator: ProgressIndicator, *, scene_id: str | None,
                     lifecycle_state: str | None, objective_ids: set[str] | None,
                     visible_anchors: set[str], has_screenshot: bool) -> bool:
+        return self._applicability_reason(indicator, scene_id=scene_id,
+            lifecycle_state=lifecycle_state, objective_ids=objective_ids,
+            visible_anchors=visible_anchors, has_screenshot=has_screenshot) is None
+
+    @staticmethod
+    def _anchor_matches(required: set[str], visible: set[str]) -> bool:
+        normalize = lambda value: " ".join(re.sub(r"[^a-z0-9]+", " ", value.casefold()).split())
+        normalized_visible = {normalize(value) for value in visible if isinstance(value, str)}
+        for anchor in required:
+            needle = normalize(anchor)
+            if needle and any(needle in item or item in needle for item in normalized_visible if item):
+                return True
+            # VLM anchors often contain generic visual terms that OCR omits.
+            core = [token for token in needle.split() if token not in {"hud", "icon", "icons", "bar", "visible", "display"}]
+            if core and any(all(token in item for token in core) for item in normalized_visible):
+                return True
+        return False
+
+    def _applicability_reason(self, indicator: ProgressIndicator, *, scene_id: str | None,
+                    lifecycle_state: str | None, objective_ids: set[str] | None,
+                    visible_anchors: set[str], has_screenshot: bool) -> str | None:
         conditions = indicator.applicability_conditions
         states = conditions.get("lifecycle_states", ["active"])
-        if (lifecycle_state or "active") not in states or not has_screenshot:
-            return False
+        current_state = lifecycle_state or "active"
+        if not has_screenshot:
+            return "screenshot_unavailable"
+        state_allowed = current_state in states
+        if current_state == "uncertain" and "active" in states:
+            uncertain_anchors = set(conditions.get("uncertain_state_anchors",
+                conditions.get("required_anchors", [])))
+            state_allowed = bool(uncertain_anchors and self._anchor_matches(
+                uncertain_anchors, visible_anchors))
+        if not state_allowed:
+            return f"lifecycle_state_not_applicable:{current_state}"
         scenes = conditions.get("scene_ids", [])
         if scenes and scene_id not in scenes:
-            return False
-        if not set(conditions.get("required_anchors", [])).issubset(visible_anchors):
-            return False
-        if (lifecycle_state == "uncertain" and
-                not set(conditions.get("uncertain_state_anchors", conditions.get("required_anchors", [])))
-                    .intersection(visible_anchors)):
-            return False
+            return "scene_not_applicable"
+        required = set(conditions.get("required_anchors", []))
+        if required and not self._anchor_matches(required, visible_anchors):
+            return "required_visual_anchor_missing"
         objective_conditions = set(conditions.get("objective_ids", []))
         if objective_conditions and not objective_conditions.intersection(objective_ids or set()):
-            return False
-        return objective_ids is None or indicator.objective_id in objective_ids
+            return "objective_condition_not_applicable"
+        if objective_ids is not None and indicator.objective_id not in objective_ids:
+            return "indicator_objective_not_current"
+        return None
 
 
 __all__ = ["ProgressIndicator", "IndicatorMeasurement", "RewardEvent",

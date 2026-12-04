@@ -295,13 +295,22 @@ def reusable_behavior_step(definition: dict, *, entities: list[dict], player=Non
         points = extract_path_centerline(image, ranges,
             color_space=str(params.get("color_space", "RGB")),
             horizontal=bool(params.get("horizontal", True)), player_xy=image_player,
-            forward=str(params.get("forward", "auto")))
+            forward="increasing")
         if not points:
             return None
-        image_viewport = (image.width, image.height)
         forward = str(params.get("forward", "auto"))
+        path_signature = (image.size, tuple((round(x / 8), round(y / 8)) for x, y in
+                                           points[::max(1, len(points)//12)]))
+        if state.get("path_signature") != path_signature:
+            state["path_signature"] = path_signature
+            state.pop("path_progress_px", None)
+            state.pop("path_direction", None)
         if forward == "auto":
-            forward = "increasing" if math.dist(image_player, points[0]) <= math.dist(image_player, points[-1]) else "decreasing"
+            forward = state.get("path_direction")
+            if forward not in {"increasing", "decreasing"}:
+                forward = ("increasing" if math.dist(image_player, points[0]) <=
+                           math.dist(image_player, points[-1]) else "decreasing")
+                state["path_direction"] = forward
         step = follow_path_step(image_player, points,
             FollowPathConfig(controls, lookahead_px=float(params.get("lookahead_px", 48))),
             previous_progress_px=float(state.get("path_progress_px", 0.0)),
@@ -356,6 +365,4 @@ def extract_path_centerline(image: Image.Image, color_ranges: list[dict], *,
                 points.append((sum(xs)/len(xs), float(y)))
     if forward not in {"auto", "increasing", "decreasing"}:
         raise ValueError("forward must be auto, increasing, or decreasing")
-    if forward == "decreasing":
-        points.reverse()
     return points

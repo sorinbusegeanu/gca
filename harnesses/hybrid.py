@@ -13,6 +13,7 @@ import copy
 import difflib
 import hashlib
 import json
+import logging
 import math
 import re
 import threading
@@ -24,6 +25,8 @@ from functools import lru_cache
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Mapping
+
+logger = logging.getLogger(__name__)
 
 from harnesses.actions import (ActionContract, ActionPlan, PLAYWRIGHT_KEYS,
                                normalize_key, validate_competition_actions)
@@ -335,7 +338,7 @@ V81C_PROMPTS = {
     "rejection_investigation": "Inspect the current screenshot and recent physically executed actions with their observed effects. Identify only explicit visible indicators that an action was rejected. For each indicator, report its localized screen region, meaning, and the associated action only when evidence supports attribution. Do not infer rejection from lack of progress alone. Return visual findings; do not recommend or execute actions.",
     "objective_understanding": "Use the public instructions and first informative screenshot to initialize gameplay immediately. Return a compact objective_model with the primary objective, the most useful immediate intermediate objective, visible progress-indicator claims, resources and constraints. Also return initial_guidance with one actionable sub-objective, a concise approach and only supplied candidate IDs. List up to three essential mechanics hypotheses as unconfirmed hypotheses, never as facts. Cite screenshot claims with the exact current observation ID and public-instruction claims with public_instruction. Preserve established identities. Never use evaluator scores.",
     "indicator_discovery": "Use the accepted objectives, public instructions and current screenshot. Find visible HUD or playfield indicators whose changes show objective progress, setbacks, or terminal outcomes. Return progress_indicators using the supplied schema. Each region is [x,y,width,height] normalized to 0..1. objective_id must be 'primary' or an ID present in the accepted objective model. Use numeric_ocr for numeric/proportional/count values, color_fill for numeric/proportional bars, connected_components for counts, spatial_measurement for spatial values, visual_template for boolean/categorical/event states, and region_change only for explicitly objective-related transitions. Use a supported reward_direction for the value_type. Give concise visual evidence and current observation provenance where the schema requests it. Never use evaluator scores. Return an empty list only when no visible, measurable indicator can be identified; do not invent values or controls.",
-    "entity_discovery": "Inspect the current screenshot and public game controls. Describe at most six visually distinctive entities that are useful for objective progress, survival, or interaction. Give a stable lowercase entity_type, semantic_role, exact source_observation_id, visible evidence, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give normalized template_region in this screenshot. Do not invent entities or use evaluator state.",
+    "entity_discovery": "Inspect the current screenshot and public game controls. Describe at most six visually distinctive entities that are useful for objective progress, survival, or interaction. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible evidence, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give normalized template_region in this screenshot. Do not invent entities or use evaluator state.",
     "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable predicate: indicator_change (increase/decrease/change), target_state, entity_appearance, entity_disappearance, entity_movement (minimum distance), rejection, or lifecycle_transition. State the expected outcome and bounded observation window. Proposed actions are not evidence until the candidate's physical dispatch is observed; unavailable evidence must remain uncertain.",
     "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. When useful, also return one compact reusable_behavior configuration (follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction, or follow_path) tied to a currently recognized entity or visible region, with only documented controls and measurable completion/failure predicates. Include a program_definition with its objective, expected visible progress, applicability, and completion/failure predicates. Omit either definition when evidence is insufficient. Ground proposals in the current screenshot, available controls and established action effects. Return the execution program and expected observable outcome.",
     "strategy_reassessment": V85_STRATEGY_REASSESSMENT_PROMPT,
@@ -952,7 +955,7 @@ def _cached_structured_schema(
                     "items": {"type": "object", "additionalProperties": False,
                         "properties": {
                             "entity_type": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"},
-                            "semantic_role": {"type": "string", "enum": ["player", "target", "resource", "threat", "interactable", "objective", "environment"]},
+                            "semantic_role": {"type": "string", "enum": ["player", "target", "resource", "threat", "interactable", "objective", "obstacle", "environment"]},
                             "source_observation_id": {"type": "string"}, "visual_evidence": {"type": "string", "minLength": 1, "maxLength": 200},
                             "search_region": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number", "minimum": 0, "maximum": 1}},
                             "recognition_method": {"type": "string", "enum": ["color", "edges", "template"]},
@@ -1869,6 +1872,7 @@ class HybridHarness:
         self._tactical_arbitrated_at_s: float | None = None
         self._tactical_current_objective_id = "primary"
         self._tactical_current_kind = "candidate"
+        self._tactical_recommendations_seen = 0
         self.visual_entity_tracking_enabled = self.capabilities.entity_tracking
         self.temporal_memory_enabled = temporal_memory_enabled
         self.strategic_context_enabled = strategic_context_enabled
@@ -2673,6 +2677,7 @@ class HybridHarness:
         self._tactical_dispatches_by_execution.clear()
         self._tactical_trial_provenance.clear()
         self._tactical_outcome_stats.clear()
+        self._tactical_recommendations_seen = 0
         self._tactical_candidate_id = None
         self._tactical_recommendation_id = None
         self._tactical_last_cpu_choice = None
@@ -2690,6 +2695,8 @@ class HybridHarness:
             for tracker in self.visual_entity_trackers.values():
                 tracker.reset()
             self.visual_entity_trackers.clear()
+            self._previous_entity_descriptions = ()
+            self._entity_detector_cursor = 0
         self.learned_rejections = []
         self._rejection_dispatch_history = []
         self._ambiguous_rejections = []
@@ -3009,6 +3016,18 @@ class HybridHarness:
                                      if isinstance(item, dict))
                 lifecycle_state = self.lifecycle_manager.recovery_context_state if self.lifecycle_enabled else "active"
                 anchors: set[str] = set()
+                ocr_source = self.lifecycle_manager._text_source
+                if (ocr_source is not None and ocr_source.text and
+                        ocr_source.episode_id == observation.episode_id and
+                        not ocr_source.capture_timestamp_uncertain and
+                        isinstance(ocr_source.captured_at_monotonic_s, (int, float)) and
+                        isinstance(observation.captured_at_monotonic_s, (int, float)) and
+                        0.0 <= observation.captured_at_monotonic_s -
+                            ocr_source.captured_at_monotonic_s <= self.lifecycle_manager.OCR_MAX_AGE_S):
+                    # Keep the text tied to its OCR source frame; the reward
+                    # engine uses these words only as visual applicability
+                    # anchors, never as evaluator-side score data.
+                    anchors.add(ocr_source.text)
                 lifecycle_matches = []
                 for match in current_visual_matches or ():
                     for key in ("signature_id", "label", "visual_anchor"):
@@ -3032,6 +3051,17 @@ class HybridHarness:
                     observation, scene_id=scene_id, objective_ids=objective_ids,
                     lifecycle_state=lifecycle_state, visible_anchors=anchors)
                 self._last_reward_events = reward_events
+                writer = getattr(self, "trace_writer", None)
+                for skipped in self.objective_reward_engine.last_skips:
+                    indicator_id = str(skipped.get("indicator_id") or "")
+                    reason = str(skipped.get("reason") or "unknown")
+                    if self.objective_reward_engine._last_skip_reason.get(indicator_id) != reason:
+                        self.objective_reward_engine._last_skip_reason[indicator_id] = reason
+                        if writer is not None:
+                            writer.emit("reward.measurement_skipped", skipped,
+                                elapsed_s=observation.t,
+                                correlations={"observation_id": observation.observation_id,
+                                    "indicator_id": indicator_id})
                 for reward_event in reward_events:
                     self.explorer.record_objective_outcome(
                         reward_event.reward_event_id, reward_event.classification,
@@ -3041,7 +3071,6 @@ class HybridHarness:
                     self.explorer.record_objective_outcome(
                         f"unknown:{observation.episode_id}:{observation.observation_id}",
                         "uncertain", context_key=context_key)
-                writer = getattr(self, "trace_writer", None)
                 for measurement in self.objective_reward_engine.last_measurements:
                     record = asdict(measurement)
                     record["discovery_request_id"] = self._indicator_discovery_request_by_id.get(
@@ -4249,6 +4278,7 @@ class HybridHarness:
                        if guidance_record["request_id"] else {})})
         influenced = bool(
             guidance and (
+                guidance_effect.get("candidate_scores_modified") or
                 guidance_effect.get("action_selection_changed") or
                 guidance_effect.get("trial_duration_changed")
             )
@@ -4631,11 +4661,10 @@ class HybridHarness:
         if recommendation.kind == "action":
             action = dict(proposal.get("action") or {})
             if action.get("action") in {"click", "click_hold", "mouse_move"}:
-                for key in ("x", "y"):
-                    value = action.get(key)
-                    if isinstance(value, (int, float)) and 0 <= float(value) <= 1:
-                        extent = viewport[0 if key == "x" else 1]
-                        action[key] = min(extent - 1, float(value) * extent)
+                # Tactical wire coordinates are normalized. Keep normalized
+                # coordinates in the candidate pool; convert a validation copy
+                # once at the executor boundary in AdaptiveExplorer.decide().
+                action["coordinate_space"] = "normalized"
             semantic = "action:" + hashlib.sha256(json.dumps(action, sort_keys=True).encode()).hexdigest()[:20]
         elif recommendation.kind == "entity":
             ident = str(recommendation.entity_id or "")
@@ -4660,7 +4689,8 @@ class HybridHarness:
             if mode == "interact":
                 if not self.explorer._allow_mouse:
                     return None, None, "mouse_interaction_not_available"
-                action = {"action": "click", "x": x, "y": y}
+                action = {"action": "click", "x": x / max(1, viewport[0]),
+                          "y": y / max(1, viewport[1]), "coordinate_space": "normalized"}
             else:
                 player = next((item for item in tracks if str(item.get("semantic_role", "")).casefold()
                     in {"player", "avatar"}), None)
@@ -4688,7 +4718,8 @@ class HybridHarness:
             if mode == "interact":
                 if not self.explorer._allow_mouse:
                     return None, None, "mouse_interaction_not_available"
-                action = {"action": "click", "x": x, "y": y}
+                action = {"action": "click", "x": float(proposal["x"]),
+                          "y": float(proposal["y"]), "coordinate_space": "normalized"}
             else:
                 player = next((item for item in tracks if str(item.get("semantic_role", "")).casefold()
                     in {"player", "avatar"}), None)
@@ -4711,15 +4742,27 @@ class HybridHarness:
         if isinstance(action.get("duration"), (int, float)) and float(action["duration"]) > 1.0:
             return None, None, "proposed_action_duration_exceeds_tactical_limit"
         try:
-            validated = validate_competition_actions([action],
+            validation_action = dict(action)
+            if validation_action.get("coordinate_space") == "normalized":
+                validation_action["x"] = min(viewport[0] - 1, float(validation_action["x"]) * viewport[0])
+                validation_action["y"] = min(viewport[1] - 1, float(validation_action["y"]) * viewport[1])
+            validated_pixels = validate_competition_actions([validation_action],
                 allowed_keys=self.explorer._allowed_keys,
                 allow_clicks=self.explorer._allow_mouse, viewport=viewport,
                 max_actions=1).actions[0]
         except (ValueError, TypeError, KeyError) as exc:
             return None, None, f"action_validation_failed:{type(exc).__name__}:{str(exc)[:120]}"
+        validated = dict(validated_pixels)
+        if action.get("coordinate_space") == "normalized":
+            validated.update({key: action[key] for key in ("x", "y") if key in action})
+            validated["coordinate_space"] = "normalized"
         target_entity_id = (str(recommendation.entity_id) if recommendation.kind == "entity" else None)
         candidate_id = self.explorer.register_tactical_candidate(validated,
-            semantic_key=semantic, target_entity_id=target_entity_id)
+            semantic_key=semantic, target_entity_id=target_entity_id,
+            target_entity_mode=(str(proposal.get("mode")) if recommendation.kind == "entity" else None))
+        if candidate_id is None:
+            return None, None, str(getattr(self.explorer, "last_candidate_registration_error",
+                "candidate_registration_failed"))
         return candidate_id, validated, None
 
     def _tactical_direction_action(self, direction: str) -> dict[str, Any] | None:
@@ -4802,6 +4845,13 @@ class HybridHarness:
             return "preferred", min(.45, .25 + (reliability - .7)), "confirmed_contextual_effectiveness"
         if total >= 2 and reliability <= .35:
             return "advisory", .08, "negative_contextual_effectiveness"
+        self._tactical_recommendations_seen = getattr(
+            self, "_tactical_recommendations_seen", 0) + 1
+        if self._tactical_recommendations_seen % 5 == 0 and age <= .35:
+            # Bounded exploration is needed to collect causal outcome evidence;
+            # otherwise authority remains advisory forever because no tactical
+            # recommendation is allowed to reach the executor.
+            return "preferred", .28, "bounded_outcome_exploration"
         return "advisory", .15, "limited_outcome_evidence"
 
     def record_tactical_dispatch(self, record: dict[str, Any]) -> None:
@@ -4851,11 +4901,17 @@ class HybridHarness:
                     {"positive": 0, "negative": 0, "neutral": 0, "unknown": 0})
                 contextual[label] += 1
         self.metrics.setdefault("tactical", self.tactical_worker.metrics)
-        self.metrics["tactical"].setdefault("outcome_events", []).append({
+        outcome_record = {
             "request_id": dispatch.get("request_id"), "execution_id": dispatch.get("execution_id"),
             "reward_event_id": event.reward_event_id, "classification": label,
             "reward": event.reward, "attribution_confidence": event.attribution_confidence,
-            "changed_cpu_decision": bool(dispatch.get("changed_cpu_decision"))})
+            "changed_cpu_decision": bool(dispatch.get("changed_cpu_decision"))}
+        self.metrics["tactical"].setdefault("outcome_events", []).append(outcome_record)
+        writer = getattr(self, "trace_writer", None)
+        if writer is not None:
+            writer.emit("tactical.outcome", outcome_record,
+                correlations={key: outcome_record[key] for key in
+                    ("request_id", "execution_id", "reward_event_id") if outcome_record.get(key)})
 
     def _release_screenshot_lease(self, proposal_id: str | None) -> None:
         if not proposal_id:
@@ -5708,10 +5764,34 @@ class HybridHarness:
         with getattr(self, "_entity_worker_lock", contextlib.nullcontext()):
             prior = self.visual_entity_trackers
             self.visual_entity_descriptions = list(descriptions)
-            self.visual_entity_trackers = {item.entity_type: prior.get(item.entity_type, ObjectTracker())
-                                           for item in descriptions}
+            previous_descriptions = {item.entity_type: item for item in getattr(
+                self, "_previous_entity_descriptions", ())}
+            fresh_trackers = {}
+            invalidated = set()
+            for item in descriptions:
+                if (HybridHarness._entity_detection_signature(previous_descriptions.get(item.entity_type)) ==
+                        HybridHarness._entity_detection_signature(item) and item.entity_type in prior):
+                    fresh_trackers[item.entity_type] = prior[item.entity_type]
+                else:
+                    fresh_trackers[item.entity_type] = ObjectTracker()
+                    invalidated.add(item.entity_type)
+            self.visual_entity_trackers = fresh_trackers
+            self._previous_entity_descriptions = tuple(descriptions)
+            if invalidated:
+                self.explorer.invalidate_visual_candidates(invalidated)
+                if hasattr(self, "_entity_worker_results"):
+                    self._entity_worker_results = []
         if descriptions:
             self._entity_discovery_attempts = 0
+
+    @staticmethod
+    def _entity_detection_signature(item: VisualEntityDescription | None) -> tuple[Any, ...] | None:
+        if item is None:
+            return None
+        return (item.semantic_role, item.color_ranges, item.color_space, item.min_area,
+            item.max_area, item.applicable_scenes, item.region, item.shape,
+            item.recognition_method, item.template_screenshot, item.template_region,
+            item.template_threshold, item.applicable_lifecycle_states)
 
     def _visual_entity_refinement_due(self) -> bool:
         if not self.visual_entity_descriptions:
@@ -5823,12 +5903,16 @@ class HybridHarness:
                 continue
             condition = record.completion_condition
             indicator_id = condition.get("indicator_id") if condition.get("kind") == "indicator" else None
-            value = indicators.get(indicator_id) if indicator_id else None
+            measurement = next((item for item in reversed(self.objective_reward_engine.last_measurements)
+                if item.indicator_id == indicator_id and item.valid), None) if indicator_id else None
+            value = measurement.value if measurement is not None else None
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 direction = -1.0 if condition.get("operator") == "lte" else 1.0
                 state = self.execution_progress_tracker.observe_progress(
                     record.execution_id, direction * float(value), confidence=.9,
-                    timestamp_s=observation.captured_at_monotonic_s or observation.t)
+                    timestamp_s=measurement.captured_at_monotonic_s,
+                    measurement_id=(f"{measurement.indicator_id}:{measurement.indicator_revision}:"
+                                    f"{measurement.observation_id}"))
                 if state == "interrupt":
                     self._pending_execution_interrupt_reason = "objective_progress_regressed"
                 elif state == "reconsider" and record.stagnant_windows >= self.execution_progress_tracker.max_stagnant_windows:
@@ -5892,28 +5976,52 @@ class HybridHarness:
         valid_types = {item.entity_type for item in self.visual_entity_descriptions
             if not item.applicable_lifecycle_states or lifecycle in item.applicable_lifecycle_states}
         entities = [item for item in entities if item.get("entity_type") in valid_types]
-        image_width = (observation.visual_frame.original_size[0] if observation.visual_frame else self.explorer.viewport[0])
-        image_height = (observation.visual_frame.original_size[1] if observation.visual_frame else self.explorer.viewport[1])
         width, height = self.explorer.viewport
-        scale_x, scale_y = width / max(1, image_width), height / max(1, image_height)
+        # Entity worker results are published in viewport pixels (including
+        # detector downscaling); legacy/source-size results are mapped here.
         for entity in entities:
-            entity["centroid"] = (entity["centroid"][0] * scale_x, entity["centroid"][1] * scale_y)
-            entity["velocity"] = (entity["velocity"][0] * scale_x, entity["velocity"][1] * scale_y)
-            entity["bbox"] = tuple(round(value * (scale_x if index % 2 == 0 else scale_y))
-                                   for index, value in enumerate(entity["bbox"]))
+            if entity.get("coordinate_space") != "viewport_pixels":
+                image_width = (observation.visual_frame.original_size[0] if observation.visual_frame else width)
+                image_height = (observation.visual_frame.original_size[1] if observation.visual_frame else height)
+                scale_x, scale_y = width / max(1, image_width), height / max(1, image_height)
+                entity["centroid"] = (entity["centroid"][0] * scale_x, entity["centroid"][1] * scale_y)
+                entity["velocity"] = (entity["velocity"][0] * scale_x, entity["velocity"][1] * scale_y)
+                entity["bbox"] = tuple(round(value * (scale_x if index % 2 == 0 else scale_y))
+                                       for index, value in enumerate(entity["bbox"]))
+                entity["coordinate_space"] = "viewport_pixels"
             entity["freshness_s"] = max(0.0, (observation.captured_at_monotonic_s or observation.t) -
                 float(entity.get("track_timestamp_s", observation.captured_at_monotonic_s or observation.t)))
         player_entity = next((item for item in entities
                        if item["semantic_role"] == "player"), None)
         player = player_entity.get("centroid") if player_entity else None
-        health = next((measurement.value for measurement in self.objective_reward_engine.last_measurements
-                       if self.objective_reward_engine.indicators.get(measurement.indicator_id) and
-                       self.objective_reward_engine.indicators[measurement.indicator_id].category == "health" and
-                       measurement.valid and isinstance(measurement.value, (int, float))), None)
         health_measurement = next((measurement for measurement in self.objective_reward_engine.last_measurements
                        if self.objective_reward_engine.indicators.get(measurement.indicator_id) and
                        self.objective_reward_engine.indicators[measurement.indicator_id].category == "health" and
                        measurement.valid and isinstance(measurement.value, (int, float))), None)
+        health = None
+        if health_measurement is not None:
+            indicator = self.objective_reward_engine.indicators[health_measurement.indicator_id]
+            low, high = indicator.expected_min, indicator.expected_max
+            unit = str(indicator.extraction_parameters.get("unit", "")).casefold()
+            if high is None or low is None or high <= low:
+                if unit in {"%", "percent", "percentage"}:
+                    low, high = 0.0, 100.0
+                elif indicator.value_type in {"proportional", "numeric"} and 0 <= health_measurement.value <= 1:
+                    low, high = 0.0, 1.0
+            if low is not None and high is not None and high > low:
+                health = min(1.0, max(0.0, (float(health_measurement.value) - low) / (high - low)))
+        indicator_states = {}
+        for measurement in self.objective_reward_engine.last_measurements:
+            if not measurement.valid:
+                continue
+            indicator = self.objective_reward_engine.indicators.get(measurement.indicator_id)
+            if indicator is None:
+                continue
+            indicator_states[measurement.indicator_id] = {
+                "value": measurement.value, "value_type": indicator.value_type,
+                "expected_min": indicator.expected_min, "expected_max": indicator.expected_max,
+                "unit": indicator.extraction_parameters.get("unit"),
+            }
         objective_model = getattr(self, "strategic_state", {}).get("objective_model") or {}
         primary = objective_model.get("primary", {}) if isinstance(objective_model, dict) else {}
         primary_text = primary.get("text") if isinstance(primary, dict) else None
@@ -5938,8 +6046,7 @@ class HybridHarness:
             health_indicator_revision=(health_measurement.indicator_revision if health_measurement else None),
             objective_id=(getattr(self, "strategic_state", {}).get("objective_model", {}).get("current_id")
                           if isinstance(getattr(self, "strategic_state", {}).get("objective_model"), dict) else None),
-            indicator_states={item.indicator_id: item.value
-                for item in self.objective_reward_engine.last_measurements if item.valid},
+            indicator_states=indicator_states,
             gameplay_context={
                 "objective": (intermediate_claim.get("text") if isinstance(intermediate_claim, dict) else None)
                     or primary_text or "unknown",
@@ -5972,9 +6079,30 @@ class HybridHarness:
             if worker is not None and worker.episode_id != frame.episode_id:
                 return [], 0.0
             scene_id = getattr(self, "scene_id", None)
-            for description in tuple(self.visual_entity_descriptions[:8]):
+            lifecycle_state = getattr(getattr(self, "lifecycle_manager", None), "state", None)
+            descriptions = tuple(item for item in self.visual_entity_descriptions
+                if (not item.applicable_scenes or scene_id in item.applicable_scenes) and
+                   (not item.applicable_lifecycle_states or
+                    lifecycle_state in item.applicable_lifecycle_states))
+            detector_start = 0
+            detector_budget = max(1, int(getattr(self, "entity_detector_budget", 8)))
+            if descriptions:
+                detector_start = int(getattr(self, "_entity_detector_cursor", 0)) % len(descriptions)
+                scheduled = (descriptions[detector_start:] + descriptions[:detector_start])[:detector_budget]
+            else:
+                scheduled = ()
+            processed_detectors = 0
+            detector_deadline_s = max(.001, float(getattr(self, "entity_detector_budget_s", .012)))
+            detector_loop_started = time.perf_counter()
+            scale_x = self.explorer.viewport[0] / max(1, image.width)
+            scale_y = self.explorer.viewport[1] / max(1, image.height)
+            for description in scheduled:
+                if (processed_detectors and
+                        time.perf_counter() - detector_loop_started >= detector_deadline_s):
+                    break
                 tracker = self.visual_entity_trackers.get(description.entity_type)
                 if tracker is None:
+                    processed_detectors += 1
                     continue
                 scaled_description = description
                 if image.size != original_size:
@@ -5983,20 +6111,36 @@ class HybridHarness:
                         min_area=max(1, round(description.min_area * area_scale)),
                         max_area=(max(1, round(description.max_area * area_scale))
                                   if description.max_area is not None else None))
-                for track in tracker.update(image, scaled_description,
+                try:
+                    tracks = tracker.update(image, scaled_description,
                         observation_id=f"frame:{frame.episode_id}:{frame.frame_id}",
-                        timestamp_s=frame.captured_at_monotonic_s, scene_id=scene_id):
+                        timestamp_s=frame.captured_at_monotonic_s, scene_id=scene_id)
+                except Exception:
+                    logger.exception("entity detector failed: type=%s episode=%s frame=%s",
+                        description.entity_type, frame.episode_id, frame.frame_id)
+                    processed_detectors += 1
+                    continue
+                processed_detectors += 1
+                for track in tracks:
                     if track.missed_observations == 0 and track.confidence >= .45:
+                        # Tracker coordinates are in the bounded processing
+                        # image. Publish all geometry in original viewport px.
                         entities.append({"track_id": track.track_id, "entity_type": track.entity_type,
-                            "semantic_role": track.semantic_role, "bbox": track.bbox,
-                            "centroid": track.centroid, "velocity": track.velocity,
+                            "semantic_role": track.semantic_role,
+                            "bbox": tuple(round(value * (scale_x if index % 2 == 0 else scale_y))
+                                for index, value in enumerate(track.bbox)),
+                            "centroid": (track.centroid[0] * scale_x, track.centroid[1] * scale_y),
+                            "velocity": (track.velocity[0] * scale_x, track.velocity[1] * scale_y),
                             "confidence": track.confidence, "observation_id": f"frame:{frame.episode_id}:{frame.frame_id}",
                             "frame_id": frame.frame_id,
                             "captured_at_monotonic_s": frame.captured_at_monotonic_s,
+                            "timestamp_s": frame.captured_at_monotonic_s,
                             "missed_observations": track.missed_observations,
                             "track_timestamp_s": track.last_timestamp_s,
                             "freshness_s": 0.0, "episode_id": frame.episode_id,
-                            "scene_id": scene_id})
+                            "scene_id": scene_id, "coordinate_space": "viewport_pixels"})
+            if descriptions and processed_detectors:
+                self._entity_detector_cursor = (detector_start + processed_detectors) % len(descriptions)
         return entities, 1.0 if entities else .5
 
     def enable_visual_workers(self) -> tuple[VisualAlgorithmWorker, ...]:

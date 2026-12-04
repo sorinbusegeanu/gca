@@ -72,7 +72,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.8.8"
+DEFAULT_CURRENT_VERSION = "V8.8.9"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -496,6 +496,10 @@ _VERSION_EXECUTION_PROFILES["V8.8.8-C"] = {**_V888_COMMON,
     "tactical_adaptive_visual_input": True, "tactical_max_visual_crops": 4,
     "tactical_max_output_tokens": 128}
 _VERSION_EXECUTION_PROFILES["V8.8.8"] = _VERSION_EXECUTION_PROFILES["V8.8.8-C"]
+# V8.8.9 retains the complete-system runtime configuration. Its code changes
+# restore action/lifecycle/reward observability; gameplay acceptance remains a
+# separate benchmark gate.
+_VERSION_EXECUTION_PROFILES["V8.8.9"] = dict(_VERSION_EXECUTION_PROFILES["V8.8.8"])
 
 
 def _version_execution_profile(version: Any) -> dict[str, Any]:
@@ -1270,19 +1274,21 @@ async def _execute_program(
                                     "started_at_monotonic_s": time.monotonic()})
         try:
             await executor.execute(action)
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as cancellation:
             completed_at = time.monotonic()
+            cancellation_reason = str(cancellation) or "unspecified_cancellation"
             if action_events_path is not None:
                 _write_jsonl(action_events_path, {
                     "action": action, "started_at_monotonic_s": action_started_at,
                     "completed_at_monotonic_s": completed_at,
                     "completion_latency_s": completed_at - action_started_at,
                     **event_base, "decision_index": decision_index, "status": "cancelled",
-                    "state": "cancelled",
+                    "state": "cancelled", "cancellation_reason": cancellation_reason,
                 })
             if execution_events is not None:
                 execution_events.append({**event_base, "state": "cancelled",
-                                         "completed_at_monotonic_s": completed_at})
+                    "completed_at_monotonic_s": completed_at,
+                    "cancellation_reason": cancellation_reason})
             raise
         except Exception as exc:
             completed_at = time.monotonic()
@@ -1346,7 +1352,7 @@ async def _replace_program(
     if not actions:
         return running
     if running is not None and not running.done():
-        running.cancel()
+        running.cancel("replaced_by_new_execution")
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await running
     await _release_inputs(executor, context=execution_context, owner=release_owner)
@@ -2455,7 +2461,7 @@ async def _run_game(
                 if active_macro is not None:
                     await interrupt_active_macro(handoff_reason)
                 elif program is not None and not program.done():
-                    program.cancel()
+                    program.cancel("controller_handoff")
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await program
                     program = None
@@ -2536,7 +2542,7 @@ async def _run_game(
                         if active_macro is not None:
                             await interrupt_active_macro("replaced_by_new_macro")
                         if program is not None and not program.done():
-                            program.cancel()
+                            program.cancel("replaced_by_new_macro")
                             with contextlib.suppress(asyncio.CancelledError, Exception):
                                 await program
                         await _release_inputs(executor, context=execution_context, owner=held_execution)
@@ -2752,7 +2758,7 @@ async def _run_game(
             if active_macro is not None:
                 await interrupt_active_macro("episode_end")
             elif program is not None and not program.done():
-                program.cancel()
+                program.cancel("episode_end")
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await program
             await _release_inputs(executor, context=execution_context, owner=held_execution)
@@ -2988,7 +2994,7 @@ async def _run_game(
             with contextlib.suppress(Exception):
                 await score_sampler
         if program is not None and not program.done():
-            program.cancel()
+            program.cancel("episode_cleanup")
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await program
         if executor is not None and manager is not None:

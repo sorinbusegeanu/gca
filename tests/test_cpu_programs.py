@@ -51,6 +51,21 @@ def test_program_execution_window_adapts_to_observed_progress():
     assert tracker.records["p"].last_progress == .4
 
 
+def test_repeated_program_measurements_do_not_count_as_stagnation_windows():
+    tracker = ExecutionProgressTracker()
+    record = tracker.start("p", execution_type="macro", objective="collect", timestamp_s=0)
+    assert tracker.observe_progress("p", .4, confidence=.9, timestamp_s=1,
+        measurement_id="obs-1") == "baseline"
+    assert tracker.observe_progress("p", .4, confidence=.9, timestamp_s=1.01,
+        measurement_id="obs-1") == "duplicate"
+    assert tracker.observe_progress("p", .4, confidence=.9, timestamp_s=1.1,
+        measurement_id="obs-2") == "too_soon"
+    assert record.stagnant_windows == 0
+    assert tracker.observe_progress("p", .4, confidence=.9, timestamp_s=2,
+        measurement_id="obs-2") == "continue"
+    assert record.stagnant_windows == 1
+
+
 def test_mechanics_memory_requires_actual_execution_and_ranks_uncertainty():
     memory = MechanicsMemory()
     hypothesis = MechanicsHypothesis("dig", "cave", ("click target",), "tile disappears", .9)

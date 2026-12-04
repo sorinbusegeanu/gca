@@ -75,9 +75,12 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
             lifecycle_timeline.append((t, state))
         owner = bool(hybrid.get("execution_lifecycle_owner"))
         owned += dt if owner else 0
-        candidate = hybrid.get("cpu_action")
+        candidate = (hybrid.get("cpu_action") or payload.get("action") or
+                     next(iter(payload.get("executed_actions", ())), None))
         is_wait = isinstance(candidate, dict) and candidate.get("action") in {"wait", "noop", "no_op"}
-        opportunity = bool(candidate and not is_wait and payload.get("proposal_valid", True))
+        execution_mode = str(hybrid.get("selected_execution_mode") or "cpu")
+        opportunity = bool(candidate and not is_wait and payload.get("proposal_valid", True)
+            and execution_mode in {"cpu", "unknown"})
         opportunities += int(opportunity)
         suppressed += int(hybrid.get("cpu_suppressed_by_lifecycle", owner and opportunity))
         selected += int(bool(hybrid.get("selected_action") or payload.get("action")))
@@ -107,6 +110,24 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
     finish()
     duration = sum(state_seconds.values())
     completed = [a for a in actions if a.get("state") == "completed" or a.get("status") == "complete"]
+    cancelled = [a for a in actions if a.get("state") in {"cancelled", "canceled"}]
+    held_since = {}
+    held_input_seconds = 0.0
+    final_elapsed = max((row[0] for row in decisions), default=0.0)
+    for elapsed, payload in sorted(((t, p) for t, p in inputs if isinstance(t, (int, float))),
+                                  key=lambda row: row[0]):
+        event = str(payload.get("event") or "").lower()
+        control = str(payload.get("key") or payload.get("button") or "")
+        if not control:
+            continue
+        identity = (str(payload.get("input_type") or ("mouse" if "mouse" in event else "key")), control)
+        if event in {"keydown", "mousedown"}:
+            held_since.setdefault(identity, float(elapsed))
+        elif event in {"keyup", "mouseup"}:
+            started = held_since.pop(identity, None)
+            if started is not None:
+                held_input_seconds += max(0.0, float(elapsed) - started)
+    held_input_seconds += sum(max(0.0, final_elapsed - started) for started in held_since.values())
     dispatched = {p["execution_id"] for _, p in inputs if p.get("execution_id") and
                   p.get("event") in {"keydown", "mousedown", "mousemove", "wheel"}}
     lifecycle_timeline.sort()
@@ -141,9 +162,11 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
         "action_rejections": len(rejections) if samples else None,
         "cpu_opportunities": opportunities, "selected_decisions": selected,
         "physical_inputs": len(inputs) if inputs else None,
+        "held_input_control_s": held_input_seconds if inputs else None,
         "dispatch_rate_hz": len(inputs) / duration if duration and inputs else None,
         "dispatched_actions": len(dispatched) if inputs else None,
         "completed_actions": len(completed) if actions else None,
+        "cancelled_actions": len(cancelled) if actions else None,
         "completed_without_physical_dispatch": sum(
             a.get("execution_id") not in dispatched for a in completed if a.get("execution_id")) if inputs else None,
         "time_to_first_active_s": first_active,

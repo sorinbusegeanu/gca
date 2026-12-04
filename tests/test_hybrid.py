@@ -110,6 +110,127 @@ def test_native_qwen_decoder_converts_normalized_tool_coordinates_to_viewport_pi
     assert actions == [{"action": "click", "x": 320, "y": 120}]
 
 
+def test_tactical_mouse_candidate_stays_normalized_until_explorer_execution():
+    from types import SimpleNamespace
+    harness = object.__new__(HybridHarness)
+    captured = {}
+    explorer = SimpleNamespace(viewport=(640, 480), _allowed_keys=set(), _allow_mouse=True,
+        action_candidates=lambda: (),
+        register_tactical_candidate=lambda action, **kwargs: captured.update(action=action) or "tactical:mouse")
+    harness.explorer = explorer
+    harness._current_entity_evidence = lambda: []
+    observation = HarnessObservation(step_index=0, t=1, episode_id="ep", observation_id="o")
+    recommendation = SimpleNamespace(kind="action", proposal={"action": {
+        "action": "click", "x": .5, "y": .25}}, entity_id=None)
+    candidate_id, candidate, error = harness._resolve_tactical_recommendation(
+        recommendation, observation, "scene")
+    assert error is None and candidate_id == "tactical:mouse"
+    assert candidate["x"] == .5 and candidate["y"] == .25
+    assert candidate["coordinate_space"] == "normalized"
+    assert captured["action"]["x"] == .5
+
+
+def test_entity_worker_publishes_scaled_viewport_geometry_and_velocity():
+    from io import BytesIO
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+    image = Image.new("RGB", (1024, 512), "black")
+    from PIL import ImageDraw
+    ImageDraw.Draw(image).rectangle((800, 250, 819, 269), fill=(250, 0, 0))
+    buffer = BytesIO(); image.save(buffer, format="PNG")
+    frame = preprocess_frame(CapturedFrame(4, "ep", 1, 1, buffer.getvalue(),
+        source_format="png", source="test"))
+    description = VisualEntityDescription("orb", "resource",
+        color_ranges=({"lower": [240, 0, 0], "upper": [255, 20, 20]},),
+        min_area=100, max_area=1000)
+    harness = SimpleNamespace(explorer=SimpleNamespace(viewport=(1024, 512)),
+        visual_entity_descriptions=[description], visual_entity_trackers={"orb": ObjectTracker()},
+        entity_worker=None, scene_id="scene")
+    entities, _ = HybridHarness._process_visual_entity_frame(harness, frame)
+    assert entities
+    entity = entities[0]
+    assert entity["coordinate_space"] == "viewport_pixels"
+    assert 804 <= entity["centroid"][0] <= 815
+    assert 254 <= entity["centroid"][1] <= 265
+    assert 795 <= entity["bbox"][0] <= 805 and entity["bbox"][2] >= 815
+
+
+def test_entity_detector_schedule_rotates_past_first_eight_descriptions():
+    from io import BytesIO
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.cpu.tracking import VisualEntityDescription
+    image = Image.new("RGB", (32, 32), "black")
+    buffer = BytesIO(); image.save(buffer, format="PNG")
+    frame = preprocess_frame(CapturedFrame(1, "ep", 1, 1, buffer.getvalue(),
+        source_format="png", source="test"))
+    seen = []
+    class Tracker:
+        def update(self, image, description, **kwargs):
+            seen.append(description.entity_type)
+            return []
+    descriptions = [VisualEntityDescription(f"type_{i}", "environment") for i in range(11)]
+    harness = SimpleNamespace(explorer=SimpleNamespace(viewport=(32, 32)),
+        visual_entity_descriptions=descriptions,
+        visual_entity_trackers={item.entity_type: Tracker() for item in descriptions},
+        entity_worker=None, scene_id="scene", entity_detector_budget=8,
+        entity_detector_budget_s=1, _entity_detector_cursor=0)
+    HybridHarness._process_visual_entity_frame(harness, frame)
+    HybridHarness._process_visual_entity_frame(harness, frame)
+    assert set(seen) == {item.entity_type for item in descriptions}
+
+
+def test_one_entity_detector_failure_does_not_block_healthy_detectors():
+    from io import BytesIO
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.cpu.tracking import VisualEntityDescription
+    image = Image.new("RGB", (32, 32), "black")
+    buffer = BytesIO(); image.save(buffer, format="PNG")
+    frame = preprocess_frame(CapturedFrame(1, "ep", 1, 1, buffer.getvalue(),
+        source_format="png", source="test"))
+    seen = []
+    class Broken:
+        def update(self, *args, **kwargs):
+            raise ValueError("broken detector")
+    class Healthy:
+        def update(self, *args, **kwargs):
+            seen.append("healthy")
+            return []
+    descriptions = [VisualEntityDescription("broken", "environment"),
+        VisualEntityDescription("healthy", "obstacle")]
+    harness = SimpleNamespace(explorer=SimpleNamespace(viewport=(32, 32)),
+        visual_entity_descriptions=descriptions,
+        visual_entity_trackers={"broken": Broken(), "healthy": Healthy()},
+        entity_worker=None, scene_id="scene", entity_detector_budget=2,
+        entity_detector_budget_s=1, _entity_detector_cursor=0)
+    HybridHarness._process_visual_entity_frame(harness, frame)
+    assert seen == ["healthy"]
+
+
+def test_visual_definition_change_resets_tracker_and_invalidates_entity_candidates():
+    from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+    explorer = AdaptiveExplorer()
+    explorer._tactical_candidates["tactical:entity"] = {
+        "_candidate_key": "tactical:entity", "_tactical_entity_id": "orb-1", "action": "click"}
+    explorer.candidates = [dict(explorer._tactical_candidates["tactical:entity"])]
+    original = ObjectTracker()
+    original._next_id = 9
+    harness = SimpleNamespace(visual_entity_descriptions=[], visual_entity_trackers={"orb": original},
+        explorer=explorer)
+    first = VisualEntityDescription("orb", "resource", min_area=4)
+    HybridHarness.configure_visual_entities(harness, [first])
+    assert harness.visual_entity_trackers["orb"] is not original
+    tracker = harness.visual_entity_trackers["orb"]
+    tracker._next_id = 12
+    HybridHarness.configure_visual_entities(harness,
+        [replace(first, source_observation_id="later-observation", evidence="same detector")])
+    assert harness.visual_entity_trackers["orb"] is tracker
+    second = replace(first, min_area=8)
+    HybridHarness.configure_visual_entities(harness, [second])
+    assert harness.visual_entity_trackers["orb"] is not tracker
+    assert harness.visual_entity_trackers["orb"]._next_id == 1
+    assert not explorer._tactical_candidates and not explorer.candidates
+
+
 def test_productive_macro_repeat_gets_fresh_identity_and_recompilation(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from harnesses.capabilities import CapabilityConfig

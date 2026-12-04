@@ -189,6 +189,49 @@ def test_mouse_action_coordinates_scale_to_game_viewport(tmp_path: Path) -> None
     action = proposal.decision.plan.actions[0]
     assert action["action"] == "click_hold"
     assert (action["x"], action["y"]) == (640.0, 360.0)
+    assert action["coordinate_space"] == "pixels"
+
+
+def test_tactical_candidate_registration_is_selectable_or_explicitly_rejected():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=2))
+    explorer.candidates = [
+        {"_candidate_key": "static-a", "action": "wait"},
+        {"_candidate_key": "static-b", "action": "wait"},
+    ]
+    candidate_id = explorer.register_tactical_candidate(
+        {"action": "press_key", "key": "ArrowRight"}, semantic_key="move-right")
+    assert candidate_id is not None
+    assert any(row["_candidate_key"] == "tactical:move-right" for row in explorer.candidates)
+    assert explorer._action_id(explorer.candidates.index(next(row for row in explorer.candidates
+        if row["_candidate_key"] == "tactical:move-right")), next(row for row in explorer.candidates
+        if row["_candidate_key"] == "tactical:move-right")) == candidate_id
+
+    impossible = AdaptiveExplorer(ExplorerConfig(max_actions=1))
+    impossible.candidates = [{"_candidate_key": "only", "action": "wait"}]
+    assert impossible.register_tactical_candidate({"action": "wait"}, semantic_key="none") is None
+    assert impossible.last_candidate_registration_error == "candidate_pool_full_no_replaceable_slot"
+
+
+def test_indicator_context_buckets_use_declared_ranges_and_boolean_type():
+    from harnesses.cpu.adaptive_explorer import AdaptiveExplorer
+    assert AdaptiveExplorer._indicator_context_level({"value": 100, "value_type": "numeric",
+        "expected_min": 0, "expected_max": 200}) == "mid"
+    assert AdaptiveExplorer._indicator_context_level({"value": False,
+        "value_type": "boolean", "expected_min": 0, "expected_max": 1}) == "off"
+    assert AdaptiveExplorer._indicator_context_level({"value": 50,
+        "value_type": "numeric"}) == "unknown_range"
+
+
+def test_obstacle_semantic_role_populates_obstacle_context_bucket():
+    explorer = AdaptiveExplorer()
+    explorer.viewport = (100, 100)
+    explorer._base_candidates = [{"action": "wait"}]
+    explorer.candidates = list(explorer._base_candidates)
+    explorer.update_visual_candidates([{"track_id": "wall-1", "entity_type": "wall",
+        "semantic_role": "obstacle", "centroid": (80, 50), "confidence": .9,
+        "missed_observations": 0, "timestamp_s": 1}], player_position=(20, 50), timestamp_s=1)
+    assert "obstacle" in explorer._semantic_context
+    assert "obstacle=wall_right_level_near" in explorer._context_key(None)
 
 
 def test_action_effectiveness_adapts_trial_duration() -> None:
@@ -199,6 +242,77 @@ def test_action_effectiveness_adapts_trial_duration() -> None:
     assert controller.duration_levels["move"] == 2
     controller._update_duration_level("move", 0.1, True)
     assert controller.duration_levels["move"] == 1
+
+
+def test_directional_trial_survives_frame_boundaries_before_stagnation_recovery(tmp_path: Path, monkeypatch):
+    import harnesses.cpu.adaptive_explorer as module
+    from types import SimpleNamespace
+    from harnesses.runtime import AssessmentSignal
+
+    path = tmp_path / "screen.png"
+    _frame(path, 24)
+    now = [50.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+
+    async def run():
+        controller = AdaptiveExplorer()
+        await controller.activate(_context())
+        index = next(i for i, candidate in enumerate(controller.candidates)
+                     if candidate.get("action") == "set_keys")
+        controller._select = lambda *_args, **_kwargs: (index, "test directional input")
+        features = SimpleNamespace(scene_change=False, perceptual_hash="same", novelty=0,
+                                    difference=0, static=True)
+        async def assess(_previous, observation):
+            controller.assessor.last_features = features
+            return AssessmentSignal(observation.observation_id, now[0], stagnated=True,
+                                    new_evidence=True)
+        controller.assessor.assess = assess
+        first = await controller.decide(_observation(path, 0))
+        now[0] += .2
+        second = await controller.decide(_observation(path, 1))
+        return controller, first, second
+
+    controller, first, second = asyncio.run(run())
+    assert first.candidate_id == second.candidate_id
+    assert controller.last_trial_horizon_s >= .8
+    assert not second.release_inputs
+    assert controller.recovery_count == 0
+
+
+def test_productive_directional_input_keeps_trial_identity_across_evidence_windows(tmp_path: Path, monkeypatch):
+    import harnesses.cpu.adaptive_explorer as module
+    from types import SimpleNamespace
+    from harnesses.runtime import AssessmentSignal
+
+    path = tmp_path / "screen.png"
+    _frame(path, 30)
+    now = [70.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+
+    async def run():
+        controller = AdaptiveExplorer()
+        await controller.activate(_context())
+        index = next(i for i, candidate in enumerate(controller.candidates)
+                     if candidate.get("action") == "set_keys")
+        controller._select = lambda *_args, **_kwargs: (index, "productive movement")
+        features = SimpleNamespace(scene_change=False, perceptual_hash="moving", novelty=.1,
+                                    difference=.1, static=False)
+        async def assess(_previous, observation):
+            controller.assessor.last_features = features
+            return AssessmentSignal(observation.observation_id, now[0], stagnated=False,
+                                    progress=.2, new_evidence=True)
+        controller.assessor.assess = assess
+        first = await controller.decide(_observation(path, 0))
+        original_trial = first.candidate_trial_id
+        now[0] += .9
+        second = await controller.decide(_observation(path, 1))
+        return controller, first, second, original_trial
+
+    controller, first, second, trial_id = asyncio.run(run())
+    assert second.candidate_id == first.candidate_id
+    assert second.candidate_trial_id == trial_id
+    assert not second.release_inputs
+    assert controller.last_trial_event["event"] == "continuing" or controller._active_trial_id == trial_id
 
 
 def test_public_brief_objective_cue_parser() -> None:
@@ -457,16 +571,28 @@ def test_proposal_is_episode_and_time_bound(tmp_path: Path) -> None:
     )
 
 
-def test_repeated_visual_state_triggers_recovery_and_alternative(tmp_path: Path) -> None:
+def test_repeated_visual_state_triggers_recovery_and_alternative(tmp_path: Path, monkeypatch) -> None:
+    import harnesses.cpu.adaptive_explorer as module
     path = tmp_path / "screen.png"
     _frame(path, 55)
+    now = [80.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
 
     async def run():
         controller = AdaptiveExplorer(ExplorerConfig(seed=11, stagnation_window=3))
         await controller.activate(_context())
+        controller.candidates = [
+            {"_candidate_key": "test-left", "action": "set_keys", "keys": ["ArrowLeft"]},
+            {"_candidate_key": "test-right", "action": "set_keys", "keys": ["ArrowRight"]},
+        ]
+        first_id = controller._action_id(0, controller.candidates[0])
+        controller._select = lambda _context, force_explore: (
+            (1 if controller._avoid_candidate_once == first_id else 0),
+            "stagnation recovery alternative" if force_explore else "initial direction")
         proposals = []
         for index in range(5):
             proposals.append(await controller.decide(_observation(path, index)))
+            now[0] += .2
         return controller, proposals
 
     controller, proposals = asyncio.run(run())
@@ -542,3 +668,26 @@ def test_visual_entity_candidates_have_stable_semantic_ids_and_hierarchical_cont
     assert explorer._trial_stat("moving:novel:right:stilly:roles=resource", approach_id)[1] == 1.1
     assert explorer.last_survival_signal.health_loss
     assert "health-loss" in explorer._semantic_context
+
+
+def test_tactical_entity_candidate_refreshes_coordinates_and_expires_when_track_stales():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=8))
+    explorer.viewport = (800, 600)
+    explorer._base_candidates = [{"_candidate_key": "static", "action": "wait"}]
+    explorer.candidates = list(explorer._base_candidates)
+    explorer._allow_mouse = True
+    now = time.monotonic()
+    entity = {"track_id": "gem-1", "entity_type": "gem", "semantic_role": "resource",
+        "centroid": (200, 100), "confidence": .9, "missed_observations": 0, "timestamp_s": now}
+    explorer.update_visual_candidates([entity], timestamp_s=now)
+    candidate_id = explorer.register_tactical_candidate({"action": "click", "x": .25,
+        "y": .16, "coordinate_space": "normalized"}, semantic_key="entity:interact:gem-1",
+        target_entity_id="gem-1", target_entity_mode="interact")
+    assert candidate_id is not None
+    moved = {**entity, "centroid": (600, 500), "timestamp_s": now + .2}
+    explorer.update_visual_candidates([moved], timestamp_s=now + .2)
+    tactical = next(row for row in explorer.candidates
+        if row.get("_candidate_key") == "tactical:entity:interact:gem-1")
+    assert tactical["x"] == .75 and tactical["y"] == 500 / 600
+    explorer.update_visual_candidates([], timestamp_s=now + .9)
+    assert "tactical:entity:interact:gem-1" not in explorer._tactical_candidates

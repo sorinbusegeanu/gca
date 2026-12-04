@@ -47,7 +47,7 @@ Each strategic route records the intended deliverable and later validation
 criterion, while correlated outcome events distinguish committed findings from
 empty, invalid, timed-out and cancelled requests.
 
-The registry contains 47 deterministic checks: `B-01`–`B-04` (benchmark configuration, coverage, score calculation and reference compatibility), `T-01`–`T-05` (trace integrity, persistence, tactical processing-stage freshness, and tactical decision/outcome reconciliation), `R-01`–`R-12` (runtime, model, lifecycle and action integrity), targeted F/M/E checks including freshness, macro horizon, dispatch, rejection attribution, context retention and trial interruption, inference latency, strategic startup and intervention effectiveness, plus `V82-01`–`V82-10` for objective reward discovery, extraction, temporal consistency, semantics, attribution, learning, isolation, runtime and offline score alignment. `F9-05` validates scene-transition retention, hierarchical context reuse and action-trial lifecycle evidence when those events are present. Checks distinguish correctness failures from anomalies and return insufficient evidence when deterministic verification is unavailable. Runtime thresholds can be overridden through the analysis API.
+The registry contains 48 deterministic checks: `B-01`–`B-04` (benchmark configuration, coverage, score calculation and reference compatibility), `T-01`–`T-05` (trace integrity, persistence, tactical processing-stage freshness, and tactical decision/outcome reconciliation), `R-01`–`R-13` (runtime, model, lifecycle, action integrity and excessive action cancellation), targeted F/M/E checks including freshness, macro horizon, dispatch, rejection attribution, context retention and trial interruption, inference latency, strategic startup and intervention effectiveness, plus `V82-01`–`V82-10` for objective reward discovery, extraction, temporal consistency, semantics, attribution, learning, isolation, runtime and offline score alignment. `F9-05` validates scene-transition retention, hierarchical context reuse and action-trial lifecycle evidence when those events are present. Checks distinguish correctness failures from anomalies and return insufficient evidence when deterministic verification is unavailable. Runtime thresholds can be overridden through the analysis API.
 
 `T-04` reports unique queue, image preprocessing, inference, capture-to-completion,
 capture-to-arbitration and arbitration-to-physical-dispatch latency samples. Its
@@ -221,3 +221,17 @@ is now recorded before later runtime admission.
 The implementation tracker `docs/todo.md` records offline status for the
 V8.1/V8.2 corrections and the visual/perception prototypes. These changes do
 not start gameplay benchmarks or model inference.
+
+### V8.8.9 execution evidence reconciliation
+
+R-09 derives CPU opportunities from the selected action recorded on each
+`agent.decision`. It accepts both the historical nested `hybrid.cpu_action` field
+and the authoritative top-level `action` / `executed_actions` fields. T-05 uses
+complete `tactical.recommendation` and `tactical.recommendation_selection` trace
+events when available, since bounded in-memory metric histories are not
+cumulative. R-13 reports terminal action execution states and fails when at least
+20 actions are recorded and 90% or more are cancellations. Per-game runtime
+summaries include `held_input_control_s` from paired key/button down/up events;
+this measures control duration, not objective effectiveness. Missing release
+edges are closed at the last recorded decision and should be read as a lower
+bound when a trace ends while input is held.

@@ -955,7 +955,8 @@ def _benchmark_report(data: dict[str, Any]) -> str:
                     "time_to_first_active_s", "death_count", "restart_latency_mean_s", "restart_count",
                     "score_reset_count", "score_resets", "score_gained_per_active_second",
                     "objective_rewards_by_execution_type",
-                    "physical_inputs", "dispatch_rate_hz", "dispatched_actions", "completed_actions",
+                    "physical_inputs", "held_input_control_s", "dispatch_rate_hz", "dispatched_actions",
+                    "completed_actions", "cancelled_actions",
                     "request_payload_bytes_median", "request_component_bytes_median"):
             value = row.get(key)
             lines.append(f"- {key}: `{json.dumps(value, sort_keys=True) if value is not None else 'N/A'}`")

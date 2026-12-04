@@ -45,6 +45,7 @@ CHECKS = (
     Check("R-10", "lifecycle", "Lifecycle ownership", "Unresolved lifecycle ownership yields to gameplay within the configured limit."),
     Check("R-11", "lifecycle", "Lifecycle telemetry completeness", "Lifecycle decisions record state and ownership consistently."),
     Check("R-12", "runtime", "Action accounting", "Completed high-level action counts reconcile to executor events."),
+    Check("R-13", "runtime", "Action persistence and cancellation", "Repeated proposal cancellation and ineffective held-input persistence are visible in full-trace accounting."),
     Check("F2-02", "perception", "Screenshot freshness", "Decision starts within 200 ms after capture completion."),
     Check("F5-03", "strategy", "Proposal freshness", "Recorded acceptance age is within its configured budget."),
     Check("F6-03", "macro", "Macro horizon", "Adapted scheduled duration fits the configured macro horizon."),
@@ -748,10 +749,29 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         selections = tactical_metrics.get("selection_events") or []
         recommendations = tactical_metrics.get("recommendation_events") or []
         outcomes = tactical_metrics.get("outcome_events") or []
+        trace_selections = [e.get("payload", {}) for e in flat
+            if e.get("event_type") == "tactical.recommendation_selection"]
+        trace_recommendations = [e.get("payload", {}) for e in flat
+            if e.get("event_type") == "tactical.recommendation"]
+        trace_outcomes = [e.get("payload", {}) for e in flat
+            if e.get("event_type") == "tactical.outcome"]
+        trace_dispatches = [e.get("payload", {}) for e in flat
+            if e.get("event_type") == "tactical.action_dispatch"]
+        if trace_selections:
+            selections = trace_selections
+        if trace_recommendations:
+            recommendations = trace_recommendations
+        if trace_outcomes:
+            outcomes = trace_outcomes
         changed = sum(bool(row.get("changed_cpu_decision")) for row in selections if isinstance(row, dict))
-        dispatched = int(tactical_metrics.get("dispatched", 0) or 0)
-        result = {"recommendations": len(recommendations), "cpu_agreement": int(tactical_metrics.get("cpu_agreement", 0) or 0),
-            "selected": int(tactical_metrics.get("selected", 0) or 0), "changed_cpu_decision": changed,
+        dispatched = len(trace_dispatches) if trace_dispatches else int(tactical_metrics.get("dispatched", 0) or 0)
+        cpu_agreement = (sum(row.get("candidate_id") == row.get("cpu_preferred_candidate_id")
+            for row in recommendations if isinstance(row, dict) and row.get("candidate_id"))
+            if trace_recommendations else int(tactical_metrics.get("cpu_agreement", 0) or 0))
+        selected_count = (sum(bool(row.get("selected")) for row in selections if isinstance(row, dict))
+            if trace_selections else int(tactical_metrics.get("selected", 0) or 0))
+        result = {"recommendations": len(recommendations), "cpu_agreement": cpu_agreement,
+            "selected": selected_count, "changed_cpu_decision": changed,
             "dispatched": dispatched, "outcomes": len(outcomes),
             "outcomes_by_class": {label: sum(row.get("classification") == label for row in outcomes
                 if isinstance(row, dict)) for label in ("positive", "negative", "neutral", "unknown")},
@@ -904,6 +924,23 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         if counted and len(counted) == len(accounting) else "INSUFFICIENT_EVIDENCE",
         "Physical inputs and high-level completions have distinct counts. Held-state updates and waits can complete without new input.",
         observed=accounting))
+    action_executions = [e for e in flat if e.get("event_type") == "action.execution"]
+    execution_states = {}
+    for event in action_executions:
+        state = str(_payload(event).get("state") or _payload(event).get("status") or "unknown")
+        execution_states[state] = execution_states.get(state, 0) + 1
+    terminal_count = sum(execution_states.get(state, 0) for state in ("completed", "complete", "cancelled", "failed", "error"))
+    cancelled_count = execution_states.get("cancelled", 0)
+    cancellation_fraction = cancelled_count / terminal_count if terminal_count else None
+    persistence_failure = terminal_count >= 20 and cancellation_fraction is not None and cancellation_fraction >= .9
+    checks.append(_result(CHECK_BY_ID["R-13"], "FAIL" if persistence_failure else
+        "PASS" if terminal_count else "INSUFFICIENT_EVIDENCE",
+        ("At least 90% of terminal action executions were cancelled; inspect trial expiry, replacement and held-input continuity." if persistence_failure else
+         "Terminal action execution records do not show excessive cancellation." if terminal_count else
+         "No terminal action execution evidence was available."),
+        occurrences=[e for e in action_executions if _payload(e).get("state") == "cancelled"],
+        observed={"execution_states": execution_states, "terminal_executions": terminal_count,
+            "cancelled_fraction": cancellation_fraction}, severity="high"))
     evidence_by_check = {}
     for ident, event, valid in priority_evidence(flat):
         evidence_by_check.setdefault(ident, []).append((event, valid))

@@ -570,6 +570,7 @@ class VisualLifecycleManager:
         self._ownership_since: float | None = None
         self._ownership_timed_out = False
         self._escalated_key: tuple[Any, ...] | None = None
+        self._gameplay_activity_streak = 0
         self.metrics = self._new_metrics()
 
     @staticmethod
@@ -609,6 +610,7 @@ class VisualLifecycleManager:
         self._ownership_since = None
         self._ownership_timed_out = False
         self._escalated_key = None
+        self._gameplay_activity_streak = 0
         self.metrics = self._new_metrics()
 
     @staticmethod
@@ -952,6 +954,36 @@ class VisualLifecycleManager:
                           not _START.search(self._text) and not _FAIL.search(self._text) and
                           not _SUCCESS.search(self._text) and not _LOADING.search(self._text) and
                           not _OVERLAY.search(self._text) and not visual_blocks_active)
+        # Generic, agent-visible activity can confirm play when OCR or learned
+        # lifecycle templates are absent. Require a real dispatched/held control
+        # and two consecutive changed playfield observations; static menu counters
+        # and background animation without interaction do not qualify.
+        dispatches = _dispatch_events(observation)
+        dispatched_before_capture = any(
+            isinstance(item.get("input_dispatch_monotonic_s"), (int, float)) and
+            (current_capture is None or item["input_dispatch_monotonic_s"] <= current_capture)
+            for item in dispatches)
+        held_state = getattr(observation, "held_state", None)
+        held_control = bool(
+            isinstance(held_state, dict) and
+            (held_state.get("keys") or held_state.get("buttons") or
+             held_state.get("held_keys") or held_state.get("held_buttons")))
+        screen_activity = bool(features is not None and
+            not bool(getattr(features, "static", False)) and
+            float(getattr(features, "difference", 0.0) or 0.0) >= .025 and
+            float(getattr(features, "changed_fraction", 0.0) or 0.0) >= .02)
+        explicit_title = bool((text_state == "title") or
+            (visual is not None and visual.get("label") == "title"))
+        if (screen_activity and (dispatched_before_capture or held_control) and
+                not explicit_title and not visual_blocks_active and
+                text_state not in {"failure", "success", "loading", "overlay"} and
+                not capture_uncertain):
+            self._gameplay_activity_streak += 1
+        else:
+            self._gameplay_activity_streak = 0
+        activity_confirmation = self._gameplay_activity_streak >= 2
+        if activity_confirmation:
+            evidence.append("two changing agent-visible playfield frames followed actual input")
         # A specific terminal/loading/overlay OCR finding wins over a generic
         # active template on the same or newer source frame. Conversely, fresh
         # gameplay HUD text may defeat a broad title template.
@@ -981,14 +1013,15 @@ class VisualLifecycleManager:
         positive_is_current = (not capture_uncertain and
             (self._last_dispatch_monotonic_s is None or positive_capture is not None and
              positive_capture >= self._last_dispatch_monotonic_s))
-        if positive_gameplay_evidence and not pending_dispatch_is_future and positive_is_current:
+        if (positive_gameplay_evidence or activity_confirmation) and not pending_dispatch_is_future and positive_is_current:
             state = "active"
             capture = positive_capture
             state_evidence_capture = positive_capture
             state_evidence_uncertain = capture_uncertain
             state_evidence_id = observation.observation_id
             state_evidence_confidence = max(state_evidence_confidence, .95)
-            evidence.append("explicit agent-visible gameplay confirmation")
+            evidence.append("explicit agent-visible gameplay confirmation" if positive_gameplay_evidence
+                            else "agent-visible activity confirmed after dispatched gameplay input")
         elif positive_gameplay_evidence:
             evidence.append("positive gameplay evidence lacks a certain post-dispatch capture timestamp")
         if text_state:
@@ -1095,6 +1128,7 @@ class VisualLifecycleManager:
                 action = None
             else:
                 self._awaiting_transition = False
+                self._gameplay_activity_streak = 0
         if state != "active" and not self._awaiting_transition and (
                 self._attempts >= self.MAX_ATTEMPTS or self._failed_attempts >= self.MAX_ATTEMPTS):
             self._unresolved_state = state

@@ -299,14 +299,14 @@ V7 event cooldown, periodic review and approximate context budget are configurab
 `--strategic-context-token-budget`. See [`docs/experiments/V7.md`](docs/experiments/V7.md)
 for validation evidence, results and remaining limitations.
 
-V8.8.8 is the canonical complete-system profile: all implemented entity discovery,
+V8.8.9 is the canonical complete-system profile: all implemented entity discovery,
 tracking, dynamic CPU candidates, semantic learning, reusable behaviours,
 productive persistence, mechanics experiments, continuous capture, objective
 reward/coaching and tactical inference are enabled. It uses the corrected V8.1b
 strategic coaching contract, GPT-6-Luna medium, a separate Qwen/Qwen3.5-0.8B
 tactical model, four official games, one 300-second run per game, seed 67 and
 headless execution, with lean artifact retention by default. Both `.venv/bin/python -m tools.abti.cli benchmark` and the
-explicit `--version V8.8.8` command select this profile. Use `--runs N` for explicit
+explicit `--version V8.8.9` command select this profile. Use `--runs N` for explicit
 repetitions and `--no-tactical-vlm` for a controlled ablation. V8.8.8 compares A
 (tactical disabled), B (numeric 384px baseline) and C (structured proposals with
 a 384px overview and selective 512/768px crops). Validated new action, entity and
@@ -322,7 +322,7 @@ failure is recorded and the CPU agent continues. V8.2a/b/c
 remain optional reward ablations (observe, learn, coach). ABTI reports tactical
 latency, request validity, recommendation age, actual CPU decision influence,
 attributed outcomes and dispatched actions
-when present. `--artifact-profile diagnostic` enables recordings, full model records and detailed visual evidence; `--artifact-profile lean` is the default. Lean runs retain up to 100 event-selected screenshots per episode and render timelines on demand with `python -m tools.trace.render`. See
+when present. V8.8.9 corrects action trial cancellation, lifecycle confirmation, anchored objective measurement and full-trace ABTI accounting. Its code and unit tests are complete, but gameplay validation was not rerun. `--artifact-profile diagnostic` enables recordings, full model records and detailed visual evidence; `--artifact-profile lean` is the default. Lean runs retain up to 100 event-selected screenshots per episode and render timelines on demand with `python -m tools.trace.render`. See
 [`docs/experiments/V8.7.md`](docs/experiments/V8.7.md), the V8.6.2 foundation
 [`docs/experiments/V8.6.2.md`](docs/experiments/V8.6.2.md),
 and [`docs/experiments/V8.8.3.md`](docs/experiments/V8.8.3.md),
@@ -330,6 +330,7 @@ and [`docs/experiments/V8.8.3.md`](docs/experiments/V8.8.3.md),
 [`docs/experiments/V8.8.5.md`](docs/experiments/V8.8.5.md),
 [`docs/experiments/V8.8.7.md`](docs/experiments/V8.8.7.md),
 [`docs/experiments/V8.8.8.md`](docs/experiments/V8.8.8.md),
+[`docs/experiments/V8.8.9.md`](docs/experiments/V8.8.9.md),
 [`docs/experiments/V8.6.md`](docs/experiments/V8.6.md), the historical
 [`docs/experiments/V8.5.md`](docs/experiments/V8.5.md),
 [`docs/experiments/V8.3.md`](docs/experiments/V8.3.md),

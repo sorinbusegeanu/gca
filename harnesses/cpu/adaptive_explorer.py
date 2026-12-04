@@ -19,7 +19,7 @@ from harnesses.base import Decision, HarnessContext, HarnessObservation
 from harnesses.runtime import AssessmentSignal, ControllerProposal, StrategicGuidance
 
 from .visual import VisualPerformanceAssessor
-from .tracking import SurvivalAssessor, VisualTrack
+from .tracking import SEMANTIC_ROLES, SurvivalAssessor, VisualTrack
 
 
 _OBJECTIVES = {
@@ -342,7 +342,11 @@ class AdaptiveExplorer:
         threat_tracks = []
         width, height = self.viewport
         for entity in entities:
-            role = str(entity.get("semantic_role", "entity"))
+            raw_role = str(entity.get("semantic_role", "entity")).casefold()
+            role = {"avatar": "player", "enemy": "threat", "hazard": "threat",
+                    "wall": "obstacle", "blocker": "obstacle"}.get(raw_role, raw_role)
+            if role not in SEMANTIC_ROLES:
+                role = "environment"
             entity_type = str(entity.get("entity_type", role))
             track_id = str(entity.get("track_id", entity_type))
             center = entity.get("centroid")
@@ -451,15 +455,46 @@ class AdaptiveExplorer:
         else:
             self.candidates = list(self._base_candidates)
         existing_keys = {str(item.get("_candidate_key", "")) for item in self.candidates}
-        current_entity_ids = {str(entity.get("track_id")) for entity in entities
-            if float(entity.get("confidence", 0.0)) >= .55 and int(entity.get("missed_observations", 0)) == 0}
+        entities_by_id = {str(entity.get("track_id")): entity for entity in entities
+            if float(entity.get("confidence", 0.0)) >= .55 and int(entity.get("missed_observations", 0)) == 0 and
+            float(timestamp_s or entity.get("timestamp_s", time.monotonic())) -
+                float(entity.get("timestamp_s", timestamp_s or time.monotonic())) <= .6}
         for key, candidate in list(self._tactical_candidates.items()):
             required_entity = candidate.get("_tactical_entity_id")
-            if required_entity and str(required_entity) not in current_entity_ids:
+            if required_entity and str(required_entity) not in entities_by_id:
                 self._tactical_candidates.pop(key, None)
                 continue
-            if key not in existing_keys and len(self.candidates) < self.config.max_actions:
-                self.candidates.append(dict(candidate))
+            if required_entity:
+                track = entities_by_id[str(required_entity)]
+                mode = candidate.get("_tactical_entity_mode")
+                if mode == "interact" and track.get("centroid"):
+                    candidate = {**candidate,
+                        "x": float(track["centroid"][0]) / max(1, width),
+                        "y": float(track["centroid"][1]) / max(1, height),
+                        "coordinate_space": "normalized"}
+                    self._tactical_candidates[key] = candidate
+                elif mode in {"approach", "avoid"} and player_position is not None:
+                    refreshed = next((item for item in dynamic
+                        if item.get("_candidate_key", "").endswith(":" + str(required_entity)) and
+                        item.get("_candidate_key", "").startswith(
+                            "avoid:" if mode == "avoid" else "approach:")), None)
+                    if refreshed is not None:
+                        candidate = {**refreshed, "_candidate_key": key,
+                            "_tactical_entity_id": str(required_entity),
+                            "_tactical_entity_mode": mode}
+                        self._tactical_candidates[key] = candidate
+            if key not in existing_keys:
+                if len(self.candidates) >= self.config.max_actions:
+                    removable = next((index for index in range(len(self.candidates)-1, -1, -1)
+                        if str(self.candidates[index].get("_candidate_key", "")).startswith(
+                            ("click:", "approach:", "avoid:", "behavior:"))), None)
+                    if removable is None and len(self.candidates) > 1:
+                        removable = len(self.candidates) - 1
+                    if removable is not None:
+                        self.candidates.pop(removable)
+                if len(self.candidates) < self.config.max_actions:
+                    self.candidates.append(dict(candidate))
+                    existing_keys.add(key)
         behavior_action_id = next((self._action_id(index, action)
             for index, action in enumerate(self.candidates)
             if str(action.get("_candidate_key", "")).startswith("behavior:")), None)
@@ -481,12 +516,7 @@ class AdaptiveExplorer:
         if semantic_learning and indicator_states:
             state_features = []
             for key, value in sorted(indicator_states.items())[:4]:
-                if isinstance(value, (int, float)) and math.isfinite(float(value)):
-                    label = "low" if value < .34 else "mid" if value < .67 else "high"
-                elif isinstance(value, bool):
-                    label = "on" if value else "off"
-                else:
-                    label = re.sub(r"[^a-zA-Z0-9_-]", "", str(value))[:12]
+                label = self._indicator_context_level(value)
                 state_features.append(f"indicator-{key[:16]}-{label}")
             self._semantic_context = tuple(sorted((*self._semantic_context, *state_features)))[:8]
         supplied = gameplay_context if isinstance(gameplay_context, dict) else {}
@@ -508,7 +538,7 @@ class AdaptiveExplorer:
             dimensions["health"] = "low" if health_value <= .3 else "mid" if health_value <= .7 else "high"
         if indicator_states:
             dimensions["indicators"] = ",".join(sorted(
-                f"{str(key)[:12]}={self._context_value(value)}"
+                f"{str(key)[:12]}={self._indicator_context_level(value)}"
                 for key, value in list(indicator_states.items())[:3]))
         if supplied.get("mechanics"):
             dimensions["mechanics"] = ",".join(sorted(str(value)[:24]
@@ -649,9 +679,10 @@ class AdaptiveExplorer:
         recent_progress = bool(active_reward and time.monotonic() - active_reward[0] <= 3.0 and
                                active_reward[1] > 0)
         recovering = bool(signal.stagnated and not recent_progress)
-        if recovering:
-            self.recovery_count += 1
-            self._end_active_trial("sustained_stagnation")
+        # Trial expiry, stagnation recovery and input release are decided
+        # together in _select_from_assessment(). Ending the trial here used to
+        # turn every 200 ms stagnant frame into a release/restart cycle before
+        # the minimum useful observation window could elapse.
         if not select_action:
             # Preserve visual assessment, scene detection and verified outcome
             # attribution while another exclusive controller owns action selection.
@@ -805,7 +836,10 @@ class AdaptiveExplorer:
               "far" in self._context_dimensions.get("threat", "") and
               "far" not in self._active_trial_context_dimensions.get("threat", "")):
             interrupt_reason = "expected_effect_achieved"
-        elif elapsed >= self._active_trial_max_duration_s:
+        elif (elapsed >= self._active_trial_max_duration_s and
+              not (active_index is not None and
+                   self.candidates[active_index].get("action") == "set_keys" and
+                   not recovering)):
             interrupt_reason = "maximum_duration"
         elif any("health-loss" == item or "threat-closing" == item for item in self._semantic_context) and \
                 self._active_trial_candidate_id and self._active_trial_candidate_id.startswith("action:semantic:approach:"):
@@ -817,12 +851,22 @@ class AdaptiveExplorer:
             action_index = active_index
             self._active_trial_action = active_index
             self._active_trial_remaining = max(0, self._active_trial_remaining - 1)
+            if (self.candidates[active_index].get("action") == "set_keys" and
+                    elapsed >= self._active_trial_max_duration_s):
+                # Continue a productive persistent input across evidence
+                # windows while retaining its trial and physical-dispatch IDs.
+                # Stagnation, regression, rejection and threats still interrupt
+                # it above.
+                self._active_trial_started_at_s = now
+                self._active_trial_max_duration_s = .8
+                self._active_trial_remaining = 3
             rationale = "continuing the current closed-loop action trial"
             self.last_guidance_effect = {"action_selection_changed": False,
                                          "trial_duration_changed": False}
         else:
             if self._active_trial_candidate_id is not None:
                 if interrupt_reason == "sustained_stagnation":
+                    self.recovery_count += 1
                     self._avoid_candidate_once = self._active_trial_candidate_id
                 self._end_active_trial(interrupt_reason or "reconsidered", replacement=None)
             if self._active_trial_candidate_id is not None and active_index is None:
@@ -930,6 +974,11 @@ class AdaptiveExplorer:
                         self.config.durations_s,
                         key=lambda item: (abs(item - requested), item),
                     )
+            if self.candidates[action_index].get("action") == "set_keys":
+                # Guidance may shorten the nominal recommendation, but it must
+                # not turn a persistent directional input back into a 200 ms
+                # pulse. Reassess it at decisions while retaining its ownership.
+                self.last_trial_horizon_s = max(.8, self.last_trial_horizon_s)
             self.last_guidance_effect = {
                 "candidate_scores_modified": guidance_score_modified,
                 "action_selection_changed": bool(guidance_active and baseline_index != action_index),
@@ -978,9 +1027,12 @@ class AdaptiveExplorer:
         action = dict(self.candidates[action_index])
         action.pop("_candidate_key", None)
         if action.get("action") in {"click", "click_hold", "mouse_move"}:
+            if action.get("coordinate_space", "normalized") == "normalized":
+                action["x"] = min(self.viewport[0] - 1,
+                    max(0.0, float(action["x"]) * self.viewport[0]))
+                action["y"] = min(self.viewport[1] - 1,
+                    max(0.0, float(action["y"]) * self.viewport[1]))
             action["coordinate_space"] = "pixels"
-            action["x"] = float(action["x"]) * self.viewport[0]
-            action["y"] = float(action["y"]) * self.viewport[1]
         if action.get("action") == "set_keys":
             action.pop("duration", None)
         # Candidate identity is derived from its canonical action before viewport
@@ -1066,21 +1118,51 @@ class AdaptiveExplorer:
 
     def register_tactical_candidate(self, candidate: dict[str, Any], *,
                                     semantic_key: str,
-                                    target_entity_id: str | None = None) -> str:
+                                    target_entity_id: str | None = None,
+                                    target_entity_mode: str | None = None) -> str | None:
         """Register a validated, episode-local tactical action in the shared CPU pool."""
         key = "tactical:" + str(semantic_key)[:120]
         item = {**candidate, "_candidate_key": key,
-                **({"_tactical_entity_id": str(target_entity_id)} if target_entity_id else {})}
+                **({"_tactical_entity_id": str(target_entity_id)} if target_entity_id else {}),
+                **({"_tactical_entity_mode": target_entity_mode} if target_entity_mode else {})}
         self._tactical_candidates[key] = item
-        if not any(str(existing.get("_candidate_key", "")) == key for existing in self.candidates):
-            if len(self.candidates) >= self.config.max_actions:
+        existing = next((index for index, row in enumerate(self.candidates)
+                         if str(row.get("_candidate_key", "")) == key), None)
+        if existing is not None:
+            self.candidates[existing] = item
+            return self._action_id(existing, item)
+        if len(self.candidates) >= self.config.max_actions:
+            removable = next((index for index in range(len(self.candidates)-1, -1, -1)
+                if str(self.candidates[index].get("_candidate_key", "")).startswith("tactical:")), None)
+            if removable is None:
                 removable = next((index for index in range(len(self.candidates)-1, -1, -1)
-                    if str(self.candidates[index].get("_candidate_key", "")).startswith("click:")), None)
-                if removable is not None:
-                    self.candidates.pop(removable)
-            if len(self.candidates) < self.config.max_actions:
-                self.candidates.append(item)
-        return self._action_id(self.candidates.index(item) if item in self.candidates else 0, item)
+                    if str(self.candidates[index].get("_candidate_key", "")).startswith(
+                        ("click:", "approach:", "avoid:", "behavior:"))), None)
+            if removable is None:
+                # Last-resort deterministic replacement preserves the first
+                # baseline action as a safe fallback.
+                removable = len(self.candidates) - 1 if len(self.candidates) > 1 else None
+            if removable is None:
+                self._tactical_candidates.pop(key, None)
+                self.last_candidate_registration_error = "candidate_pool_full_no_replaceable_slot"
+                return None
+            evicted = self.candidates.pop(removable)
+            evicted_key = evicted.get("_candidate_key")
+            if evicted_key and str(evicted_key).startswith("tactical:"):
+                self._tactical_candidates.pop(str(evicted_key), None)
+        self.candidates.append(item)
+        self.last_candidate_registration_error = None
+        return self._action_id(len(self.candidates) - 1, item)
+
+    def invalidate_visual_candidates(self, entity_types: set[str]) -> None:
+        """Remove tactical actions whose visual definition was replaced."""
+        for key, row in list(self._tactical_candidates.items()):
+            if (row.get("_tactical_entity_id") is not None or
+                    any(entity_type in key for entity_type in entity_types)):
+                self._tactical_candidates.pop(key, None)
+        self.candidates = [row for row in self.candidates
+            if not (row.get("_tactical_entity_id") is not None or
+                    any(entity_type in str(row.get("_candidate_key", "")) for entity_type in entity_types))]
 
     def set_effect_preferences(self, preferences: dict[str, float]) -> None:
         """Apply bounded preferences from repeatedly confirmed causal effects."""
@@ -1096,7 +1178,7 @@ class AdaptiveExplorer:
     def action_candidates(self) -> tuple[dict[str, Any], ...]:
         return tuple({"id": self._action_id(index, action), "action": {
                          key: value for key, value in action.items()
-                         if key not in {"_candidate_key", "_tactical_entity_id"}}}
+                         if key not in {"_candidate_key", "_tactical_entity_id", "_tactical_entity_mode"}}}
                      for index, action in enumerate(self.candidates))
 
     def defer_pending_outcome(self, execution_id: str, candidate_id: str) -> None:
@@ -1319,6 +1401,33 @@ class AdaptiveExplorer:
             return "unknown"
         normalized = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(value).strip().casefold()).strip("_")
         return normalized[:32] or "unknown"
+
+    @staticmethod
+    def _indicator_context_level(indicator: Any) -> str:
+        """Bucket typed indicator evidence using its declared range and unit."""
+        if isinstance(indicator, dict):
+            value = indicator.get("value")
+            value_type = indicator.get("value_type")
+            low, high = indicator.get("expected_min"), indicator.get("expected_max")
+            unit = str(indicator.get("unit") or "").strip().casefold()
+        else:
+            value, value_type, low, high, unit = indicator, None, None, None, ""
+        if value is None:
+            return "unknown"
+        if value_type == "boolean" or isinstance(value, bool):
+            return "on" if bool(value) else "off"
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            if not (isinstance(low, (int, float)) and isinstance(high, (int, float)) and
+                    math.isfinite(float(low)) and math.isfinite(float(high)) and float(high) > float(low)):
+                if unit in {"%", "percent", "percentage"}:
+                    low, high = 0.0, 100.0
+                elif unit in {"fraction", "ratio", "normalized"}:
+                    low, high = 0.0, 1.0
+                else:
+                    return "unknown_range"
+            ratio = min(1.0, max(0.0, (float(value) - float(low)) / (float(high) - float(low))))
+            return "low" if ratio < .34 else "mid" if ratio < .67 else "high"
+        return AdaptiveExplorer._context_value(value)
 
     def _position_bucket(self, position: tuple[float, float] | None,
                          width: float, height: float) -> str:

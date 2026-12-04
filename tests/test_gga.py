@@ -140,15 +140,15 @@ def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
-def test_unversioned_standard_gga_dry_run_resolves_canonical_v888(tmp_path, capsys):
+def test_unversioned_standard_gga_dry_run_resolves_canonical_v889(tmp_path, capsys):
     import asyncio
     import json
     from gca.gga_benchmark import run_gga_benchmark
     args = parser().parse_args(["--suite", "gga-practice", "--dry-run",
-        "--output", str(tmp_path / "default-v888")])
+        "--output", str(tmp_path / "default-v889")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.8.8"
+    assert config["benchmark_version"] == "V8.8.9"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300
@@ -156,6 +156,33 @@ def test_unversioned_standard_gga_dry_run_resolves_canonical_v888(tmp_path, caps
     assert config["agent"] == "hybrid" and config["hybrid_config"] == "V8.1"
     assert config["model"] == "gpt-6-luna" and config["reasoning_effort"] == "medium"
     assert config["hybrid_response_mode"] == "v8.1b-coaching"
+
+
+def test_cancelled_execution_records_explicit_cancellation_reason():
+    import asyncio
+    import time
+    from gca.gga_benchmark import _execute_program
+
+    class SlowExecutor:
+        async def execute(self, _action):
+            await asyncio.sleep(10)
+
+    async def run():
+        events = []
+        task = asyncio.create_task(_execute_program(SlowExecutor(),
+            [{"action": "set_keys", "keys": ["ArrowRight"]}], {}, time.monotonic(),
+            execution_events=events))
+        await asyncio.sleep(0)
+        task.cancel("regression_test_replacement")
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        return events
+
+    records = asyncio.run(run())
+    assert records[-1]["state"] == "cancelled"
+    assert records[-1]["cancellation_reason"] == "regression_test_replacement"
 
 
 def test_versioned_gga_dry_run_accepts_one_game_as_custom_scope(tmp_path, capsys):

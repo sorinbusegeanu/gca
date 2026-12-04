@@ -5,11 +5,14 @@ from collections import deque
 from dataclasses import dataclass
 from io import BytesIO
 import queue
+import logging
 import threading
 import time
 from typing import Callable, Generic, TypeVar
 
 from PIL import Image
+
+logger = logging.getLogger(__name__)
 
 
 STANDARD_SIZE = (160, 120)
@@ -277,6 +280,8 @@ class VisualAlgorithmWorker:
         self.processing_s: deque[float] = deque(maxlen=256)
         self.completed_at_monotonic_s: deque[float] = deque(maxlen=256)
         self._stats_lock = threading.Lock()
+        self.error_count = 0
+        self.consecutive_errors = 0
         self.episode_id = "unassigned"
         self._thread = threading.Thread(target=self._run,
             name=f"gca-visual-{producer_id}", daemon=True)
@@ -359,7 +364,16 @@ class VisualAlgorithmWorker:
                         self.processing_s.append(time.perf_counter() - started)
                         self.completed_at_monotonic_s.append(time.monotonic())
             except Exception:
-                continue
+                self.error_count += 1
+                self.consecutive_errors += 1
+                logger.exception("visual worker %s failed on frame %s/%s (failure %d)",
+                    self.producer_id, frame.episode_id, frame.frame_id, self.consecutive_errors)
+                # Keep the worker available to healthy later frames while
+                # bounding the retry rate for a consistently failing primitive.
+                if self.consecutive_errors >= 3:
+                    time.sleep(min(.5, .05 * (2 ** min(4, self.consecutive_errors - 3))))
+            else:
+                self.consecutive_errors = 0
             finally:
                 self._last_processed_at = time.monotonic()
 
