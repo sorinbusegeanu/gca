@@ -9,6 +9,8 @@ from types import SimpleNamespace
 from PIL import Image
 
 from env.browser_manager import BrowserConfig, BrowserGameManager, CDPScreenshotter, ScreenshotConfig
+from env.browser_manager import ScreencastFrame
+from harnesses.cpu.frames import CapturedFrame, preprocess_frame
 
 
 def test_capture_reports_individual_timing_stages(tmp_path):
@@ -137,10 +139,18 @@ def test_optional_screencast_keeps_bounded_fresh_frames_and_acks(tmp_path):
         for index in range(3):
             callback({"data": base64.b64encode(f"frame-{index}".encode()).decode(), "sessionId": index + 3,
                       "metadata": {"timestamp": 1.25 + index * .05}})
+            if index < 2:
+                await asyncio.sleep(.051)
         await asyncio.sleep(0)
         frame = screenshotter.latest_screencast_frame()
         assert frame and frame.data == b"frame-2" and frame.cdp_timestamp == 1.35
         assert len(screenshotter.screencast_frames) == 2
+        start_params = next(params for method, params in session.calls
+                            if method == "Page.startScreencast")
+        assert start_params["everyNthFrame"] == 1
+        assert screenshotter.screencast_frames_received == 3
+        assert screenshotter.screencast_frames_accepted == 3
+        assert screenshotter.screencast_frames_throttled == 0
         assert any(method == "Page.screencastFrameAck" for method, _ in session.calls)
         await screenshotter.stop_screencast()
         assert "Page.screencastFrame" not in session.handlers
@@ -188,6 +198,45 @@ def test_screencast_capture_preserves_jpeg_and_records_source_timestamp(tmp_path
         assert screenshotter.latest_screencast_frame() is None
         assert prior_frame is not None and len(screenshotter.screencast_frames) == 0
         await screenshotter.stop_screencast()
+        await screenshotter.close()
+
+    asyncio.run(run())
+
+
+def test_screencast_observation_uses_latest_completed_frame_not_dropped_raw_frame(tmp_path):
+    image = Image.new("RGB", (16, 9), "purple")
+    buffer = BytesIO(); image.save(buffer, format="JPEG")
+    compressed = buffer.getvalue()
+
+    class Session:
+        async def send(self, method, params=None):
+            if method == "Page.captureScreenshot":
+                raise AssertionError("fresh prepared stream frame should avoid periodic fallback")
+
+    async def run():
+        screenshotter = CDPScreenshotter(ScreenshotConfig(
+            16, 9, tmp_path, capture_mode="screencast", persist_captures=False))
+        boundary = time.monotonic() - .01
+        screenshotter.begin_episode(boundary, "stream-episode")
+        received = time.monotonic()
+        captured = received - .001
+        prepared = preprocess_frame(CapturedFrame(
+            41, "stream-episode", captured, received, compressed,
+            source_format="jpeg", source="cdp_screencast", cdp_timestamp=12.5,
+            timestamp_uncertainty_s=.005))
+        screenshotter.frame_preprocessor.output.publish(prepared)
+        screenshotter._frame_id = 42
+        screenshotter.screencast_frames.append(ScreencastFrame(
+            compressed, received, 12.55, 42, .005, received, False, "stream-episode"))
+        result = await screenshotter.capture_with_metadata(
+            context=object(), page=object(), name="stream.jpg",
+            new_cdp_session=lambda: asyncio.sleep(0, result=Session()))
+        assert result.visual_frame is prepared
+        assert result.metadata["source"] == "cdp_screencast"
+        assert result.metadata["frame_id"] == 41
+        assert result.metadata["episode_id"] == "stream-episode"
+        assert result.compressed_data == compressed
+        assert result.metadata["captured_at_monotonic_s"] == captured
         await screenshotter.close()
 
     asyncio.run(run())

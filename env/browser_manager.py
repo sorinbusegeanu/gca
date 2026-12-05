@@ -198,8 +198,19 @@ class CDPScreenshotter:
         self.frame_preprocessor.subscribe(self.color_worker)
         self._screencast_handler = None
         self._screencast_id = 0
+        self.screencast_frames_received = 0
+        self.screencast_frames_accepted = 0
+        self.screencast_frames_throttled = 0
+        self.screencast_acknowledged = 0
+        self.screencast_ack_failures = 0
+        self.screencast_rejected_stale = 0
+        self._last_observed_visual_frame_id: int | None = None
         self._frame_id = 0
         self._recent_capture_timestamps: deque[float] = deque(maxlen=64)
+        self._recent_screencast_timestamps: deque[float] = deque(maxlen=128)
+        self._recent_screencast_receipts: deque[float] = deque(maxlen=128)
+        self._screencast_target_fps = 20
+        self._next_screencast_accept_monotonic_s: float | None = None
         self._episode_boundary_monotonic_s = time.monotonic()
         self._cdp_clock_offsets: deque[float] = deque(maxlen=8)
         self._episode_cdp_timestamp_floor: float | None = None
@@ -354,10 +365,29 @@ class CDPScreenshotter:
         self._recent_capture_timestamps.clear()
         self._cdp_clock_offsets.clear()
         self._last_cdp_timestamp = None
+        self._recent_screencast_timestamps.clear()
+        self._recent_screencast_receipts.clear()
+        self._screencast_target_fps = frames_per_second
+        self._next_screencast_accept_monotonic_s = None
+
+        def acknowledge(session_id: int) -> None:
+            ack_episode_id = self._episode_id
+            async def send_ack() -> None:
+                try:
+                    await self._cdp_session.send(
+                        "Page.screencastFrameAck", {"sessionId": session_id})
+                    if self._episode_id == ack_episode_id:
+                        self.screencast_acknowledged += 1
+                except Exception:
+                    if self._episode_id == ack_episode_id:
+                        self.screencast_ack_failures += 1
+                    LOGGER.warning("Unable to acknowledge CDP screencast frame",
+                                   exc_info=True)
+            asyncio.get_running_loop().create_task(send_ack())
 
         def on_frame(event: Mapping[str, object]) -> None:
             try:
-                frame_data = base64.b64decode(str(event["data"]))
+                self.screencast_frames_received += 1
                 metadata = event.get("metadata", {})
                 timestamp = metadata.get("timestamp") if isinstance(metadata, Mapping) else None
                 cdp_timestamp = float(timestamp) if isinstance(timestamp, (int, float)) else None
@@ -365,19 +395,19 @@ class CDPScreenshotter:
                         and cdp_timestamp <= self._episode_cdp_timestamp_floor):
                     session_id = event.get("sessionId")
                     if isinstance(session_id, int):
-                        asyncio.get_running_loop().create_task(self._cdp_session.send(
-                            "Page.screencastFrameAck", {"sessionId": session_id}))
+                        acknowledge(session_id)
+                    self.screencast_rejected_stale += 1
                     return
                 if (cdp_timestamp is not None and self._last_cdp_timestamp is not None
                         and cdp_timestamp < self._last_cdp_timestamp):
                     session_id = event.get("sessionId")
                     if isinstance(session_id, int):
-                        asyncio.get_running_loop().create_task(self._cdp_session.send(
-                            "Page.screencastFrameAck", {"sessionId": session_id}))
+                        acknowledge(session_id)
+                    self.screencast_rejected_stale += 1
                     return
                 self._screencast_id += 1
-                self._frame_id += 1
                 received = time.monotonic()
+                self._recent_screencast_receipts.append(received)
                 if cdp_timestamp is not None:
                     self._cdp_clock_offsets.append(received - cdp_timestamp)
                     self._last_cdp_timestamp = cdp_timestamp
@@ -389,6 +419,22 @@ class CDPScreenshotter:
                 if stable_mapping and cdp_timestamp is not None:
                     mapped = cdp_timestamp + offsets[0]
                 uncertainty = (max(.01, offsets[-1] - offsets[0]) if stable_mapping else None)
+                period = 1.0 / self._screencast_target_fps
+                next_accept = self._next_screencast_accept_monotonic_s
+                if next_accept is not None and received + 1e-6 < next_accept:
+                    self.screencast_frames_throttled += 1
+                    session_id = event.get("sessionId")
+                    if isinstance(session_id, int):
+                        acknowledge(session_id)
+                    return
+                if next_accept is None:
+                    self._next_screencast_accept_monotonic_s = received + period
+                else:
+                    while next_accept <= received:
+                        next_accept += period
+                    self._next_screencast_accept_monotonic_s = next_accept
+                frame_data = base64.b64decode(str(event["data"]))
+                self._frame_id += 1
                 self.screencast_frames.append(ScreencastFrame(
                     frame_data, mapped, cdp_timestamp, self._frame_id,
                     uncertainty, received, not stable_mapping, self._episode_id))
@@ -400,10 +446,11 @@ class CDPScreenshotter:
                     source_lifecycle_state=lifecycle_state),
                     timestamp_uncertain=not stable_mapping)
                 self._recent_capture_timestamps.append(mapped)
+                self._recent_screencast_timestamps.append(mapped)
+                self.screencast_frames_accepted += 1
                 session_id = event.get("sessionId")
                 if isinstance(session_id, int):
-                    asyncio.get_running_loop().create_task(self._cdp_session.send(
-                        "Page.screencastFrameAck", {"sessionId": session_id}))
+                    acknowledge(session_id)
             except (KeyError, ValueError, RuntimeError):
                 LOGGER.debug("Invalid CDP screencast frame", exc_info=True)
 
@@ -412,7 +459,10 @@ class CDPScreenshotter:
         await self._cdp_session.send("Page.startScreencast", {
             "format": "jpeg", "quality": 70,
             "maxWidth": self.config.width, "maxHeight": self.config.height,
-            "everyNthFrame": max(1, round(60 / frames_per_second)),
+            # Request each presented frame. Display refresh rate is not known
+            # here (and is often 30 Hz in headless mode); subsample by measured
+            # receipt time below to approach the requested cadence safely.
+            "everyNthFrame": 1,
         })
 
     async def stop_screencast(self) -> None:
@@ -439,6 +489,16 @@ class CDPScreenshotter:
         self._episode_boundary_monotonic_s = (time.monotonic() if boundary_monotonic_s is None
                                               else float(boundary_monotonic_s))
         self._episode_id = episode_id or f"episode-{self._episode_boundary_monotonic_s:.6f}"
+        self._last_observed_visual_frame_id = None
+        self.screencast_frames_received = 0
+        self.screencast_frames_accepted = 0
+        self.screencast_frames_throttled = 0
+        self.screencast_acknowledged = 0
+        self.screencast_ack_failures = 0
+        self.screencast_rejected_stale = 0
+        self._recent_screencast_timestamps.clear()
+        self._recent_screencast_receipts.clear()
+        self._next_screencast_accept_monotonic_s = None
         self.frame_preprocessor.reset_episode(self._episode_id)
 
     def latest_screencast_frame(self, *, max_age_s: float = .2) -> ScreencastFrame | None:
@@ -479,21 +539,46 @@ class CDPScreenshotter:
         if self._cdp_session is None:
             self._cdp_session = await new_cdp_session()
         session_s = time.perf_counter() - session_started
-        frame = self.latest_screencast_frame(max_age_s=.2) if self.config.capture_mode == "screencast" else None
+        visual_frame = None
+        # Observations in stream mode are selected from completed preprocessing,
+        # not from the newest raw callback. The two-entry preprocessing queue is
+        # intentionally lossy, so waiting for one particular raw frame can fail
+        # even when a newer, valid prepared frame is already available.
+        if self.config.capture_mode == "screencast" and require_visual_frame:
+            stream_deadline = time.monotonic() + .04
+            while True:
+                now = time.monotonic()
+                candidates = [candidate for candidate in self.frame_preprocessor.output.snapshot()
+                    if candidate.episode_id == self._episode_id
+                    and candidate.source == "cdp_screencast"
+                    and candidate.captured_at_monotonic_s >= self._episode_boundary_monotonic_s
+                    and candidate.captured_at_monotonic_s <= now
+                    and now - candidate.captured_at_monotonic_s <= .2
+                    and (self._last_observed_visual_frame_id is None or
+                         candidate.frame_id > self._last_observed_visual_frame_id)]
+                if candidates:
+                    visual_frame = max(candidates, key=lambda item: item.captured_at_monotonic_s)
+                    break
+                if now >= stream_deadline:
+                    break
+                await asyncio.sleep(.002)
         rpc_started = time.perf_counter()
         capture_frame_id: int | None = None
-        if frame is not None:
-            decoded = frame.data
-            capture_frame_id = frame.frame_id
-            target = target.with_suffix(".jpg")
+        if visual_frame is not None:
+            decoded = visual_frame.compressed_rgb
+            capture_frame_id = visual_frame.frame_id
+            self._last_observed_visual_frame_id = visual_frame.frame_id
+            target = target.with_suffix(".jpg" if visual_frame.source_format == "jpeg" else ".png")
             rpc_s = 0.0
-            capture_started_monotonic_s = frame.captured_at_monotonic_s
-            metadata = {"frame_id": frame.frame_id,
+            capture_started_monotonic_s = visual_frame.captured_at_monotonic_s
+            metadata = {"frame_id": visual_frame.frame_id,
                 "captured_at_monotonic_s": capture_started_monotonic_s,
-                "cdp_timestamp": frame.cdp_timestamp,
-                "receipt_monotonic_s": frame.receipt_monotonic_s,
-                "timestamp_uncertainty_s": frame.timestamp_uncertainty_s,
-                "timestamp_uncertain": frame.timestamp_uncertain, "source": "cdp_screencast"}
+                "cdp_timestamp": visual_frame.cdp_timestamp,
+                "receipt_monotonic_s": visual_frame.received_at_monotonic_s,
+                "timestamp_uncertainty_s": visual_frame.timestamp_uncertainty_s,
+                "timestamp_uncertain": visual_frame.timestamp_uncertain,
+                "episode_id": visual_frame.episode_id,
+                "source": visual_frame.source}
         else:
             capture_started_monotonic_s = time.monotonic()
             scene_id, lifecycle_state = self._visual_capture_context()
@@ -531,6 +616,7 @@ class CDPScreenshotter:
             "total_s": time.perf_counter() - total_started,
         }
         metadata = {**metadata, "frame_age_s": max(0.0, time.monotonic() - capture_started_monotonic_s),
+                    "source_frame_age_s": max(0.0, time.monotonic() - capture_started_monotonic_s),
                     "persistence_latency_s": None, "archive_enqueue_s": persist_s,
                     "capture_duration_s": rpc_s,
                     "timing_s": dict(self.last_capture_timing_s)}
@@ -540,25 +626,38 @@ class CDPScreenshotter:
             # describe this capture. A merely recent frame can belong to the
             # preceding observation, causing duplicate assessments and mismatched
             # action attribution when preprocessing is still catching up.
-            visual_frame = (self.frame_preprocessor.find(capture_frame_id, episode_id=self._episode_id)
-                            if capture_frame_id is not None else None)
+            visual_frame = (visual_frame or
+                (self.frame_preprocessor.find(capture_frame_id, episode_id=self._episode_id)
+                 if capture_frame_id is not None else None))
             # Scored observations wait briefly for their own prepared frame.
             # Warmup captures are excluded from gameplay and only exercise CDP.
-            deadline = time.monotonic() + .2
+            deadline = time.monotonic() + (.05 if self.config.capture_mode == "screencast" else .2)
             while visual_frame is None and time.monotonic() < deadline:
                 await asyncio.sleep(.001)
                 visual_frame = (self.frame_preprocessor.find(capture_frame_id,
                     episode_id=self._episode_id) if capture_frame_id is not None else None)
             if visual_frame is None:
-                raise RuntimeError("no fresh fully preprocessed screenshot frame is available "
-                    f"(episode={self._episode_id}, capture_frame_id={capture_frame_id}, "
-                    f"preprocess_error={self.frame_preprocessor.last_error}, "
-                    f"worker_alive={self.frame_preprocessor._thread.is_alive()}, "
-                    f"input_queue={self.frame_preprocessor.input.qsize()}, "
-                    f"output_queue={self.frame_preprocessor.output.occupancy})")
+                now = time.monotonic()
+                fallback_candidates = [candidate for candidate in
+                    self.frame_preprocessor.output.snapshot()
+                    if candidate.episode_id == self._episode_id
+                    and candidate.captured_at_monotonic_s >= self._episode_boundary_monotonic_s
+                    and candidate.captured_at_monotonic_s <= now
+                    and now - candidate.captured_at_monotonic_s <= .2]
+                visual_frame = max(fallback_candidates,
+                    key=lambda item: item.captured_at_monotonic_s, default=None)
+                if visual_frame is None:
+                    raise RuntimeError("no fresh fully preprocessed screenshot frame is available "
+                        f"(episode={self._episode_id}, capture_frame_id={capture_frame_id}, "
+                        f"preprocess_error={self.frame_preprocessor.last_error}, "
+                        f"worker_alive={self.frame_preprocessor._thread.is_alive()}, "
+                        f"input_queue={self.frame_preprocessor.input.qsize()}, "
+                        f"output_queue={self.frame_preprocessor.output.occupancy})")
             screenshot_data = visual_frame.compressed_rgb
             target = target.with_suffix(".jpg" if visual_frame.source_format == "jpeg" else ".png")
             capture_frame_id = visual_frame.frame_id
+            if visual_frame.source == "cdp_screencast":
+                self._last_observed_visual_frame_id = visual_frame.frame_id
             capture_started_monotonic_s = visual_frame.captured_at_monotonic_s
             metadata = {**metadata, "frame_id": visual_frame.frame_id,
                 "captured_at_monotonic_s": visual_frame.captured_at_monotonic_s,
@@ -570,11 +669,19 @@ class CDPScreenshotter:
                 "source_frame_id": visual_frame.frame_id}
         if self.config.persist_captures:
             self.schedule_archive(screenshot_data, (target,))
+        capture_timestamps = (self._recent_screencast_timestamps
+            if self.config.capture_mode == "screencast" else self._recent_capture_timestamps)
         capture_fps = None
-        if len(self._recent_capture_timestamps) >= 2:
-            elapsed = self._recent_capture_timestamps[-1] - self._recent_capture_timestamps[0]
+        if len(capture_timestamps) >= 2:
+            elapsed = capture_timestamps[-1] - capture_timestamps[0]
             if elapsed > 0:
-                capture_fps = (len(self._recent_capture_timestamps) - 1) / elapsed
+                capture_fps = (len(capture_timestamps) - 1) / elapsed
+        screencast_arrival_fps = None
+        if len(self._recent_screencast_receipts) >= 2:
+            elapsed = (self._recent_screencast_receipts[-1] -
+                       self._recent_screencast_receipts[0])
+            if elapsed > 0:
+                screencast_arrival_fps = (len(self._recent_screencast_receipts) - 1) / elapsed
         color_result = self.color_worker.latest(episode_id=self._episode_id)
         preprocessing_performance = self.frame_preprocessor.performance_snapshot()
         visual_worker_performance = {
@@ -596,8 +703,22 @@ class CDPScreenshotter:
                 "age_s": max(0.0, time.monotonic() - color_result.captured_at_monotonic_s),
             }} if color_result else {}),
             "capture_fps_observed": capture_fps,
-            "frame_age_s": (max(0.0, time.monotonic() - visual_frame.received_at_monotonic_s)
+            "screencast_arrival_fps_observed": screencast_arrival_fps,
+            "screencast_frames_received": self.screencast_frames_received,
+            "screencast_frames_accepted": self.screencast_frames_accepted,
+            "screencast_frames_throttled": self.screencast_frames_throttled,
+            "screencast_acknowledged": self.screencast_acknowledged,
+            "screencast_ack_failures": self.screencast_ack_failures,
+            "screencast_rejected_stale": self.screencast_rejected_stale,
+            "frame_age_s": (max(0.0, time.monotonic() - visual_frame.captured_at_monotonic_s)
                             if visual_frame else metadata.get("frame_age_s")),
+            "frame_received_age_s": (
+                max(0.0, time.monotonic() - visual_frame.received_at_monotonic_s)
+                if visual_frame else None),
+            "preprocessing_latency_s": (
+                max(0.0, visual_frame.preprocessed_at_monotonic_s -
+                    visual_frame.received_at_monotonic_s)
+                if visual_frame and visual_frame.preprocessed_at_monotonic_s is not None else None),
             "visual_preprocessing_s": (self.frame_preprocessor.processing_s[-1]
                                         if self.frame_preprocessor.processing_s else None),
             "archive_queue_occupancy": self._archive_queue.qsize(),

@@ -52,6 +52,7 @@ class VisualFrame:
     timestamp_uncertainty_s: float | None = None
     source_scene_id: str | None = None
     source_lifecycle_state: str | None = None
+    preprocessed_at_monotonic_s: float | None = None
 
     @property
     def grayscale_size(self) -> tuple[int, int]:
@@ -94,7 +95,7 @@ def preprocess_frame(frame: CapturedFrame, *, timestamp_uncertain: bool = False)
         (left, top, left + out_w, top + out_h), timestamp_uncertain,
         frame.source_format, frame.source, frame.cdp_timestamp,
         frame.timestamp_uncertainty_s, frame.source_scene_id,
-        frame.source_lifecycle_state)
+        frame.source_lifecycle_state, time.monotonic())
 
 
 T = TypeVar("T")
@@ -169,10 +170,12 @@ class FramePreprocessor:
             count = self.processed_count
             latency = self.processing_s[-1] if self.processing_s else None
             dropped = self.dropped_input
+        dropped_output = self.output.dropped
         throughput = ((len(stamps) - 1) / (stamps[-1] - stamps[0])
                       if len(stamps) > 1 and stamps[-1] > stamps[0] else None)
         return {"processed_frames": count, "throughput_hz": throughput,
             "last_latency_s": latency, "dropped_frames": dropped,
+            "dropped_input_frames": dropped, "replaced_output_frames": dropped_output,
             "queue_occupancy": self.input.qsize()}
 
     def submit(self, frame: CapturedFrame, *, timestamp_uncertain: bool = False) -> None:

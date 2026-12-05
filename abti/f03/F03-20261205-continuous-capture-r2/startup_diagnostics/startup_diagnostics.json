@@ -1,0 +1,210 @@
+{
+  "source": "test_only_public_ui_setup",
+  "game_id": "cavebots",
+  "input_excluded_from_agent_metrics": true,
+  "screenshots": {
+    "before": {
+      "path": "startup_diagnostics/before.jpg",
+      "capture_started_monotonic_s": 353307.26773426,
+      "capture_completed_monotonic_s": 353307.338206609,
+      "fresh": true
+    },
+    "during": {
+      "path": "startup_diagnostics/during.jpg",
+      "capture_started_monotonic_s": 353307.795324142,
+      "capture_completed_monotonic_s": 353307.841688268,
+      "fresh": true
+    },
+    "after_click": {
+      "path": "startup_diagnostics/after_click.jpg",
+      "capture_started_monotonic_s": 353307.998250376,
+      "capture_completed_monotonic_s": 353308.051423996,
+      "fresh": true
+    },
+    "battle_confirmed": {
+      "path": "startup_diagnostics/battle_confirmed.jpg",
+      "capture_started_monotonic_s": 353308.197080921,
+      "capture_completed_monotonic_s": 353308.259943387,
+      "fresh": true
+    }
+  },
+  "physical_input_events": [
+    {
+      "event": "mousemove",
+      "client_x": 799.75,
+      "client_y": 333.25,
+      "action": "click_hold",
+      "action_index": 0,
+      "dispatch_monotonic_s": 353307.777823184
+    },
+    {
+      "event": "mousedown",
+      "button": 0,
+      "client_x": 799.75,
+      "client_y": 333.25,
+      "action": "click_hold",
+      "action_index": 0,
+      "dispatch_monotonic_s": 353307.791223161
+    },
+    {
+      "event": "mouseup",
+      "button": 0,
+      "client_x": 799.75,
+      "client_y": 333.25,
+      "action": "click_hold",
+      "action_index": 0,
+      "dispatch_monotonic_s": 353307.998235568
+    }
+  ],
+  "browser_input_acknowledgements": [
+    {
+      "type": "mousemove",
+      "x": 799,
+      "y": 333,
+      "button": 0,
+      "trusted": true,
+      "target": "CANVAS",
+      "targetIsCanvas": true,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1600,
+        "height": 900
+      },
+      "eventTimeMs": 1815
+    },
+    {
+      "type": "mousedown",
+      "x": 799,
+      "y": 333,
+      "button": 0,
+      "trusted": true,
+      "target": "CANVAS",
+      "targetIsCanvas": true,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1600,
+        "height": 900
+      },
+      "eventTimeMs": 1839.6000000238419
+    },
+    {
+      "type": "mouseup",
+      "x": 799,
+      "y": 333,
+      "button": 0,
+      "trusted": true,
+      "target": "CANVAS",
+      "targetIsCanvas": true,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1600,
+        "height": 900
+      },
+      "eventTimeMs": 2053.600000023842
+    },
+    {
+      "type": "click",
+      "x": 799,
+      "y": 333,
+      "button": 0,
+      "trusted": true,
+      "target": "CANVAS",
+      "targetIsCanvas": true,
+      "canvasRect": {
+        "x": 0,
+        "y": 0,
+        "width": 1600,
+        "height": 900
+      },
+      "eventTimeMs": 2053.600000023842
+    }
+  ],
+  "browser_errors_before": [],
+  "game_ready_monotonic_s": 353307.261979442,
+  "browser_state_before": {
+    "focused": true,
+    "viewport": {
+      "width": 1600,
+      "height": 900
+    },
+    "canvas": {
+      "x": 0,
+      "y": 0,
+      "width": 1600,
+      "height": 900
+    }
+  },
+  "evaluator_before": {
+    "value": 0,
+    "source": "local Go/WASM evaluator: floor(creepBaseLevel / creepsEvolutionRate)",
+    "battle_id": 0,
+    "started": false,
+    "active": false,
+    "victory": false,
+    "defeat": false,
+    "difficulty": 0,
+    "creep_base_level": 0,
+    "evolution_rate": 0.8
+  },
+  "tesseract_executable": "/home/zodrak/.local/bin/tesseract",
+  "title_ocr": "CaveBots\n\nv7 t\n\nv7 S:\n7 i.\n| PLAY\nif aH\na :\n| SETTINGS\ni af\nVa \\i\nCREDITS\nio A:\n",
+  "visible_play_control": {
+    "text": "PLAY",
+    "confidence": 96.730141,
+    "box_image_px": [
+      754.5,
+      319.5,
+      90.5,
+      27.5
+    ],
+    "center_viewport_px": [
+      799.75,
+      333.25
+    ],
+    "image_size": [
+      1600,
+      900
+    ],
+    "viewport_size": [
+      1600,
+      900
+    ]
+  },
+  "requested_action": {
+    "action": "click_hold",
+    "button": "left",
+    "x": 799.75,
+    "y": 333.25,
+    "coordinate_space": "viewport_pixels",
+    "duration_s": 0.2,
+    "source": "Tesseract PLAY word box in current screenshot"
+  },
+  "adapted_action": {
+    "action": "click_hold",
+    "x": 799.75,
+    "y": 333.25,
+    "duration": 0.2
+  },
+  "screen_pixel_difference": 0.0041976733841684825,
+  "evaluator_after": {
+    "value": 0,
+    "source": "local Go/WASM evaluator: floor(creepBaseLevel / creepsEvolutionRate)",
+    "battle_id": 1,
+    "started": true,
+    "active": true,
+    "victory": false,
+    "defeat": false,
+    "difficulty": 0,
+    "creep_base_level": 0.0139200512,
+    "evolution_rate": 0.8
+  },
+  "battle_started_monotonic_s": 353308.197078186,
+  "screen_pixel_difference_to_battle": 0.16851494644153958,
+  "success": true,
+  "browser_errors_after": [],
+  "browser_errors_new": [],
+  "completed_monotonic_s": 353308.282237092
+}

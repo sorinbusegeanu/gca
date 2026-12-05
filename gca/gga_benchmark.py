@@ -2031,6 +2031,11 @@ async def _run_game(
         "missed_boundaries": 0,
     }
     visual_processing_samples: list[dict[str, Any]] = []
+    visual_consumed_frame_ids: set[tuple[str, int]] = set()
+    visual_assessment_frame_ids: set[tuple[str, int]] = set()
+    visual_duplicate_frame_observations = 0
+    visual_stale_frame_ids: set[tuple[str, int]] = set()
+    visual_cross_episode_observations = 0
     action_failures = 0
     action_reply_at: float | None = None
     last_decision_at: float | None = None
@@ -2492,11 +2497,38 @@ async def _run_game(
             shot = capture_result.path
             capture_completed = time.monotonic()
             capture_metadata = dict(capture_result.metadata)
+            source_visual_frame = capture_result.visual_frame
+            if source_visual_frame is not None:
+                if source_visual_frame.episode_id != episode_id:
+                    visual_cross_episode_observations += 1
+                if (time.monotonic() - source_visual_frame.captured_at_monotonic_s) > .2:
+                    visual_stale_frame_ids.add(
+                        (source_visual_frame.episode_id, source_visual_frame.frame_id))
+                frame_identity = (source_visual_frame.episode_id, source_visual_frame.frame_id)
+                if frame_identity in visual_consumed_frame_ids:
+                    visual_duplicate_frame_observations += 1
+                else:
+                    visual_consumed_frame_ids.add(frame_identity)
             visual_processing_samples.append({
                 "frame_id": capture_metadata.get("frame_id"),
                 "visual_frame_id": capture_metadata.get("visual_frame_id"),
+                "episode_id": capture_metadata.get("episode_id", episode_id),
+                "source": capture_metadata.get("source"),
+                "captured_at_monotonic_s": capture_metadata.get("captured_at_monotonic_s"),
+                "timestamp_uncertain": capture_metadata.get("timestamp_uncertain"),
+                "timestamp_uncertainty_s": capture_metadata.get("timestamp_uncertainty_s"),
+                "receipt_monotonic_s": capture_metadata.get("receipt_monotonic_s"),
                 "capture_fps": capture_metadata.get("capture_fps_observed"),
+                "screencast_arrival_fps": capture_metadata.get("screencast_arrival_fps_observed"),
                 "frame_age_s": capture_metadata.get("frame_age_s"),
+                "frame_received_age_s": capture_metadata.get("frame_received_age_s"),
+                "preprocessing_latency_s": capture_metadata.get("preprocessing_latency_s"),
+                "screencast_frames_received": capture_metadata.get("screencast_frames_received"),
+                "screencast_frames_accepted": capture_metadata.get("screencast_frames_accepted"),
+                "screencast_frames_throttled": capture_metadata.get("screencast_frames_throttled"),
+                "screencast_acknowledged": capture_metadata.get("screencast_acknowledged"),
+                "screencast_ack_failures": capture_metadata.get("screencast_ack_failures"),
+                "screencast_rejected_stale": capture_metadata.get("screencast_rejected_stale"),
                 "preprocessing_s": capture_metadata.get("visual_preprocessing_s"),
                 "queue_occupancy": capture_metadata.get("visual_preprocessing_queue_occupancy"),
                 "dropped_frames": capture_metadata.get("visual_preprocessing_dropped"),
@@ -2620,6 +2652,9 @@ async def _run_game(
                 "capture_started_monotonic_s": capture_start,
                 "capture_completed_monotonic_s": capture_completed,
                 "capture_source": capture_metadata.get("source"),
+                "capture_timestamp_monotonic_s": capture_metadata.get("captured_at_monotonic_s"),
+                "capture_episode_id": capture_metadata.get("episode_id", episode_id),
+                "capture_timestamp_uncertainty_s": capture_metadata.get("timestamp_uncertainty_s"),
                 "capture_timestamp_uncertain": capture_metadata.get("timestamp_uncertain"),
                 "loop_started_monotonic_s": loop_started_at,
                 "boundary_wait_completed_monotonic_s": boundary_wait_completed_at,
@@ -2657,6 +2692,17 @@ async def _run_game(
                 ram_store=ram_store,
             ))
             call_started = time.monotonic()
+            if visual_processing_samples:
+                source_visual_frame = capture_result.visual_frame
+                visual_processing_samples[-1]["cpu_consumption_monotonic_s"] = call_started
+                visual_processing_samples[-1]["frame_age_at_cpu_consumption_s"] = (
+                    max(0.0, call_started - source_visual_frame.captured_at_monotonic_s)
+                    if source_visual_frame is not None else None)
+                if (source_visual_frame is not None and
+                        call_started - source_visual_frame.captured_at_monotonic_s > .2 and
+                        source_visual_frame.episode_id == episode_id):
+                    visual_stale_frame_ids.add(
+                        (source_visual_frame.episode_id, source_visual_frame.frame_id))
             previous_capture_request_id = None
             if isinstance(harness, VLMHarness) and harness.request_capture is not None:
                 previous_capture_request_id = harness.capture_request_id
@@ -2674,6 +2720,14 @@ async def _run_game(
                 if cpu_controller:
                     proposal = await harness.decide(observation)
                     decision = proposal.decision
+                    signal = getattr(harness, "_last_signal", None)
+                    if (source_visual_frame is not None and signal is not None and
+                            signal.new_evidence and signal.confidence > 0 and
+                            signal.source_frame_id == source_visual_frame.frame_id and
+                            signal.observation_id ==
+                                f"{source_visual_frame.episode_id}:{source_visual_frame.frame_id}"):
+                        visual_assessment_frame_ids.add(
+                            (source_visual_frame.episode_id, source_visual_frame.frame_id))
                     proposal_valid = proposal.is_valid_for(observation, time.monotonic())
                     if not proposal_valid:
                         if isinstance(harness, HybridHarness):
@@ -2953,6 +3007,9 @@ async def _run_game(
                         "stagnated": harness._last_signal.stagnated,
                         "evidence": list(harness._last_signal.evidence),
                         "confidence": harness._last_signal.confidence,
+                        "source_frame_id": harness._last_signal.source_frame_id,
+                        "measured_at_monotonic_s": harness._last_signal.measured_at_monotonic_s,
+                        "new_evidence": harness._last_signal.new_evidence,
                     } if cpu_controller and harness._last_signal else None
                 ),
                 "explorer": explorer_record,
@@ -3491,6 +3548,52 @@ async def _run_game(
             "missed_decision_boundaries": execution_metrics["missed_boundaries"],
             "visual_processing": {
                 "samples": visual_processing_samples,
+                "configured_capture_fps": manager.config.screencast_fps
+                    if manager.config.capture_mode == "screencast" else None,
+                "capture_mode": manager.config.capture_mode,
+                "capture_sources": {
+                    source: sum(1 for row in visual_processing_samples if row.get("source") == source)
+                    for source in sorted({str(row.get("source")) for row in visual_processing_samples
+                        if row.get("source") is not None})},
+                "screencast_frames_received": (int(visual_processing_samples[-1].get(
+                    "screencast_frames_received") or 0) if visual_processing_samples else 0),
+                "screencast_frames_accepted": (int(visual_processing_samples[-1].get(
+                    "screencast_frames_accepted") or 0) if visual_processing_samples else 0),
+                "screencast_frames_throttled": (int(visual_processing_samples[-1].get(
+                    "screencast_frames_throttled") or 0) if visual_processing_samples else 0),
+                "screencast_acknowledged": (int(visual_processing_samples[-1].get(
+                    "screencast_acknowledged") or 0) if visual_processing_samples else 0),
+                "screencast_ack_failures": (int(visual_processing_samples[-1].get(
+                    "screencast_ack_failures") or 0) if visual_processing_samples else 0),
+                "screencast_rejected_stale": (int(visual_processing_samples[-1].get(
+                    "screencast_rejected_stale") or 0) if visual_processing_samples else 0),
+                "screencast_accepted_fps_mean": _mean([float(row["capture_fps"])
+                    for row in visual_processing_samples if row.get("source") == "cdp_screencast"
+                    and isinstance(row.get("capture_fps"), (int, float))]),
+                "screencast_raw_arrival_fps_mean": _mean([float(row["screencast_arrival_fps"])
+                    for row in visual_processing_samples
+                    if isinstance(row.get("screencast_arrival_fps"), (int, float))]),
+                "preprocessed_frames_total": (int((visual_processing_samples[-1].get(
+                    "preprocessor_performance") or {}).get("processed_frames") or 0)
+                    if visual_processing_samples else 0),
+                "cpu_visual_assessments": len(visual_assessment_frame_ids),
+                "cpu_visual_assessments_per_s": (len(visual_assessment_frame_ids) / elapsed
+                    if elapsed else None),
+                "fresh_distinct_assessment_fraction": (len(visual_assessment_frame_ids) / decisions
+                    if decisions else None),
+                "distinct_consumed_frames": len(visual_consumed_frame_ids),
+                "duplicate_consumed_frames": visual_duplicate_frame_observations,
+                "stale_consumed_frames": len(visual_stale_frame_ids),
+                "cross_episode_consumed_frames": visual_cross_episode_observations,
+                "uncertain_timestamp_frames": sum(bool(row.get("timestamp_uncertain"))
+                    for row in visual_processing_samples),
+                "frame_age_at_cpu_consumption_s": _latency_distribution([
+                    float(row["frame_age_at_cpu_consumption_s"])
+                    for row in visual_processing_samples
+                    if isinstance(row.get("frame_age_at_cpu_consumption_s"), (int, float))]),
+                "preprocessing_latency_s": _latency_distribution([
+                    float(row["preprocessing_latency_s"]) for row in visual_processing_samples
+                    if isinstance(row.get("preprocessing_latency_s"), (int, float))]),
                 "capture_fps_mean": _mean([float(row["capture_fps"]) for row in visual_processing_samples
                     if isinstance(row.get("capture_fps"), (int, float))]),
                 "frame_age_mean_s": _mean([float(row["frame_age_s"]) for row in visual_processing_samples
