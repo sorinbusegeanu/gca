@@ -342,8 +342,8 @@ def test_visual_definition_change_resets_tracker_and_invalidates_entity_candidat
     assert harness.visual_entity_trackers["orb"] is tracker
     second = replace(first, min_area=8)
     HybridHarness.configure_visual_entities(harness, [second])
-    assert harness.visual_entity_trackers["orb"] is not tracker
-    assert harness.visual_entity_trackers["orb"]._next_id == 1
+    assert harness.visual_entity_trackers["orb"] is tracker
+    assert harness.visual_entity_trackers["orb"]._next_id == 12
     assert not explorer._tactical_candidates and not explorer.candidates
 
 
@@ -649,6 +649,192 @@ def test_native_qwen_response_becomes_scene_bound_delayed_keyboard_proposal() ->
         await controller.close()
 
     asyncio.run(run())
+
+
+def test_registered_detectors_process_captured_cavebots_and_asteroid_streams():
+    from pathlib import Path
+    import threading
+    from types import SimpleNamespace
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+    from harnesses.hybrid import HybridHarness
+
+    fixtures = Path(__file__).parent / "fixtures" / "visual_stream"
+
+    def make_harness(description, viewport):
+        tracker = ObjectTracker(max_distance=96)
+        return SimpleNamespace(
+            visual_entity_descriptions=[description], visual_entity_trackers={description.entity_type: tracker},
+            _entity_detection_results={}, _entity_worker_lock=threading.RLock(), entity_worker=None,
+            scene_id="fixture-scene", lifecycle_manager=SimpleNamespace(state="active"),
+            explorer=SimpleNamespace(viewport=viewport), entity_detector_budget=1,
+            entity_detector_budget_s=.012,
+            _entity_detector_revisions={description.entity_type:
+                HybridHarness._entity_detection_revision(description)},
+            _entity_detector_health={})
+
+    cave_dir = fixtures / "cavebots"
+    cave_source = cave_dir / "frame_00000589.jpg"
+    cave_region = (.888, .485, .03, .045)
+    cave = VisualEntityDescription("core", "player", min_area=250, max_area=2500,
+        region=cave_region, recognition_method="template", template_screenshot=str(cave_source),
+        template_region=cave_region, template_threshold=.75)
+    cave_harness = make_harness(cave, (1600, 900))
+    cave_results = []
+    def replay_cave_source(raw_id, replay_start):
+        image_bytes = (cave_dir / f"frame_{raw_id}.jpg").read_bytes()
+        source_id = int(raw_id)
+        frame = preprocess_frame(CapturedFrame(source_id, "cave-episode", replay_start,
+            replay_start, image_bytes, source_format="jpeg", source="captured-fixture",
+            source_scene_id="fixture-scene", source_lifecycle_state="active"))
+        rows = []
+        # The worker may spend multiple scheduled detector slices on this
+        # immutable source frame. Keep its real ID and capture time stable;
+        # processing retries are not new observations.
+        for _slice_index in range(10):
+            rows, _ = HybridHarness._process_visual_entity_frame(cave_harness, frame)
+            if not cave_harness.visual_entity_trackers["core"].has_pending_search:
+                break
+        return rows
+    for raw_id, replay_start in (("00000589", 1000.0), ("00000993", 1000.7),
+                                 ("00002020", 1001.4), ("00002244", 1002.1)):
+        rows = replay_cave_source(raw_id, replay_start)
+        cave_results.append((int(raw_id), rows))
+    assert any(row["frame_id"] == 589 for row in cave_results[0][1])
+    assert any(row["frame_id"] == 993 for row in cave_results[1][1])
+    assert all(not any(row["frame_id"] == frame_id for row in rows)
+               for frame_id, rows in cave_results[2:])
+    assert len({row["track_id"] for _, rows in cave_results[:2] for row in rows}) == 1
+
+    asteroid_dir = fixtures / "asteroid_capitalist"
+    threat = VisualEntityDescription("red_ship", "threat",
+        color_ranges=({"lower": [100, 0, 0], "upper": [255, 95, 95]},),
+        min_area=10, max_area=10000)
+    asteroid_harness = make_harness(threat, (1600, 900))
+    fresh_counts = []
+    captured_ids = (806, 809, 813, 818, 822, 826, 830, 833)
+    for frame_id in captured_ids:
+        captured_at = 2000.0 + frame_id / 20.0
+        frame = preprocess_frame(CapturedFrame(frame_id, "asteroid-episode", captured_at,
+            captured_at, (asteroid_dir / f"frame_{frame_id:08d}.jpg").read_bytes(),
+            source_format="jpeg", source="captured-fixture",
+            source_scene_id="fixture-scene", source_lifecycle_state="active"))
+        rows, _ = HybridHarness._process_visual_entity_frame(asteroid_harness, frame)
+        fresh_counts.append(sum(row["frame_id"] == frame_id for row in rows))
+    assert all(count > 0 for count in fresh_counts)
+    assert asteroid_harness.visual_entity_trackers["red_ship"].processing_stats["completed_searches"] >= len(captured_ids)
+
+    # This is the actual player definition returned by the recorded Asteroid
+    # Capitalist discovery response (source observation 958), tested against
+    # its retained source frame (frame 3813), rather than a proxy color label.
+    discovered_player = VisualEntityDescription("player_ship", "player",
+        min_area=100, max_area=1800, region=(.009, .419, .035, .064),
+        recognition_method="color", color_space="RGB", shape="any",
+        color_ranges=({"lower": [80, 150, 35], "upper": [180, 255, 150]},
+                      {"lower": [190, 190, 190], "upper": [255, 255, 255]}))
+    player_harness = make_harness(discovered_player, (1600, 900))
+    player_frame = preprocess_frame(CapturedFrame(3813, "asteroid-episode", 3000.0,
+        3000.0, (asteroid_dir / "frame_00003813.jpg").read_bytes(),
+        source_format="jpeg", source="captured-fixture", source_scene_id="fixture-scene",
+        source_lifecycle_state="active"))
+    player_rows, _ = HybridHarness._process_visual_entity_frame(player_harness, player_frame)
+    assert any(row["semantic_role"] == "player" and row["frame_id"] == 3813 and
+               row["source_observation_id"].endswith(":3813") and
+               row["captured_at_monotonic_s"] == 3000.0
+               for row in player_rows)
+
+
+def test_detector_priority_services_player_then_actionable_before_environment():
+    import threading
+    from types import SimpleNamespace
+    from io import BytesIO
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+    from harnesses.hybrid import HybridHarness
+
+    image = Image.new("RGB", (40, 30), "black")
+    buf = BytesIO(); image.save(buf, format="PNG")
+    descriptions = [VisualEntityDescription("z_environment", "environment"),
+        VisualEntityDescription("b_target", "target"),
+        VisualEntityDescription("a_player", "player")]
+    order = []
+    class Tracker(ObjectTracker):
+        def update(self, image, description, **kwargs):
+            order.append(description.entity_type)
+            return []
+    harness = SimpleNamespace(visual_entity_descriptions=descriptions,
+        visual_entity_trackers={row.entity_type: Tracker() for row in descriptions},
+        _entity_detection_results={}, _entity_worker_lock=threading.RLock(), entity_worker=None,
+        scene_id="scene", lifecycle_manager=SimpleNamespace(state="active"),
+        explorer=SimpleNamespace(viewport=(40, 30)), entity_detector_budget=2,
+        entity_detector_budget_s=.012, _entity_detector_cursor=0)
+    frame = preprocess_frame(CapturedFrame(1, "ep", 1, 1, buf.getvalue(),
+        source_format="png", source_scene_id="scene", source_lifecycle_state="active"))
+    HybridHarness._process_visual_entity_frame(harness, frame)
+    assert order == ["a_player", "b_target"]
+
+
+def test_detector_refinement_retains_entity_identity_until_fresh_match():
+    from pathlib import Path
+    from types import SimpleNamespace
+    from PIL import ImageDraw
+    from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+    from harnesses.hybrid import HybridHarness
+
+    red = VisualEntityDescription("orb", "resource",
+        color_ranges=({"lower": [200, 0, 0], "upper": [255, 30, 30]},), min_area=4)
+    green = replace(red, color_ranges=({"lower": [0, 200, 0], "upper": [30, 255, 30]},))
+    tracker = ObjectTracker()
+    image = Image.new("RGB", (80, 40), "black")
+    ImageDraw.Draw(image).rectangle((30, 15, 38, 23), fill=(240, 0, 0))
+    old_track = tracker.update(image, red, observation_id="source", timestamp_s=1.0,
+        scene_id="scene", frame_id=1)[0]
+    harness = SimpleNamespace(visual_entity_descriptions=[red],
+        visual_entity_trackers={"orb": tracker}, explorer=SimpleNamespace(
+            invalidate_visual_candidates=lambda _items: None),
+        _entity_worker_lock=__import__("threading").RLock(), _entity_detection_results={},
+        _previous_entity_descriptions=(red,), capabilities=SimpleNamespace(entity_tracking=True))
+    HybridHarness.configure_visual_entities(harness, [green])
+    assert harness.visual_entity_trackers["orb"] is tracker
+    assert tracker.tracks[old_track.track_id].track_id == old_track.track_id
+    assert "orb" in tracker._refinement_pending_types
+    revised = image.copy(); ImageDraw.Draw(revised).rectangle((31, 15, 39, 23), fill=(0, 240, 0))
+    result = tracker.update(revised, green, observation_id="refined", timestamp_s=1.1,
+        scene_id="scene", frame_id=2)
+    assert result and result[0].track_id == old_track.track_id
+    assert result[0].last_frame_id == 2
+    assert "orb" not in tracker._refinement_pending_types
+
+
+def test_detector_health_counts_resumes_expiration_and_completion():
+    import time
+    from types import SimpleNamespace
+    from PIL import ImageDraw
+    from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+    from harnesses.hybrid import HybridHarness
+
+    image = Image.new("RGB", (64, 48), "black")
+    ImageDraw.Draw(image).rectangle((10, 10, 25, 25), fill=(240, 0, 0))
+    description = VisualEntityDescription("red", "target",
+        ({"lower": [200, 0, 0], "upper": [255, 20, 20]},), min_area=1)
+    tracker = ObjectTracker()
+    now = time.monotonic()
+    harness = SimpleNamespace(_entity_detector_health={}, _entity_detector_revisions={"red": "rev"})
+    first = SimpleNamespace(episode_id="ep", frame_id=1, captured_at_monotonic_s=now)
+    tracker.update(image, description, observation_id="old", timestamp_s=now,
+        scene_id="scene", frame_id=1, deadline_s=time.perf_counter()-1)
+    HybridHarness._record_entity_detector_health(harness, "red", frame=first, tracker=tracker)
+    second = SimpleNamespace(episode_id="ep", frame_id=2,
+        captured_at_monotonic_s=now+.7)
+    tracks = tracker.update(image, description, observation_id="new", timestamp_s=now+.7,
+        scene_id="scene", frame_id=2, deadline_s=time.perf_counter()+.1)
+    HybridHarness._record_entity_detector_health(harness, "red", frame=second,
+        tracker=tracker, tracks=tracks)
+    health = harness._entity_detector_health["red"]
+    assert health["searches_started"] == 2
+    assert health["resumed_slices"] == 1
+    assert health["expired_searches"] == 1
+    assert health["completed_searches"] == 1
 
 
 class _NativeQwenVLM:

@@ -14,6 +14,13 @@ from typing import Iterable, Literal
 from PIL import Image
 from PIL import ImageChops
 
+try:  # Headless native kernels; Pillow remains the minimal-runtime fallback.
+    import numpy as np
+    import cv2
+except ImportError:  # pragma: no cover - downstream minimal installs
+    cv2 = None
+    np = None
+
 
 @dataclass(frozen=True, slots=True)
 class ImageRepresentation:
@@ -185,6 +192,43 @@ def color_mask(image: Image.Image, ranges: Iterable[dict], *,
             return None
         state["mask_image"] = Image.new("L", image.size, 0)
 
+    if cv2 is not None and np is not None:
+        width, height = image.size
+        while int(state["row"]) < height:
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return None
+            y0 = int(state["row"])
+            y1 = min(height, y0 + rows_per_slice)
+            rgb = np.asarray(image.crop((0, y0, width, y1)).convert("RGB"), dtype=np.uint8)
+            if color_space == "HSV":
+                channels = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV).copy()
+                # Discovery ranges use Pillow hue [0,255], OpenCV uses [0,179].
+                channels[..., 0] = np.rint(channels[..., 0].astype(np.float32) * (255.0 / 179.0)).clip(0, 255).astype(np.uint8)
+            else:
+                channels = rgb
+            band = np.zeros((y1-y0, width), dtype=np.uint8)
+            for low, high in parsed:
+                if deadline_s is not None and time.perf_counter() >= deadline_s:
+                    return None
+                lower = np.maximum(0, np.asarray(low, dtype=np.int16)-tolerance).astype(np.uint8)
+                upper = np.minimum(255, np.asarray(high, dtype=np.int16)+tolerance).astype(np.uint8)
+                if color_space == "HSV" and lower[0] > upper[0]:
+                    hue = channels[..., 0]
+                    selected = ((hue >= lower[0]) | (hue <= upper[0]))
+                    selected &= (channels[..., 1] >= lower[1]) & (channels[..., 1] <= upper[1])
+                    selected &= (channels[..., 2] >= lower[2]) & (channels[..., 2] <= upper[2])
+                else:
+                    if np.any(lower > upper):
+                        raise ValueError("color range lower bounds must not exceed upper bounds")
+                    selected = cv2.inRange(channels, lower, upper) != 0
+                band[selected] = 255
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return None
+            state["mask_image"].paste(Image.frombytes("L", (width, y1-y0), band.tobytes()), (0, y0))
+            state["row"] = y1
+        state["complete"] = True
+        return state["mask_image"]
+
     def make_band(source_band: Image.Image) -> Image.Image:
         source = source_band.convert(color_space)
         channels = source.split()
@@ -256,6 +300,7 @@ def connected_components(mask: Image.Image, *, min_area: int = 1,
     components with tracks until ``progress['complete']`` is true.
     """
     import time
+    started = time.perf_counter()
     if min_area < 1:
         raise ValueError("min_area must be positive")
     if max_components < 1:
@@ -271,6 +316,36 @@ def connected_components(mask: Image.Image, *, min_area: int = 1,
             "flood_queue": [], "flood_cursor": 0, "neighbor_cursor": 0,
             "current_accumulated": False, "components": [],
             "component": None, "complete": False})
+    if cv2 is not None and np is not None:
+        if deadline_reached():
+            return list(state.get("components", ()))
+        # Use the immutable first-call image when a deadline deferred native
+        # extraction. A later caller may pass a newer mask, but it cannot
+        # replace the source of this in-progress component pass.
+        source_mask = state["source_mask_image"]
+        binary = np.asarray(source_mask.convert("L"), dtype=np.uint8)
+        binary = np.where(binary != 0, 255, 0).astype(np.uint8, copy=False)
+        # OpenCV performs the scan and flood fill in native code. Calls cannot
+        # be interrupted internally, so check the budget on both sides and
+        # retain completed work if the native call crosses the slice boundary.
+        count, _, stats, centroids = cv2.connectedComponentsWithStats(
+            binary, connectivity=4, ltype=cv2.CV_32S)
+        components = []
+        for label in range(1, count):
+            area = int(stats[label, cv2.CC_STAT_AREA])
+            if area < min_area:
+                continue
+            x = int(stats[label, cv2.CC_STAT_LEFT]); y = int(stats[label, cv2.CC_STAT_TOP])
+            w = int(stats[label, cv2.CC_STAT_WIDTH]); h = int(stats[label, cv2.CC_STAT_HEIGHT])
+            components.append(VisualComponent(area, (x, y, x+w, y+h),
+                (float(centroids[label, 0]), float(centroids[label, 1])), 1.0, (x, y)))
+            if len(components) >= max_components:
+                break
+        state["source_mask_image"] = mask
+        state["components"] = components
+        state["complete"] = True
+        state["native_elapsed_s"] = time.perf_counter() - started
+        return list(components)
     if not state.get("complete") and ("source_mask" not in state or "visited" not in state):
         if deadline_reached():
             return list(state["components"])

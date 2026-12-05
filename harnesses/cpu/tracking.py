@@ -11,7 +11,7 @@ from typing import Any
 
 from PIL import Image, ImageFilter
 
-from .perception import VisualComponent, color_mask, connected_components
+from .perception import VisualComponent, color_mask, connected_components, cv2, np
 
 SEMANTIC_ROLES = frozenset({"player", "target", "resource", "threat", "interactable",
                             "objective", "obstacle", "environment"})
@@ -151,12 +151,17 @@ class ObjectTracker:
         self._track_scene_id: str | None = None
         self._track_geometry: tuple[Any, ...] | None = None
         self._has_track_context = False
+        self.processing_stats = {"attempts": 0, "searches_started": 0,
+            "resumed_slices": 0, "completed_searches": 0, "expired_searches": 0,
+            "invalidated_searches": 0, "processing_seconds": 0.0,
+            "last_processing_seconds": 0.0}
+        self._refinement_pending_types: set[str] = set()
 
     def reset(self) -> None:
         self.tracks.clear()
         self._next_id = 1
         self._id_namespace = uuid.uuid4().hex[:10]
-        self._template_progress.clear()
+        self.clear_pending()
         self._template_global_search.clear()
         self._template_roi_misses.clear()
         self._component_global_search.clear()
@@ -166,6 +171,7 @@ class ObjectTracker:
         self._track_scene_id = None
         self._track_geometry = None
         self._has_track_context = False
+        self._refinement_pending_types.clear()
 
     @property
     def has_pending_search(self) -> bool:
@@ -173,8 +179,27 @@ class ObjectTracker:
 
     def clear_pending(self) -> None:
         """Discard resumable detector work after invalidation or a processing error."""
+        pending = len(self._template_progress) + len(self._component_progress)
+        if pending:
+            self.processing_stats["invalidated_searches"] += pending
         self._template_progress.clear()
         self._component_progress.clear()
+
+    def invalidate_definition(self, *, preserve_tracks: bool) -> None:
+        """Drop cached detector work while optionally retaining track identities."""
+        self.clear_pending()
+        self._template_global_search.clear()
+        self._template_roi_misses.clear()
+        self._component_global_search.clear()
+        self._component_roi_misses.clear()
+        self._detector_signature = None
+        self._track_scene_id = None
+        self._track_geometry = None
+        self._has_track_context = False
+        if preserve_tracks:
+            self._refinement_pending_types.update(track.entity_type for track in self.tracks.values())
+        else:
+            self.tracks.clear()
 
     @staticmethod
     def _expand_region(region: tuple[float, float, float, float] | None,
@@ -189,6 +214,30 @@ class ObjectTracker:
                 min(max(0.0, center_y - height / 2), 1.0 - height), width, height)
 
     def update(self, image: Image.Image, description: VisualEntityDescription, *,
+               observation_id: str, timestamp_s: float, scene_id: str | None = None,
+               deadline_s: float | None = None, frame_id: str | int | None = None
+               ) -> list[VisualTrack]:
+        started = time.perf_counter()
+        had_pending = self.has_pending_search
+        self.processing_stats["attempts"] += 1
+        if had_pending:
+            self.processing_stats["resumed_slices"] += 1
+        else:
+            self.processing_stats["searches_started"] += 1
+        tracks = self._update_impl(image, description, observation_id=observation_id,
+            timestamp_s=timestamp_s, scene_id=scene_id, deadline_s=deadline_s,
+            frame_id=frame_id)
+        if any(track.entity_type == description.entity_type and track.missed_observations == 0 and
+               (frame_id is None or track.last_frame_id == frame_id) for track in tracks):
+            self._refinement_pending_types.discard(description.entity_type)
+        elapsed = max(0.0, time.perf_counter() - started)
+        self.processing_stats["last_processing_seconds"] = elapsed
+        self.processing_stats["processing_seconds"] += elapsed
+        if not self.has_pending_search:
+            self.processing_stats["completed_searches"] += 1
+        return [track for track in tracks if track.entity_type not in self._refinement_pending_types]
+
+    def _update_impl(self, image: Image.Image, description: VisualEntityDescription, *,
                observation_id: str, timestamp_s: float, scene_id: str | None = None,
                deadline_s: float | None = None, frame_id: str | int | None = None
                ) -> list[VisualTrack]:
@@ -320,6 +369,8 @@ class ObjectTracker:
             if progress is not None:
                 source_age = timestamp_s - float(progress.get("source_timestamp_s", timestamp_s))
                 if source_age < 0 or source_age > .6:
+                    self.processing_stats["expired_searches"] += 1
+                    self.processing_stats["searches_started"] += 1
                     self._template_progress.pop(description.entity_type, None)
                     progress = None
                 elif (progress.get("source_scene_id") != scene_id or
@@ -357,6 +408,7 @@ class ObjectTracker:
                 self.tracks.clear()
                 return []
             if timestamp_s - source_timestamp_s > .6:
+                self.processing_stats["expired_searches"] += 1
                 return list(self.tracks.values())
             if components:
                 self._template_global_search.add(description.entity_type)
@@ -389,6 +441,11 @@ class ObjectTracker:
                     progress["source_scene_id"] != scene_id or
                     progress["source_geometry"] != geometry or
                     progress["detector_signature"] != definition_signature):
+                if source_age < 0 or source_age > .6:
+                    self.processing_stats["expired_searches"] += 1
+                    self.processing_stats["searches_started"] += 1
+                else:
+                    self.processing_stats["invalidated_searches"] += 1
                 self._component_progress.pop(description.entity_type, None)
                 progress = None
         if progress is None:
@@ -423,7 +480,7 @@ class ObjectTracker:
                 mask_state = progress.setdefault("color_mask_state", {})
                 mask = color_mask(prepared, description.color_ranges,
                     color_space=description.color_space, deadline_s=deadline_s,
-                    progress=mask_state, rows_per_slice=8)
+                    progress=mask_state, rows_per_slice=64 if cv2 is not None else 8)
                 if not mask_state.get("complete", False):
                     return list(self.tracks.values())
             else:
@@ -482,6 +539,7 @@ class ObjectTracker:
         source_frame_id = progress.get("source_frame_id")
         offset_x, offset_y = int(progress.get("offset_x", 0)), int(progress.get("offset_y", 0))
         if timestamp_s - source_timestamp_s > .6:
+            self.processing_stats["expired_searches"] += 1
             self._component_progress.pop(description.entity_type, None)
             return list(self.tracks.values())
         self._component_progress.pop(description.entity_type, None)
@@ -544,14 +602,15 @@ class ObjectTracker:
             if deadline_s is not None and time.perf_counter() >= deadline_s:
                 return []
             try:
-                template_image = OBSERVATION_IMAGE_CACHE.load(description.template_screenshot)
+                template_image = OBSERVATION_IMAGE_CACHE.load_grayscale(
+                    description.template_screenshot)
             except (OSError, ValueError):
                 state["complete"] = True
                 state["invalid_reason"] = "template_unavailable"
                 return []
             tx, ty, tw, th = description.template_region
             template = template_image.crop((int(tx*template_image.width), int(ty*template_image.height),
-                int((tx+tw)*template_image.width), int((ty+th)*template_image.height))).convert("L")
+                int((tx+tw)*template_image.width), int((ty+th)*template_image.height)))
             if not template.width or not template.height:
                 state["complete"] = True
                 state["invalid_reason"] = "template_region_empty"
@@ -575,6 +634,9 @@ class ObjectTracker:
             state["complete"] = True
             state["invalid_reason"] = "search_region_too_small"
             return []
+        if cv2 is not None and np is not None:
+            return ObjectTracker._template_matches_native(
+                roi, template, description, offset_x, offset_y, deadline_s, state, prepared)
         # Larger templates can be searched at quarter resolution with a full
         # coarse-template stride. Keep half resolution and the denser stride
         # for small templates, where further reduction loses too much shape
@@ -869,6 +931,9 @@ class ObjectTracker:
             effective_threshold = max(description.template_threshold,
                 .88 if description.semantic_role == "player" and
                 state.get("global_search", False) else
+                max(.55, description.template_threshold - .15)
+                if description.semantic_role == "player" and
+                    not state.get("global_search", False) else
                 description.template_threshold)
             if (similarity >= effective_threshold and
                     description.min_area <= area <= (description.max_area or width*height)):
@@ -920,6 +985,112 @@ class ObjectTracker:
         state["complete"] = True
         return list(kept)
 
+    @staticmethod
+    def _template_matches_native(roi: Image.Image, template: Image.Image,
+                                 description: VisualEntityDescription,
+                                 offset_x: int, offset_y: int,
+                                 deadline_s: float | None, state: dict[str, Any],
+                                 prepared: dict[str, Any]) -> list[VisualComponent]:
+        """Full-region OpenCV correlation with resumable scale-level work."""
+        scales = (.8, 1.0, 1.25)
+        if "native_roi" not in prepared:
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return []
+            prepared["native_roi"] = np.asarray(roi, dtype=np.uint8)
+        source = prepared["native_roi"]
+        template_base = np.asarray(template, dtype=np.uint8)
+        scale_data = prepared.setdefault("native_scales", {})
+        detections = state.setdefault("native_detections", [])
+        index = int(state.setdefault("native_scale_index", 0))
+        for scale_index in range(index, len(scales)):
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                state["native_scale_index"] = scale_index
+                return []
+            cached = scale_data.get(scale_index)
+            if cached is None:
+                factor = scales[scale_index]
+                tw, th = max(8, round(template.width * factor)), max(8, round(template.height * factor))
+                if tw > source.shape[1] or th > source.shape[0]:
+                    scale_data[scale_index] = {"skipped": True}
+                    continue
+                interpolation = cv2.INTER_AREA if factor < 1 else cv2.INTER_LINEAR
+                resized = cv2.resize(template_base, (tw, th), interpolation=interpolation)
+                scale_data[scale_index] = {"template": resized, "size": (tw, th)}
+                cached = scale_data[scale_index]
+            if cached.get("skipped"):
+                state["native_scale_index"] = scale_index + 1
+                continue
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                state["native_scale_index"] = scale_index
+                return []
+            target = cached["template"]
+            tw, th = cached["size"]
+            # Normalized cross-correlation preserves the existing absolute
+            # appearance contract better than zero-mean CCOEFF for sprites
+            # whose identifying detail occupies a small part of the crop.
+            # Uniform templates require normalized squared error because a
+            # constant template has no correlation variance.
+            method = cv2.TM_CCOEFF_NORMED
+            if float(np.std(target)) < 1.0:
+                method = cv2.TM_SQDIFF_NORMED
+            response = cv2.matchTemplate(source, target, method)
+            if method == cv2.TM_SQDIFF_NORMED:
+                response = 1.0 - response
+            response = np.nan_to_num(response, nan=-1.0, posinf=-1.0, neginf=-1.0)
+            threshold = max(float(description.template_threshold),
+                .97 if description.semantic_role == "player" and
+                state.get("global_search", False) else float(description.template_threshold))
+            # A recent, confidently tracked player is searched only in its
+            # motion-predicted neighborhood. Allow modest sprite animation
+            # there; global reacquisition keeps the strict threshold above.
+            # This is deliberately local to the existing track and does not
+            # change the grounded detector definition.
+            if (description.semantic_role == "player" and
+                    not state.get("global_search", False)):
+                threshold = max(.55, threshold - .15)
+            # Local maxima preserve multiple instances while suppressing broad
+            # response plateaus before bounded Python-side NMS.
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                # Native work completed; retain its response so resumption does
+                # not rerun the same expensive scale.
+                cached["response"] = response
+            else:
+                cached["response"] = response
+            kernel = np.ones((3, 3), dtype=np.uint8)
+            peaks = cv2.dilate(response, kernel)
+            ys, xs = np.where((response >= threshold) & (response >= peaks - 1e-6))
+            if len(xs):
+                scores = response[ys, xs]
+                order = np.argsort(scores)[::-1][:256]
+                area = tw * th
+                if area >= description.min_area and (description.max_area is None or area <= description.max_area):
+                    for peak in order:
+                        x, y, score = int(xs[peak]), int(ys[peak]), float(scores[peak])
+                        detections.append(VisualComponent(area,
+                            (x+offset_x, y+offset_y, x+tw+offset_x, y+th+offset_y),
+                            (x+tw/2+offset_x, y+th/2+offset_y), score,
+                            (x+offset_x, y+offset_y)))
+            state["native_scale_index"] = scale_index + 1
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return []
+        ordered = sorted(detections, key=lambda row: row.confidence, reverse=True)
+        kept: list[VisualComponent] = []
+        for item in ordered:
+            x0, y0, x1, y1 = item.bbox
+            overlap = False
+            for prior in kept:
+                a0, b0, a1, b1 = prior.bbox
+                intersection = max(0, min(x1, a1)-max(x0, a0)) * max(0, min(y1, b1)-max(y0, b0))
+                if intersection / max(1, min(item.area, prior.area)) > .5:
+                    overlap = True
+                    break
+            if not overlap:
+                kept.append(item)
+            if len(kept) >= 16:
+                break
+        state["complete"] = True
+        return kept
+
     def _associate(self, components: list[VisualComponent], description: VisualEntityDescription,
                    observation_id: str, timestamp_s: float,
                    offset_x: int = 0, offset_y: int = 0,
@@ -943,23 +1114,29 @@ class ObjectTracker:
                     scale = max_prediction / displacement
                     dx, dy = dx * scale, dy * scale
                 predicted = (prior.centroid[0] + dx, prior.centroid[1] + dy)
-                nearest = min(components, key=lambda component: math.dist(
-                    (component.centroid[0] + offset_x, component.centroid[1] + offset_y),
-                    predicted))
-                if math.dist((nearest.centroid[0] + offset_x,
-                              nearest.centroid[1] + offset_y), predicted) <= self.max_distance:
-                    components = [nearest]
-                elif (timestamp_s - prior.last_timestamp_s > 1.5 and
-                      nearest.confidence >= .9):
-                    # A high-confidence global match after a long gap is a
-                    # reacquisition, not an identity switch to nearby terrain.
-                    components = [nearest]
+                if timestamp_s - prior.last_timestamp_s > .6:
+                    # A gap beyond the local prediction window invalidates
+                    # positional continuity. Prefer the
+                    # strongest global appearance match instead of the nearest
+                    # repeated texture around the stale position.
+                    strongest = max(components, key=lambda component: component.confidence)
+                    components = [strongest] if strongest.confidence >= .97 else []
+                    predicted = None
+                if predicted is None:
+                    pass
                 else:
-                    # Never jump an established player identity to an
-                    # unrelated same-color component. Keep the prior track
-                    # temporarily missed and let bounded rediscovery provide
-                    # a fresh seed if the player reappears elsewhere.
-                    components = []
+                    nearest = min(components, key=lambda component: math.dist(
+                        (component.centroid[0] + offset_x, component.centroid[1] + offset_y),
+                        predicted))
+                    if math.dist((nearest.centroid[0] + offset_x,
+                                  nearest.centroid[1] + offset_y), predicted) <= self.max_distance:
+                        components = [nearest]
+                    else:
+                        # Never jump an established player identity to an
+                        # unrelated same-color component. Keep the prior track
+                        # temporarily missed and let bounded rediscovery provide
+                        # a fresh seed if the player reappears elsewhere.
+                        components = []
             else:
                 components = [max(components, key=lambda item: (item.area, item.confidence))]
         # Match globally by predicted centroid, rather than letting component
@@ -990,8 +1167,8 @@ class ObjectTracker:
                 predicted = (prior_track.centroid[0] + dx, prior_track.centroid[1] + dy)
                 distance = math.dist((cx, cy), predicted)
                 if (description.semantic_role == "player" and
-                        component.confidence >= .9 and
-                        timestamp_s - prior_track.last_timestamp_s > 1.5):
+                        component.confidence >= .97 and
+                        timestamp_s - prior_track.last_timestamp_s > .6):
                     distance = 0.0
                 pairs.append((distance, component_index, track_id))
         assignments: dict[int, tuple[float, str]] = {}

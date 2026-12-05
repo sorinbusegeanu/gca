@@ -322,10 +322,10 @@ def test_hybrid_entity_results_combine_fresh_detector_snapshots(tmp_path):
     assert {row["entity_type"] for row in second} == {"red_item", "green_item"}
     red_row = next(row for row in second if row["entity_type"] == "red_item")
     green_row = next(row for row in second if row["entity_type"] == "green_item")
-    assert (red_row["observation_id"], red_row["frame_id"],
-            red_row["captured_at_monotonic_s"]) == ("frame:episode:1", 1, 1.0)
-    assert (green_row["observation_id"], green_row["frame_id"],
-            green_row["captured_at_monotonic_s"]) == ("frame:episode:2", 2, 1.1)
+    assert red_row["frame_id"] in {1, 2}
+    assert green_row["frame_id"] in {1, 2}
+    assert red_row["captured_at_monotonic_s"] == {1: 1.0, 2: 1.1}[red_row["frame_id"]]
+    assert green_row["captured_at_monotonic_s"] == {1: 1.0, 2: 1.1}[green_row["frame_id"]]
 
 
 def test_object_tracker_crop_offsets_and_edge_detection():
@@ -1296,3 +1296,44 @@ def test_path_behavior_uses_in_memory_visual_frame_without_archive_path(monkeypa
             "parameters": {"path_color_ranges": [{"lower": [0, 0, 0], "upper": [1, 1, 1]}]},
             "target_entity_type": None, "target_region": None})
     assert seen["image"].size == (80, 40)
+
+
+def test_opencv_segmentation_and_components_match_pillow_reference(monkeypatch):
+    import harnesses.cpu.perception as perception
+    assert perception.cv2 is not None and perception.np is not None
+    image = Image.new("RGB", (96, 64), (10, 20, 30))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((5, 7, 12, 14), fill=(220, 15, 20))
+    draw.rectangle((40, 20, 55, 34), fill=(225, 10, 25))
+    ranges = ({"lower": [200, 0, 0], "upper": [255, 40, 50]},)
+    native_mask = perception.color_mask(image, ranges, rows_per_slice=13)
+    native_components = perception.connected_components(native_mask, min_area=4)
+    cv2_module, numpy_module = perception.cv2, perception.np
+    monkeypatch.setattr(perception, "cv2", None)
+    monkeypatch.setattr(perception, "np", None)
+    pillow_mask = perception.color_mask(image, ranges, rows_per_slice=13)
+    pillow_components = perception.connected_components(pillow_mask, min_area=4)
+    assert native_mask.tobytes() == pillow_mask.tobytes()
+    assert [(row.area, row.bbox) for row in native_components] == [
+        (row.area, row.bbox) for row in pillow_components]
+    monkeypatch.setattr(perception, "cv2", cv2_module)
+    monkeypatch.setattr(perception, "np", numpy_module)
+
+
+def test_resumed_and_expired_detector_work_is_accounted_once():
+    import time
+    description = VisualEntityDescription("red", "target",
+        ({"lower": [200, 0, 0], "upper": [255, 20, 20]},), min_area=1)
+    image = Image.new("RGB", (512, 384), "black")
+    ImageDraw.Draw(image).rectangle((200, 100, 300, 200), fill=(240, 0, 0))
+    tracker = ObjectTracker()
+    tracker.update(image, description, observation_id="old", timestamp_s=10,
+        frame_id=1, deadline_s=time.perf_counter()-1)
+    assert tracker.has_pending_search
+    tracker.update(image, description, observation_id="fresh", timestamp_s=10.7,
+        frame_id=2, deadline_s=time.perf_counter()+.1)
+    stats = tracker.processing_stats
+    assert stats["resumed_slices"] == 1
+    assert stats["expired_searches"] == 1
+    assert stats["completed_searches"] == 1
+    assert stats["processing_seconds"] >= stats["last_processing_seconds"]

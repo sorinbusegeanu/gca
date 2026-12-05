@@ -5976,7 +5976,16 @@ class HybridHarness:
                             HybridHarness._entity_detection_signature(item) and item.entity_type in prior):
                         fresh_trackers[item.entity_type] = prior[item.entity_type]
                     else:
-                        fresh_trackers[item.entity_type] = ObjectTracker()
+                        previous = previous_descriptions.get(item.entity_type)
+                        existing = prior.get(item.entity_type)
+                        preserve_identity = bool(existing is not None and previous is not None and
+                            previous.entity_type == item.entity_type and
+                            previous.semantic_role == item.semantic_role)
+                        if existing is not None and preserve_identity:
+                            existing.invalidate_definition(preserve_tracks=True)
+                            fresh_trackers[item.entity_type] = existing
+                        else:
+                            fresh_trackers[item.entity_type] = ObjectTracker()
             self.visual_entity_trackers = fresh_trackers
             self._previous_entity_descriptions = tuple(descriptions)
             self._entity_detector_revisions = {
@@ -6588,8 +6597,13 @@ class HybridHarness:
             detector_start = 0
             detector_budget = max(1, int(getattr(self, "entity_detector_budget", 8)))
             if descriptions:
+                actionable_roles = {"target", "resource", "threat", "interactable", "objective"}
+                def detector_priority(item: VisualEntityDescription) -> tuple[int, str]:
+                    role = str(item.semantic_role).lower()
+                    return (0 if role == "player" else 1 if role in actionable_roles else 2, item.entity_type)
+                priority_order = sorted(descriptions, key=detector_priority)
                 detector_start = int(getattr(self, "_entity_detector_cursor", 0)) % len(descriptions)
-                rotated = list(descriptions[detector_start:] + descriptions[:detector_start])
+                rotated = list(priority_order[detector_start:] + priority_order[:detector_start])
                 def tracker_has_pending(tracker: Any) -> bool:
                     if tracker is None:
                         return False
@@ -6598,7 +6612,7 @@ class HybridHarness:
                         return bool(pending_flag)
                     return bool(getattr(tracker, "_template_progress", {}) or
                                 getattr(tracker, "_component_progress", {}))
-                pending = [item for item in descriptions
+                pending = [item for item in priority_order
                     if tracker_has_pending(self.visual_entity_trackers.get(item.entity_type))]
                 pending_cursor = int(getattr(self, "_entity_pending_cursor", 0))
                 pending_start = pending_cursor % len(pending) if pending else 0
@@ -6746,37 +6760,94 @@ class HybridHarness:
             tracker: Any, tracks: list[Any] | None = None, error: bool = False) -> None:
         """Count completed detector passes separately from temporary invisibility."""
         health = self._entity_detector_health.setdefault(entity_type, {
-            "completed_searches": 0, "successful_searches": 0,
+            "searches_started": 0, "completed_searches": 0, "successful_searches": 0,
             "consecutive_empty_searches": 0, "runtime_errors": 0,
+            "resumed_slices": 0, "expired_searches": 0,
+            "invalidated_searches": 0, "processing_seconds": 0.0,
+            "pending_slices": 0,
             "first_consecutive_empty_at_monotonic_s": None,
             "last_outcome": "unobserved", "last_completed_at_monotonic_s": None,
-            "last_detection_at_monotonic_s": None,
+            "last_detection_at_monotonic_s": None, "last_pending_event_at_monotonic_s": None,
+            "_tracker_stats": {},
         })
+        stats = getattr(tracker, "processing_stats", None)
+        expired_delta = invalidated_delta = started_delta = 0
+        pending = bool(getattr(tracker, "has_pending_search", False))
+        if isinstance(stats, dict):
+            previous = health.setdefault("_tracker_stats", {})
+            deltas = {}
+            for key in ("searches_started", "resumed_slices", "expired_searches",
+                        "invalidated_searches", "processing_seconds", "completed_searches"):
+                current = stats.get(key, 0)
+                old = previous.get(key, 0)
+                delta = max(0, current - old) if isinstance(current, (int, float)) and isinstance(old, (int, float)) else 0
+                deltas[key] = delta
+                previous[key] = current
+            for key in ("searches_started", "resumed_slices", "expired_searches", "invalidated_searches",
+                        "processing_seconds"):
+                health[key] = health.get(key, 0) + deltas[key]
+            if pending:
+                health["pending_slices"] += 1
+                health["last_outcome"] = "search_pending"
+            completed_delta = int(deltas["completed_searches"])
+            expired_delta = int(deltas["expired_searches"])
+            invalidated_delta = int(deltas["invalidated_searches"])
+            started_delta = int(deltas["searches_started"])
+        else:
+            completed_delta = 0 if pending else 1
+            expired_delta = invalidated_delta = started_delta = 0
         if error:
             health["runtime_errors"] = int(health.get("runtime_errors", 0)) + 1
             health["last_outcome"] = "runtime_error"
+        if completed_delta > 0:
+            health["completed_searches"] = int(health.get("completed_searches", 0)) + completed_delta
             health["last_completed_at_monotonic_s"] = frame.captured_at_monotonic_s
-            return
-        if bool(getattr(tracker, "has_pending_search", False)):
-            return
-        health["completed_searches"] = int(health.get("completed_searches", 0)) + 1
-        health["last_completed_at_monotonic_s"] = frame.captured_at_monotonic_s
-        fresh = any(getattr(track, "entity_type", None) == entity_type and
-                    getattr(track, "missed_observations", 1) == 0 and
-                    getattr(track, "last_frame_id", None) == frame.frame_id
-                    for track in (tracks or ()))
-        if fresh:
-            health["successful_searches"] = int(health.get("successful_searches", 0)) + 1
-            health["consecutive_empty_searches"] = 0
-            health["first_consecutive_empty_at_monotonic_s"] = None
-            health["last_outcome"] = "detected"
-            health["last_detection_at_monotonic_s"] = frame.captured_at_monotonic_s
-        else:
-            if int(health.get("consecutive_empty_searches", 0)) == 0:
-                health["first_consecutive_empty_at_monotonic_s"] = frame.captured_at_monotonic_s
-            health["consecutive_empty_searches"] = int(
-                health.get("consecutive_empty_searches", 0)) + 1
-            health["last_outcome"] = "no_match_or_not_visible"
+            fresh = any(getattr(track, "entity_type", None) == entity_type and
+                        getattr(track, "missed_observations", 1) == 0 and
+                        0 <= frame.captured_at_monotonic_s - getattr(track, "last_timestamp_s", float("inf")) <= .6
+                        for track in (tracks or ()))
+            if fresh:
+                health["successful_searches"] = int(health.get("successful_searches", 0)) + 1
+                health["consecutive_empty_searches"] = 0
+                health["first_consecutive_empty_at_monotonic_s"] = None
+                health["last_outcome"] = "detected"
+                health["last_detection_at_monotonic_s"] = frame.captured_at_monotonic_s
+            else:
+                if int(health.get("consecutive_empty_searches", 0)) == 0:
+                    health["first_consecutive_empty_at_monotonic_s"] = frame.captured_at_monotonic_s
+                health["consecutive_empty_searches"] = int(
+                    health.get("consecutive_empty_searches", 0)) + 1
+                health["last_outcome"] = "no_match_or_not_visible"
+
+        pending_heartbeat = pending and (
+            health.get("last_pending_event_at_monotonic_s") is None or
+            frame.captured_at_monotonic_s - float(health["last_pending_event_at_monotonic_s"]) >= 1.0)
+        if completed_delta or expired_delta or invalidated_delta or error or pending_heartbeat:
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                payload = {
+                    "entity_type": entity_type,
+                    "detector_revision": getattr(self, "_entity_detector_revisions", {}).get(entity_type),
+                    "episode_id": frame.episode_id, "frame_id": frame.frame_id,
+                    "captured_at_monotonic_s": frame.captured_at_monotonic_s,
+                    "searches_started_delta": started_delta,
+                    "completed_searches_delta": completed_delta,
+                    "expired_searches_delta": expired_delta,
+                    "invalidated_searches_delta": invalidated_delta,
+                    "resumed_slices_total": health.get("resumed_slices", 0),
+                    "processing_seconds_total": health.get("processing_seconds", 0.0),
+                    "pending": pending,
+                    "outcome": health.get("last_outcome"),
+                    "fresh_track_source_frames": [getattr(track, "last_frame_id", None)
+                        for track in (tracks or ()) if getattr(track, "entity_type", None) == entity_type
+                        and getattr(track, "missed_observations", 1) == 0],
+                }
+                writer.emit("visual.detector_search", payload,
+                    elapsed_s=getattr(frame, "elapsed_gameplay_s", None),
+                    correlations={"episode_id": frame.episode_id,
+                        "frame_id": frame.frame_id, "detector_revision": payload["detector_revision"]})
+            if pending_heartbeat:
+                health["last_pending_event_at_monotonic_s"] = frame.captured_at_monotonic_s
 
     def _entity_detector_has_persistent_failure(self, entity_type: str) -> bool:
         health = getattr(self, "_entity_detector_health", {}).get(entity_type, {})
