@@ -1161,6 +1161,56 @@ def same_owned_held_action(action: dict[str, Any], executor: ActionExecutor,
                 and held_execution.get("controller_id") == controller_id)
 
 
+def same_running_cpu_execution(action: dict[str, Any], execution_context: Mapping[str, Any],
+                               *, controller_id: str, candidate_id: str | None,
+                               trial_id: str | None) -> bool:
+    """Whether a running physical action still belongs to this CPU trial.
+
+    Decision cadence is independent of command duration: a fresh decision that
+    retains the same candidate and trial must not cancel its in-flight command.
+    """
+    if (execution_context.get("state") != "running" or not trial_id or
+            execution_context.get("controller_id") != controller_id or
+            execution_context.get("candidate_id") != candidate_id or
+            execution_context.get("trial_id") != trial_id):
+        return False
+    current = execution_context.get("action")
+    if not isinstance(current, Mapping):
+        return False
+    keys = ("action", "key", "keys", "duration", "x", "y", "button", "button_name")
+    def identity(value: Mapping[str, Any]) -> tuple[Any, ...]:
+        return tuple((key, tuple(sorted(value.get(key) or ())) if key == "keys" else value.get(key))
+                     for key in keys if key in value)
+    return identity(action) == identity(current)
+
+
+def should_defer_finite_cpu_action(execution_context: Mapping[str, Any], *,
+                                   cpu_controller_id: str, proposed_controller_id: str,
+                                   execution_active: bool, urgent_interruption: bool) -> bool:
+    """Keep a same-owner finite command alive until it completes unless urgency wins."""
+    action = execution_context.get("action")
+    return bool(execution_active and not urgent_interruption and
+        execution_context.get("state") == "running" and
+        execution_context.get("controller_id") == cpu_controller_id == proposed_controller_id and
+        isinstance(action, Mapping) and action.get("action") != "set_keys")
+
+
+def input_event_confirms_action_dispatch(action: Mapping[str, Any] | None,
+                                        event: Mapping[str, Any]) -> bool:
+    """Match the first physical event that actually begins a high-level action."""
+    kind = str((action or {}).get("action", ""))
+    event_kind = str(event.get("event", ""))
+    if kind in {"press_key", "press_keys", "set_keys", "key_chunk"}:
+        return event_kind == "keydown"
+    if kind in {"click", "click_hold", "drag"}:
+        return event_kind == "mousedown"
+    if kind == "mouse_move":
+        return event_kind == "mousemove"
+    if kind == "scroll":
+        return event_kind == "wheel"
+    return False
+
+
 class GeneratedInputTimeTracker:
     """Accumulate actual generated-controller key/button hold intervals."""
 
@@ -1430,14 +1480,27 @@ async def _replace_program(
     execution_events: list[dict[str, Any]] | None = None,
     execution_context: dict[str, Any] | None = None,
     release_owner: dict[str, Any] | None = None,
+    preserve_inputs_for_same_owner_key_transition: bool = False,
+    preserve_running_same_trial: bool = False,
 ) -> asyncio.Task | None:
     if not actions:
+        return running
+    if (running is not None and not running.done() and preserve_running_same_trial and
+            same_running_cpu_execution(actions[0], execution_context or {},
+                controller_id=str(controller_id or ""), candidate_id=candidate_id,
+                trial_id=trial_id)):
         return running
     if running is not None and not running.done():
         running.cancel("replaced_by_new_execution")
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await running
-    await _release_inputs(executor, context=execution_context, owner=release_owner)
+    same_owner_key_transition = bool(
+        preserve_inputs_for_same_owner_key_transition and
+        len(actions) == 1 and actions[0].get("action") == "set_keys" and
+        release_owner and release_owner.get("controller_id") == controller_id
+    )
+    if not same_owner_key_transition:
+        await _release_inputs(executor, context=execution_context, owner=release_owner)
     return asyncio.create_task(_execute_program(
         executor, actions, execution_metrics, observation_capture_started_at,
         action_events_path, decision_index, execution_id=execution_id,
@@ -1736,11 +1799,21 @@ async def _run_game(
             await harness.reset(context, preserve_history=game_index > 0)
         def record_input(event: dict[str, Any]) -> None:
             nonlocal action_reply_at, pointer
-            if capture_in_progress and cpu_controller:
+            dispatch_started_at = time.monotonic()
+            if cpu_controller:
                 explorer = harness.explorer if isinstance(harness, HybridHarness) else harness
                 execution_id = execution_context.get("execution_id")
                 candidate_id = execution_context.get("candidate_id")
-                if execution_id and candidate_id:
+                action_context = execution_context.get("action")
+                if input_event_confirms_action_dispatch(
+                        action_context if isinstance(action_context, Mapping) else None, event):
+                    trial_id = execution_context.get("trial_id")
+                    confirm = getattr(explorer, "confirm_physical_dispatch", None)
+                    if candidate_id and confirm is not None:
+                        confirm(str(candidate_id), trial_id, dispatch_started_at)
+                if (capture_in_progress and execution_id and candidate_id and
+                        input_event_confirms_action_dispatch(
+                            action_context if isinstance(action_context, Mapping) else None, event)):
                     explorer.defer_pending_outcome(execution_id, candidate_id)
             dispatch_context = None
             if cpu_controller:
@@ -1767,7 +1840,7 @@ async def _run_game(
             actual_inputs_since_observation.append(dispatched)
             if len(actual_inputs_since_observation) > 128:
                 del actual_inputs_since_observation[:-128]
-            event_at = time.monotonic()
+            event_at = dispatch_started_at
             if isinstance(harness, HybridHarness):
                 _record_tactical_physical_dispatch(harness, dispatched, event,
                     event_at=event_at, episode_started=started,
@@ -2540,20 +2613,72 @@ async def _run_game(
             })
             # Ownership revocation and physical release are immediate on the control
             # path; only the successor's new press waits for its 200 ms grid boundary.
-            if proposal is not None and proposal.release_inputs:
+            proposed_controller_id = (proposal.controller_id if proposal is not None
+                                      else getattr(harness, "controller_id", "vlm"))
+            proposed_candidate_id = (
+                proposal.candidate_id if proposal is not None else
+                harness.last_trace.get("cpu_candidate_id") if isinstance(harness, HybridHarness) else None
+            )
+            proposed_trial_id = (proposal.candidate_trial_id if proposal is not None else None)
+            explorer_for_execution = (harness.explorer if isinstance(harness, HybridHarness) else
+                                       harness if isinstance(harness, AdaptiveExplorer) else None)
+            trial_event = (getattr(explorer_for_execution, "last_trial_event", None) or {})
+            trial_interrupt_reason = trial_event.get("interruption_reason")
+            urgent_cpu_interrupt = trial_interrupt_reason in {
+                "confirmed_rejection", "objective_regression", "emerging_threat",
+                "confirmed_scene_transition", "candidate_unavailable",
+            }
+            same_owner_finite_action = bool(
+                cpu_controller and macro_proposal is None and active_macro is None and
+                proposal is not None and proposed_controller_id == getattr(harness, "controller_id", None) and
+                should_defer_finite_cpu_action(execution_context,
+                    cpu_controller_id=str(getattr(harness, "controller_id", "")),
+                    proposed_controller_id=proposed_controller_id,
+                    execution_active=program is not None and not program.done(),
+                    urgent_interruption=urgent_cpu_interrupt)
+            )
+            preserve_running_cpu_execution = bool(
+                same_owner_finite_action or (cpu_controller and macro_proposal is None and
+                    proposal is not None and proposed_controller_id == getattr(harness, "controller_id", None) and
+                    len(executed_actions) == 1 and program is not None and not program.done() and
+                    same_running_cpu_execution(executed_actions[0], execution_context,
+                        controller_id=proposed_controller_id, candidate_id=proposed_candidate_id,
+                        trial_id=proposed_trial_id))
+            )
+            same_owner_key_transition = bool(
+                cpu_controller and len(executed_actions) == 1 and
+                executed_actions[0].get("action") == "set_keys" and held_execution and
+                held_execution.get("controller_id") == proposed_controller_id
+            )
+            if (proposal is not None and proposal.release_inputs and
+                    not same_owner_key_transition and not preserve_running_cpu_execution):
                 handoff_reason = ("lifecycle_action_priority"
-                                  if "visual lifecycle" in str(proposal.decision.note or "")
-                                  else "controller_handoff")
+                    if "visual lifecycle" in str(proposal.decision.note or "") else
+                    str(trial_interrupt_reason) if (proposal.controller_id ==
+                        getattr(harness, "controller_id", None) and trial_interrupt_reason) else
+                    "controller_handoff")
                 if active_macro is not None:
                     await interrupt_active_macro(handoff_reason)
                 elif program is not None and not program.done():
-                    program.cancel("controller_handoff")
+                    program.cancel(handoff_reason)
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await program
                     program = None
                     collect_program_outcome()
                 await _release_inputs(executor, context=execution_context, owner=held_execution)
                 held_execution.clear()
+            elif preserve_running_cpu_execution and trace_writer is not None:
+                trace_writer.emit("action.execution_retained", {
+                    "execution_id": execution_context.get("execution_id"),
+                    "candidate_id": execution_context.get("candidate_id"),
+                    "trial_id": execution_context.get("trial_id"),
+                    "requested_candidate_id": proposed_candidate_id,
+                    "requested_trial_id": proposed_trial_id,
+                    "reason": ("same_cpu_trial" if execution_context.get("trial_id") == proposed_trial_id
+                               else "finite_action_completion_before_replacement"),
+                }, elapsed_s=max(0.0, time.monotonic() - started),
+                   correlations={"execution_id": execution_context.get("execution_id"),
+                                 "candidate_id": execution_context.get("candidate_id")})
             if decision.stop or decision.report or not proposal_valid:
                 # GGA episodes run for their fixed real-time budget. The V0
                 # reporting/stop affordance is not an episode-termination action
@@ -2735,10 +2860,39 @@ async def _run_game(
                 if (isinstance(harness, HybridHarness) and selected_controller_id == harness.controller_id
                         and macro_proposal is None and not harness.last_trace.get("immediate_proposal_used")):
                     harness.metrics["cpu_fallback_decisions"] += 1
+                selected_candidate_id = (
+                    (harness.last_trace.get("cpu_candidate_id")
+                     if isinstance(harness, HybridHarness) and
+                     harness.last_trace.get("macro_fallback_selected") else
+                     proposal.candidate_id) if proposal is not None and
+                    not (isinstance(harness, HybridHarness) and
+                         harness.last_trace.get("immediate_proposal_used")) and
+                    macro_proposal is None else None
+                )
                 repeated_held_keys = (cpu_controller and len(executed_actions) == 1 and
                     same_owned_held_action(executed_actions[0], executor, held_execution,
                                            selected_controller_id))
-                if not repeated_held_keys:
+                if repeated_held_keys:
+                    # The physical key hold spans logical trial boundaries. Keep
+                    # the original dispatch identity and record the current
+                    # logical trial separately for subsequent outcome learning.
+                    held_execution["continued_trial_ids"] = list(dict.fromkeys(
+                        [*(held_execution.get("continued_trial_ids") or []),
+                         *([proposal.candidate_trial_id] if proposal is not None and
+                            proposal.candidate_trial_id else [])]
+                    ))
+                    held_execution["active_candidate_id"] = selected_candidate_id
+                    held_execution["active_context_key"] = (
+                        proposal.candidate_context_key if proposal is not None else None
+                    )
+                    if (proposal is not None and proposal.candidate_id and
+                            proposal.candidate_trial_id):
+                        active_explorer = (harness.explorer if isinstance(harness, HybridHarness)
+                                           else harness)
+                        active_explorer.confirm_physical_dispatch(
+                            proposal.candidate_id, proposal.candidate_trial_id,
+                            time.monotonic(), continuing_held_input=True)
+                if not repeated_held_keys and not preserve_running_cpu_execution:
                     release_owner = dict(held_execution)
                     action_reply_at = time.monotonic()
                     execution_id = uuid.uuid4().hex
@@ -2753,15 +2907,6 @@ async def _run_game(
                             not harness.last_trace.get("immediate_proposal_used") and
                             macro_proposal is None):
                         harness.metrics["decisions_influenced"] += 1
-                    selected_candidate_id = (
-                        (harness.last_trace.get("cpu_candidate_id")
-                         if isinstance(harness, HybridHarness) and
-                         harness.last_trace.get("macro_fallback_selected") else
-                         proposal.candidate_id) if proposal is not None and
-                        not (isinstance(harness, HybridHarness) and
-                             harness.last_trace.get("immediate_proposal_used")) and
-                        macro_proposal is None else None
-                    )
                     tactical_recommendation = ((harness.last_trace.get("tactical_recommendation") or {})
                         if isinstance(harness, HybridHarness) else {})
                     tactical_request_id = (tactical_recommendation.get("request_id")
@@ -2785,6 +2930,11 @@ async def _run_game(
                         })
                     elif held_execution:
                         held_execution.clear()
+                    same_owner_key_transition = bool(
+                        len(executed_actions) == 1 and
+                        executed_actions[0].get("action") == "set_keys" and release_owner and
+                        release_owner.get("controller_id") == selected_controller_id
+                    )
                     program = await _replace_program(
                         executor, manager, program, executed_actions,
                         execution_metrics, capture_start, action_events_path, decisions - 1,
@@ -2802,6 +2952,7 @@ async def _run_game(
                         execution_events=execution_events_since_observation,
                         execution_context=execution_context,
                         release_owner=release_owner,
+                        preserve_inputs_for_same_owner_key_transition=same_owner_key_transition,
                     )
                     held_buttons.clear()
                     program_started_at = time.monotonic()
@@ -2810,7 +2961,10 @@ async def _run_game(
                         for action in executed_actions
                         if isinstance(action, dict)
                     )
-                previous_result = {"actions": executed_actions, "errors": []}
+                previous_result = ({"actions": [], "errors": [], "action_deferred": True,
+                                    "active_execution_id": execution_context.get("execution_id")}
+                                   if preserve_running_cpu_execution else
+                                   {"actions": executed_actions, "errors": []})
             elif not executed_actions:
                 # Empty response corresponds to the official `skip` action: leave the
                 # currently running input program untouched.

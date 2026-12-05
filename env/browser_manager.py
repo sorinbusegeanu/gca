@@ -508,12 +508,16 @@ class CDPScreenshotter:
             self._frame_id += 1
             capture_frame_id = self._frame_id
             self._recent_capture_timestamps.append(capture_started_monotonic_s)
-            self.frame_preprocessor.submit(CapturedFrame(
-                capture_frame_id, self._episode_id,
-                capture_started_monotonic_s, rpc_completed_monotonic_s, decoded,
-                source_format="png", source="periodic_cdp_screenshot",
-                source_scene_id=scene_id, source_lifecycle_state=lifecycle_state),
-                timestamp_uncertain=False)
+            # Unscored warmup captures exercise the CDP path only. Publishing
+            # them to the visual worker can leave in-flight `unassigned` work
+            # crossing the episode boundary and delaying the first scored frame.
+            if require_visual_frame:
+                self.frame_preprocessor.submit(CapturedFrame(
+                    capture_frame_id, self._episode_id,
+                    capture_started_monotonic_s, rpc_completed_monotonic_s, decoded,
+                    source_format="png", source="periodic_cdp_screenshot",
+                    source_scene_id=scene_id, source_lifecycle_state=lifecycle_state),
+                    timestamp_uncertain=False)
             metadata = {"captured_at_monotonic_s": capture_started_monotonic_s,
                 "frame_id": capture_frame_id,
                 "rpc_completed_monotonic_s": rpc_completed_monotonic_s,

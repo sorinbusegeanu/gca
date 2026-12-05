@@ -294,7 +294,8 @@ def test_unknown_directional_trial_is_reranked_only_after_evidence_window(tmp_pa
             return AssessmentSignal(observation.observation_id, now[0], stagnated=False,
                 new_evidence=True)
         controller.assessor.assess = assess
-        await controller.decide(_observation(path, 0))
+        first = await controller.decide(_observation(path, 0))
+        controller.confirm_physical_dispatch(first.candidate_id, first.candidate_trial_id, now[0])
         now[0] += .6
         second = await controller.decide(_observation(path, 1))
         assert not second.release_inputs
@@ -414,6 +415,7 @@ def test_directional_trial_survives_frame_boundaries_before_stagnation_recovery(
                                     new_evidence=True)
         controller.assessor.assess = assess
         first = await controller.decide(_observation(path, 0))
+        controller.confirm_physical_dispatch(first.candidate_id, first.candidate_trial_id, now[0])
         now[0] += .2
         second = await controller.decide(_observation(path, 1))
         return controller, first, second
@@ -423,6 +425,50 @@ def test_directional_trial_survives_frame_boundaries_before_stagnation_recovery(
     assert controller.last_trial_horizon_s >= .8
     assert not second.release_inputs
     assert controller.recovery_count == 0
+
+
+def test_directional_evidence_clock_starts_at_confirmed_dispatch(tmp_path: Path, monkeypatch):
+    import harnesses.cpu.adaptive_explorer as module
+    path = tmp_path / "screen.png"
+    _frame(path, 26)
+    now = [90.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+
+    async def run():
+        controller = AdaptiveExplorer()
+        await controller.activate(_context())
+        index = next(i for i, candidate in enumerate(controller.candidates)
+                     if candidate.get("action") == "set_keys")
+        controller._select = lambda *_args, **_kwargs: (index, "direction under test")
+        first = await controller.decide(_observation(path, 0))
+        selection_time = controller._active_trial_started_at_s
+        now[0] += .6  # The next physical execution boundary is delayed.
+        assert controller.confirm_physical_dispatch(first.candidate_id,
+            first.candidate_trial_id, now[0])
+        dispatch_time = controller._active_trial_execution_started_at_s
+        now[0] += .6
+        second = await controller.decide(_observation(path, 1))
+        return controller, first, second, selection_time, dispatch_time
+
+    controller, first, second, selection_time, dispatch_time = asyncio.run(run())
+    assert dispatch_time == selection_time + .6
+    assert second.candidate_trial_id == first.candidate_trial_id
+    assert not second.release_inputs
+    assert controller._active_trial_window_started_at_s == dispatch_time
+
+
+def test_continuing_held_input_renews_only_for_a_new_logical_trial():
+    controller = AdaptiveExplorer()
+    controller._active_trial_candidate_id = "move-right"
+    controller._active_trial_id = "trial-1"
+    assert controller.confirm_physical_dispatch("move-right", "trial-1", 100.0)
+    assert controller.confirm_physical_dispatch("move-right", "trial-1", 100.2,
+        continuing_held_input=True)
+    assert controller._active_trial_window_started_at_s == 100.0
+    controller._active_trial_id = "trial-2"
+    assert controller.confirm_physical_dispatch("move-right", "trial-2", 100.4,
+        continuing_held_input=True)
+    assert controller._active_trial_window_started_at_s == 100.4
 
 
 def test_productive_directional_input_keeps_trial_identity_across_evidence_windows(tmp_path: Path, monkeypatch):
@@ -449,6 +495,7 @@ def test_productive_directional_input_keeps_trial_identity_across_evidence_windo
                                     progress=.2, new_evidence=True)
         controller.assessor.assess = assess
         first = await controller.decide(_observation(path, 0))
+        controller.confirm_physical_dispatch(first.candidate_id, first.candidate_trial_id, now[0])
         original_trial = first.candidate_trial_id
         controller.record_objective_outcome("verified-progress", "beneficial",
             context_key=controller._active_trial_context_key or "unknown",
@@ -751,7 +798,11 @@ def test_repeated_visual_state_triggers_recovery_and_alternative(tmp_path: Path,
             "stagnation recovery alternative" if force_explore else "initial direction")
         proposals = []
         for index in range(5):
-            proposals.append(await controller.decide(_observation(path, index)))
+            proposal = await controller.decide(_observation(path, index))
+            proposals.append(proposal)
+            if proposal.candidate_id and proposal.candidate_trial_id:
+                controller.confirm_physical_dispatch(proposal.candidate_id,
+                    proposal.candidate_trial_id, now[0])
             now[0] += .2
         return controller, proposals
 

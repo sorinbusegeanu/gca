@@ -132,6 +132,8 @@ class AdaptiveExplorer:
         self._active_trial_id: str | None = None
         self._active_trial_context_key: str | None = None
         self._active_trial_started_at_s: float | None = None
+        self._active_trial_execution_started_at_s: float | None = None
+        self._active_trial_window_trial_id: str | None = None
         self._active_trial_window_started_at_s: float | None = None
         self._active_trial_max_duration_s = 0.2
         self._active_trial_last_rerank_at_s: float | None = None
@@ -269,6 +271,8 @@ class AdaptiveExplorer:
         self._active_trial_id = None
         self._active_trial_context_key = None
         self._active_trial_started_at_s = None
+        self._active_trial_execution_started_at_s = None
+        self._active_trial_window_trial_id = None
         self._active_trial_window_started_at_s = None
         self._active_trial_context_dimensions.clear()
         self._trial_interruption_reason = None
@@ -958,7 +962,9 @@ class AdaptiveExplorer:
         active_effect = self._recent_action_effectiveness(self._active_trial_candidate_id,
             self._active_trial_context_key, context_key, now, self._active_trial_id)
         trial_started = self._active_trial_started_at_s
-        window_started = self._active_trial_window_started_at_s or trial_started
+        # Trial selection can precede the action's 200 ms execution boundary.
+        # The useful-effect clock starts on confirmed physical dispatch.
+        window_started = self._active_trial_window_started_at_s or self._active_trial_execution_started_at_s
         elapsed = max(0.0, now - window_started) if window_started else 0.0
         # A single static/repeated screenshot is not enough to declare a trial
         # ineffective. In particular, the 200 ms observation cadence otherwise
@@ -1001,6 +1007,9 @@ class AdaptiveExplorer:
               "far" in self._context_dimensions.get("threat", "") and
               "far" not in self._active_trial_context_dimensions.get("threat", "")):
             interrupt_reason = "expected_effect_achieved"
+        elif (self._active_trial_execution_started_at_s is None and trial_started is not None and
+              now - trial_started >= 1.0):
+            interrupt_reason = "dispatch_not_confirmed"
         elif (elapsed >= self._active_trial_max_duration_s and
               not (active_index is not None and
                    self.candidates[active_index].get("action") == "set_keys" and
@@ -1097,7 +1106,9 @@ class AdaptiveExplorer:
             self._active_trial_context_key = context_key
             self._active_trial_context_dimensions = dict(self._context_dimensions)
             self._active_trial_started_at_s = time.monotonic()
-            self._active_trial_window_started_at_s = self._active_trial_started_at_s
+            self._active_trial_execution_started_at_s = None
+            self._active_trial_window_trial_id = None
+            self._active_trial_window_started_at_s = None
             self._active_trial_last_rerank_at_s = self._active_trial_started_at_s
             self._last_selected_candidate_id = self._active_trial_candidate_id
             self._last_selected_at_s = self._active_trial_started_at_s
@@ -1182,7 +1193,7 @@ class AdaptiveExplorer:
                 # remains the best action; the runner can then recognize this as
                 # a continuation and avoid cancel/release/repress churn.
                 self._release_before_next_action = False
-            if self.last_trial_event.get("event") == "ended":
+            if self.last_trial_event.get("event") in {"ended", "completed"}:
                 self.last_trial_event["replacement_candidate_id"] = selected_id
                 for event in reversed(self._knowledge_events):
                     if event.get("event_id") == self.last_trial_event.get("event_id"):
@@ -1365,6 +1376,23 @@ class AdaptiveExplorer:
         if self._pending is not None and self._pending[0] == candidate_id:
             self._deferred_pending.setdefault(execution_id, self._pending)
             self._pending = None
+
+    def confirm_physical_dispatch(self, candidate_id: str, trial_id: str | None,
+                                  dispatched_at_monotonic_s: float, *,
+                                  continuing_held_input: bool = False) -> bool:
+        """Start the action-effect window only after confirmed physical control."""
+        if (not candidate_id or trial_id != self._active_trial_id or
+                candidate_id != self._active_trial_candidate_id or
+                not math.isfinite(dispatched_at_monotonic_s)):
+            return False
+        new_held_trial = bool(continuing_held_input and
+                              self._active_trial_window_trial_id != trial_id)
+        if self._active_trial_execution_started_at_s is None or new_held_trial:
+            self._active_trial_execution_started_at_s = dispatched_at_monotonic_s
+            self._active_trial_window_started_at_s = dispatched_at_monotonic_s
+            self._active_trial_last_rerank_at_s = dispatched_at_monotonic_s
+            self._active_trial_window_trial_id = trial_id
+        return True
 
     def discard_pending_outcome(self) -> None:
         """Do not learn from the CPU proposal when arbitration executed another action."""
@@ -1698,11 +1726,13 @@ class AdaptiveExplorer:
             self._trial_interruption_reason = None
             return
         ended = time.monotonic()
-        duration = max(0.0, ended - self._active_trial_started_at_s) if self._active_trial_started_at_s else 0.0
+        execution_started = self._active_trial_execution_started_at_s
+        duration = max(0.0, ended - execution_started) if execution_started else 0.0
         window_duration = max(0.0, ended - (self._active_trial_window_started_at_s or
-            self._active_trial_started_at_s)) if (self._active_trial_window_started_at_s or
-            self._active_trial_started_at_s) else 0.0
-        self.last_trial_event = {"event": "ended", "trial_id": self._active_trial_id,
+            execution_started)) if (self._active_trial_window_started_at_s or execution_started) else 0.0
+        normal_completion = reason in {"maximum_duration", "expected_effect_achieved"}
+        self.last_trial_event = {"event": "completed" if normal_completion else "ended",
+            "trial_id": self._active_trial_id,
             "event_id": uuid.uuid4().hex,
             "candidate_id": self._active_trial_candidate_id,
             "context_key": self._active_trial_context_key,
@@ -1712,8 +1742,13 @@ class AdaptiveExplorer:
             "expected_effect": self._active_trial_expected_effect,
             "observed_effect": ("stagnation" if reason == "sustained_stagnation" else
                 "threat" if reason == "emerging_threat" else reason),
-            "interruption_reason": reason, "replacement_candidate_id": replacement}
-        self._knowledge_events.append({"kind": "trial_interrupted", **self.last_trial_event})
+            "termination_reason": reason,
+            "completion_reason": reason if normal_completion else None,
+            "interruption_reason": None if normal_completion else reason,
+            "dispatch_confirmed": execution_started is not None,
+            "replacement_candidate_id": replacement}
+        self._knowledge_events.append({"kind": "trial_completed" if normal_completion else "trial_interrupted",
+                                       **self.last_trial_event})
         self._release_before_next_action = True
         del self._knowledge_events[:-128]
         self._active_trial_action = None
@@ -1722,6 +1757,8 @@ class AdaptiveExplorer:
         self._active_trial_id = None
         self._active_trial_context_key = None
         self._active_trial_started_at_s = None
+        self._active_trial_execution_started_at_s = None
+        self._active_trial_window_trial_id = None
         self._active_trial_window_started_at_s = None
         self._active_trial_context_dimensions.clear()
         self._trial_interruption_reason = None

@@ -37,6 +37,10 @@ from gca.gga_benchmark import (
     _resolve_version_execution_profile,
     _decision_tick,
     _duration_override_s,
+    _replace_program,
+    same_running_cpu_execution,
+    should_defer_finite_cpu_action,
+    input_event_confirms_action_dispatch,
 )
 
 
@@ -183,6 +187,152 @@ def test_cancelled_execution_records_explicit_cancellation_reason():
     records = asyncio.run(run())
     assert records[-1]["state"] == "cancelled"
     assert records[-1]["cancellation_reason"] == "regression_test_replacement"
+
+
+def test_same_cpu_trial_keeps_running_finite_action_across_decision_boundary():
+    import asyncio
+
+    async def run():
+        completed = asyncio.Event()
+        started = asyncio.Event()
+        class TimedExecutor:
+            def __init__(self):
+                self.releases = 0
+                self.actions = []
+            async def execute(self, action):
+                self.actions.append(dict(action))
+                started.set()
+                await completed.wait()
+            async def release_all_inputs(self):
+                self.releases += 1
+
+        executor = TimedExecutor()
+        context = {}
+        metrics = {"effective_actions": 0, "observation_to_action_s": []}
+        first = await _replace_program(executor, None, None,
+            [{"action": "press_key", "key": "Space", "duration": .4}], metrics, 0,
+            execution_id="exec-1", controller_id="cpu", candidate_id="fire",
+            trial_id="trial-1", execution_context=context)
+        await started.wait()
+        assert context["state"] == "running"
+        assert same_running_cpu_execution(
+            {"action": "press_key", "key": "Space", "duration": .4}, context,
+            controller_id="cpu", candidate_id="fire", trial_id="trial-1")
+        same = await _replace_program(executor, None, first,
+            [{"action": "press_key", "key": "Space", "duration": .4}], metrics, 0,
+            execution_id="exec-2", controller_id="cpu", candidate_id="fire",
+            trial_id="trial-1", execution_context=context,
+            preserve_running_same_trial=True)
+        assert same is first
+        assert not first.cancelled()
+        assert executor.releases == 1
+        completed.set()
+        await first
+        return executor, metrics
+
+    executor, metrics = asyncio.run(run())
+    assert executor.actions == [{"action": "press_key", "key": "Space", "duration": .4}]
+    assert metrics["effective_actions"] == 1
+
+
+def test_same_owner_key_replacement_uses_differential_transitions():
+    import asyncio
+    from types import SimpleNamespace
+    from env.action_executor import ActionExecutor
+
+    class Keyboard:
+        def __init__(self):
+            self.events = []
+        async def down(self, key, **_kwargs): self.events.append(("down", key))
+        async def up(self, key, **_kwargs): self.events.append(("up", key))
+    class Mouse:
+        pass
+
+    keyboard = Keyboard()
+    input_events = []
+    executor = ActionExecutor(SimpleNamespace(keyboard=keyboard, mouse=Mouse()),
+        SimpleNamespace(allowed_keys={"ArrowRight", "ArrowUp", "ArrowLeft"},
+                        hold_duration=.05, allow_clicks=True), on_input=input_events.append)
+
+    async def run():
+        await executor.execute({"action": "set_keys", "keys": ["ArrowRight"]})
+        await executor.execute({"action": "set_keys", "keys": ["ArrowRight", "ArrowUp"]})
+        await executor.execute({"action": "set_keys", "keys": ["ArrowRight"]})
+        await executor.execute({"action": "set_keys", "keys": ["ArrowLeft"]})
+        assert executor._pressed_keys == {"ArrowLeft"}
+        await executor.release_all_inputs()
+
+    asyncio.run(run())
+    assert keyboard.events == [
+        ("down", "ArrowRight"), ("down", "ArrowUp"), ("up", "ArrowUp"),
+        ("up", "ArrowRight"), ("down", "ArrowLeft"), ("up", "ArrowLeft"),
+    ]
+    assert [(event["event"], event.get("key")) for event in input_events
+            if event["event"] in {"keydown", "keyup"}] == [
+        ("keydown", "ArrowRight"), ("keydown", "ArrowUp"), ("keyup", "ArrowUp"),
+        ("keyup", "ArrowRight"), ("keydown", "ArrowLeft"), ("keyup", "ArrowLeft"),
+    ]
+
+
+def test_finite_cpu_action_is_deferred_for_completion_unless_interrupted():
+    context = {"state": "running", "controller_id": "cpu",
+               "action": {"action": "press_key", "key": "Space", "duration": .4}}
+    assert should_defer_finite_cpu_action(context, cpu_controller_id="cpu",
+        proposed_controller_id="cpu", execution_active=True, urgent_interruption=False)
+    assert not should_defer_finite_cpu_action(context, cpu_controller_id="cpu",
+        proposed_controller_id="cpu", execution_active=True, urgent_interruption=True)
+    assert not should_defer_finite_cpu_action(context, cpu_controller_id="cpu",
+        proposed_controller_id="strategic", execution_active=True, urgent_interruption=False)
+    assert not should_defer_finite_cpu_action({**context,
+        "action": {"action": "set_keys", "keys": ["ArrowRight"]}},
+        cpu_controller_id="cpu", proposed_controller_id="cpu",
+        execution_active=True, urgent_interruption=False)
+
+
+def test_action_evidence_window_requires_the_matching_physical_dispatch():
+    action = {"action": "press_key", "key": "Space", "duration": .05}
+    assert input_event_confirms_action_dispatch(action, {"event": "keydown", "key": "Space"})
+    assert not input_event_confirms_action_dispatch(action, {"event": "keyup", "key": "Space"})
+    assert input_event_confirms_action_dispatch({"action": "click", "x": 2, "y": 3},
+                                               {"event": "mousedown"})
+    assert not input_event_confirms_action_dispatch({"action": "click", "x": 2, "y": 3},
+                                                    {"event": "mousemove"})
+
+
+def test_action_executor_honors_configured_finite_durations():
+    import asyncio
+    from types import SimpleNamespace
+    from env.action_executor import ActionExecutor
+
+    class Keyboard:
+        async def down(self, *_args, **_kwargs): pass
+        async def up(self, *_args, **_kwargs): pass
+    class Mouse:
+        async def click(self, *_args, **_kwargs): pass
+        async def move(self, *_args, **_kwargs): pass
+        async def down(self, *_args, **_kwargs): pass
+        async def up(self, *_args, **_kwargs): pass
+
+    durations = []
+    async def sleep(duration): durations.append(duration)
+    executor = ActionExecutor(SimpleNamespace(keyboard=Keyboard(), mouse=Mouse()),
+        SimpleNamespace(allowed_keys={"Space", "ArrowRight", "ArrowUp"},
+                        hold_duration=.05, allow_clicks=True), sleep=sleep)
+
+    async def run():
+        for action in (
+            {"action": "press_key", "key": "Space", "duration": .05},
+            {"action": "press_keys", "keys": ["ArrowRight", "ArrowUp"], "duration": .4},
+            {"action": "click", "x": 10, "y": 20, "duration": .3},
+            {"action": "click_hold", "x": 10, "y": 20, "duration": .6},
+            {"action": "wait", "duration": .2},
+        ):
+            await executor.execute(action)
+
+    asyncio.run(run())
+    assert durations == [.05, .4, .3, .6, .2]
+    assert not executor._pressed_keys
+    assert not executor._pressed_mouse_buttons
 
 
 def test_versioned_gga_dry_run_accepts_one_game_as_custom_scope(tmp_path, capsys):

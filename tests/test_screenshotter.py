@@ -79,6 +79,8 @@ def test_unscored_warmup_capture_does_not_require_preprocessed_frame(tmp_path):
             assert session.calls == ["Page.captureScreenshot"]
             assert not path.exists()
             assert manager._screenshotter._episode_id == "unassigned"
+            assert manager._screenshotter.frame_preprocessor.input.empty()
+            assert manager._screenshotter.frame_preprocessor.output.occupancy == 0
         finally:
             await manager._screenshotter.close()
 
