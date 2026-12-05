@@ -713,6 +713,16 @@ class VisualLifecycleManager:
                 self._text_source = None
         if (self.ocr_executable and path and self._task is None and
                 now - self._last_ocr_schedule >= 0.5):
+            # Lifecycle observation is also used directly by synchronous
+            # offline callers and unit tests.  Only create the worker
+            # coroutine when an event loop owns the asynchronous OCR task.
+            # Constructing asyncio.to_thread() before checking this used to
+            # raise RuntimeError (and leak the coroutine) when Tesseract was
+            # installed but observe() ran outside asyncio.
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return
             self._task_source = (getattr(observation, "observation_id", None),
                                  getattr(frame, "frame_id", None), captured,
                                  timestamp_uncertain,
@@ -964,11 +974,10 @@ class VisualLifecycleManager:
         if arbitration_reason:
             evidence.append(arbitration_reason)
         state_evidence_capture = (visual.get("source_capture_s", current_capture)
-                                  if visual else ocr_capture if text_state else None)
+                                  if visual else ocr_capture if text_state else current_capture)
         state_evidence_uncertain = (bool(visual.get("source_timestamp_uncertain",
                     capture_uncertain)) if visual else
-                    not ocr_timestamp_valid if text_state else
-                    capture_uncertain)
+                    not ocr_timestamp_valid if text_state else capture_uncertain)
         state_evidence_id = (visual.get("source_observation_id", observation.observation_id)
                              if visual else ocr_source.observation_id if text_state and ocr_source else
                              observation.observation_id)
@@ -1105,9 +1114,13 @@ class VisualLifecycleManager:
         if feature_valid and not duplicate_or_out_of_order:
             self._gameplay_activity_last_identity = feature_identity
             self._gameplay_activity_last_capture_s = float(feature_capture)
+        # Aggregate grayscale motion is small in games with a large, steady
+        # playfield and small moving sprites. Keep a low floor here; the
+        # separate input-free baseline comparison below rejects ordinary menu
+        # animation and still requires distinct post-dispatch frames.
         screen_activity = bool(features is not None and
             not bool(getattr(features, "static", False)) and
-            float(getattr(features, "difference", 0.0) or 0.0) >= .025 and
+            float(getattr(features, "difference", 0.0) or 0.0) >= .004 and
             float(getattr(features, "changed_fraction", 0.0) or 0.0) >= .02)
         baseline = list(self._gameplay_activity_idle_baseline)
         if baseline:
@@ -1127,7 +1140,7 @@ class VisualLifecycleManager:
         except (TypeError, ValueError):
             motion_level = observed_difference = observed_changed = 0.0
         exceeds_idle_baseline = bool(baseline and
-            observed_difference >= max(.025, baseline_difference + .015) and
+            observed_difference >= max(.004, baseline_difference + .003) and
             observed_changed >= max(.02, baseline_changed + .01) and
             (motion_level >= baseline_motion + .25 or
              observed_difference >= baseline_difference + .05))

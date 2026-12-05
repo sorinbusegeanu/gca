@@ -779,6 +779,54 @@ def test_generic_activity_requires_distinct_certain_post_input_frames():
     assert uncertain.state != "active"
 
 
+def test_low_amplitude_gameplay_motion_confirms_active_after_idle_baseline():
+    """Small moving sprites over a steady playfield still count as gameplay."""
+    from types import SimpleNamespace
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "loading"
+
+    def observe(index, capture, *, difference, changed, motion=0.0, dispatch=None):
+        events = (() if dispatch is None else ({
+            "event": "keydown", "key": "ArrowRight",
+            "episode_id": "ep", "scene_id": "scene",
+            "input_dispatch_monotonic_s": dispatch,
+        },))
+        features = SimpleNamespace(perceptual_hash=f"frame-{index}", static=False,
+            difference=difference, changed_fraction=changed,
+            motion_x=motion, motion_y=0.0,
+            source_frame_id=index, source_capture_monotonic_s=capture,
+            source_timestamp_uncertain=False, source_episode_id="ep",
+            source_scene_id="scene")
+        observation = replace(_observation(index), episode_id="ep", scene_id="scene",
+            captured_at_monotonic_s=capture,
+            action_outcome=ActionOutcome(input_events=events))
+        return manager.observe(observation, features=features, scene_id="scene",
+            allowed_keys=("ArrowRight",))
+
+    observe(1, now - .4, difference=.0001, changed=.001)
+    observe(2, now - .2, difference=.0002, changed=.002)
+    first = observe(3, now, difference=.009, changed=.045, motion=1.0,
+        dispatch=now - .01)
+    assert first.state != "active"
+    second = observe(4, now + .2, difference=.010, changed=.05, motion=1.0,
+        dispatch=now + .19)
+    assert second.state == "active"
+    assert any("source:ep:4:capture=" in item and "uncertain=False" in item
+        for item in second.evidence)
+    assert any("two changing agent-visible" in item for item in second.evidence)
+
+
+def test_sync_lifecycle_observation_does_not_schedule_ocr_without_event_loop():
+    screenshot = Path(__file__).parent / "fixtures/lifecycle/v8_8_1_20261203_1738/off_line_title.jpg"
+    manager = VisualLifecycleManager(ocr_executable="tesseract")
+    observation = replace(_observation(1), screenshot_path=screenshot,
+        captured_at_monotonic_s=time.monotonic())
+    manager.observe(observation, scene_id="scene")
+    assert manager._task is None
+
+
 def test_scene_change_invalidates_old_dispatch_and_new_scene_input_can_qualify():
     from types import SimpleNamespace
 
