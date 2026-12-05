@@ -169,14 +169,52 @@ class VisualKnowledgeMemory:
         center_y = y + h/2
         tops = range(max(0, round((center_y-.25)*height)),
                      min(height-rh, round((center_y+.25)*height))+1, 6)
+        lefts = tuple(lefts)
+        tops = tuple(tops)
+        if not lefts or not tops:
+            return None
+        # Score a sparse vertical grid first, then refine around its strongest
+        # candidate. Relocation is evaluated on every decision while a cue is
+        # absent; scanning every six pixels multiplied by repeated Pillow
+        # crops made one rejection signature consume a substantial fraction of
+        # the 200 ms CPU decision budget. This bounds comparisons while still
+        # covering the full region and retaining six-to-eight pixel refinement.
+        coarse_tops = list(range(tops[0], tops[-1] + 1, 36))
+        if coarse_tops[-1] != tops[-1]:
+            coarse_tops.append(tops[-1])
         best_score, best_box = 0.0, None
-        for left in lefts:
-            for top in tops:
-                box = (left, top, left+rw, top+rh)
-                score = cls._similarity(signature, image, color, box)
-                if (score > best_score and (score < .90 or
-                        cls._has_rejection_color_evidence(signature, color, box))):
-                    best_score, best_box = score, box
+        coarse_scores = []
+        evaluated = set()
+
+        def evaluate(top_values):
+            nonlocal best_score, best_box
+            for left in lefts:
+                for top in top_values:
+                    if (left, top) in evaluated:
+                        continue
+                    evaluated.add((left, top))
+                    box = (left, top, left+rw, top+rh)
+                    score = cls._similarity(signature, image, color, box)
+                    if top in coarse_tops:
+                        coarse_scores.append((score, top))
+                    if (score > best_score and (score < .90 or
+                            cls._has_rejection_color_evidence(signature, color, box))):
+                        best_score, best_box = score, box
+
+        evaluate(coarse_tops)
+        refinement_seeds = []
+        for score, top in sorted(coarse_scores, reverse=True):
+            if all(abs(top - prior) >= 36 for prior in refinement_seeds):
+                refinement_seeds.append(top)
+                if len(refinement_seeds) == 2:
+                    break
+        for seed in refinement_seeds:
+            refine_min = max(tops[0], seed - 36)
+            refine_max = min(tops[-1], seed + 36)
+            refine_tops = list(range(refine_min, refine_max + 1, 6))
+            if refine_tops[-1] != refine_max:
+                refine_tops.append(refine_max)
+            evaluate(refine_tops)
         if best_box is None:
             return None
         return best_score, (best_box[0]/width, best_box[1]/height,

@@ -1703,6 +1703,39 @@ def test_rejection_signature_without_action_skips_expensive_relocation_search(tm
     assert calls == []
 
 
+def test_rejection_relocation_search_is_bounded_and_finds_shifted_cue(monkeypatch):
+    from PIL import ImageDraw
+    from harnesses.lifecycle import VisualKnowledgeMemory, VisualSignature
+
+    width, height = 400, 900
+    region = (.2, .25, .3, .2)
+    rw, rh = round(region[2] * width), round(region[3] * height)
+    template = Image.new("RGB", (rw, rh), "black")
+    for x in range(8, rw - 8, 12):
+        ImageDraw.Draw(template).rectangle((x, 20, x + 5, rh - 20), fill=(30, 220, 245))
+    gray_bytes = template.convert("L").resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+    color_bytes = template.resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+    signature = VisualSignature("rejection", "rejection", "denied", "denial cue", region,
+        "visible cue", {"action": "click", "x": .5, "y": .5}, "ep:1", "scene", .99,
+        gray_bytes, color_bytes, 20.0)
+    current = Image.new("RGB", (width, height), "black")
+    current.paste(template, (round(region[0] * width), round((region[1] + .12) * height)))
+
+    calls = 0
+    original = VisualKnowledgeMemory._similarity
+    def counted(*args):
+        nonlocal calls
+        calls += 1
+        return original(*args)
+    monkeypatch.setattr(VisualKnowledgeMemory, "_similarity", staticmethod(counted))
+
+    match = VisualKnowledgeMemory._relocated_rejection_match(signature,
+        current.convert("L"), current)
+    assert match is not None
+    assert match[0] >= .98
+    assert calls <= 120
+
+
 def test_saved_lifecycle_findings_accept_observed_aliases_and_missing_optional_action():
     import json
 

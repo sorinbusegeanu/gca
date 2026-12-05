@@ -515,6 +515,11 @@ def test_recent_player_template_uses_local_search_for_animated_sprite(tmp_path):
     # the global reacquisition floor, but the current local track is reliable.
     animated = source.copy()
     ImageDraw.Draw(animated).rectangle((75, 39, 82, 45), fill=(30, 40, 50))
+    # The local animation tolerance is only valid after a prior match has
+    # established this entity's location. A first observation cannot use it.
+    unprimed = ObjectTracker(max_distance=32).update(animated, description,
+        observation_id="unprimed", timestamp_s=9.9, scene_id="scene", frame_id=0)
+    assert unprimed == []
     global_progress = {"global_search": True}
     assert ObjectTracker._template_matches(animated, description, 0, 0,
         progress=global_progress, source_processing_size=animated.size) == []
@@ -526,6 +531,56 @@ def test_recent_player_template_uses_local_search_for_animated_sprite(tmp_path):
     assert current[0].last_observation_id == "core-2"
     assert current[0].last_frame_id == 2
     assert current[0].missed_observations == 0
+
+
+def test_native_player_global_reacquisition_uses_python_fallback_threshold(tmp_path, monkeypatch):
+    import numpy as np
+    import harnesses.cpu.tracking as tracking_module
+
+    if tracking_module.cv2 is None or tracking_module.np is None:
+        pytest.skip("OpenCV/NumPy native template path is unavailable")
+    source = Image.new("RGB", (80, 80), "black")
+    draw = ImageDraw.Draw(source)
+    draw.ellipse((28, 28, 47, 47), fill=(220, 230, 240), outline=(20, 30, 40), width=2)
+    draw.rectangle((34, 35, 41, 40), fill=(245, 205, 80))
+    path = tmp_path / "player-global-template.png"
+    source.save(path)
+    description = VisualEntityDescription("player", "player", region=(0, 0, 1, 1),
+        recognition_method="template", min_area=64, max_area=1000,
+        template_screenshot=str(path), template_region=(.35, .35, .3, .3),
+        template_threshold=.72)
+
+    def near_match(source_pixels, template_pixels, _method):
+        response = np.zeros((source_pixels.shape[0] - template_pixels.shape[0] + 1,
+            source_pixels.shape[1] - template_pixels.shape[1] + 1), dtype=np.float32)
+        response[response.shape[0] // 2, response.shape[1] // 2] = .95
+        return response
+
+    monkeypatch.setattr(tracking_module.cv2, "matchTemplate", near_match)
+    tracker = ObjectTracker()
+    tracker._template_global_search.add("player")
+    tracks = tracker.update(source, description, observation_id="current",
+        timestamp_s=1.0, scene_id="scene", frame_id=1,
+        deadline_s=__import__("time").perf_counter() + 1.0)
+    assert len(tracks) == 1
+    assert tracks[0].last_frame_id == 1
+
+
+def test_template_geometry_is_not_rejected_by_component_area_limits(tmp_path):
+    source = Image.new("RGB", (64, 64), "black")
+    draw = ImageDraw.Draw(source)
+    draw.ellipse((24, 24, 39, 39), fill=(225, 230, 240), outline=(20, 30, 40), width=2)
+    draw.rectangle((29, 29, 34, 34), fill=(245, 205, 80))
+    path = tmp_path / "padded-template-source.png"
+    source.save(path)
+    description = VisualEntityDescription("player", "player", region=(.25, .25, .25, .25),
+        recognition_method="template", min_area=400, max_area=400,
+        template_screenshot=str(path), template_region=(.25, .25, .25, .25),
+        template_threshold=.8)
+    tracks = ObjectTracker().update(source, description, observation_id="source",
+        timestamp_s=1.0, scene_id="scene", frame_id=1)
+    assert len(tracks) == 1
+    assert tracks[0].last_frame_id == 1
 
 
 def test_resumed_local_template_search_keeps_source_frame_roi_and_offset(tmp_path,

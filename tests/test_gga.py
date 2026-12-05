@@ -149,10 +149,10 @@ def test_entity_tracking_trace_includes_detector_configuration_and_progress():
 
 def test_entity_discovery_source_screenshot_outranks_ordinary_evidence():
     capture = SimpleNamespace(metadata={"frame_id": 7})
-    assert _evidence_priority("entity_discovery_source", capture, "episode:7") == 95
-    assert _evidence_priority("action_rejection_or_learning", capture, "episode:8") < 95
+    assert _evidence_priority("entity_discovery_source", capture, "episode:7") == 97
+    assert _evidence_priority("action_rejection_or_learning", capture, "episode:8") < 97
     assert _evidence_priority("initial_state", capture, "episode:0") == 100
-    assert _evidence_priority("final_state", capture, "episode:9") > 95
+    assert _evidence_priority("final_state", capture, "episode:9") > 97
     assert 95 < _evidence_priority("entity_tracking_source", capture, "episode:7") < 100
 
 
@@ -163,7 +163,8 @@ def test_priority_evidence_victim_and_physical_tactical_dispatch_deduplication()
     evidence = {index: {"priority": 10 if index < 99 else 90} for index in range(100)}
     assert _evidence_victim(evidence, 110) == 0
     assert _evidence_victim(evidence, 90) == 0
-    assert _evidence_victim(evidence, 10) == 0
+    assert _evidence_victim(evidence, 10) is None
+    assert _evidence_victim({0: {"priority": 97}}, 97) is None
 
     class Sink:
         def __init__(self):

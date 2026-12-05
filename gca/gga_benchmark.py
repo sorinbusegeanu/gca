@@ -248,9 +248,9 @@ def _evidence_priority(reason: str, capture: Any, observation_id: str) -> int:
         return 80
     if reason == "entity_discovery_source":
         # Keep the exact frame used to validate durable discovery definitions.
-        # It may displace ordinary visual samples but remains below final and
-        # initial episode states.
-        return 95
+        # It may displace ordinary samples and tracking samples, but remains
+        # below initial and final episode states.
+        return 97
     if reason == "entity_tracking_source":
         # Preserve the exact frame behind a published detection so its box can
         # be audited later, even when ordinary screenshots are evicted.
@@ -259,9 +259,9 @@ def _evidence_priority(reason: str, capture: Any, observation_id: str) -> int:
 
 
 def _evidence_victim(evidence: Mapping[int, Mapping[str, Any]], incoming_priority: int) -> int | None:
-    """Choose the oldest lowest-value evidence for priority replacement."""
+    """Choose strictly lower-priority evidence; equal-value evidence is retained."""
     victim = min(evidence, key=lambda ident: evidence[ident]["priority"], default=None)
-    return victim if victim is not None and evidence[victim]["priority"] <= incoming_priority else None
+    return victim if victim is not None and evidence[victim]["priority"] < incoming_priority else None
 
 
 def _record_tactical_physical_dispatch(harness: HybridHarness, dispatched: dict[str, Any],

@@ -6705,7 +6705,9 @@ class HybridHarness:
                 record_health = getattr(self, "_record_entity_detector_health", None)
                 if callable(record_health):
                     record_health(description.entity_type, frame=frame,
-                        tracker=tracker, tracks=tracks)
+                        tracker=tracker, tracks=tracks,
+                        image_size=image.size, viewport_size=self.explorer.viewport,
+                        scene_id=scene_id)
                 processed_detectors += 1
                 for track in tracks:
                     if track.confidence >= .35:
@@ -6757,7 +6759,10 @@ class HybridHarness:
         return combined, 1.0 if combined else .5
 
     def _record_entity_detector_health(self, entity_type: str, *, frame: VisualFrame,
-            tracker: Any, tracks: list[Any] | None = None, error: bool = False) -> None:
+            tracker: Any, tracks: list[Any] | None = None, error: bool = False,
+            image_size: tuple[int, int] | None = None,
+            viewport_size: tuple[int, int] | None = None,
+            scene_id: str | None = None) -> None:
         """Count completed detector passes separately from temporary invisibility."""
         health = self._entity_detector_health.setdefault(entity_type, {
             "searches_started": 0, "completed_searches": 0, "successful_searches": 0,
@@ -6768,7 +6773,7 @@ class HybridHarness:
             "first_consecutive_empty_at_monotonic_s": None,
             "last_outcome": "unobserved", "last_completed_at_monotonic_s": None,
             "last_detection_at_monotonic_s": None, "last_pending_event_at_monotonic_s": None,
-            "_tracker_stats": {},
+            "_tracker_stats": {}, "_unreported_search_deltas": {},
         })
         stats = getattr(tracker, "processing_stats", None)
         expired_delta = invalidated_delta = started_delta = 0
@@ -6786,6 +6791,10 @@ class HybridHarness:
             for key in ("searches_started", "resumed_slices", "expired_searches", "invalidated_searches",
                         "processing_seconds"):
                 health[key] = health.get(key, 0) + deltas[key]
+            unreported = health.setdefault("_unreported_search_deltas", {})
+            for key in ("searches_started", "resumed_slices", "expired_searches",
+                        "invalidated_searches", "completed_searches", "processing_seconds"):
+                unreported[key] = unreported.get(key, 0) + deltas[key]
             if pending:
                 health["pending_slices"] += 1
                 health["last_outcome"] = "search_pending"
@@ -6796,6 +6805,9 @@ class HybridHarness:
         else:
             completed_delta = 0 if pending else 1
             expired_delta = invalidated_delta = started_delta = 0
+            unreported = health.setdefault("_unreported_search_deltas", {})
+            if completed_delta:
+                unreported["completed_searches"] = unreported.get("completed_searches", 0) + completed_delta
         if error:
             health["runtime_errors"] = int(health.get("runtime_errors", 0)) + 1
             health["last_outcome"] = "runtime_error"
@@ -6825,27 +6837,80 @@ class HybridHarness:
         if completed_delta or expired_delta or invalidated_delta or error or pending_heartbeat:
             writer = getattr(self, "trace_writer", None)
             if writer is not None:
+                source_tracks = [track for track in (tracks or ())
+                    if getattr(track, "entity_type", None) == entity_type
+                    and getattr(track, "missed_observations", 1) == 0]
+                if image_size and viewport_size and image_size[0] > 0 and image_size[1] > 0:
+                    scale_x = viewport_size[0] / image_size[0]
+                    scale_y = viewport_size[1] / image_size[1]
+                else:
+                    scale_x = scale_y = 1.0
+                fresh_track_details = []
+                for track in sorted(source_tracks,
+                        key=lambda item: float(getattr(item, "confidence", 0.0)), reverse=True)[:8]:
+                    try:
+                        source_timestamp = float(track.last_timestamp_s)
+                        confidence = float(track.confidence)
+                        bbox = [round(float(value) * (scale_x if index % 2 == 0 else scale_y), 2)
+                            for index, value in enumerate(track.bbox)]
+                        centroid = [round(float(track.centroid[0]) * scale_x, 2),
+                            round(float(track.centroid[1]) * scale_y, 2)]
+                        velocity = [round(float(track.velocity[0]) * scale_x, 2),
+                            round(float(track.velocity[1]) * scale_y, 2)]
+                        if len(bbox) != 4 or not all(math.isfinite(value) for value in bbox + centroid
+                                + velocity + [source_timestamp, confidence]):
+                            continue
+                    except (AttributeError, TypeError, ValueError, IndexError):
+                        continue
+                    source_frame = getattr(track, "last_frame_id", None)
+                    fresh_track_details.append({
+                        "track_id": str(getattr(track, "track_id", "")),
+                        "entity_type": entity_type,
+                        "semantic_role": getattr(track, "semantic_role", None),
+                        "confidence": confidence,
+                        "bbox_viewport_px": bbox,
+                        "centroid_viewport_px": centroid,
+                        "velocity_viewport_px_s": velocity,
+                        "source_observation_id": getattr(track, "last_observation_id", None),
+                        "source_frame_id": source_frame,
+                        "source_capture_timestamp_monotonic_s": source_timestamp,
+                        "freshness_s": max(0.0, frame.captured_at_monotonic_s - source_timestamp),
+                        "episode_id": frame.episode_id,
+                        "scene_id": scene_id,
+                        "detector_revision": getattr(self, "_entity_detector_revisions", {}).get(entity_type),
+                    })
                 payload = {
                     "entity_type": entity_type,
                     "detector_revision": getattr(self, "_entity_detector_revisions", {}).get(entity_type),
                     "episode_id": frame.episode_id, "frame_id": frame.frame_id,
                     "captured_at_monotonic_s": frame.captured_at_monotonic_s,
-                    "searches_started_delta": started_delta,
-                    "completed_searches_delta": completed_delta,
-                    "expired_searches_delta": expired_delta,
-                    "invalidated_searches_delta": invalidated_delta,
+                    # Deltas are accumulated until the next emitted event so
+                    # pending heartbeats do not consume unreported changes.
+                    "searches_started_delta": unreported.get("searches_started", 0),
+                    "completed_searches_delta": unreported.get("completed_searches", 0),
+                    "expired_searches_delta": unreported.get("expired_searches", 0),
+                    "invalidated_searches_delta": unreported.get("invalidated_searches", 0),
+                    "searches_started_total": health.get("searches_started", 0),
+                    "completed_searches_total": health.get("completed_searches", 0),
+                    "expired_searches_total": health.get("expired_searches", 0),
+                    "invalidated_searches_total": health.get("invalidated_searches", 0),
+                    "resumed_slices_delta": unreported.get("resumed_slices", 0),
                     "resumed_slices_total": health.get("resumed_slices", 0),
                     "processing_seconds_total": health.get("processing_seconds", 0.0),
+                    "processing_seconds_delta": unreported.get("processing_seconds", 0.0),
                     "pending": pending,
                     "outcome": health.get("last_outcome"),
                     "fresh_track_source_frames": [getattr(track, "last_frame_id", None)
-                        for track in (tracks or ()) if getattr(track, "entity_type", None) == entity_type
-                        and getattr(track, "missed_observations", 1) == 0],
+                        for track in source_tracks],
+                    "fresh_track_count": len(source_tracks),
+                    "fresh_tracks": fresh_track_details,
+                    "coordinate_space": "viewport_pixels",
                 }
                 writer.emit("visual.detector_search", payload,
                     elapsed_s=getattr(frame, "elapsed_gameplay_s", None),
                     correlations={"episode_id": frame.episode_id,
                         "frame_id": frame.frame_id, "detector_revision": payload["detector_revision"]})
+                health["_unreported_search_deltas"] = {}
             if pending_heartbeat:
                 health["last_pending_event_at_monotonic_s"] = frame.captured_at_monotonic_s
 

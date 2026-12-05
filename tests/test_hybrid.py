@@ -837,6 +837,87 @@ def test_detector_health_counts_resumes_expiration_and_completion():
     assert health["completed_searches"] == 1
 
 
+def test_detector_health_trace_preserves_unreported_search_deltas():
+    import time
+    from types import SimpleNamespace
+    from PIL import ImageDraw
+    from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+    from harnesses.hybrid import HybridHarness
+
+    class Writer:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **_kwargs):
+            self.events.append((event_type, payload))
+
+    image = Image.new("RGB", (128, 96), "black")
+    ImageDraw.Draw(image).rectangle((20, 20, 50, 55), fill=(240, 0, 0))
+    description = VisualEntityDescription("red", "target",
+        ({"lower": [200, 0, 0], "upper": [255, 20, 20]},), min_area=1)
+    tracker, writer = ObjectTracker(), Writer()
+    now = time.monotonic()
+    harness = SimpleNamespace(_entity_detector_health={}, _entity_detector_revisions={"red": "rev"},
+        trace_writer=writer)
+    for index, deadline in ((1, time.perf_counter()-1),
+                            (2, time.perf_counter()-1),
+                            (3, time.perf_counter()+.2)):
+        timestamp = now + (index-1)*.1
+        tracker.update(image, description, observation_id=f"obs:{index}",
+            timestamp_s=timestamp, scene_id="scene", frame_id=index, deadline_s=deadline)
+        frame = SimpleNamespace(episode_id="ep", frame_id=index,
+            captured_at_monotonic_s=timestamp, elapsed_gameplay_s=index*.1)
+        HybridHarness._record_entity_detector_health(harness, "red", frame=frame,
+            tracker=tracker)
+    payloads = [payload for event, payload in writer.events if event == "visual.detector_search"]
+    assert sum(row["searches_started_delta"] for row in payloads) == tracker.processing_stats["searches_started"]
+    assert sum(row["completed_searches_delta"] for row in payloads) == tracker.processing_stats["completed_searches"]
+    assert sum(row["resumed_slices_delta"] for row in payloads) == tracker.processing_stats["resumed_slices"]
+    assert payloads[-1]["searches_started_total"] == 1
+    assert payloads[-1]["completed_searches_total"] == 1
+
+
+def test_detector_health_trace_includes_bounded_viewport_track_provenance():
+    import time
+    from types import SimpleNamespace
+    from PIL import ImageDraw
+    from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+    from harnesses.hybrid import HybridHarness
+
+    class Writer:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **_kwargs):
+            self.events.append((event_type, payload))
+
+    image = Image.new("RGB", (64, 48), "black")
+    ImageDraw.Draw(image).rectangle((10, 10, 25, 25), fill=(240, 0, 0))
+    description = VisualEntityDescription("red", "target",
+        ({"lower": [200, 0, 0], "upper": [255, 20, 20]},), min_area=1)
+    tracker, writer = ObjectTracker(), Writer()
+    now = time.monotonic()
+    harness = SimpleNamespace(_entity_detector_health={}, _entity_detector_revisions={"red": "rev"},
+        trace_writer=writer, _visual_entity_scene_id="scene")
+    tracks = tracker.update(image, description, observation_id="obs:9", timestamp_s=now,
+        scene_id="scene", frame_id=9, deadline_s=time.perf_counter()+.2)
+    frame = SimpleNamespace(episode_id="ep", frame_id=9, captured_at_monotonic_s=now,
+        elapsed_gameplay_s=0.0)
+    HybridHarness._record_entity_detector_health(harness, "red", frame=frame,
+        tracker=tracker, tracks=tracks, image_size=image.size, viewport_size=(128, 96),
+        scene_id="scene")
+    payload = next(payload for kind, payload in writer.events if kind == "visual.detector_search")
+    assert payload["fresh_track_count"] == 1
+    row = payload["fresh_tracks"][0]
+    assert row["track_id"] == tracks[0].track_id
+    assert row["source_observation_id"] == "obs:9"
+    assert row["source_frame_id"] == 9
+    assert row["episode_id"] == "ep"
+    assert row["scene_id"] == "scene"
+    assert row["detector_revision"] == "rev"
+    assert payload["coordinate_space"] == "viewport_pixels"
+    assert row["bbox_viewport_px"] == [20, 20, 52, 52]
+    assert len(row["velocity_viewport_px_s"]) == 2
+
+
 class _NativeQwenVLM:
     async def step(self, _observation):
         return Decision(
