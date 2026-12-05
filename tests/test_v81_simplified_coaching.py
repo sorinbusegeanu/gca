@@ -367,14 +367,28 @@ def test_completed_coaching_request_records_proposal_outcome_once():
 
 
 def test_cancelled_strategic_request_has_one_terminal_capability_outcome():
-    harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching")
-    harness.metrics["inference_events"].append({"request_id": "pending-1",
-        "request_type": "entity_discovery", "state": "scheduled"})
-    harness._mark_inference_cancelled("pending-1", "episode ended")
-    harness._mark_inference_cancelled("pending-1", "duplicate cancellation")
-    outcomes = harness.metrics["strategic_request_outcomes"]["entity_discovery"]
-    assert len(outcomes) == 1
-    assert outcomes[0]["outcome"] == "cancelled"
+    import asyncio
+
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching")
+        harness.metrics["inference_events"].append({"request_id": "pending-1",
+            "request_type": "entity_discovery", "state": "scheduled"})
+        async def pending():
+            await asyncio.Event().wait()
+        harness._task_request_id = "pending-1"
+        harness._task = asyncio.create_task(pending())
+        await harness.finish_episode()
+        harness._mark_inference_cancelled("pending-1", "duplicate cancellation")
+        outcomes = harness.metrics["strategic_request_outcomes"]["entity_discovery"]
+        assert len(outcomes) == 1
+        assert outcomes[0]["outcome"] == "cancelled"
+        terminals = [row for row in harness.metrics["inference_events"]
+            if row.get("request_id") == "pending-1" and row.get("state") in {
+                "completed", "parsing_failed", "timed_out", "failed", "cancelled"}]
+        assert len(terminals) == 1
+        await harness.close()
+
+    asyncio.run(run())
 
 
 def test_entity_discovery_context_names_exact_current_source_observation(tmp_path):
@@ -387,6 +401,7 @@ def test_entity_discovery_context_names_exact_current_source_observation(tmp_pat
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
             objective_reward_mode="disabled", capabilities={"entity_discovery": True})
         await harness.activate(_context())
+        harness.lifecycle_manager.state = "active"
         screenshot = tmp_path / "current.png"
         Image.new("RGB", (32, 32), "black").save(screenshot)
         observation = HarnessObservation(0, 0.0, screenshot_path=screenshot,
@@ -398,9 +413,137 @@ def test_entity_discovery_context_names_exact_current_source_observation(tmp_pat
         assert '"current_source_observation_id":"episode-source:17"' in entity_context
         assert "cite current_source_observation_id exactly" in entity_context
         assert "Do not cite image aliases" in entity_context
+        assert '"missing_required_roles":["player","actionable"]' in entity_context
+        assert '"source_lifecycle_state":"active"' in entity_context
         await harness.close()
 
     asyncio.run(run())
+
+
+def test_entity_discovery_prompt_and_schema_define_bounded_normalized_regions():
+    from harnesses.cpu.tracking import VisualEntityDescription
+    from harnesses.hybrid import V81C_PROMPTS, structured_response_schema
+
+    prompt = V81C_PROMPTS["entity_discovery"]
+    for expected in ("[x, y, width, height]", "width and height must be positive",
+                     "x + width", "y + height", "<= 1"):
+        assert expected in prompt
+    schema = structured_response_schema("gca-v8.1c-request-v1:entity_discovery", set())
+    properties = schema["properties"]["visual_entities"]["items"]["properties"]
+    assert "positive" in properties["search_region"]["description"]
+    assert "x+width <= 1" in properties["search_region"]["description"]
+    assert "positive" in properties["template_region"]["description"]
+    assert "y+height <= 1" in properties["template_region"]["description"]
+
+    base = {"entity_type": "target", "semantic_role": "target",
+        "source_observation_id": "obs-1", "visual_evidence": "visible target",
+        "recognition_method": "template", "search_region": [0.1, 0.1, 0.3, 0.3],
+        "min_area": 4, "max_area": 100, "applicability": {},
+        "template_region": [0.2, 0.2, 0.1, 0.1]}
+    VisualEntityDescription.from_mapping(base, observation_id="obs-1", source_screenshot="frame.jpg")
+    for field, value in (("search_region", [0.8, 0.1, 0.3, 0.2]),
+                         ("template_region", [0.2, 0.2, 0.0, 0.1]),
+                         ("template_region", [0.2, 0.2, 0.2, 0.9])):
+        invalid = {**base, field: value}
+        with pytest.raises(ValueError):
+            VisualEntityDescription.from_mapping(invalid, observation_id="obs-1",
+                source_screenshot="frame.jpg")
+
+
+def test_entity_registration_is_terminal_discovery_success_when_tracking_disabled():
+    import asyncio
+    import time
+    from dataclasses import asdict
+    from harnesses.actions import ActionPlan
+    from harnesses.cpu.tracking import VisualEntityDescription
+    from harnesses.runtime import StrategicProposal, StrategicRequest
+
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
+            capabilities={"entity_discovery": True, "entity_tracking": False})
+        harness._episode_id = "episode-discovery"
+        now = time.monotonic()
+        description = VisualEntityDescription("ore", "resource", min_area=4,
+            source_observation_id="episode-discovery:7", region=(.1, .1, .3, .3),
+            recognition_method="edges", max_area=120)
+        request = StrategicRequest("entity-registration-1", "episode-discovery",
+            "episode-discovery:7", now, now + 60, "discover entities",
+            request_type="entity_discovery")
+        proposal = StrategicProposal(request, ActionPlan.empty(), now,
+            proposal_id="entity-registration-proposal",
+            staged_strategic_update={"visual_entity_descriptions": [asdict(description)]})
+        async def completed(): return proposal
+        harness._task = asyncio.create_task(completed())
+        harness._task_request_id = request.request_id
+        harness.metrics["inference_events"].append({"request_id": request.request_id,
+            "request_type": "entity_discovery", "state": "submitted"})
+        await asyncio.sleep(0)
+        assert harness._collect_completed() is None
+        outcomes = harness.metrics["strategic_request_outcomes"]["entity_discovery"]
+        assert len(outcomes) == 1 and outcomes[0]["outcome"] == "knowledge_committed"
+        assert harness.visual_entity_descriptions[0].entity_type == "ore"
+        assert harness.visual_entity_trackers == {}
+        assert harness._visual_entity_refinement_due()
+        assert harness._missing_entity_discovery_roles() == ["player"]
+        await harness.close()
+
+    asyncio.run(run())
+
+
+def test_eligible_request_wait_ages_while_inference_is_running(monkeypatch):
+    import harnesses.hybrid as hybrid_module
+
+    now = [90_000.0]
+    monkeypatch.setattr(hybrid_module.time, "monotonic", lambda: now[0])
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
+        objective_reward_mode="disabled", capabilities={"slow_llm": True,
+            "entity_discovery": True, "entity_tracking": False})
+    harness.lifecycle_manager.state = "active"
+    harness.strategic_state["objective_model"] = {"primary": {"text": "survive"},
+        "intermediate": [], "current_id": ""}
+    class PendingTask:
+        @staticmethod
+        def done(): return False
+    harness._task = PendingTask()
+    first_observation = SimpleNamespace(t=0.0, remaining_s=120.0)
+    harness._refresh_strategic_request_eligibility(first_observation)
+    first_eligible_at = harness._strategic_request_eligible_since["entity_discovery"]
+    now[0] += 25.0
+    harness._refresh_strategic_request_eligibility(first_observation)
+    assert harness._strategic_request_eligible_since["entity_discovery"] == first_eligible_at
+    assert now[0] - first_eligible_at == 25.0
+    harness.visual_entity_descriptions = [
+        SimpleNamespace(entity_type="avatar", semantic_role="player"),
+        SimpleNamespace(entity_type="ore", semantic_role="resource")]
+    now[0] += 1.0
+    harness._refresh_strategic_request_eligibility(first_observation)
+    assert "entity_discovery" not in harness._strategic_request_eligible_since
+    harness.visual_entity_descriptions.clear()
+    now[0] += 2.0
+    harness._refresh_strategic_request_eligibility(first_observation)
+    assert harness._strategic_request_eligible_since["entity_discovery"] == now[0]
+
+
+def test_reserved_coaching_keeps_other_eligible_request_wait_times(monkeypatch):
+    import harnesses.hybrid as hybrid_module
+
+    now = [91_000.0]
+    monkeypatch.setattr(hybrid_module.time, "monotonic", lambda: now[0])
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
+        objective_reward_mode="disabled", capabilities={"entity_discovery": True,
+            "entity_tracking": False})
+    harness.lifecycle_manager.state = "active"
+    harness.strategic_state["objective_model"] = {"primary": {"text": "survive"},
+        "intermediate": [], "current_id": ""}
+    harness._strategic_requests_since_coaching = 2
+    observation = SimpleNamespace(t=0.0, remaining_s=120.0)
+    assert harness._select_v81c_request_type(observation) == "minimal_coaching"
+    discovery_age_start = harness._strategic_request_eligible_since["entity_discovery"]
+    now[0] += 25.0
+    assert harness._select_v81c_request_type(observation) == "minimal_coaching"
+    assert harness._strategic_request_eligible_since["entity_discovery"] == discovery_age_start
+    harness._strategic_requests_since_coaching = 0
+    assert harness._select_v81c_request_type(observation) == "entity_discovery"
 
 
 def test_objective_request_is_first_and_reserved_scheduler_slot_restores_coaching():
@@ -440,6 +583,51 @@ def test_discovery_priority_ages_without_reinforcing_frequently_selected_types(m
     harness._strategy_reassessment_cooldown_until_s = now + 20
     harness._v7_trigger_events = ({"kind": "stagnation", "event_id": "stale-2"},)
     assert harness._select_v81c_request_type(None) == "entity_discovery"
+
+
+def test_entity_discovery_requires_active_lifecycle_and_both_required_roles(monkeypatch):
+    import harnesses.hybrid as hybrid_module
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(hybrid_module.time, "monotonic", lambda: 70_000.0)
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
+        objective_reward_mode="disabled", capabilities={"entity_discovery": True,
+            "entity_tracking": False})
+    harness.strategic_state["objective_model"] = {"primary": {"text": "collect"},
+        "intermediate": [], "current_id": ""}
+    harness.lifecycle_manager.state = "title"
+    assert harness._select_v81c_request_type(None) != "entity_discovery"
+    harness.lifecycle_manager.state = "active"
+    assert harness._select_v81c_request_type(None) == "entity_discovery"
+
+    harness.visual_entity_descriptions = [SimpleNamespace(entity_type="avatar",
+        semantic_role="player")]
+    assert harness._visual_entity_refinement_due()
+    assert harness._missing_entity_discovery_roles() == ["actionable"]
+    harness.visual_entity_descriptions.append(SimpleNamespace(entity_type="crystal",
+        semantic_role="resource"))
+    assert harness._missing_entity_discovery_roles() == []
+    assert not harness._visual_entity_refinement_due()
+
+
+def test_partial_entity_discovery_preserves_accepted_definitions_for_retry():
+    from types import SimpleNamespace
+    from harnesses.cpu.tracking import VisualEntityDescription
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
+        capabilities={"entity_discovery": True, "entity_tracking": False})
+    player = VisualEntityDescription("avatar", "player", min_area=4,
+        source_observation_id="ep:1", region=(.1, .1, .2, .2),
+        recognition_method="edges", max_area=500)
+    resource = VisualEntityDescription("crystal", "resource", min_area=4,
+        source_observation_id="ep:2", region=(.2, .2, .2, .2),
+        recognition_method="edges", max_area=500)
+    harness.configure_visual_entities([player])
+    harness.configure_visual_entities([resource], merge=True)
+    assert {item.entity_type for item in harness.visual_entity_descriptions} == {
+        "avatar", "crystal"}
+    assert not harness._visual_entity_refinement_due()
+    assert harness.visual_entity_trackers == {}
 
 
 def test_reserved_coaching_slot_is_not_replaced_by_strategy_reassessment():
@@ -511,7 +699,8 @@ def test_entity_discovery_response_reaches_detector_registry_without_tracking(tm
         assert [item.entity_type for item in harness.visual_entity_descriptions] == ["ore"]
         assert "ore" not in harness.visual_entity_trackers
         assert harness.visual_entity_descriptions[0].source_observation_id == "entity-episode:0"
-        assert harness._visual_entity_refinement_due() is False
+        assert harness._visual_entity_refinement_due() is True
+        assert harness._missing_entity_discovery_roles() == ["player"]
         await harness.close()
 
     asyncio.run(run())

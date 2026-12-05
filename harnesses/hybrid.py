@@ -338,7 +338,7 @@ V81C_PROMPTS = {
     "rejection_investigation": "Inspect the current screenshot and recent physically executed actions with their observed effects. Identify only explicit visible indicators that an action was rejected. For each indicator, report its localized screen region, meaning, and the associated action only when evidence supports attribution. Do not infer rejection from lack of progress alone. Return visual findings; do not recommend or execute actions.",
     "objective_understanding": "Use the public instructions and first informative screenshot to initialize gameplay immediately. Return a compact objective_model with the primary objective, the most useful immediate intermediate objective, visible progress-indicator claims, resources and constraints. Also return initial_guidance with one actionable sub-objective, a concise approach and only supplied candidate IDs. List up to three essential mechanics hypotheses as unconfirmed hypotheses, never as facts. Cite screenshot claims with the exact current observation ID and public-instruction claims with public_instruction. Preserve established identities. Never use evaluator scores.",
     "indicator_discovery": "Use the accepted objectives, public instructions and current screenshot. Find visible HUD or playfield indicators whose changes show objective progress, setbacks, or terminal outcomes. Return progress_indicators using the supplied schema. Each region is [x,y,width,height] normalized to 0..1. objective_id must be 'primary' or an ID present in the accepted objective model. Use numeric_ocr for numeric/proportional/count values, color_fill for numeric/proportional bars, connected_components for counts, spatial_measurement for spatial values, visual_template for boolean/categorical/event states, and region_change only for explicitly objective-related transitions. Use a supported reward_direction for the value_type. Give concise visual evidence and current observation provenance where the schema requests it. Never use evaluator scores. Return an empty list only when no visible, measurable indicator can be identified; do not invent values or controls.",
-    "entity_discovery": "Inspect the current screenshot and public game controls. Describe at most six visually distinctive entities that are useful for objective progress, survival, or interaction. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible evidence, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give normalized template_region in this screenshot. Do not invent entities or use evaluator state.",
+    "entity_discovery": "Inspect the current active-gameplay screenshot and public game controls. Describe at most six visually distinctive entities useful for objective progress, survival, or interaction. The registry must include a player and at least one actionable entity (target, resource, threat, interactable, or objective); prioritize whichever required role is listed as missing. Preserve accurate previously accepted descriptions and correct any supplied validation feedback. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible distinguishing characteristics, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. Both search_region and template_region use normalized [x, y, width, height] coordinates relative to the full screenshot. x and y are in [0,1); width and height must be positive; x + width and y + height must each be <= 1. In applicability, use exact current scene IDs and lifecycle_states only from unknown, uncertain, title, overlay, loading, active, failure, success, recovery, recovery_exhausted; this request is for active gameplay, so use active. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give a valid template_region in this screenshot. Do not invent entities or use evaluator state.",
     "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable predicate: indicator_change (increase/decrease/change), target_state, entity_appearance, entity_disappearance, entity_movement (minimum distance), rejection, or lifecycle_transition. State the expected outcome and bounded observation window. Proposed actions are not evidence until the candidate's physical dispatch is observed; unavailable evidence must remain uncertain.",
     "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. When useful, also return one compact reusable_behavior configuration (follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction, or follow_path) tied to a currently recognized entity or visible region, with only documented controls and measurable completion/failure predicates. Include a program_definition with its objective, expected visible progress, applicability, and completion/failure predicates. Omit either definition when evidence is insufficient. Ground proposals in the current screenshot, available controls and established action effects. Return the execution program and expected observable outcome.",
     "strategy_reassessment": V85_STRATEGY_REASSESSMENT_PROMPT,
@@ -957,15 +957,15 @@ def _cached_structured_schema(
                             "entity_type": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"},
                             "semantic_role": {"type": "string", "enum": ["player", "target", "resource", "threat", "interactable", "objective", "obstacle", "environment"]},
                             "source_observation_id": {"type": "string"}, "visual_evidence": {"type": "string", "minLength": 1, "maxLength": 200},
-                            "search_region": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number", "minimum": 0, "maximum": 1}},
+                            "search_region": {"type": "array", "minItems": 4, "maxItems": 4, "description": "Normalized [x, y, width, height] relative to the full screenshot; width and height must be positive, and x+width <= 1 and y+height <= 1.", "items": {"type": "number", "minimum": 0, "maximum": 1}},
                             "recognition_method": {"type": "string", "enum": ["color", "edges", "template"]},
                             "min_area": {"type": "integer", "minimum": 1, "maximum": 100000}, "max_area": {"type": "integer", "minimum": 1, "maximum": 1000000},
                             "applicability": {"type": "object", "additionalProperties": False,
-                                "properties": {"scene_ids": {"type": "array", "items": {"type": "string"}}, "lifecycle_states": {"type": "array", "items": {"type": "string"}}}},
+                                "properties": {"scene_ids": {"type": "array", "items": {"type": "string"}}, "lifecycle_states": {"type": "array", "items": {"type": "string", "enum": ["unknown", "uncertain", "title", "overlay", "loading", "active", "failure", "success", "recovery", "recovery_exhausted"]}}}},
                             "color_ranges": {"type": "array", "items": {"type": "object", "additionalProperties": False,
                                 "properties": {"lower": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0, "maximum": 255}}, "upper": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0, "maximum": 255}}}, "required": ["lower", "upper"]}},
                             "color_space": {"type": "string", "enum": ["RGB", "HSV"]}, "shape": {"type": "string", "enum": ["any", "square", "horizontal", "vertical", "roundish"]},
-                            "template_region": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number", "minimum": 0, "maximum": 1}},
+                            "template_region": {"type": "array", "minItems": 4, "maxItems": 4, "description": "Normalized [x, y, width, height] relative to the full screenshot; width and height must be positive, and x+width <= 1 and y+height <= 1.", "items": {"type": "number", "minimum": 0, "maximum": 1}},
                             "template_threshold": {"type": "number", "minimum": 0.5, "maximum": 1}},
                         "required": ["entity_type", "semantic_role", "source_observation_id", "visual_evidence", "search_region", "recognition_method", "min_area", "max_area", "applicability"]}}},
                 "required": ["visual_entities"]}
@@ -2266,7 +2266,8 @@ class HybridHarness:
             return "rejection_investigation"
         return None
 
-    def _select_v81c_request_type(self, observation: HarnessObservation) -> str:
+    def _select_v81c_request_type(self, observation: HarnessObservation, *,
+                                  refresh_only: bool = False) -> str | None:
         """Select requests by expected gameplay value while bounding diagnostics."""
         now = time.monotonic()
         request_outcomes = self.metrics.get("strategic_request_outcomes", {})
@@ -2288,20 +2289,14 @@ class HybridHarness:
             self.lifecycle_manager.recovery_program_running or
             self.lifecycle_manager._pending_action is not None or
             self.lifecycle_manager._awaiting_transition))
-        if urgent_lifecycle:
-            self._last_capability_route_reason = "confirmed_lifecycle_intervention_or_verification"
-            return "lifecycle_recovery"
-
         objective_due = ((self.response_mode == "v8.1c-coaching" or self.objective_reward_mode != "disabled")
                 and not self.strategic_state.get("objective_model") and
                 self._objective_init_attempts < 5 and
                 now - self._objective_init_last_request_s >=
                     (min(90.0, 30.0 * (2 ** low_yield_streak("objective_understanding")))
                      if self._objective_init_attempts else 0.0))
-        if objective_due and (self._objective_init_attempts == 0 or
-                self._strategic_requests_since_coaching < 2):
-            self._last_capability_route_reason = "initialize_objective_from_public_instructions_and_first_observation"
-            return "objective_understanding"
+        objective_due = (objective_due and (self._objective_init_attempts == 0 or
+                self._strategic_requests_since_coaching < 2))
 
         indicator_due = False
         if self.objective_reward_mode != "disabled" and self.strategic_state.get("objective_model"):
@@ -2314,13 +2309,8 @@ class HybridHarness:
                 if self._reward_discovery_attempts else 0.0)
             indicator_due = (due and self._reward_discovery_attempts < 5 and
                 now - self._reward_discovery_last_request_s >= retry_delay)
-            if indicator_due and (self._reward_discovery_attempts == 0 or
-                    self._strategic_requests_since_coaching < 2):
-                self._last_capability_route_reason = (
-                    "discover_objective_indicators" if not engine.indicators else
-                    "indicator_definitions_not_yet_measured" if not healthy else
-                    "rediscover_unhealthy_indicators_with_failure_evidence")
-                return "indicator_discovery"
+            indicator_due = (indicator_due and (self._reward_discovery_attempts == 0 or
+                    self._strategic_requests_since_coaching < 2))
 
         kinds = {str(event.get("kind")) for event in self._v7_trigger_events}
         strategy_kinds = {"objective_completed", "strategy_failure", "strategy_regression",
@@ -2341,7 +2331,8 @@ class HybridHarness:
             "action_loop", "stagnation", "mechanic_candidate", "action_rejection",
             "action_effect_uncertain", "objective_unexplained_change", "entity_discovered"})
         entity_retry_delay = min(90.0, 30.0 * (2 ** low_yield_streak("entity_discovery")))
-        entity_due = (self.capabilities.entity_discovery and self._entity_discovery_attempts < 3 and
+        entity_due = (self.capabilities.entity_discovery and self.lifecycle_manager.state == "active" and
+            self._entity_discovery_attempts < 3 and
             now - self._entity_discovery_last_request_s >= entity_retry_delay and
             (not self.visual_entity_descriptions or self._visual_entity_refinement_due()))
         rejection_due = mandatory == "rejection_investigation"
@@ -2354,14 +2345,6 @@ class HybridHarness:
             effects = self.temporal_memory.summary(limit=5).get("effects", [])
             signatures = [json.dumps(item.get("actions", []), sort_keys=True) for item in effects]
             controller_due = len(effects) >= 4 and bool(signatures) and len(set(signatures)) <= 2
-
-        # Keep a routine coaching slot after at most two focused investigations.
-        # Returning strategy reassessment here used to let a repeated strategy
-        # trigger occupy every reserved slot and starve discovery requests.
-        if self._strategic_requests_since_coaching >= 2:
-            self._strategic_request_eligible_since.clear()
-            self._last_capability_route_reason = "reserved_routine_coaching_slot_after_diagnostics"
-            return "minimal_coaching"
 
         remaining_s = getattr(observation, "remaining_s", None)
         elapsed_s = float(getattr(observation, "t", 0.0) or 0.0)
@@ -2419,6 +2402,25 @@ class HybridHarness:
             if request_type == "strategy_reassessment" and recent_progress > 1:
                 score -= min(1.5, recent_progress * .25)
             candidates.append((score, request_type, reason))
+        # Update eligibility aging on every observation, including while a
+        # different request occupies the single inference slot. The caller may
+        # refresh without selecting or scheduling a request.
+        if refresh_only:
+            return None
+        if urgent_lifecycle:
+            self._last_capability_route_reason = "confirmed_lifecycle_intervention_or_verification"
+            return "lifecycle_recovery"
+        if objective_due:
+            self._last_capability_route_reason = (
+                "initialize_objective_from_public_instructions_and_first_observation")
+            return "objective_understanding"
+        # Preserve accumulated age for eligible requests waiting behind the
+        # reserved coaching turn; scheduling coaching only resets its own entry.
+        if self._strategic_requests_since_coaching >= 2:
+            self._last_capability_route_reason = "reserved_routine_coaching_slot_after_diagnostics"
+            self._pending_request_route_score = next((candidate[0]
+                for candidate in candidates if candidate[1] == "minimal_coaching"), 4.2)
+            return "minimal_coaching"
         if candidates:
             selected_score, selected, reason = max(candidates, key=lambda item: item[0])
             self._last_capability_route_reason = reason
@@ -2426,6 +2428,15 @@ class HybridHarness:
             return selected
         self._last_capability_route_reason = "ordinary_gameplay_coaching"
         return "minimal_coaching"
+
+    def _refresh_strategic_request_eligibility(self,
+            observation: HarnessObservation) -> None:
+        """Age eligible V8.1c requests while the single inference slot is busy."""
+        if (self._task is None or self._task.done() or
+                self.response_mode not in V81_MINIMAL_MODES or
+                not self.capabilities.slow_llm):
+            return
+        self._select_v81c_request_type(observation, refresh_only=True)
 
     def _reset_indicator_discovery_budget(self, reason: str) -> None:
         attempts = self._reward_discovery_attempts
@@ -2584,15 +2595,34 @@ class HybridHarness:
                 "active_tracks": sum(row.get("entity_type") == item.entity_type for row in evidence),
                 "registered": True}
                 for item in self.visual_entity_descriptions]
+            entity_validation_failures = [row for row in
+                self.metrics.get("visual_entity_validation_errors", ())[-6:]]
+            missing_roles = self._missing_entity_discovery_roles()
             entries.append(ContextEntry(type="text", role="user", field="visual_entity_context",
                 text="Previously validated entity descriptions and recognition health: " + json.dumps({
                     "descriptions": [asdict(item) for item in self.visual_entity_descriptions],
+                    "missing_required_roles": missing_roles,
                     "recognition_health": entity_health,
                     "current_source_observation_id": observation.observation_id,
+                    "current_scene_id": self.scene_id,
+                    "source_lifecycle_state": self.lifecycle_manager.state,
+                    "allowed_lifecycle_states": ["unknown", "uncertain", "title", "overlay",
+                        "loading", "active", "failure", "success", "recovery",
+                        "recovery_exhausted"],
+                    "previous_validation_failures": entity_validation_failures,
                     "source_identity_rule": (
                         "Every new visual entity must cite current_source_observation_id exactly. "
                         "Do not cite image aliases, prior observations, or a historical frame. "
                         "Describe only entities visible in the current screenshot."),
+                    "applicability_rule": (
+                        "If scene_ids are supplied, use current_scene_id exactly. "
+                        "lifecycle_states must use one of allowed_lifecycle_states; use title, not menu. "
+                        "Correct all previous_validation_failures."),
+                    "required_roles_rule": (
+                        "The required roles are player and at least one actionable role "
+                        "(target, resource, threat, interactable, or objective). Discover the "
+                        "missing_required_roles from this exact active screenshot; preserve existing "
+                        "validated definitions."),
                     "refinement_reason": "missing or unreliable relevant tracks"},
                     ensure_ascii=False, separators=(",", ":"))))
         if request_type == "minimal_coaching" and self.objective_reward_mode == "coach":
@@ -4523,6 +4553,7 @@ class HybridHarness:
             "tactical_recommendation": tactical_trace,
         }
         self._observe_strategic_events(observation, current_scene_id, new_effects)
+        self._refresh_strategic_request_eligibility(observation)
         if self._task is None and (self.response_mode not in V7_RESPONSE_MODES or
                                    self.strategic_event_detector.can_request()):
             if self.response_mode in V7_RESPONSE_MODES:
@@ -5146,12 +5177,25 @@ class HybridHarness:
                 outcome = "knowledge_committed" if found else "no_actionable_finding"
             reason = None
             if outcome != "knowledge_committed":
-                failures = [item for item in self.metrics.get(
-                    "visual_entity_validation_errors", ())
-                    if item.get("request_id") == proposal.request.request_id]
+                failure_sources = {
+                    "entity_discovery": ("visual_entity_validation_errors",
+                        "response contained no validated entity description for its source observation"),
+                    "indicator_discovery": ("indicator_validation_errors",
+                        "response contained no registered objective indicator"),
+                    "rejection_investigation": ("visual_finding_errors",
+                        "response contained no validated rejection finding"),
+                    "mechanics_discovery": ("mechanics_validation_errors",
+                        "response contained no validated testable mechanics hypothesis"),
+                }
+                source, fallback = failure_sources.get(request_type, (None,
+                    "response contained no validated finding"))
+                failures = [item for item in self.metrics.get(source, ())
+                    if item.get("request_id") == proposal.request.request_id] if source else []
+                if request_type == "rejection_investigation" and not failures:
+                    failures = [item for item in self.metrics.get("visual_finding_errors", ())
+                        if item.get("request_id") == proposal.request.request_id]
                 reason = ("; ".join(str(item.get("reason", "validation_failed"))
-                    for item in failures[:3]) if failures else
-                    "response contained no validated entity description for its source observation")
+                    for item in failures[:3]) if failures else fallback)
             record_capability_outcome(outcome, reason, proposal.proposal_id)
             return None
         if request_type == "lifecycle_recovery":
@@ -5903,8 +5947,6 @@ class HybridHarness:
                 self.explorer.invalidate_visual_candidates(invalidated)
                 if hasattr(self, "_entity_worker_results"):
                     self._entity_worker_results = []
-        if descriptions:
-            self._entity_discovery_attempts = 0
 
     @staticmethod
     def _entity_detection_signature(item: VisualEntityDescription | None) -> tuple[Any, ...] | None:
@@ -5922,12 +5964,22 @@ class HybridHarness:
             return None
         return hashlib.sha256(repr(signature).encode("utf-8")).hexdigest()[:20]
 
+    def _missing_entity_discovery_roles(self) -> list[str]:
+        roles = {str(getattr(item, "semantic_role", "")).strip().lower()
+                 for item in self.visual_entity_descriptions}
+        missing = []
+        if "player" not in roles:
+            missing.append("player")
+        actionable = {"target", "resource", "threat", "interactable", "objective"}
+        if not roles.intersection(actionable):
+            missing.append("actionable")
+        return missing
+
     def _visual_entity_refinement_due(self) -> bool:
-        if not self.visual_entity_descriptions:
+        if self._missing_entity_discovery_roles():
             return True
-        # Discovery can be evaluated independently from tracking. When tracking
-        # is intentionally disabled (for capability isolation), absence of live
-        # tracks is not evidence that the registered descriptions need refinement.
+        # Discovery completeness is definition-based when tracking is disabled;
+        # tracking health can only trigger refinement when that capability runs.
         if not self.capabilities.entity_tracking:
             return False
         evidence = self._current_entity_evidence()
@@ -7574,11 +7626,17 @@ class HybridHarness:
             self._strategic_requests_since_coaching = 0
         else:
             self._strategic_requests_since_coaching += 1
+        scheduled_monotonic_s = time.monotonic()
+        eligible_since_monotonic_s = self._strategic_request_eligible_since.get(
+            request_type, scheduled_monotonic_s)
+        eligible_wait_s = max(0.0, scheduled_monotonic_s - eligible_since_monotonic_s)
         self._strategic_request_eligible_since.pop(request_type, None)
         route_record = {"request_id": request.request_id,
             "observation_id": request.observation_id, "request_type": request_type,
             "reason": getattr(self, "_last_capability_route_reason", request_type),
             "scheduler_score": getattr(self, "_pending_request_route_score", None),
+            "eligible_since_monotonic_s": eligible_since_monotonic_s,
+            "eligible_wait_s": eligible_wait_s,
             "expected_deliverable": {
                 "objective_understanding": "validated objective model",
                 "indicator_discovery": "registered visible indicator later producing a valid measurement",
@@ -7586,7 +7644,9 @@ class HybridHarness:
                 "mechanics_discovery": "testable action-effect hypothesis",
                 "lifecycle_recovery": "source-supported state and applicable transition action",
                 "rejection_investigation": "localized rejection cue with attributable dispatch",
-                "entity_discovery": "validated entity description producing fresh tracks",
+                "entity_discovery": ("validated entity description producing fresh tracks"
+                    if self.capabilities.entity_tracking else
+                    "validated entity description registered"),
                 "minimal_coaching": "applicable immediate action guidance for the current objective",
             }.get(request_type, "actionable gameplay guidance"),
             "validation_criterion": {
