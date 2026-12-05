@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Any
 
-from PIL import Image, ImageChops, ImageFilter, ImageStat
+from PIL import Image, ImageFilter
 
 from .perception import VisualComponent, color_mask, connected_components
 
@@ -176,6 +176,18 @@ class ObjectTracker:
         self._template_progress.clear()
         self._component_progress.clear()
 
+    @staticmethod
+    def _expand_region(region: tuple[float, float, float, float] | None,
+                       factor: float) -> tuple[float, float, float, float] | None:
+        """Expand a normalized search window around its center, clipped to frame."""
+        if region is None or factor <= 1:
+            return region
+        x, y, width, height = region
+        center_x, center_y = x + width / 2, y + height / 2
+        width, height = min(1.0, width * factor), min(1.0, height * factor)
+        return (min(max(0.0, center_x - width / 2), 1.0 - width),
+                min(max(0.0, center_y - height / 2), 1.0 - height), width, height)
+
     def update(self, image: Image.Image, description: VisualEntityDescription, *,
                observation_id: str, timestamp_s: float, scene_id: str | None = None,
                deadline_s: float | None = None, frame_id: str | int | None = None
@@ -232,6 +244,12 @@ class ObjectTracker:
                                 max(1.0 / image.height, bottom-top)))
                 elif description.semantic_role != "player":
                     component_description = replace(description, region=None)
+            if description.entity_type not in self._component_global_search:
+                misses = self._component_roi_misses.get(description.entity_type, 0)
+                if misses:
+                    component_description = replace(component_description,
+                        region=self._expand_region(component_description.region,
+                                                   2 ** min(misses, 3)))
             result = self._update_components(image, component_description,
                 observation_id=observation_id, timestamp_s=timestamp_s,
                 scene_id=scene_id, deadline_s=deadline_s, frame_id=frame_id,
@@ -247,8 +265,7 @@ class ObjectTracker:
                 if visible:
                     self._component_global_search.add(description.entity_type)
                     self._component_roi_misses.pop(description.entity_type, None)
-                elif (description.entity_type not in self._component_global_search and
-                      description.semantic_role != "player"):
+                elif description.entity_type not in self._component_global_search:
                     misses = self._component_roi_misses.get(description.entity_type, 0) + 1
                     self._component_roi_misses[description.entity_type] = misses
                     if misses >= 2:
@@ -256,11 +273,40 @@ class ObjectTracker:
             return result
         offset_x = offset_y = 0
         search_region = description.region
-        if (description.recognition_method == "template" and
-                description.entity_type in self._template_global_search):
-            search_region = None
+        template_global_search = (description.recognition_method == "template" and
+            description.entity_type in self._template_global_search)
+        if description.recognition_method == "template" and template_global_search:
+            # Once a player template has been found, track it in a bounded
+            # predicted neighborhood. Animated sprites vary more than terrain
+            # and should use their declared threshold while a recent track
+            # constrains the search. A lost/stale track still falls back to a
+            # strict global reacquisition pass.
+            prior_rows = [track for track in self.tracks.values()
+                          if track.entity_type == description.entity_type]
+            prior = max(prior_rows, key=lambda row: row.confidence, default=None)
+            age = (timestamp_s - prior.last_timestamp_s) if prior is not None else float("inf")
+            if (description.semantic_role == "player" and prior is not None and
+                    0 <= age <= .6 and prior.missed_observations < 2):
+                prediction_horizon = min(age, .6)
+                predicted_x = prior.centroid[0] + prior.velocity[0] * prediction_horizon
+                predicted_y = prior.centroid[1] + prior.velocity[1] * prediction_horizon
+                radius = min(max(image.size) * .45,
+                    self.max_distance * (1.5 + min(prior.missed_observations, 2) * .75))
+                left = max(0.0, predicted_x-radius) / image.width
+                top = max(0.0, predicted_y-radius) / image.height
+                right = min(float(image.width), predicted_x+radius) / image.width
+                bottom = min(float(image.height), predicted_y+radius) / image.height
+                search_region = (left, top, max(1/image.width, right-left),
+                                 max(1/image.height, bottom-top))
+                template_global_search = False
+            else:
+                search_region = None
+        elif description.recognition_method == "template":
+            misses = self._template_roi_misses.get(description.entity_type, 0)
+            if misses:
+                search_region = self._expand_region(search_region, 2 ** min(misses, 3))
         if search_region is not None:
-            rx, ry, rw, rh = description.region
+            rx, ry, rw, rh = search_region
             if deadline_s is not None and time.perf_counter() >= deadline_s:
                 return list(self.tracks.values())
             offset_x, offset_y = int(rx * image.width), int(ry * image.height)
@@ -286,8 +332,18 @@ class ObjectTracker:
                     "source_observation_id": observation_id,
                     "source_timestamp_s": float(timestamp_s),
                     "source_scene_id": scene_id, "source_geometry": geometry,
-                    "source_frame_id": frame_id}
+                    "source_frame_id": frame_id,
+                    # The ROI, coordinate origin, and search mode belong to
+                    # this immutable source frame. A later observation may
+                    # predict a different local window while this search is
+                    # being resumed; mixing its offset with the saved pixels
+                    # publishes a displaced detection.
+                    "source_offset_x": offset_x,
+                    "source_offset_y": offset_y,
+                    "global_search": template_global_search}
                 self._template_progress[description.entity_type] = progress
+            offset_x = int(progress.get("source_offset_x", offset_x))
+            offset_y = int(progress.get("source_offset_y", offset_y))
             image = progress["source_image"]
             source_observation_id = str(progress["source_observation_id"])
             source_timestamp_s = float(progress["source_timestamp_s"])
@@ -477,7 +533,8 @@ class ObjectTracker:
         if state.get("signature") != signature:
             source_frame = {key: state[key] for key in (
                 "source_image", "source_observation_id", "source_timestamp_s",
-                "source_scene_id", "source_geometry", "source_frame_id") if key in state}
+                "source_scene_id", "source_geometry", "source_frame_id",
+                "source_offset_x", "source_offset_y", "global_search") if key in state}
             state.clear()
             state.update(source_frame)
             state["signature"] = signature
@@ -518,7 +575,11 @@ class ObjectTracker:
             state["complete"] = True
             state["invalid_reason"] = "search_region_too_small"
             return []
-        coarse_scale = 2
+        # Larger templates can be searched at quarter resolution with a full
+        # coarse-template stride. Keep half resolution and the denser stride
+        # for small templates, where further reduction loses too much shape
+        # information for reliable boundary matching.
+        coarse_scale = 2 if min(template.size) < 16 else 4
         if "coarse_roi" not in prepared:
             if deadline_s is not None and time.perf_counter() >= deadline_s:
                 return []
@@ -552,7 +613,10 @@ class ObjectTracker:
             coarse_candidate = candidate.resize((max(3, tw//coarse_scale),
                 max(3, th//coarse_scale)), Image.Resampling.BILINEAR)
             coarse_tw, coarse_th = coarse_candidate.size
-            step_x, step_y = max(2, coarse_tw // 2), max(2, coarse_th // 2)
+            if coarse_scale == 2:
+                step_x, step_y = max(2, coarse_tw // 2), max(2, coarse_th // 2)
+            else:
+                step_x, step_y = max(1, coarse_tw), max(1, coarse_th)
             grid_x = covered_positions(coarse_roi.width, coarse_tw, step_x)
             grid_y = covered_positions(coarse_roi.height, coarse_th, step_y)
             sample_x = sorted({round(i*(coarse_tw-1)/3) for i in range(4)})
@@ -563,11 +627,24 @@ class ObjectTracker:
             template_mean = sum(candidate_samples) / len(candidate_samples)
             template_std = math.sqrt(sum((value-template_mean)**2 for value in candidate_samples) /
                                      len(candidate_samples))
+            # Full-resolution verification uses a stable 7x7 sample grid.
+            # Reading these pixels directly avoids allocating three Pillow
+            # images and building histograms for every candidate coordinate.
+            verify_x = sorted({round(i * (tw - 1) / 6) for i in range(7)})
+            verify_y = sorted({round(i * (th - 1) / 6) for i in range(7)})
+            verify_offsets = [(sx, sy) for sy in verify_y for sx in verify_x]
+            candidate_pixels = candidate.load()
+            verify_samples = [candidate_pixels[sx, sy] for sx, sy in verify_offsets]
+            verify_mean = sum(verify_samples) / len(verify_samples)
+            verify_std = math.sqrt(sum((value-verify_mean)**2 for value in verify_samples) /
+                                   len(verify_samples))
             prepared_scales[scale_index] = {"size": (tw, th), "candidate": candidate,
                 "coarse_candidate": coarse_candidate, "coarse_tw": coarse_tw,
                 "coarse_th": coarse_th, "grid_x": grid_x, "grid_y": grid_y,
                 "candidate_samples": candidate_samples, "sample_offsets": sample_offsets,
-                "template_std": template_std}
+                "template_std": template_std, "verify_offsets": verify_offsets,
+                "verify_samples": verify_samples, "verify_mean": verify_mean,
+                "verify_std": verify_std}
             if deadline_s is not None and time.perf_counter() >= deadline_s:
                 return []
         state.setdefault("scale_index", 0)
@@ -620,7 +697,13 @@ class ObjectTracker:
                 contrast = (1.0 if template_std < 1.0 else
                     min(template_std, patch_std) / max(template_std, patch_std, 1.0))
                 similarity = (1.0-diff/255.0) * contrast
-                if similarity >= max(.25, description.template_threshold-.65):
+                # Keep a modest coarse-stage margin below the final threshold,
+                # but exclude the large background of weak terrain matches.
+                # The final full-resolution threshold remains authoritative.
+                coarse_margin = .65 if min(template.size) < 16 else .30
+                coarse_floor = .35 if min(template.size) < 16 else .52
+                if similarity >= max(coarse_floor,
+                                     description.template_threshold-coarse_margin):
                     state["coarse_hits"].append((scale_index, similarity,
                         min(width - tw, x*coarse_scale), min(height - th, y*coarse_scale)))
                     scale_hits = [row for row in state["coarse_hits"] if row[0] == scale_index]
@@ -640,11 +723,39 @@ class ObjectTracker:
             state["refine_regions"] = []
         if state["phase"] == "select_refine_regions":
             regions = state["refine_regions"]
+            if (description.semantic_role == "player" and
+                    state.get("global_search", False)):
+                if deadline_s is not None and time.perf_counter() >= deadline_s:
+                    return []
+                # Rank coarse peaks across scales together. The same object
+                # can score poorly at a neighboring scale, so selecting an
+                # independent peak for each scale can spend refinement budget
+                # on repeated terrain while missing the best cross-scale cue.
+                ranked = sorted(state["coarse_hits"], key=lambda row: row[1],
+                                reverse=True)
+                if ranked:
+                    _, _, center_x, center_y = ranked[0]
+                    for scale_index, scale in enumerate(scales):
+                        tw = max(8, round(template.width * scale))
+                        th = max(8, round(template.height * scale))
+                        if tw <= width and th <= height:
+                            margin_x, margin_y = (tw + 1) // 2 + 2, (th + 1) // 2 + 2
+                            regions.append((scale_index,
+                                max(0, center_y-margin_y),
+                                min(height-th, center_y+margin_y),
+                                max(0, center_x-margin_x),
+                                min(width-tw, center_x+margin_x)))
+                state["region_scale_cursor"] = len(scales)
+                state["player_regions_built"] = True
             # Coarse hits overlap heavily. Keep enough distinct peaks for
             # several objects while bounding the expensive full-resolution
             # refinement work for each scale.
-            max_peaks = 8
-            while int(state["region_scale_cursor"]) < len(scales):
+            # A player-role definition represents one controlled entity. Keep
+            # a few candidates to tolerate coarse-ranking noise while avoiding
+            # refining many unrelated terrain textures for a single player.
+            max_peaks = 1 if description.semantic_role == "player" else 8
+            while (not state.get("player_regions_built", False) and
+                   int(state["region_scale_cursor"]) < len(scales)):
                 scale_index = int(state["region_scale_cursor"])
                 if deadline_s is not None and time.perf_counter() >= deadline_s:
                     return []
@@ -687,7 +798,11 @@ class ObjectTracker:
                     # localization error is therefore at most roughly a
                     # quarter of a target template. Refine that bounded
                     # neighborhood instead of multiplying work by four.
-                    margin_x, margin_y = max(1, (tw + 3) // 4), max(1, (th + 3) // 4)
+                    # Coarse positions now advance by one quarter-resolution
+                    # template (roughly half an original template width).
+                    # Refine the complete nearest-grid cell so objects close
+                    # to borders or between grid positions remain detectable.
+                    margin_x, margin_y = max(1, (tw + 1) // 2 + 2), max(1, (th + 1) // 2 + 2)
                     regions.append((scale_index,
                         max(0, cluster_y0-margin_y), min(height-th, cluster_y1+margin_y),
                         max(0, cluster_x0-margin_x), min(width-tw, cluster_x1+margin_x)))
@@ -720,6 +835,12 @@ class ObjectTracker:
                 state["region_cursor"] = int(state["region_cursor"]) + 1
                 state["cell_cursor"] = 0
             state["phase"] = "refine"
+        roi_pixels = prepared.get("roi_pixels")
+        if roi_pixels is None:
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return []
+            roi_pixels = roi.load()
+            prepared["roi_pixels"] = roi_pixels
         for point_index in range(int(state["refine_cursor"]), len(state.get("refine_points", ()))):
             if deadline_s is not None and time.perf_counter() >= deadline_s:
                 state["refine_cursor"] = point_index
@@ -727,16 +848,29 @@ class ObjectTracker:
             scale_index, x, y = state["refine_points"][point_index]
             scale_data = prepared_scales[scale_index]
             tw, th = scale_data["size"]
-            candidate = scale_data["candidate"]
-            patch = roi.crop((x, y, x+tw, y+th))
-            diff = ImageStat.Stat(ImageChops.difference(patch, candidate)).mean[0]
-            pstd, tstd = ImageStat.Stat(patch).stddev[0], ImageStat.Stat(candidate).stddev[0]
+            pixels = roi_pixels
+            patch_samples = [pixels[x+sx, y+sy]
+                             for sx, sy in scale_data["verify_offsets"]]
+            expected = scale_data["verify_samples"]
+            diff = sum(abs(a-b) for a, b in zip(patch_samples, expected)) / len(expected)
+            patch_mean = sum(patch_samples) / len(patch_samples)
+            pstd = math.sqrt(sum((value-patch_mean)**2 for value in patch_samples) /
+                             len(patch_samples))
+            tstd = scale_data["verify_std"]
             contrast = (1.0 if tstd < 1.0
-                else min(pstd,tstd)/max(pstd,tstd,1.0))
+                else min(pstd, tstd) / max(pstd, tstd, 1.0))
             similarity = (1.0-diff/255.0) * contrast
             area = tw*th
             component = VisualComponent(area, (x,y,x+tw,y+th), (x+tw/2,y+th/2), similarity, (x,y))
-            if (similarity >= description.template_threshold and
+            # Global player reacquisition searches large, highly repetitive
+            # scenes. Use a modest global confidence floor to reject the
+            # strongest retained-frame terrain matches, while keeping enough
+            # tolerance for JPEG and gameplay appearance changes.
+            effective_threshold = max(description.template_threshold,
+                .88 if description.semantic_role == "player" and
+                state.get("global_search", False) else
+                description.template_threshold)
+            if (similarity >= effective_threshold and
                     description.min_area <= area <= (description.max_area or width*height) and
                     ObjectTracker._shape_matches(component, description.shape,
                         require_fill=False)):
@@ -813,6 +947,11 @@ class ObjectTracker:
                 if math.dist((nearest.centroid[0] + offset_x,
                               nearest.centroid[1] + offset_y), predicted) <= self.max_distance:
                     components = [nearest]
+                elif (timestamp_s - prior.last_timestamp_s > 1.5 and
+                      nearest.confidence >= .9):
+                    # A high-confidence global match after a long gap is a
+                    # reacquisition, not an identity switch to nearby terrain.
+                    components = [nearest]
                 else:
                     # Never jump an established player identity to an
                     # unrelated same-color component. Keep the prior track
@@ -848,6 +987,10 @@ class ObjectTracker:
                     dx, dy = dx * scale, dy * scale
                 predicted = (prior_track.centroid[0] + dx, prior_track.centroid[1] + dy)
                 distance = math.dist((cx, cy), predicted)
+                if (description.semantic_role == "player" and
+                        component.confidence >= .9 and
+                        timestamp_s - prior_track.last_timestamp_s > 1.5):
+                    distance = 0.0
                 pairs.append((distance, component_index, track_id))
         assignments: dict[int, tuple[float, str]] = {}
         assigned_tracks: set[str] = set()

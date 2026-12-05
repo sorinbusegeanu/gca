@@ -401,6 +401,64 @@ def test_template_matching_keeps_multiple_objects_and_search_boundaries(tmp_path
                    for x, y in centroids)
 
 
+def test_r6_cavebots_core_template_reacquires_and_confirms_offscreen_absence():
+    """Replay the registered Core detector against the exact R6 source frames."""
+    from pathlib import Path
+    import time
+
+    evidence = (Path(__file__).resolve().parents[1] / "abti/f07" /
+        "F07-20261205-entity-tracking-final-r6/episodes/"
+        "F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence")
+    source = evidence / "frame_00000589.jpg"
+    assert source.is_file()
+    region = (.888, .485, .03, .045)
+    description = VisualEntityDescription("core", "player", min_area=250,
+        region=region, shape="roundish", recognition_method="template",
+        max_area=2500, template_screenshot=str(source), template_region=region,
+        template_threshold=.75)
+    tracker = ObjectTracker()
+
+    def replay(frame_id: int, timestamp: float):
+        image = Image.open(evidence / f"frame_{frame_id:08d}.jpg").convert("RGB")
+        image = image.resize((683, 384), Image.Resampling.BILINEAR)
+        rows = []
+        attempts = 0
+        while attempts < 32:
+            attempts += 1
+            rows = tracker.update(image, description,
+                observation_id=f"r6-frame-{frame_id}", timestamp_s=timestamp,
+                scene_id="r6-cavebots-scene", frame_id=frame_id,
+                deadline_s=time.perf_counter() + .004)
+            if "core" not in tracker._template_progress:
+                break
+        assert attempts < 32, f"template search did not complete for frame {frame_id}"
+        return rows
+
+    first = replay(589, 371415.430693)
+    core = next(row for row in first if row.last_frame_id == 589 and
+                row.missed_observations == 0)
+    core_id = core.track_id
+    assert abs(core.centroid[0] - 616) < 5
+    assert abs(core.centroid[1] - 194.5) < 5
+
+    moved = replay(993, 371435.645420)
+    core = next(row for row in moved if row.last_frame_id == 993 and
+                row.missed_observations == 0)
+    assert core.track_id == core_id
+    assert core.last_observation_id == "r6-frame-993"
+    assert core.last_timestamp_s == 371435.645420
+    assert abs(core.centroid[0] - 239) < 5
+    assert abs(core.centroid[1] - 194) < 5
+
+    for frame_id, timestamp in ((2020, 371486.978645),
+                                (2244, 371498.177487)):
+        rows = replay(frame_id, timestamp)
+        assert not any(row.last_frame_id == frame_id and
+                       row.missed_observations == 0 for row in rows)
+        retained = next(row for row in rows if row.track_id == core_id)
+        assert retained.missed_observations >= 1
+
+
 def test_confirmed_template_track_expands_beyond_initial_discovery_region(tmp_path):
     """The discovered ROI seeds a moving template; it must not pin the track."""
     source = Image.new("RGB", (100, 80), "gray")
@@ -434,6 +492,87 @@ def test_confirmed_template_track_expands_beyond_initial_discovery_region(tmp_pa
     assert current[0].last_frame_id == 2
     assert current[0].centroid[0] > initial[0].centroid[0]
     assert current[0].velocity[0] > 0
+
+
+def test_recent_player_template_uses_local_search_for_animated_sprite(tmp_path):
+    """A fresh player track tolerates animation without weakening global search."""
+    source = Image.new("RGB", (160, 90), "darkgreen")
+    draw = ImageDraw.Draw(source)
+    draw.ellipse((71, 34, 88, 50), fill=(210, 220, 235), outline=(30, 40, 50), width=2)
+    draw.rectangle((76, 40, 83, 45), fill=(250, 210, 80))
+    path = tmp_path / "animated-core.png"
+    source.save(path)
+    region = (70/160, 33/90, 20/160, 19/90)
+    description = VisualEntityDescription("core", "player", min_area=100,
+        max_area=600, region=region, shape="roundish", recognition_method="template",
+        template_screenshot=str(path), template_region=region, template_threshold=.8)
+    tracker = ObjectTracker(max_distance=32)
+    initial = tracker.update(source, description, observation_id="core-1",
+        timestamp_s=10, scene_id="scene", frame_id=1)
+    assert len(initial) == 1
+
+    # A small animated highlight change makes the full-frame match weaker than
+    # the global reacquisition floor, but the current local track is reliable.
+    animated = source.copy()
+    ImageDraw.Draw(animated).rectangle((75, 39, 82, 45), fill=(30, 40, 50))
+    global_progress = {"global_search": True}
+    assert ObjectTracker._template_matches(animated, description, 0, 0,
+        progress=global_progress, source_processing_size=animated.size) == []
+
+    current = tracker.update(animated, description, observation_id="core-2",
+        timestamp_s=10.2, scene_id="scene", frame_id=2)
+    assert len(current) == 1
+    assert current[0].track_id == initial[0].track_id
+    assert current[0].last_observation_id == "core-2"
+    assert current[0].last_frame_id == 2
+    assert current[0].missed_observations == 0
+
+
+def test_resumed_local_template_search_keeps_source_frame_roi_and_offset(tmp_path,
+                                                                       monkeypatch):
+    """A moving prediction cannot change coordinates of an in-flight scan."""
+    source = Image.new("RGB", (683, 384), "darkgreen")
+    draw = ImageDraw.Draw(source)
+    draw.ellipse((321, 176, 339, 194), fill=(220, 230, 240),
+                 outline=(25, 35, 45), width=2)
+    draw.rectangle((327, 181, 333, 188), fill=(245, 205, 80))
+    template_path = tmp_path / "moving-core.png"
+    source.save(template_path)
+    template_region = (321/683, 176/384, 19/683, 19/384)
+    description = VisualEntityDescription("core", "player", min_area=100,
+        max_area=600, region=template_region, shape="roundish",
+        recognition_method="template", template_screenshot=str(template_path),
+        template_region=template_region, template_threshold=.75)
+    tracker = ObjectTracker(max_distance=48)
+    first = tracker.update(source, description, observation_id="seed",
+        timestamp_s=1.0, scene_id="scene", frame_id=1)
+    assert first
+
+    # Force the next local scan to yield, then move the track prediction before
+    # the same source frame is resumed on a later decision.
+    tracker.tracks[first[0].track_id].centroid = (335.0, 185.0)
+    tracker.tracks[first[0].track_id].velocity = (15.0, 0.0)
+    monkeypatch.setattr(ObjectTracker, "_template_matches",
+        staticmethod(lambda image, description, offset_x, offset_y, deadline_s=None,
+                     progress=None, source_processing_size=None: []))
+    tracker.update(source, description, observation_id="source-search",
+        timestamp_s=1.2, scene_id="scene", frame_id=2)
+    progress = tracker._template_progress.get("core")
+    assert progress is not None
+    original_offset = (progress["source_offset_x"], progress["source_offset_y"])
+    assert progress["source_frame_id"] == 2
+
+    # A new predicted position would choose another crop. Resume the pending
+    # transaction and verify that its original coordinate origin is retained.
+    tracker.tracks[first[0].track_id].centroid = (380.0, 185.0)
+    tracker.tracks[first[0].track_id].velocity = (30.0, 0.0)
+    tracker.update(source, description, observation_id="later-decision",
+        timestamp_s=1.4, scene_id="scene", frame_id=3)
+    resumed = tracker._template_progress.get("core")
+    assert resumed is not None
+    assert resumed["source_frame_id"] == 2
+    assert (resumed["source_offset_x"], resumed["source_offset_y"]) == original_offset
+    assert resumed["source_observation_id"] == "source-search"
 
 
 def test_template_expands_search_after_delayed_discovery_misses(tmp_path):

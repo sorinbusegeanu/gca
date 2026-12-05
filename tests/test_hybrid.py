@@ -172,6 +172,76 @@ def test_entity_worker_publishes_scaled_viewport_geometry_and_velocity():
     assert 795 <= entity["bbox"][0] <= 805 and entity["bbox"][2] >= 815
 
 
+def test_r6_template_track_reaches_cpu_entity_evidence_with_source_provenance():
+    from types import SimpleNamespace
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+
+    evidence = (Path(__file__).resolve().parents[1] / "abti/f07" /
+        "F07-20261205-entity-tracking-final-r6/episodes/"
+        "F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence")
+    source = evidence / "frame_00000589.jpg"
+    current = evidence / "frame_00000993.jpg"
+    assert source.is_file() and current.is_file()
+    region = (.888, .485, .03, .045)
+    description = VisualEntityDescription("core", "player", min_area=250,
+        max_area=2500, region=region, shape="roundish", recognition_method="template",
+        template_screenshot=str(source), template_region=region, template_threshold=.75)
+    tracker = ObjectTracker()
+    episode, scene = "r6-episode", "r6-scene"
+    capture_time = time.monotonic()
+
+    def visual_frame(path: Path, frame_id: int, captured_at: float):
+        data = path.read_bytes()
+        packet = CapturedFrame(frame_id, episode, captured_at, captured_at, data,
+            source_format="jpeg", source="r6-replay", source_scene_id=scene,
+            source_lifecycle_state="active")
+        return preprocess_frame(packet)
+
+    harness = SimpleNamespace(explorer=SimpleNamespace(viewport=(1600, 900)),
+        visual_entity_descriptions=[description], visual_entity_trackers={"core": tracker},
+        entity_worker=None, scene_id=scene, _episode_id=episode,
+        _entity_detection_results={}, _entity_detector_revisions={"core": "r6-revision"},
+        entity_detector_budget=1, entity_detector_budget_s=.012)
+
+    old_frame = visual_frame(source, 589, capture_time - 20.0)
+    for _ in range(4):
+        HybridHarness._process_visual_entity_frame(harness, old_frame)
+        if "core" not in tracker._template_progress:
+            break
+    assert any(row["frame_id"] == 589 for row in
+               harness._entity_detection_results["core"])
+
+    latest_frame = visual_frame(current, 993, capture_time)
+    entities = []
+    for _ in range(12):
+        entities, _ = HybridHarness._process_visual_entity_frame(harness, latest_frame)
+        if any(row["frame_id"] == 993 for row in entities):
+            break
+    published = next(row for row in entities if row["frame_id"] == 993)
+    assert published["episode_id"] == episode
+    assert published["scene_id"] == scene
+    assert published["detector_revision"] == "r6-revision"
+    assert published["source_observation_id"] == f"frame:{episode}:993"
+    assert published["captured_at_monotonic_s"] == capture_time
+    assert published["freshness_s"] == 0
+    assert abs(published["centroid"][0] - 561) < 15
+
+    # Exercise the same published result through the CPU-facing evidence gate.
+    from harnesses.cpu.frames import VisualProcessingResult
+    result = VisualProcessingResult("entity_recognition", episode, 993,
+        capture_time, capture_time, 1.0, entities, 0.01)
+    harness.entity_worker = SimpleNamespace(episode_id=episode, is_alive=True,
+        latest=lambda **_kwargs: result)
+    harness.lifecycle_manager = SimpleNamespace(state="active")
+    harness._latest_observation_capture_time = capture_time
+    harness._entity_row_is_fresh = HybridHarness._entity_row_is_fresh
+    cpu_entities = HybridHarness._current_entity_evidence(harness)
+    assert len(cpu_entities) == 1
+    assert cpu_entities[0]["frame_id"] == 993
+    assert cpu_entities[0]["detector_revision"] == "r6-revision"
+
+
 def test_entity_detector_schedule_rotates_past_first_eight_descriptions():
     from io import BytesIO
     from harnesses.cpu.frames import CapturedFrame, preprocess_frame
