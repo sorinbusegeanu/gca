@@ -17,7 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageEnhance, ImageOps, ImageStat
 
 from harnesses.actions import normalize_key, validate_competition_actions
 from harnesses.cpu.perception import OBSERVATION_IMAGE_CACHE
@@ -377,19 +377,34 @@ class VisualKnowledgeMemory:
 
 def _ocr_image(path: Any, executable: str) -> str:
     """Return OCR text through a local Tesseract executable, if configured."""
+    from io import BytesIO
     if callable(getattr(path, "rgb_image", None)):
-        from io import BytesIO
-        buffer = BytesIO()
-        path.rgb_image().save(buffer, format="PNG")
-        image_arg = "stdin"
-        image_input = buffer.getvalue()
+        source = path.rgb_image().convert("RGB")
     else:
-        image_arg = str(path)
-        image_input = None
+        with Image.open(path) as opened:
+            source = opened.convert("RGB")
+
+    # Small, high-contrast game-font labels can disappear when Tesseract sees a
+    # full 1600x900 scene as one page. Keep the full frame for HUD text and add
+    # a magnified, generic center-screen panel for common title/menu controls.
+    width, height = source.size
+    left, right = round(width * .275), round(width * .725)
+    top, bottom = round(height * .29), round(height * .74)
+    menu_crop = source.crop((left, top, right, bottom)).resize(
+        (max(1, (right - left) * 2), max(1, (bottom - top) * 2)),
+        Image.Resampling.BICUBIC)
+    menu_crop = ImageEnhance.Contrast(ImageOps.grayscale(menu_crop)).enhance(3.0)
+    full_frame = ImageEnhance.Contrast(ImageOps.grayscale(source)).enhance(1.5)
+    combined = Image.new("L", (width, height + menu_crop.height), color=24)
+    combined.paste(full_frame, (0, 0))
+    combined.paste(menu_crop, ((width - menu_crop.width) // 2, height))
+    buffer = BytesIO()
+    combined.save(buffer, format="PNG", optimize=False)
+    image_input = buffer.getvalue()
     import subprocess
-    result = subprocess.run([executable, image_arg, "stdout", "--psm", "6"],
-                            input=image_input, capture_output=True, text=image_input is None,
-                            timeout=1.0, check=False)
+    result = subprocess.run([executable, "stdin", "stdout", "--psm", "6"],
+                            input=image_input, capture_output=True, text=False,
+                            timeout=1.5, check=False)
     if result.returncode != 0:
         return ""
     output = result.stdout[:4000]

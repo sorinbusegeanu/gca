@@ -49,6 +49,7 @@ from harnesses.hybrid import (HybridHarness, V71_RESPONSE_SCHEMA_VERSION,
     V80_RESPONSE_SCHEMA_VERSION, V81_RESPONSE_SCHEMA_VERSION,
     V81B_RESPONSE_SCHEMA_VERSION, V81C_RESPONSE_SCHEMA_VERSION,
     V81D_RESPONSE_SCHEMA_VERSION, V81F_RESPONSE_SCHEMA_VERSION)
+from harnesses.lifecycle import _ocr_image
 from harnesses.tactical import TacticalServerManager
 from harnesses.macros import (COORDINATE_REGION_MAX_DISTANCE,
                               CompiledActionProgram, MacroExecutor)
@@ -910,6 +911,229 @@ def _adapt_gga_actions(game_id: str, actions: list[dict[str, Any]]) -> list[dict
         click_hold["duration"] = max(0.2, duration)
         adapted.append(click_hold)
     return adapted
+
+
+def _find_visible_play_target(image_data: bytes, *, executable: str,
+                              viewport: tuple[int, int]) -> dict[str, Any] | None:
+    """Find the visible PLAY label in a screenshot and map its box to viewport pixels."""
+    from io import BytesIO
+    from PIL import Image, ImageEnhance, ImageOps
+
+    with Image.open(BytesIO(image_data)) as opened:
+        image = opened.convert("RGB")
+    image_width, image_height = image.size
+    crop_box = (round(image_width * .275), round(image_height * .29),
+                round(image_width * .725), round(image_height * .74))
+    crop = image.crop(crop_box).resize(
+        (max(1, (crop_box[2] - crop_box[0]) * 2),
+         max(1, (crop_box[3] - crop_box[1]) * 2)),
+        Image.Resampling.BICUBIC)
+    crop = ImageEnhance.Contrast(ImageOps.grayscale(crop)).enhance(3.0)
+    buffer = BytesIO()
+    crop.save(buffer, format="PNG")
+    result = subprocess.run(
+        [executable, "stdin", "stdout", "--psm", "6", "-c", "tessedit_create_tsv=1"],
+        input=buffer.getvalue(), capture_output=True, timeout=2.0, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"Tesseract could not read the startup screenshot: "
+                           f"{result.stderr.decode('utf-8', errors='replace')[-500:]}")
+    # Tesseract TSV places recognized text in the final field without CSV
+    # escaping. OCR can emit literal quotes (and even newlines) in that field;
+    # the default CSV dialect treats those as structural quotes and merges
+    # subsequent rows, hiding valid words such as PLAY. TSV has no quoting
+    # contract here, so parse it with quoting disabled.
+    rows = csv.DictReader(
+        result.stdout.decode("utf-8", errors="replace").splitlines(),
+        delimiter="\t", quoting=csv.QUOTE_NONE,
+    )
+    for row in rows:
+        if str(row.get("text", "")).strip().casefold() != "play":
+            continue
+        try:
+            confidence = float(row.get("conf", -1))
+            left, top = float(row["left"]), float(row["top"])
+            width, height = float(row["width"]), float(row["height"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if confidence < 40 or width <= 0 or height <= 0:
+            continue
+        # The screenshot is mapped to CSS viewport coordinates, then the
+        # magnified crop's word box is mapped back to original screenshot pixels.
+        scale = 2.0
+        x_image = crop_box[0] + (left + width / 2) / scale
+        y_image = crop_box[1] + (top + height / 2) / scale
+        x_view = x_image * viewport[0] / image_width
+        y_view = y_image * viewport[1] / image_height
+        return {"text": "PLAY", "confidence": confidence,
+                "box_image_px": [crop_box[0] + left / scale,
+                    crop_box[1] + top / scale, width / scale, height / scale],
+                "center_viewport_px": [round(x_view, 2), round(y_view, 2)],
+                "image_size": [image_width, image_height],
+                "viewport_size": [viewport[0], viewport[1]]}
+    return None
+
+
+async def _initialize_f02_cavebots_ui(page, *, controls: RoleControls,
+                                      episode_dir: Path,
+                                      browser_errors: list[str]) -> dict[str, Any]:
+    """Initialize Cavebots through the visible public PLAY control before timing."""
+    diag_dir = episode_dir / "startup_diagnostics"
+    await asyncio.to_thread(diag_dir.mkdir, parents=True, exist_ok=True)
+    diagnostics: dict[str, Any] = {
+        "source": "test_only_public_ui_setup", "game_id": "cavebots",
+        "input_excluded_from_agent_metrics": True, "screenshots": {},
+        "physical_input_events": [], "browser_input_acknowledgements": [],
+        "browser_errors_before": list(browser_errors),
+    }
+
+    async def screenshot(label: str) -> bytes:
+        request_started = time.monotonic()
+        data = await page.screenshot(type="jpeg", quality=92, full_page=False)
+        completed = time.monotonic()
+        path = diag_dir / f"{label}.jpg"
+        await asyncio.to_thread(path.write_bytes, data)
+        diagnostics["screenshots"][label] = {
+            "path": str(path.relative_to(episode_dir)),
+            "capture_started_monotonic_s": request_started,
+            "capture_completed_monotonic_s": completed,
+            "fresh": True,
+        }
+        return data
+
+    try:
+        await page.wait_for_function(
+            "() => !!window.__gcaCavebotsEvaluator", timeout=15_000)
+        diagnostics["game_ready_monotonic_s"] = time.monotonic()
+        await page.bring_to_front()
+        await page.evaluate("""() => {
+          try { window.focus(); document.body.focus(); } catch (_) {}
+          window.__gcaStartupInputAcks = [];
+          for (const name of ['mousemove','mousedown','mouseup','click']) {
+            document.addEventListener(name, event => {
+              const canvas = document.querySelector('canvas');
+              const rect = canvas ? canvas.getBoundingClientRect() : null;
+              window.__gcaStartupInputAcks.push({type:name, x:event.clientX,
+                y:event.clientY, button:event.button, trusted:event.isTrusted,
+                target:event.target?.tagName || null,
+                targetIsCanvas:!!canvas && event.target === canvas,
+                canvasRect:rect ? {x:rect.x,y:rect.y,width:rect.width,height:rect.height}:null,
+                eventTimeMs:event.timeStamp});
+            }, true);
+          }
+        }""")
+        page_state = await page.evaluate("""() => ({focused:document.hasFocus(),
+          viewport:{width:innerWidth,height:innerHeight},
+          canvas:(()=>{const c=document.querySelector('canvas'); if(!c)return null;
+            const r=c.getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height};})()})""")
+        diagnostics["browser_state_before"] = page_state
+        if not page_state.get("focused"):
+            raise RuntimeError("Cavebots page did not acquire browser focus")
+        canvas = page_state.get("canvas")
+        if not isinstance(canvas, dict) or canvas.get("width", 0) <= 0 or canvas.get("height", 0) <= 0:
+            raise RuntimeError("Cavebots canvas geometry is unavailable")
+        before_score = await page.evaluate(SCORE_READ_SCRIPT,
+            {"gameId": "cavebots", "elapsed": 0})
+        diagnostics["evaluator_before"] = before_score
+        if before_score.get("started") or before_score.get("active"):
+            raise RuntimeError("Cavebots was not on its title screen before the test click")
+
+        before_image = await screenshot("before")
+        tesseract = shutil.which("tesseract")
+        if not tesseract:
+            raise RuntimeError("Tesseract is not available on the GCA runtime PATH")
+        diagnostics["tesseract_executable"] = tesseract
+        title_ocr = await asyncio.to_thread(_ocr_image, diag_dir / "before.jpg", tesseract)
+        diagnostics["title_ocr"] = title_ocr[:1000]
+        target = await asyncio.to_thread(_find_visible_play_target, before_image,
+            executable=tesseract, viewport=(int(page_state["viewport"]["width"]),
+                                            int(page_state["viewport"]["height"])))
+        diagnostics["visible_play_control"] = target
+        if target is None:
+            raise RuntimeError("Tesseract did not find PLAY in the current Cavebots screenshot")
+        x, y = target["center_viewport_px"]
+        if not (canvas["x"] <= x <= canvas["x"] + canvas["width"] and
+                canvas["y"] <= y <= canvas["y"] + canvas["height"]):
+            raise RuntimeError("OCR-derived PLAY target lies outside the current canvas")
+        diagnostics["requested_action"] = {
+            "action": "click_hold", "button": "left", "x": x, "y": y,
+            "coordinate_space": "viewport_pixels", "duration_s": 0.2,
+            "source": "Tesseract PLAY word box in current screenshot"}
+
+        def record_setup_input(event: dict[str, Any]) -> None:
+            diagnostics["physical_input_events"].append({
+                **event, "dispatch_monotonic_s": time.monotonic()})
+
+        setup_executor = ActionExecutor(page, controls, on_input=record_setup_input)
+        adapted = _adapt_gga_actions("cavebots", [{"action": "click", "x": x, "y": y}])
+        if not adapted or adapted[0].get("action") != "click_hold" or adapted[0].get("duration") != .2:
+            raise RuntimeError("Cavebots PLAY click did not receive the 200 ms runtime adaptation")
+        diagnostics["adapted_action"] = dict(adapted[0])
+        action_task = asyncio.create_task(setup_executor.execute(adapted[0]))
+        wait_deadline = time.monotonic() + 2.0
+        while not action_task.done() and not any(
+                event.get("event") == "mousedown" for event in diagnostics["physical_input_events"]):
+            if time.monotonic() >= wait_deadline:
+                action_task.cancel()
+                raise RuntimeError("PLAY click produced no acknowledged physical mouse-down")
+            await asyncio.sleep(.005)
+        if any(event.get("event") == "mousedown" for event in diagnostics["physical_input_events"]):
+            await screenshot("during")
+        await action_task
+        after_image = await screenshot("after_click")
+        diagnostics["browser_input_acknowledgements"] = await page.evaluate(
+            "() => (window.__gcaStartupInputAcks || []).slice()")
+        diagnostics["screen_pixel_difference"] = await asyncio.to_thread(
+            _image_difference_fraction, before_image, after_image)
+
+        verify_deadline = time.monotonic() + 5.0
+        last_verify_s = time.monotonic()
+        verify_number = 0
+        latest_score = before_score
+        while time.monotonic() < verify_deadline:
+            latest_score = await page.evaluate(SCORE_READ_SCRIPT,
+                {"gameId": "cavebots", "elapsed": 0})
+            if latest_score.get("started") and latest_score.get("active") and \
+                    int(latest_score.get("battle_id", 0)) > 0:
+                break
+            await page.wait_for_timeout(100)
+            if time.monotonic() - last_verify_s >= .4:
+                verify_number += 1
+                await screenshot(f"verify_{verify_number:02d}")
+                last_verify_s = time.monotonic()
+        diagnostics["evaluator_after"] = latest_score
+        diagnostics["battle_started_monotonic_s"] = time.monotonic() if latest_score.get("started") else None
+        if not latest_score.get("started") or not latest_score.get("active") or \
+                int(latest_score.get("battle_id", 0)) <= 0:
+            raise RuntimeError("Cavebots did not confirm battle startup after the PLAY click")
+        confirmed_image = await screenshot("battle_confirmed")
+        diagnostics["screen_pixel_difference_to_battle"] = await asyncio.to_thread(
+            _image_difference_fraction, before_image, confirmed_image)
+        if diagnostics["screen_pixel_difference_to_battle"] < .01:
+            raise RuntimeError("Evaluator reported a battle, but the fresh screenshot did not visibly transition")
+        diagnostics["success"] = True
+    except Exception as exc:
+        diagnostics["success"] = False
+        diagnostics["error"] = f"{type(exc).__name__}: {exc}"
+        if not diagnostics["screenshots"].get("after_failure"):
+            with contextlib.suppress(Exception):
+                await screenshot("after_failure")
+    diagnostics["browser_errors_after"] = list(browser_errors)
+    diagnostics["browser_errors_new"] = diagnostics["browser_errors_after"][
+        len(diagnostics["browser_errors_before"]):]
+    diagnostics["completed_monotonic_s"] = time.monotonic()
+    manifest = diag_dir / "startup_diagnostics.json"
+    await asyncio.to_thread(manifest.write_text, json.dumps(diagnostics, indent=2, default=str))
+    return diagnostics
+
+
+def _image_difference_fraction(first: bytes, second: bytes) -> float:
+    from io import BytesIO
+    from PIL import Image, ImageChops, ImageStat
+    with Image.open(BytesIO(first)) as left, Image.open(BytesIO(second)) as right:
+        left = left.convert("RGB")
+        right = right.convert("RGB").resize(left.size)
+        mean = ImageStat.Stat(ImageChops.difference(left, right)).mean
+    return sum(mean) / (3.0 * 255.0)
 
 
 def _adapt_compiled_macro(game_id: str, program: CompiledActionProgram,
@@ -1872,7 +2096,6 @@ async def _run_game(
         context = _game_context(game, seed, harness.action_contract)
         cpu_controller = isinstance(harness, (AdaptiveExplorer, HybridHarness))
         await manager.page.evaluate("() => { try { window.focus(); document.body.focus(); } catch (_) {} }")
-        test_ui_start: dict[str, Any] | None = None
         # Functional CPU-isolation runs may need the public menu opened before
         # timing starts when lifecycle startup recognition is the independent
         # variable. This is deliberately opt-in and never enters CPU execution
@@ -1880,32 +2103,16 @@ async def _run_game(
         if os.environ.get("GCA_F02_TEST_PUBLIC_UI_START") == "1":
             if game.game_id != "cavebots":
                 raise ValueError("GCA_F02_TEST_PUBLIC_UI_START is only valid for Cavebots")
-            geometry = await manager.page.evaluate("""() => ({
-                viewport: {width: innerWidth, height: innerHeight},
-                canvas: (() => { const c = document.querySelector('canvas');
-                    if (!c) return null; const r = c.getBoundingClientRect();
-                    return {x:r.x, y:r.y, width:r.width, height:r.height}; })()
-            })""")
-            canvas = geometry.get("canvas") if isinstance(geometry, Mapping) else None
-            if isinstance(canvas, Mapping) and canvas.get("width") and canvas.get("height"):
-                x = float(canvas["x"]) + float(canvas["width"]) * .5
-                y = float(canvas["y"]) + float(canvas["height"]) * .375
-            else:
-                x, y = game.width * .5, game.height * .375
-            # Some canvas games install their pointer handlers after the first
-            # render; the setup click must not race that initialization.
-            await asyncio.sleep(1.0)
-            await manager.page.mouse.click(x, y)
-            await asyncio.sleep(.25)
-            test_ui_start = {"source": "test_only_public_ui_setup",
-                "control": "visible PLAY button", "coordinate_space": "viewport_pixels",
-                "x": x, "y": y, "page_geometry": geometry,
-                "excluded_from_agent_execution_metrics": True}
-        started = time.monotonic()
-        manager._screenshotter.begin_episode(started, episode_id=episode_id)
-        if test_ui_start is not None:
+            test_ui_start = await _initialize_f02_cavebots_ui(
+                manager.page, controls=context.game.player.controls,
+                episode_dir=episode_dir, browser_errors=manager.browser_errors)
             trace_writer.emit("test.public_ui_setup", test_ui_start, elapsed_s=0.0,
                 correlations={"episode_id": episode_id}, critical=True)
+            if not test_ui_start.get("success"):
+                raise RuntimeError("F02 Cavebots test-only initialization failed: " +
+                                   str(test_ui_start.get("error", "unknown startup failure")))
+        started = time.monotonic()
+        manager._screenshotter.begin_episode(started, episode_id=episode_id)
         stop_score_sampling = asyncio.Event()
         score_sampler = asyncio.create_task(_sample_scores(
             manager,

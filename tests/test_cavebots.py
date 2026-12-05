@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from io import BytesIO
+from pathlib import Path
+import shutil
 
 from PIL import Image
 import pytest
@@ -17,12 +19,15 @@ from gca.gga_benchmark import (
     _adapt_gga_actions,
     _adapt_and_validate_macro,
     _adapt_compiled_macro,
+    _find_visible_play_target,
+    _initialize_f02_cavebots_ui,
     _prepare_game_directory,
     _score_improves,
 )
 from harnesses.macros import MacroRuntimeConstraints, compile_typed_macro
 from harnesses.actions import ActionContract, validate_competition_actions
 from harnesses.hybrid import HybridHarness
+from harnesses.lifecycle import VisualLifecycleManager, _ocr_image
 from harnesses.runtime import StrategicProposal, StrategicRequest
 
 
@@ -112,6 +117,112 @@ def test_cavebots_headless_render_score_clock_and_restart() -> None:
             launcher.stop()
 
     asyncio.run(run())
+
+
+def test_retained_cavebots_title_ocr_finds_play_control_in_viewport_coordinates() -> None:
+    executable = shutil.which("tesseract")
+    screenshot = (Path(__file__).resolve().parents[1] / "data/experiments" /
+        "F02-C-20261205-execution-verified/episodes/"
+        "F02-C-execution-verified-20261205_r01_cavebots/evidence/frame_00000002.jpg")
+    if not executable or not screenshot.is_file():
+        pytest.skip("local Tesseract or retained F02 Cavebots title evidence is unavailable")
+
+    text = _ocr_image(screenshot, executable)
+    assert "PLAY" in text.upper()
+    assert VisualLifecycleManager.classify_text(text) == "title"
+    target = _find_visible_play_target(screenshot.read_bytes(), executable=executable,
+                                       viewport=(1600, 900))
+    assert target is not None and target["confidence"] >= 40
+    x, y = target["center_viewport_px"]
+    assert 750 <= x <= 850
+    assert 310 <= y <= 360
+
+
+def test_f02_startup_helper_uses_ocr_target_and_keeps_test_input_separate(tmp_path, monkeypatch) -> None:
+    executable = shutil.which("tesseract")
+    root = Path(__file__).resolve().parents[1]
+    artifacts = root / "data/experiments" / \
+        "F02-C-20261205-execution-verified/episodes/" \
+        "F02-C-execution-verified-20261205_r01_cavebots/evidence"
+    title_path = artifacts / "frame_00000002.jpg"
+    battle_path = root / "data/experiments/V8.8.9-E02/" \
+        "V889E02-20261204T213246Z/episodes/" \
+        "V889E02-20261204T213246Z_r01_cavebots/evidence/frame_00003124.jpg"
+    if not executable or not title_path.is_file() or not battle_path.is_file():
+        pytest.skip("local Tesseract or retained Cavebots startup screenshots are unavailable")
+    title_bytes, battle_bytes = title_path.read_bytes(), battle_path.read_bytes()
+
+    class Mouse:
+        def __init__(self, page):
+            self.page = page
+
+        async def move(self, x, y, **_kwargs):
+            self.page.acks.append({"type": "mousemove", "x": x, "y": y,
+                                   "trusted": True, "targetIsCanvas": True})
+
+        async def down(self, button="left", **_kwargs):
+            self.page.acks.append({"type": "mousedown", "button": 0,
+                                   "trusted": True, "targetIsCanvas": True})
+
+        async def up(self, button="left", **_kwargs):
+            self.page.acks.extend([
+                {"type": "mouseup", "button": 0, "trusted": True,
+                 "targetIsCanvas": True},
+                {"type": "click", "button": 0, "trusted": True,
+                 "targetIsCanvas": True},
+            ])
+            self.page.started = True
+
+    class Page:
+        def __init__(self):
+            self.mouse = Mouse(self)
+            self.keyboard = object()
+            self.acks = []
+            self.started = False
+            self.screenshots = 0
+
+        async def wait_for_function(self, _script, timeout):
+            assert timeout == 15_000
+
+        async def bring_to_front(self):
+            return None
+
+        async def evaluate(self, script, argument=None):
+            if "__gcaStartupInputAcks = []" in script:
+                self.acks.clear()
+                return None
+            if "focused:document.hasFocus()" in script:
+                return {"focused": True, "viewport": {"width": 1600, "height": 900},
+                        "canvas": {"x": 0, "y": 0, "width": 1600, "height": 900}}
+            if "__gcaStartupInputAcks || []" in script:
+                return list(self.acks)
+            if isinstance(argument, dict) and argument.get("gameId") == "cavebots":
+                return {"started": self.started, "active": self.started,
+                        "battle_id": 1 if self.started else 0,
+                        "value": 1 if self.started else 0}
+            raise AssertionError(f"unexpected page evaluation: {script[:80]}")
+
+        async def screenshot(self, **_kwargs):
+            self.screenshots += 1
+            return title_bytes if self.screenshots <= 2 else battle_bytes
+
+        async def wait_for_timeout(self, _ms):
+            await asyncio.sleep(.01)
+
+    page = Page()
+    result = asyncio.run(_initialize_f02_cavebots_ui(
+        page, controls=RoleControls(allowed_keys={"Escape", "ArrowLeft"}, allow_clicks=True),
+        episode_dir=tmp_path, browser_errors=[]))
+    assert result["success"] is True, result.get("error")
+    assert result["visible_play_control"]["text"] == "PLAY"
+    assert result["adapted_action"]["action"] == "click_hold"
+    assert result["adapted_action"]["duration"] == .2
+    assert {"before", "during", "after_click", "battle_confirmed"} <= set(result["screenshots"])
+    assert [event["event"] for event in result["physical_input_events"]] == [
+        "mousemove", "mousedown", "mouseup"]
+    assert any(event["type"] == "click" and event["trusted"]
+               for event in result["browser_input_acknowledgements"])
+    assert result["input_excluded_from_agent_metrics"] is True
 
 
 def test_cavebots_macro_adaptation_uses_click_hold_duration_and_adapted_horizon() -> None:
