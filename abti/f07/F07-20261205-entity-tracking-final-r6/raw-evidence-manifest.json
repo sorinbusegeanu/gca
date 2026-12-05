@@ -1,0 +1,640 @@
+{
+  "schema_version": 1,
+  "run_id": "F07-20261205-entity-tracking-final-r6",
+  "episode_id": "F07-20261205-entity-tracking-final-r6_r01_cavebots",
+  "source_directory": "data/experiments/V1/F07-20261205-entity-tracking-final-r6",
+  "benchmark_status": "complete",
+  "files": [
+    {
+      "path": "config.json",
+      "sha256": "03922b9ec977e51692c5cade9530e99f7f8e5ee62a138ae41191cf8ce3bfec28",
+      "bytes": 6208
+    },
+    {
+      "path": "results.json",
+      "sha256": "ea89e52d52f88277e13098abc9b8ba40ff8d1f70241e3a4e7b1bd5f956244dd3",
+      "bytes": 2253679
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/trace.jsonl",
+      "sha256": "4eed0c4398e4e0b9a4815176eec9e77d08c911701419afbc2b68741d3ec024c3",
+      "bytes": 10022441
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/trace_metrics.json",
+      "sha256": "4f69ebebe1fc2a6fd67d7b8573fb376cf962278ea4764882b0649e9d6afc6e80",
+      "bytes": 588
+    }
+  ],
+  "screenshots": [
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00000006.jpg",
+      "source_frame_id": 6,
+      "sha256": "f49d3b1f0820e486ae16915c9a5d2e2b93e1aa6ce0a465ed42a15e33f2640179",
+      "bytes": 28336
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00000384.jpg",
+      "source_frame_id": 384,
+      "sha256": "599b90ded36137cc9bb36983b4eea65810d65544ebd1ac72f6326855cb923c70",
+      "bytes": 101197
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00000589.jpg",
+      "source_frame_id": 589,
+      "sha256": "bd3c9f7f792aa49b57ce5f63395e289c34b7e920e09d264206e44e799dc95b1f",
+      "bytes": 96056
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00000993.jpg",
+      "source_frame_id": 993,
+      "sha256": "3daa7c6d10efb3d448b5763b212a6e4436586e7f6f6224b8020bcf0a001fe0c3",
+      "bytes": 93805
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00001924.jpg",
+      "source_frame_id": 1924,
+      "sha256": "546392ea84cbd8d838f2117e725e4ad27cc9eea67995385331b395d5e60f2d5d",
+      "bytes": 98038
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002020.jpg",
+      "source_frame_id": 2020,
+      "sha256": "61a1e0a1d2d473d30c4901723dc5843808137a6437537a7735fa0c0a9873ecf5",
+      "bytes": 100791
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002024.jpg",
+      "source_frame_id": 2024,
+      "sha256": "807fa291556bbea7a6545fd417d7db254387a6b95e676708cefc88d21eb54911",
+      "bytes": 100848
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002029.jpg",
+      "source_frame_id": 2029,
+      "sha256": "77d44688f1442141d8670886aee89d50750ed7b1f3b860aa87796835f1b5f3d2",
+      "bytes": 100376
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002033.jpg",
+      "source_frame_id": 2033,
+      "sha256": "6a293b052883451af2ea12986dd3a18606ce55156fbd60f7158fab0bee28a199",
+      "bytes": 100408
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002036.jpg",
+      "source_frame_id": 2036,
+      "sha256": "ff1a8087a990e26846fbe83379f89811e51bc25909a1b30bc5f79b67203cffc0",
+      "bytes": 100603
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002040.jpg",
+      "source_frame_id": 2040,
+      "sha256": "d6d38e6357600cdf5cca1fa6e23548b6b57f1d906923119731feca4e3f5fc495",
+      "bytes": 100362
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002045.jpg",
+      "source_frame_id": 2045,
+      "sha256": "991c5af5dc4c3c31e4263537167c7ed6a1e0ce065ee48a8883aa1379baa037c3",
+      "bytes": 100422
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002048.jpg",
+      "source_frame_id": 2048,
+      "sha256": "07907e4ac11bd0ea84e06e8138743b1521baa788181077ada33174fb29ae409e",
+      "bytes": 100621
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002053.jpg",
+      "source_frame_id": 2053,
+      "sha256": "a15c5876f76d86d51f1860c3ca3f73b447e8bbfa44922f59fc0157de4775c3e1",
+      "bytes": 100418
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002057.jpg",
+      "source_frame_id": 2057,
+      "sha256": "8e54731fc7d093961b63c54f29e4c0a1aac5ea76c629da83d43dfe0d744f44e5",
+      "bytes": 100440
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002061.jpg",
+      "source_frame_id": 2061,
+      "sha256": "f0e68dd489117e024595cbeefc3ae29b71976f0d1c4a2562f1b7fadf6f426ff3",
+      "bytes": 100511
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002065.jpg",
+      "source_frame_id": 2065,
+      "sha256": "fb8942b7075f3873200b50c3c26a99421e7b0795007f2f0061bfa8d911014e47",
+      "bytes": 100397
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002068.jpg",
+      "source_frame_id": 2068,
+      "sha256": "cc7bfa8328735bbe24e3c6d00cd4d348adac91e6a521df471089b0b071f30711",
+      "bytes": 100332
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002072.jpg",
+      "source_frame_id": 2072,
+      "sha256": "dcc89f81ec6c10a8db3febb0fac28c4b697a7fd9bf731e8750346e082c4ddf9d",
+      "bytes": 100604
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002077.jpg",
+      "source_frame_id": 2077,
+      "sha256": "c29d5ee7016693ca7bc04cbe748697aa75dea7e3d78130d3f884cfa84ac84814",
+      "bytes": 100415
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002081.jpg",
+      "source_frame_id": 2081,
+      "sha256": "14933a50568e6fa01f1381d7d2d607f91ea0860a441e8ef81f9c31ca77000c0a",
+      "bytes": 100410
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002084.jpg",
+      "source_frame_id": 2084,
+      "sha256": "6b7ef06b37cd11750fd7694c10deca32932471cc1426e1c65234242098f166af",
+      "bytes": 100609
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002089.jpg",
+      "source_frame_id": 2089,
+      "sha256": "4f210ebda0036a1d339d0dbbf503870c758d712d1cb8f916364f5f0fa8ca30a0",
+      "bytes": 100404
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002092.jpg",
+      "source_frame_id": 2092,
+      "sha256": "d7e1403672a04e160a0980c3634a358a31f206f4b01294cc1767a5daa8ba2c40",
+      "bytes": 100349
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002097.jpg",
+      "source_frame_id": 2097,
+      "sha256": "d4abfc311d69072feee150bc030913ff38957e9a548e1eb3d330bf9e4aed2939",
+      "bytes": 100442
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002100.jpg",
+      "source_frame_id": 2100,
+      "sha256": "5fca7ce7807359a12cb12d6ae4b6faf81253a7ebf0c999c93105f569c369fedf",
+      "bytes": 100374
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002105.jpg",
+      "source_frame_id": 2105,
+      "sha256": "023fedbb1a9b67cfa7d5570956666af18e3e7f4a88e4a8b4f4ee2161f5c749eb",
+      "bytes": 100428
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002109.jpg",
+      "source_frame_id": 2109,
+      "sha256": "c5ad31905dc4d347f47203557d2f26258e916c59827bad5e5b2bdd4c157e72ce",
+      "bytes": 100493
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002113.jpg",
+      "source_frame_id": 2113,
+      "sha256": "b6a79bbfa2dcc390cc06c65d8f6101dbe1f8df06493075ef05143bc4dc8303f3",
+      "bytes": 98349
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002116.jpg",
+      "source_frame_id": 2116,
+      "sha256": "57400840a882b3dea0e0eeec351995c7925387663f86a43208e9cb2d0caf6cec",
+      "bytes": 98301
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002120.jpg",
+      "source_frame_id": 2120,
+      "sha256": "37f1958facb8b314b6b68c9b2019e0ab716ff749e6047ee2a3448872fb9fb842",
+      "bytes": 98591
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002125.jpg",
+      "source_frame_id": 2125,
+      "sha256": "6e44d5f5f227f011e85b273d0d9a3d72871f63435bc37ee59f2aa5af62427d23",
+      "bytes": 98354
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002129.jpg",
+      "source_frame_id": 2129,
+      "sha256": "0af3e2c1c66c9990471e9ccc7a3a4a44c21c4887f166dd5dc7f9f23b4fb64e61",
+      "bytes": 98373
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002133.jpg",
+      "source_frame_id": 2133,
+      "sha256": "433c971ab3ab571416f2c774faa40fc2516d012f7611605ce89b2a416fad0d37",
+      "bytes": 98461
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002137.jpg",
+      "source_frame_id": 2137,
+      "sha256": "28109233cc0de72e7b2b7edc1d59ccc3f75818fedcc0e99b0c899bde1ccc318d",
+      "bytes": 98327
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002140.jpg",
+      "source_frame_id": 2140,
+      "sha256": "ba9b7fcc51e37543962fa5b4141427a9f17168581aa6871be54704063bc0ac96",
+      "bytes": 98288
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002145.jpg",
+      "source_frame_id": 2145,
+      "sha256": "c2fd9e1d3c53d92cd342ccf69e86f4521a931308c1b40094749a031915706921",
+      "bytes": 98380
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002148.jpg",
+      "source_frame_id": 2148,
+      "sha256": "c33bfabe54d8290b8c4a7a3d248ad97bc3b97510199a6b7fb923cc483aa3e9a7",
+      "bytes": 98295
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002153.jpg",
+      "source_frame_id": 2153,
+      "sha256": "d19298046e7fa413957e219604fc727d77aecda27203be8e8e67aea0c13a64e5",
+      "bytes": 98356
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002156.jpg",
+      "source_frame_id": 2156,
+      "sha256": "73f2edd2098a683274fbf05cd2ec8162532877cda6ecbb48240974b5760d616b",
+      "bytes": 98566
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002161.jpg",
+      "source_frame_id": 2161,
+      "sha256": "f8e3f31c620c4ce7918c83d019d83ea540f371b17cfad84aad4e95fee085f47b",
+      "bytes": 98295
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002165.jpg",
+      "source_frame_id": 2165,
+      "sha256": "d6f8898ff5d591b384a5f392244bf8bb7e71858473c1b6d584e98e6c511eb4ec",
+      "bytes": 99245
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002168.jpg",
+      "source_frame_id": 2168,
+      "sha256": "4e6ba12dea651d7f686bde43856faf5c30fe4e7728cc0e4aea1f9b1e782f58fe",
+      "bytes": 100765
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002173.jpg",
+      "source_frame_id": 2173,
+      "sha256": "dbdee2aec751ffd62ee74a99123059af4f7f211389b3f010173a9a5c2c44eff0",
+      "bytes": 100711
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002176.jpg",
+      "source_frame_id": 2176,
+      "sha256": "fbf61061b0cfe210dcf58683688503c8e3f0dc763b9ee2e37e1b9d93dd016273",
+      "bytes": 100544
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002180.jpg",
+      "source_frame_id": 2180,
+      "sha256": "a400198967a4cffa3486bd74945041d3d1b44e128fd5aaaa96af3e696ed66a0d",
+      "bytes": 100431
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002185.jpg",
+      "source_frame_id": 2185,
+      "sha256": "c5892d68805073e2893c5917b25a33c4a46b4914d3291e6709c2c39c3d36d7a9",
+      "bytes": 100249
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002188.jpg",
+      "source_frame_id": 2188,
+      "sha256": "02b9337cd79fd383f9fb92862a977fe38defe53ff1ab8b403187ec579e7c9cb8",
+      "bytes": 100050
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002192.jpg",
+      "source_frame_id": 2192,
+      "sha256": "d62a72262662da95d0a7678f9e5fe7bf2c37263ecada21e6b6aef0d34c80e6a4",
+      "bytes": 100191
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002196.jpg",
+      "source_frame_id": 2196,
+      "sha256": "5dade4ef0f66d763cc95b3dfcacd1074e1c88508337f5103a57b2dc08e260e80",
+      "bytes": 100217
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002200.jpg",
+      "source_frame_id": 2200,
+      "sha256": "fae072f59da1d416c2bc6119afc245dc9bd90b219a0f62626853c7542288d9dc",
+      "bytes": 100087
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002205.jpg",
+      "source_frame_id": 2205,
+      "sha256": "ded35f2d07db6dad62c4a1989be4c263699726a4d7a120d131ff7095f03ee048",
+      "bytes": 100258
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002209.jpg",
+      "source_frame_id": 2209,
+      "sha256": "fd5e0e067dc1f6d8f9360a6bc3efe5aa1e22344a57d6a1d0557a62493f90cff7",
+      "bytes": 100248
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002212.jpg",
+      "source_frame_id": 2212,
+      "sha256": "49cd0e410e42b9d584244aeec07fd6fef673390dd7ed95851a3e467f448be2af",
+      "bytes": 100229
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002217.jpg",
+      "source_frame_id": 2217,
+      "sha256": "d9b61704894669a3e71200a3ac26699636f15709ec3c58ef10a2ed39766d1388",
+      "bytes": 99904
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002220.jpg",
+      "source_frame_id": 2220,
+      "sha256": "dfa91384691b5985dac89710c2e488dc73eff444be0f38fb18a2a3918b8e76be",
+      "bytes": 99900
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002225.jpg",
+      "source_frame_id": 2225,
+      "sha256": "8f037714eff873e98503cee523e99ec609af536f5ec1cfb3cca93da161a84fb4",
+      "bytes": 99714
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002228.jpg",
+      "source_frame_id": 2228,
+      "sha256": "c88e29df4c8ebcb57da1b19c367a56fc00c1ab134046a031b9e37291e2914742",
+      "bytes": 99619
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002232.jpg",
+      "source_frame_id": 2232,
+      "sha256": "feafa85ab95939ee9b20be1c9323d17927a37a372335e57f51cb269a1e27a9aa",
+      "bytes": 99104
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002237.jpg",
+      "source_frame_id": 2237,
+      "sha256": "d95e4ce870e72364c7f663e6bb318e30ddd867449f0f72db539470dffc90baff",
+      "bytes": 97205
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002241.jpg",
+      "source_frame_id": 2241,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002244.jpg",
+      "source_frame_id": 2244,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002249.jpg",
+      "source_frame_id": 2249,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002253.jpg",
+      "source_frame_id": 2253,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002257.jpg",
+      "source_frame_id": 2257,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002260.jpg",
+      "source_frame_id": 2260,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002265.jpg",
+      "source_frame_id": 2265,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002268.jpg",
+      "source_frame_id": 2268,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002273.jpg",
+      "source_frame_id": 2273,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002276.jpg",
+      "source_frame_id": 2276,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002281.jpg",
+      "source_frame_id": 2281,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002284.jpg",
+      "source_frame_id": 2284,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002288.jpg",
+      "source_frame_id": 2288,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002292.jpg",
+      "source_frame_id": 2292,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002296.jpg",
+      "source_frame_id": 2296,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002300.jpg",
+      "source_frame_id": 2300,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002305.jpg",
+      "source_frame_id": 2305,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002308.jpg",
+      "source_frame_id": 2308,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002312.jpg",
+      "source_frame_id": 2312,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002317.jpg",
+      "source_frame_id": 2317,
+      "sha256": "6deada4897cb237eda08ab6bdbae95ed0d7d2405c5b7a36dd62656d1ac67261c",
+      "bytes": 89638
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002321.jpg",
+      "source_frame_id": 2321,
+      "sha256": "1b76af6556461f1780cc446678bad2577368c4fea6dc2f5961f51e31051ea8e9",
+      "bytes": 89267
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002325.jpg",
+      "source_frame_id": 2325,
+      "sha256": "d183c6ce10dd5935564525f1839d5b89ecbfa7939726961e659fc71bf054a680",
+      "bytes": 89529
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002328.jpg",
+      "source_frame_id": 2328,
+      "sha256": "8add938e9803835fd2d9e7ffa5a6da174368adbcbb6c14053a5d171456ebb129",
+      "bytes": 89574
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002333.jpg",
+      "source_frame_id": 2333,
+      "sha256": "91d899cd27bc4b93cdcffe926fb24213bc76331b6972ea3a47dd417e1761e28a",
+      "bytes": 89822
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002337.jpg",
+      "source_frame_id": 2337,
+      "sha256": "a1f19a8b4252cea950c2b284a25adc8335a1e5ca4192acb79b25ec0bed0c36af",
+      "bytes": 89730
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002340.jpg",
+      "source_frame_id": 2340,
+      "sha256": "6deada4897cb237eda08ab6bdbae95ed0d7d2405c5b7a36dd62656d1ac67261c",
+      "bytes": 89638
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002345.jpg",
+      "source_frame_id": 2345,
+      "sha256": "d95e4ce870e72364c7f663e6bb318e30ddd867449f0f72db539470dffc90baff",
+      "bytes": 97205
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002349.jpg",
+      "source_frame_id": 2349,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002353.jpg",
+      "source_frame_id": 2353,
+      "sha256": "173de77352ddf5640223daf5a87a02113d80838400dd2bc5acefbfb52dda735c",
+      "bytes": 99122
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002357.jpg",
+      "source_frame_id": 2357,
+      "sha256": "d797d234362f309c379a9549b6a9e702ef22f4cf5e9fdee6897d474e39fcaac5",
+      "bytes": 89435
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002361.jpg",
+      "source_frame_id": 2361,
+      "sha256": "1b76af6556461f1780cc446678bad2577368c4fea6dc2f5961f51e31051ea8e9",
+      "bytes": 89267
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002365.jpg",
+      "source_frame_id": 2365,
+      "sha256": "38d045a170428bf65aa8259bb8c3871f94123f749326383e7a241a2835c18da7",
+      "bytes": 89465
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002369.jpg",
+      "source_frame_id": 2369,
+      "sha256": "9083bb8d90cfc486a4009c4824a1a1eaf6ff57bc830c31ecc85de1cc5928e988",
+      "bytes": 89386
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002372.jpg",
+      "source_frame_id": 2372,
+      "sha256": "59ac0b14bcd5a31fe13ae28700d95eb6b893645e2de8f248cc732459333ea7e2",
+      "bytes": 89722
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002377.jpg",
+      "source_frame_id": 2377,
+      "sha256": "52e71ea7c3398b3c38b12fae9162bdbbf4c282ff448125bf632cb18400973bed",
+      "bytes": 94330
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002381.jpg",
+      "source_frame_id": 2381,
+      "sha256": "f901517a3834fb41de9909c3a3eaaad37fd840c08ebaecb85990694e7dc222d3",
+      "bytes": 88733
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002384.jpg",
+      "source_frame_id": 2384,
+      "sha256": "d1d5aa24803a57613ca1a86ad8cdec5ef593e12aadb83af3e5c3a1692c39a343",
+      "bytes": 88664
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002388.jpg",
+      "source_frame_id": 2388,
+      "sha256": "a241f830c6ae932f73d2dc3c94f01cbdb456ebbb2767b63416052398ddac29f3",
+      "bytes": 88338
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002393.jpg",
+      "source_frame_id": 2393,
+      "sha256": "f01e984bce315032649dcc22156d13879f45dbeb52818e7bd6d788a6176052ea",
+      "bytes": 88085
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/frame_00002396.jpg",
+      "source_frame_id": 2396,
+      "sha256": "d64a3823acb142bb5cacb0d42804c40fd8379d0585a32b3fd080dcdc3d5a4ed1",
+      "bytes": 88616
+    }
+  ],
+  "diagnostic_overlays": [
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r6_r01_cavebots/evidence/entity_overlays/frame_00000589_player_template_offline.jpg",
+      "sha256": "999dadaa6b917b67111a7584995b33e7f2b543db073fd0f3423b1d84ac9ecd3f",
+      "bytes": 169973,
+      "kind": "derived_offline_diagnostic_overlay"
+    }
+  ],
+  "sensitive_scan": "passed; no findings"
+}
