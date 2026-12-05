@@ -23,6 +23,56 @@ def test_object_tracker_stable_identity_motion_and_occlusion():
     assert not tracker.update(empty, description, observation_id="o5", timestamp_s=5)
 
 
+def test_color_roi_expands_to_full_frame_and_reacquires_same_moving_identity():
+    description = VisualEntityDescription("bot", "player",
+        ({"lower": [220, 220, 220], "upper": [255, 255, 255]},),
+        min_area=4, region=(0.0, 0.0, .25, .5))
+    tracker = ObjectTracker(max_distance=32, max_missed=8)
+
+    def frame(x=None):
+        image = Image.new("RGB", (80, 40), "black")
+        if x is not None:
+            ImageDraw.Draw(image).rectangle((x, 10, x + 5, 15), fill="white")
+        ImageDraw.Draw(image).rectangle((62, 28, 63, 29), fill="white")
+        return image
+
+    # The first ROI-grounded frame is visible and establishes identity.
+    first = tracker.update(frame(4), description, observation_id="o1", timestamp_s=1)[0]
+    # Two completed ROI misses enable bounded full-frame fallback.
+    tracker.update(frame(30), description, observation_id="o2", timestamp_s=1.1)
+    moved = tracker.update(frame(34), description, observation_id="o3", timestamp_s=1.2)[0]
+    assert moved.track_id == first.track_id
+    assert len(tracker.tracks) == 1
+    assert moved.centroid[0] > first.centroid[0]
+    assert moved.velocity[0] > 0
+    assert moved.bbox == (34, 10, 40, 16)
+    # A short disappearance retains identity internally; reappearance is
+    # associated to the predicted location rather than assigned a new ID.
+    tracker.update(frame(), description, observation_id="o4", timestamp_s=1.3)
+    tracker.update(frame(), description, observation_id="o5", timestamp_s=1.4)
+    returned = tracker.update(frame(42), description, observation_id="o6", timestamp_s=1.5)[0]
+    assert returned.track_id == first.track_id
+    assert returned.centroid[0] > moved.centroid[0]
+
+
+def test_component_roi_fallback_keeps_source_provenance():
+    description = VisualEntityDescription("orb", "target",
+        ({"lower": [240, 0, 0], "upper": [255, 20, 20]},),
+        min_area=4, region=(0, 0, .25, 1))
+    tracker = ObjectTracker()
+    for index in range(2):
+        image = Image.new("RGB", (80, 40), "black")
+        ImageDraw.Draw(image).rectangle((50, 10, 55, 15), fill=(250, 0, 0))
+        tracker.update(image, description, observation_id=f"o{index}",
+                       timestamp_s=1 + index * .1)
+    image = Image.new("RGB", (80, 40), "black")
+    ImageDraw.Draw(image).rectangle((50, 10, 55, 15), fill=(250, 0, 0))
+    tracks = tracker.update(image, description, observation_id="o2", timestamp_s=1.2,
+                            frame_id=22)
+    assert tracks and tracks[0].last_observation_id == "o2"
+    assert tracks[0].last_frame_id == 22
+
+
 def test_incomplete_color_detection_does_not_count_as_missed_observation():
     import time
     description = VisualEntityDescription("orb", "target",
@@ -35,6 +85,23 @@ def test_incomplete_color_detection_does_not_count_as_missed_observation():
         deadline_s=time.perf_counter() - 1)
     assert tracker.tracks[first.track_id].missed_observations == 0
     assert tracker._component_progress["orb"]["source_observation_id"] == "o2"
+
+
+def test_edge_detector_rejects_components_far_larger_than_declared_object_bounds(monkeypatch):
+    import harnesses.cpu.tracking as tracking_module
+    from harnesses.cpu.perception import VisualComponent
+
+    description = VisualEntityDescription("small_target", "target",
+        min_area=10, max_area=1_000, region=None, shape="square",
+        recognition_method="edges")
+    tracker = ObjectTracker()
+    monkeypatch.setattr(tracking_module, "connected_components",
+        lambda *_args, **_kwargs: [VisualComponent(
+            area=500, bbox=(0, 0, 100, 100), centroid=(50.0, 50.0))])
+    result = tracker.update(Image.new("RGB", (100, 100), "black"), description,
+        observation_id="obs", timestamp_s=1.0)
+    assert result == []
+    assert tracker.tracks == {}
 
 
 def test_expired_color_detection_state_restarts_on_fresh_source_frame():
@@ -654,7 +721,7 @@ def test_player_discovery_may_distinguish_a_real_entity_from_the_cursor(tmp_path
     assert harness.metrics["visual_entity_validation_errors"][0]["entity_index"] == 1
 
 
-def test_template_discovery_rejects_area_bounds_that_exclude_the_template_crop(tmp_path):
+def test_template_discovery_normalizes_area_bounds_to_include_the_template_crop(tmp_path):
     from types import SimpleNamespace
     from harnesses.hybrid import HybridHarness
 
@@ -668,11 +735,66 @@ def test_template_discovery_rejects_area_bounds_that_exclude_the_template_crop(t
     harness = SimpleNamespace(metrics={})
     accepted = HybridHarness._validate_visual_entity_discovery(harness, [raw],
         observation_id="obs:7", source_screenshot=str(path))
-    assert accepted == []
-    assert "template crop area is 320" in harness.metrics["visual_entity_validation_errors"][0]["reason"]
+    assert len(accepted) == 1
+    assert accepted[0].min_area <= 320 <= accepted[0].max_area
+    assert harness.metrics["visual_entity_definition_corrections"][0]["template_area"] == 320
     accepted = HybridHarness._validate_visual_entity_discovery(harness,
         [{**raw, "max_area": 400}], observation_id="obs:7", source_screenshot=str(path))
     assert len(accepted) == 1
+
+
+def test_player_discovery_rejects_not_visible_and_cursor_grounding(tmp_path):
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    path = tmp_path / "frame.png"
+    Image.new("RGB", (100, 80), "black").save(path)
+    common = {"entity_type": "core", "semantic_role": "player",
+        "source_observation_id": "obs", "search_region": [.34, .87, .2, .027],
+        "recognition_method": "color", "min_area": 2, "max_area": 100,
+        "applicability": {"lifecycle_states": ["active"]},
+        "color_ranges": [{"lower": [110, 95, 145], "upper": [190, 165, 220]}]}
+    harness = SimpleNamespace(metrics={})
+    accepted = HybridHarness._validate_visual_entity_discovery(harness,
+        [{**common, "visual_evidence": "The Core is not discernible; use a clipped purple structure."}],
+        observation_id="obs", source_screenshot=str(path))
+    assert accepted == []
+    pointer_rejected = HybridHarness._validate_visual_entity_discovery(harness,
+        [{**common, "visual_evidence": "A bright marker is visible here."}],
+        observation_id="obs", source_screenshot=str(path),
+        source_pointer_normalized=(.5, .85))
+    assert pointer_rejected == []
+    ambiguous = HybridHarness._validate_visual_entity_discovery(harness,
+        [{**common, "search_region": [.46, .63, .06, .09],
+          "template_region": [.466, .64, .05, .075], "recognition_method": "template",
+          "visual_evidence": "A four-cornered Core-like unit, distinct from the cursor marker below."}],
+        observation_id="obs", source_screenshot=str(path),
+        source_pointer_normalized=(.5, .75))
+    assert ambiguous == []
+    grounded = HybridHarness._validate_visual_entity_discovery(harness,
+        [{**common, "search_region": [.5, .5, .1, .1],
+          "visual_evidence": "A small silver-blue Core robot is visible against the grass."}],
+        observation_id="obs", source_screenshot=str(path),
+        source_pointer_normalized=(.5, .85))
+    assert len(grounded) == 1
+
+
+def test_targeted_player_discovery_does_not_reset_healthy_actionable_definition():
+    from harnesses.hybrid import HybridHarness
+
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    existing = VisualEntityDescription("stone", "target", min_area=10,
+        region=(.1, .1, .2, .2))
+    harness.visual_entity_descriptions = [existing]
+    player = VisualEntityDescription("core", "player", min_area=5,
+        region=(.4, .4, .1, .1))
+    replacement = VisualEntityDescription("stone", "target", min_area=10,
+        region=(.3, .3, .2, .2))
+    result = HybridHarness._preserve_satisfied_entity_definitions(
+        harness, [replacement, player])
+    assert result == [player]
+    assert harness.metrics["visual_entity_definition_preserved"][0]["entity_types"] == ["stone"]
 
 
 def test_entity_evidence_uses_causal_published_snapshot_not_future_worker_cache():

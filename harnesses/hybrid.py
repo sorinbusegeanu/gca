@@ -338,7 +338,7 @@ V81C_PROMPTS = {
     "rejection_investigation": "Inspect the current screenshot and recent physically executed actions with their observed effects. Identify only explicit visible indicators that an action was rejected. For each indicator, report its localized screen region, meaning, and the associated action only when evidence supports attribution. Do not infer rejection from lack of progress alone. Return visual findings; do not recommend or execute actions.",
     "objective_understanding": "Use the public instructions and first informative screenshot to initialize gameplay immediately. Return a compact objective_model with the primary objective, the most useful immediate intermediate objective, visible progress-indicator claims, resources and constraints. Also return initial_guidance with one actionable sub-objective, a concise approach and only supplied candidate IDs. List up to three essential mechanics hypotheses as unconfirmed hypotheses, never as facts. Cite screenshot claims with the exact current observation ID and public-instruction claims with public_instruction. Preserve established identities. Never use evaluator scores.",
     "indicator_discovery": "Use the accepted objectives, public instructions and current screenshot. Find visible HUD or playfield indicators whose changes show objective progress, setbacks, or terminal outcomes. Return progress_indicators using the supplied schema. Each region is [x,y,width,height] normalized to 0..1. objective_id must be 'primary' or an ID present in the accepted objective model. Use numeric_ocr for numeric/proportional/count values, color_fill for numeric/proportional bars, connected_components for counts, spatial_measurement for spatial values, visual_template for boolean/categorical/event states, and region_change only for explicitly objective-related transitions. Use a supported reward_direction for the value_type. Give concise visual evidence and current observation provenance where the schema requests it. Never use evaluator scores. Return an empty list only when no visible, measurable indicator can be identified; do not invent values or controls.",
-    "entity_discovery": "Inspect the current active-gameplay screenshot and public game controls. Describe at most six visually distinctive entities useful for objective progress, survival, or interaction. The registry must include a player and at least one actionable entity (target, resource, threat, interactable, or objective); prioritize whichever required role is listed as missing. Identify the controllable character/object from the public controls and visible gameplay evidence. Do not call a mouse cursor, crosshair, reticle, hover highlight, or selection marker the player. For an actionable role, identify a specific visible object or object class that the instructions say can be acted on; do not label an entire terrain/background region as a single target without explaining its actionability. Preserve accurate previously accepted descriptions and correct supplied validation feedback. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible distinguishing characteristics, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. Both search_region and template_region use normalized [x, y, width, height] coordinates relative to the full screenshot. x and y are in [0,1); width and height must be positive; x + width and y + height must each be <= 1. Express min_area/max_area in original screenshot pixels. For template matching, ensure these bounds contain the full template_region crop area because that crop defines the matched bounding box. In applicability, use exact current scene IDs and lifecycle_states only from unknown, uncertain, title, overlay, loading, active, failure, success, recovery, recovery_exhausted; this request is for active gameplay, so use active. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give a valid template_region in this screenshot. Do not invent entities or use evaluator state.",
+    "entity_discovery": "Inspect the current active-gameplay screenshot and public game controls. Describe at most six visually distinctive entities useful for objective progress, survival, or interaction. Include a player only when the controlled entity is clearly visible in this exact screenshot; instructions alone do not establish its visible location. If it is not identifiable, omit the player and return only grounded definitions so discovery can retry with a later frame. Never describe a cursor, crosshair, reticle, hover highlight, selection marker, HUD text, or background texture as a player. An actionable role must be a specific visible object or object class the instructions say can be acted on; do not label terrain/background as a target without explaining actionability. Prioritize whichever required role is listed as missing. Preserve accurate accepted definitions and correct supplied validation feedback. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible distinguishing characteristics, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. Both search_region and template_region use normalized [x, y, width, height] coordinates relative to the full screenshot. x and y are in [0,1); width and height must be positive; x + width and y + height must each be <= 1. Express min_area/max_area in original screenshot pixels. For template matching, ensure these bounds contain the full template_region crop area because that crop defines the matched bounding box. In applicability, use exact current scene IDs and lifecycle_states only from unknown, uncertain, title, overlay, loading, active, failure, success, recovery, recovery_exhausted; this request is for active gameplay, so use active. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give a valid template_region in this screenshot. Do not invent entities or use evaluator state.",
     "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable predicate: indicator_change (increase/decrease/change), target_state, entity_appearance, entity_disappearance, entity_movement (minimum distance), rejection, or lifecycle_transition. State the expected outcome and bounded observation window. Proposed actions are not evidence until the candidate's physical dispatch is observed; unavailable evidence must remain uncertain.",
     "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. When useful, also return one compact reusable_behavior configuration (follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction, or follow_path) tied to a currently recognized entity or visible region, with only documented controls and measurable completion/failure predicates. Include a program_definition with its objective, expected visible progress, applicability, and completion/failure predicates. Omit either definition when evidence is insufficient. Ground proposals in the current screenshot, available controls and established action effects. Return the execution program and expected observable outcome.",
     "strategy_reassessment": V85_STRATEGY_REASSESSMENT_PROMPT,
@@ -2330,9 +2330,24 @@ class HybridHarness:
         mechanics_due = self.capabilities.mechanics_experiments and bool(kinds & {
             "action_loop", "stagnation", "mechanic_candidate", "action_rejection",
             "action_effect_uncertain", "objective_unexplained_change", "entity_discovered"})
-        entity_retry_delay = min(90.0, 30.0 * (2 ** low_yield_streak("entity_discovery")))
+        entity_missing_roles = self._missing_entity_discovery_roles()
+        has_fresh_visual_source = (observation is not None and
+            (getattr(observation, "visual_frame", None) is not None or
+             bool(getattr(observation, "screenshot_path", None))))
+        player_tracking_due = (self.capabilities.entity_tracking and
+            has_fresh_visual_source and "player" in entity_missing_roles)
+        # Player tracking is a dependency for spatial CPU actions. Once active
+        # gameplay is established, give its missing definition an early retry
+        # opportunity instead of waiting behind routine coaching.
+        # A missing player definition blocks reliable relative navigation. If
+        # a prior request used an uninformative frame or returned an ambiguous
+        # player, retry promptly with the current screenshot. Keep a bounded
+        # backoff so repeated unproductive requests cannot monopolize the VLM.
+        entity_retry_delay = (min(15.0, 1.0 * (2 ** low_yield_streak("entity_discovery")))
+            if player_tracking_due else
+            min(45.0, 8.0 * (2 ** low_yield_streak("entity_discovery"))))
         entity_due = (self.capabilities.entity_discovery and self.lifecycle_manager.state == "active" and
-            self._entity_discovery_attempts < 3 and
+            self._entity_discovery_attempts < 8 and
             now - self._entity_discovery_last_request_s >= entity_retry_delay and
             (not self.visual_entity_descriptions or self._visual_entity_refinement_due()))
         rejection_due = mandatory == "rejection_investigation"
@@ -2372,7 +2387,10 @@ class HybridHarness:
             (rejection_due, "rejection_investigation", 5.5, "fresh rejection evidence needs attribution"),
             (lifecycle_due, "lifecycle_recovery", 5.0, "bounded lifecycle inspection while CPU continues"),
             (controller_due, "controller_development", 4.8, "repeated action sequence may benefit from a reusable controller"),
-            (entity_due, "entity_discovery", 6.5, "missing or unreliable actionable entities"),
+            (entity_due, "entity_discovery",
+                18.0 if player_tracking_due else 7.5,
+                "missing player tracking definition" if player_tracking_due else
+                    "missing or unreliable actionable entities"),
             (not strategy_due and self._strategy_version > 0 and intervention_gap >= 45.0 and
                 now >= self._strategy_reassessment_cooldown_until_s,
                 "strategy_reassessment", min(6.0, 3.5 + intervention_gap / 45.0 +
@@ -2395,7 +2413,13 @@ class HybridHarness:
             # volume. This gives neglected discoveries a bounded path to the
             # top without rewarding a request type merely for having run often.
             wait_bonus = min(8.0, max(0.0, now - eligible_since) * .20)
-            score = priority + wait_bonus - min(4.5, low_yield * 1.5)
+            # Do not suppress a required player-discovery retry merely because
+            # earlier source frames did not contain an identifiable player.
+            # Validation remains strict; the next request must use fresh
+            # visual evidence.
+            low_yield_penalty = (0.0 if request_type == "entity_discovery" and
+                player_tracking_due else min(4.5, low_yield * 1.5))
+            score = priority + wait_bonus - low_yield_penalty
             if remaining_s is not None and float(remaining_s) < 30.0 and request_type in {
                     "objective_understanding", "indicator_discovery", "entity_discovery"}:
                 score -= 1.0
@@ -2416,7 +2440,8 @@ class HybridHarness:
             return "objective_understanding"
         # Preserve accumulated age for eligible requests waiting behind the
         # reserved coaching turn; scheduling coaching only resets its own entry.
-        if self._strategic_requests_since_coaching >= 2:
+        if (self._strategic_requests_since_coaching >= 2 and
+                not (entity_due and player_tracking_due)):
             self._last_capability_route_reason = "reserved_routine_coaching_slot_after_diagnostics"
             self._pending_request_route_score = next((candidate[0]
                 for candidate in candidates if candidate[1] == "minimal_coaching"), 4.2)
@@ -6028,17 +6053,30 @@ class HybridHarness:
                 explicitly_distinguishes_pointer = bool(re.search(
                     rf"\b(?:distinct|separate|different|unlike|not)\b[^.\n]{{0,24}}\b(?:the\s+)?(?:{pointer_terms})\b",
                     evidence))
+                describes_marker = bool(re.search(
+                    r"\b(?:four[- ]cornered|cornered|bracketed|reticle|crosshair|marker)\b",
+                    evidence))
+                describes_physical_entity = bool(re.search(
+                    r"\b(?:robot|bot|character|avatar|creature|vehicle|sprite)\b", evidence))
+                if (description.semantic_role == "player" and re.search(
+                        r"\b(?:not discernible|not visible|not identifiable|cannot identify|"
+                        r"can't identify|not clearly distinguishable|unclear where|not apparent)\b",
+                        evidence)):
+                    raise ValueError("player is not visibly identifiable in the source screenshot")
                 if (description.semantic_role == "player" and mentions_pointer and
                         not explicitly_distinguishes_pointer):
                     raise ValueError("player description identifies a cursor/selection marker, not a grounded entity")
-                if (description.semantic_role == "player" and source_pointer_normalized is not None
-                        and description.template_region is not None):
+                if (description.semantic_role == "player" and mentions_pointer and
+                        describes_marker and not describes_physical_entity):
+                    raise ValueError("player description is ambiguous with the visible pointer/reticle")
+                if description.semantic_role == "player" and source_pointer_normalized is not None:
                     px, py = source_pointer_normalized
-                    x, y, width, height = description.template_region
-                    # The rendered cursor glyph can extend beyond its event
-                    # coordinate, so reject templates within a small viewport
-                    # margin of the known source-frame pointer.
-                    margin = .025
+                    x, y, width, height = (description.template_region or description.region)
+                    # Rendered cursor glyphs and screenshot/input coordinate
+                    # transforms can differ by several dozen viewport pixels.
+                    # Use a conservative margin so a pointer-shaped template
+                    # is not promoted to the player track.
+                    margin = .07
                     if x - margin <= px <= x + width + margin and y - margin <= py <= y + height + margin:
                         raise ValueError("player template overlaps the source-frame mouse pointer/hover target")
                 if description.recognition_method == "template" and description.template_region:
@@ -6049,17 +6087,50 @@ class HybridHarness:
                                              round(th * source_image.height))
                     except OSError:
                         template_area = None
-                    if (template_area is not None and
-                            not description.min_area <= template_area <= (description.max_area or 0)):
-                        raise ValueError(
-                            f"template crop area is {template_area} original-image pixels; "
-                            "set min_area/max_area to include the full template crop")
+                    if template_area is not None and not (
+                            description.min_area <= template_area <= (description.max_area or 0)):
+                        # The full template crop is the detector's matched
+                        # component. Normalize inconsistent model-supplied
+                        # area bounds instead of discarding an otherwise
+                        # source-grounded player/actionable definition.
+                        normalized_min = min(description.min_area, template_area)
+                        normalized_max = max(description.max_area or template_area, template_area)
+                        self.metrics.setdefault("visual_entity_definition_corrections", []).append({
+                            "request_id": request_id, "entity_type": description.entity_type,
+                            "reason": "template_crop_area_included_in_component_bounds",
+                            "template_area": template_area,
+                            "previous_min_area": description.min_area,
+                            "previous_max_area": description.max_area,
+                            "min_area": normalized_min, "max_area": normalized_max,
+                        })
+                        description = replace(description, min_area=normalized_min,
+                                              max_area=normalized_max)
                 descriptions.append(description)
             except (TypeError, ValueError) as exc:
                 self.metrics.setdefault("visual_entity_validation_errors", []).append({
                     "request_id": request_id, "entity_index": index,
                     "reason": str(exc)[:200]})
         return descriptions
+
+    def _preserve_satisfied_entity_definitions(
+            self, descriptions: list[VisualEntityDescription]) -> list[VisualEntityDescription]:
+        """Keep validated same-role definitions stable while filling missing roles."""
+        missing_roles = set(self._missing_entity_discovery_roles())
+        existing_by_type = {item.entity_type: item for item in self.visual_entity_descriptions}
+        retained = []
+        preserved_types = []
+        for item in descriptions:
+            existing = existing_by_type.get(item.entity_type)
+            if (existing is not None and item.semantic_role not in missing_roles and
+                    existing.semantic_role == item.semantic_role):
+                preserved_types.append(item.entity_type)
+                continue
+            retained.append(item)
+        if preserved_types:
+            self.metrics.setdefault("visual_entity_definition_preserved", []).append({
+                "entity_types": preserved_types,
+                "reason": "targeted_discovery_preserves_satisfied_role_definition"})
+        return retained
 
     def _evaluate_active_reusable_behavior(self, observation: HarnessObservation,
                                            scene_id: str | None,
@@ -7102,10 +7173,23 @@ class HybridHarness:
                     continue
             if parsed_entities:
                 self.configure_visual_entities(parsed_entities, merge=True)
+                registered_at = time.monotonic()
+                discovery_timing = {
+                    "registered_at_monotonic_s": registered_at,
+                    "response_to_registration_s": max(0.0,
+                        registered_at - proposal.created_at_monotonic_s),
+                    "source_observation_id": source_observation,
+                    "request_id": proposal.request.request_id,
+                }
+                self.metrics.setdefault("entity_discovery_registration_events", []).append({
+                    **discovery_timing,
+                    "entity_types": [item.entity_type for item in parsed_entities],
+                })
                 writer = getattr(self, "trace_writer", None)
                 if writer is not None:
                     writer.emit("visual.entities_discovered", {
                         "entity_types": [item.entity_type for item in parsed_entities],
+                        **discovery_timing,
                     "detectors": [{
                         "entity_type": item.entity_type,
                         "semantic_role": item.semantic_role,
@@ -8052,7 +8136,8 @@ class HybridHarness:
                                     if isinstance(entity_definitions, list) else 0,
                                 "warnings": warnings,
                                 "source_observation_id": request.observation_id,
-                            }, elapsed_s=observation.t,
+                                "response_adapted_at_monotonic_s": time.monotonic(),
+                            },
                                 correlations={"request_id": request.request_id,
                                     "observation_id": request.observation_id})
                         elif isinstance(raw_v7, dict):
@@ -8107,6 +8192,7 @@ class HybridHarness:
                             raw_entities = raw_v7.pop("visual_entities", [])
                             if not isinstance(raw_entities, list):
                                 raw_entities = []
+                            entity_response_received_s = time.monotonic()
                             validation_error_start = len(self.metrics.get(
                                 "visual_entity_validation_errors", ()))
                             source_pointer_normalized = None
@@ -8129,8 +8215,11 @@ class HybridHarness:
                                 source_screenshot=request.source_screenshot_path or "",
                                 request_id=request.request_id,
                                 source_pointer_normalized=source_pointer_normalized)
+                            visual_entity_descriptions = self._preserve_satisfied_entity_definitions(
+                                visual_entity_descriptions)
                             validation_errors = list(self.metrics.get(
                                 "visual_entity_validation_errors", ()))[validation_error_start:]
+                            entity_validation_completed_s = time.monotonic()
                             if trace_writer is not None:
                                 trace_writer.emit("capability.entity_discovery", {
                                     "request_id": request.request_id,
@@ -8141,7 +8230,11 @@ class HybridHarness:
                                     "validation_errors": validation_errors[:6],
                                     "outcome": ("validated" if visual_entity_descriptions else
                                         "empty_or_rejected"),
-                                }, elapsed_s=observation.t,
+                                    "response_received_at_monotonic_s": entity_response_received_s,
+                                    "validation_completed_at_monotonic_s": entity_validation_completed_s,
+                                    "inference_to_validation_s": max(0.0,
+                                        entity_validation_completed_s - entity_response_received_s),
+                                },
                                     correlations={"request_id": request.request_id,
                                         "observation_id": request.observation_id}, critical=True)
                         objective_model = None

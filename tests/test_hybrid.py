@@ -306,6 +306,47 @@ def test_v82_default_capabilities_route_mechanics_discovery_for_minimal_profile(
     assert harness._select_v81c_request_type(observation) == "controller_development"
 
 
+def test_missing_player_entity_discovery_outranks_routine_coaching():
+    from harnesses.base import HarnessObservation
+    from harnesses.hybrid import HybridHarness
+
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    harness.lifecycle_manager.state = "active"
+    harness.objective_reward_mode = "disabled"
+    harness._objective_init_attempts = 5
+    harness._entity_discovery_attempts = 0
+    harness.strategic_state["objective_model"] = {"current_id": "primary"}
+    observation = HarnessObservation(0, 0.0, episode_id="episode", observation_id="obs",
+        screenshot_path="fresh-frame.jpg")
+    assert "player" in harness._missing_entity_discovery_roles()
+    assert harness._select_v81c_request_type(observation) == "entity_discovery"
+    assert harness._last_capability_route_reason == "missing player tracking definition"
+
+
+def test_missing_player_discovery_retries_promptly_after_low_yield_response():
+    from harnesses.base import HarnessObservation
+    from harnesses.hybrid import HybridHarness
+
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    harness.lifecycle_manager.state = "active"
+    harness.objective_reward_mode = "disabled"
+    harness._objective_init_attempts = 5
+    harness._entity_discovery_attempts = 1
+    harness._entity_discovery_last_request_s = 0.0
+    harness.strategic_state["objective_model"] = {"current_id": "primary"}
+    harness.metrics["strategic_request_outcomes"] = {"entity_discovery": [
+        {"request_id": "prior", "outcome": "empty_or_rejected"}]}
+    observation = HarnessObservation(0, 0.0, episode_id="episode", observation_id="fresh",
+        screenshot_path="fresh-frame.jpg")
+
+    # A still-required role should not inherit the diagnostic low-yield penalty
+    # or the long backoff used once useful entity definitions exist.
+    assert harness._select_v81c_request_type(observation) == "entity_discovery"
+    assert harness._last_capability_route_reason == "missing player tracking definition"
+
+
 def test_v83_minimal_profile_routes_mechanics_from_its_own_action_loop_events():
     from harnesses.vlm.temporal_memory import ActionEffect
     harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",

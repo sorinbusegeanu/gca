@@ -1941,6 +1941,7 @@ async def _run_game(
     evidence_pending_ids: set[int] = set()
     evidence_meta: dict[int, dict[str, Any]] = {}
     evidence_queue: list[tuple[int, int, Any, str, str]] = []
+    entity_evidence_samples: dict[str, tuple[float, tuple[float, float], int]] = {}
     evidence_sequence = itertools.count()
     evidence_worker_task: asyncio.Task | None = None
     latest_capture_result = None
@@ -3044,6 +3045,25 @@ async def _run_game(
                             source_frame_id = row.get("frame_id")
                             if source_frame_id is None:
                                 continue
+                            track_id = str(row.get("track_id") or
+                                f"{row.get('entity_type')}:{row.get('semantic_role')}")
+                            try:
+                                source_s = float(row.get("captured_at_monotonic_s"))
+                                centroid = tuple(float(value) for value in row.get("centroid", ()))
+                                if len(centroid) != 2 or not all(math.isfinite(value) for value in centroid):
+                                    continue
+                            except (TypeError, ValueError, OverflowError):
+                                continue
+                            previous = entity_evidence_samples.get(track_id)
+                            moved = (previous is not None and
+                                math.dist(previous[1], centroid) >= 20.0)
+                            reappeared = (previous is not None and
+                                previous[2] > 0 and int(row.get("missed_observations", 0)) == 0)
+                            time_sample = previous is None or source_s - previous[0] >= 2.5
+                            if not (previous is None or moved or reappeared or time_sample):
+                                continue
+                            entity_evidence_samples[track_id] = (source_s, centroid,
+                                int(row.get("missed_observations", 0)))
                             source_capture = ram_store.frame_capture(int(source_frame_id))
                             if source_capture is not None:
                                 queue_evidence(source_capture,

@@ -1,7 +1,7 @@
 """Episode-local visual entity descriptions and lightweight CPU tracking."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 import logging
 import re
@@ -129,7 +129,7 @@ class VisualTrack:
 
 class ObjectTracker:
     """Associate color components by nearest centroid, retaining brief occlusions."""
-    def __init__(self, *, max_distance: float = 64.0, max_missed: int = 3):
+    def __init__(self, *, max_distance: float = 64.0, max_missed: int = 8):
         self.max_distance = max_distance
         self.max_missed = max_missed
         self.tracks: dict[str, VisualTrack] = {}
@@ -141,6 +141,11 @@ class ObjectTracker:
         # viewport so moving entities do not disappear outside that seed ROI.
         self._template_global_search: set[str] = set()
         self._template_roi_misses: dict[str, int] = {}
+        # A discovered ROI is a seed, not a permanent visibility boundary.
+        # After two completed misses, component detectors search the full
+        # frame so moving entities can be reacquired outside their seed area.
+        self._component_global_search: set[str] = set()
+        self._component_roi_misses: dict[str, int] = {}
         self._component_progress: dict[str, dict[str, Any]] = {}
         self._detector_signature: str | None = None
         self._track_scene_id: str | None = None
@@ -154,6 +159,8 @@ class ObjectTracker:
         self._template_progress.clear()
         self._template_global_search.clear()
         self._template_roi_misses.clear()
+        self._component_global_search.clear()
+        self._component_roi_misses.clear()
         self._component_progress.clear()
         self._detector_signature = None
         self._track_scene_id = None
@@ -198,10 +205,55 @@ class ObjectTracker:
         detector_size = image.size
         if description.recognition_method in {"edges", "color"} and not (
                 description.recognition_method == "color" and not description.color_ranges):
-            return self._update_components(image, description,
+            component_description = description
+            if description.entity_type in self._component_global_search:
+                prior_rows = [track for track in self.tracks.values()
+                              if track.entity_type == description.entity_type]
+                if description.semantic_role == "player" and prior_rows:
+                    prior = max(prior_rows, key=lambda track: track.confidence)
+                    horizon = min(max(0.0, timestamp_s - prior.last_timestamp_s), 1.5)
+                    dx = prior.velocity[0] * horizon
+                    dy = prior.velocity[1] * horizon
+                    displacement = math.hypot(dx, dy)
+                    max_prediction = self.max_distance * .5
+                    if displacement > max_prediction:
+                        scale = max_prediction / displacement
+                        dx, dy = dx * scale, dy * scale
+                    predicted_x = prior.centroid[0] + dx
+                    predicted_y = prior.centroid[1] + dy
+                    radius = min(max(image.size) * .45,
+                        self.max_distance * (1.5 + min(prior.missed_observations, 5) * .75))
+                    left = max(0.0, predicted_x - radius) / image.width
+                    top = max(0.0, predicted_y - radius) / image.height
+                    right = min(float(image.width), predicted_x + radius) / image.width
+                    bottom = min(float(image.height), predicted_y + radius) / image.height
+                    component_description = replace(description,
+                        region=(left, top, max(1.0 / image.width, right-left),
+                                max(1.0 / image.height, bottom-top)))
+                elif description.semantic_role != "player":
+                    component_description = replace(description, region=None)
+            result = self._update_components(image, component_description,
                 observation_id=observation_id, timestamp_s=timestamp_s,
                 scene_id=scene_id, deadline_s=deadline_s, frame_id=frame_id,
                 definition_signature=definition_signature, geometry=geometry)
+            # Only completed detection passes reach here with a fresh source
+            # timestamp. Incomplete resumable work must not count as a miss.
+            # _update_components removes its state on completion; if it
+            # returned before completion, its per-detector state remains.
+            pending = description.entity_type in self._component_progress
+            if not pending:
+                visible = any(track.entity_type == description.entity_type and
+                              track.missed_observations == 0 for track in result)
+                if visible:
+                    self._component_global_search.add(description.entity_type)
+                    self._component_roi_misses.pop(description.entity_type, None)
+                elif (description.entity_type not in self._component_global_search and
+                      description.semantic_role != "player"):
+                    misses = self._component_roi_misses.get(description.entity_type, 0) + 1
+                    self._component_roi_misses[description.entity_type] = misses
+                    if misses >= 2:
+                        self._component_global_search.add(description.entity_type)
+            return result
         offset_x = offset_y = 0
         search_region = description.region
         if (description.recognition_method == "template" and
@@ -361,6 +413,12 @@ class ObjectTracker:
             return list(self.tracks.values())
         components = [component for component in progress["components"]
             if (description.max_area is None or component.area <= description.max_area)
+            # Edge masks can connect sparse outlines across large parts of a
+            # scene. Pixel count alone accepts these as small components even
+            # though their boxes plainly exceed the discovered entity scale.
+            and (description.max_area is None or
+                 (component.bbox[2] - component.bbox[0]) *
+                 (component.bbox[3] - component.bbox[1]) <= description.max_area * 4)
             and self._shape_matches(component, description.shape,
                 require_fill=description.recognition_method == "color")]
         source_timestamp_s = float(progress["source_timestamp_s"])
@@ -730,16 +788,77 @@ class ObjectTracker:
                    observation_id: str, timestamp_s: float,
                    offset_x: int = 0, offset_y: int = 0,
                    frame_id: str | int | None = None) -> list[VisualTrack]:
+        # A player semantic describes one controlled entity. Component masks
+        # often split its sprite into several colored fragments and may also
+        # match unrelated pixels elsewhere after a full-frame reacquisition.
+        # Keep a single detection: follow the predicted prior position when
+        # available, otherwise prefer the largest well-formed component.
+        if description.semantic_role == "player" and len(components) > 1:
+            prior_rows = [track for track in self.tracks.values()
+                          if track.entity_type == description.entity_type]
+            if prior_rows:
+                prior = max(prior_rows, key=lambda track: track.confidence)
+                horizon = min(max(0.0, timestamp_s - prior.last_timestamp_s), 1.5)
+                dx = prior.velocity[0] * horizon
+                dy = prior.velocity[1] * horizon
+                displacement = math.hypot(dx, dy)
+                max_prediction = self.max_distance * .5
+                if displacement > max_prediction:
+                    scale = max_prediction / displacement
+                    dx, dy = dx * scale, dy * scale
+                predicted = (prior.centroid[0] + dx, prior.centroid[1] + dy)
+                nearest = min(components, key=lambda component: math.dist(
+                    (component.centroid[0] + offset_x, component.centroid[1] + offset_y),
+                    predicted))
+                if math.dist((nearest.centroid[0] + offset_x,
+                              nearest.centroid[1] + offset_y), predicted) <= self.max_distance:
+                    components = [nearest]
+                else:
+                    # Never jump an established player identity to an
+                    # unrelated same-color component. Keep the prior track
+                    # temporarily missed and let bounded rediscovery provide
+                    # a fresh seed if the player reappears elsewhere.
+                    components = []
+            else:
+                components = [max(components, key=lambda item: (item.area, item.confidence))]
+        # Match globally by predicted centroid, rather than letting component
+        # scan order decide which prior identity gets the nearest detection.
         remaining = set(self.tracks)
         updated: dict[str, VisualTrack] = {}
+        prepared = []
         for component in components:
             cx, cy = component.centroid[0] + offset_x, component.centroid[1] + offset_y
             bbox = (component.bbox[0] + offset_x, component.bbox[1] + offset_y,
                     component.bbox[2] + offset_x, component.bbox[3] + offset_y)
-            candidates = [(math.dist((cx, cy), self.tracks[key].centroid), key)
-                          for key in remaining]
-            distance, track_id = min(candidates, default=(float("inf"), ""))
-            prior = self.tracks.get(track_id) if distance <= self.max_distance else None
+            prepared.append((component, cx, cy, bbox))
+        pairs = []
+        for component_index, (_component, cx, cy, _bbox) in enumerate(prepared):
+            for track_id in remaining:
+                prior_track = self.tracks[track_id]
+                dt = max(0.0, timestamp_s - prior_track.last_timestamp_s)
+                # Cap prediction horizon so a long occlusion cannot project a
+                # track arbitrarily far across the screen.
+                horizon = min(dt, 1.5)
+                dx = prior_track.velocity[0] * horizon
+                dy = prior_track.velocity[1] * horizon
+                displacement = math.hypot(dx, dy)
+                max_prediction = self.max_distance * .5
+                if displacement > max_prediction:
+                    scale = max_prediction / displacement
+                    dx, dy = dx * scale, dy * scale
+                predicted = (prior_track.centroid[0] + dx, prior_track.centroid[1] + dy)
+                distance = math.dist((cx, cy), predicted)
+                pairs.append((distance, component_index, track_id))
+        assignments: dict[int, tuple[float, str]] = {}
+        assigned_tracks: set[str] = set()
+        for distance, component_index, track_id in sorted(pairs):
+            if distance > self.max_distance or component_index in assignments or track_id in assigned_tracks:
+                continue
+            assignments[component_index] = (distance, track_id)
+            assigned_tracks.add(track_id)
+        for component_index, (component, cx, cy, bbox) in enumerate(prepared):
+            distance, track_id = assignments.get(component_index, (float("inf"), ""))
+            prior = self.tracks.get(track_id) if track_id else None
             if prior:
                 dt = max(1e-3, timestamp_s - prior.last_timestamp_s)
                 velocity = ((cx - prior.centroid[0]) / dt, (cy - prior.centroid[1]) / dt)
