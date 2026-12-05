@@ -513,8 +513,10 @@ def test_eligible_request_wait_ages_while_inference_is_running(monkeypatch):
     assert harness._strategic_request_eligible_since["entity_discovery"] == first_eligible_at
     assert now[0] - first_eligible_at == 25.0
     harness.visual_entity_descriptions = [
-        SimpleNamespace(entity_type="avatar", semantic_role="player"),
-        SimpleNamespace(entity_type="ore", semantic_role="resource")]
+        SimpleNamespace(entity_type="avatar", semantic_role="player",
+            evidence="Controllable blue character"),
+        SimpleNamespace(entity_type="ore", semantic_role="resource",
+            evidence="Visible red crystal")]
     now[0] += 1.0
     harness._refresh_strategic_request_eligibility(first_observation)
     assert "entity_discovery" not in harness._strategic_request_eligible_since
@@ -601,11 +603,11 @@ def test_entity_discovery_requires_active_lifecycle_and_both_required_roles(monk
     assert harness._select_v81c_request_type(None) == "entity_discovery"
 
     harness.visual_entity_descriptions = [SimpleNamespace(entity_type="avatar",
-        semantic_role="player")]
+        semantic_role="player", evidence="Controllable character")]
     assert harness._visual_entity_refinement_due()
     assert harness._missing_entity_discovery_roles() == ["actionable"]
     harness.visual_entity_descriptions.append(SimpleNamespace(entity_type="crystal",
-        semantic_role="resource"))
+        semantic_role="resource", evidence="Visible crystal"))
     assert harness._missing_entity_discovery_roles() == []
     assert not harness._visual_entity_refinement_due()
 
@@ -618,16 +620,48 @@ def test_partial_entity_discovery_preserves_accepted_definitions_for_retry():
         capabilities={"entity_discovery": True, "entity_tracking": False})
     player = VisualEntityDescription("avatar", "player", min_area=4,
         source_observation_id="ep:1", region=(.1, .1, .2, .2),
-        recognition_method="edges", max_area=500)
+        recognition_method="edges", max_area=500, evidence="Controllable blue character")
     resource = VisualEntityDescription("crystal", "resource", min_area=4,
         source_observation_id="ep:2", region=(.2, .2, .2, .2),
-        recognition_method="edges", max_area=500)
+        recognition_method="edges", max_area=500, evidence="Visible crystal")
     harness.configure_visual_entities([player])
     harness.configure_visual_entities([resource], merge=True)
     assert {item.entity_type for item in harness.visual_entity_descriptions} == {
         "avatar", "crystal"}
     assert not harness._visual_entity_refinement_due()
     assert harness.visual_entity_trackers == {}
+
+
+def test_entity_discovery_rejects_cursor_as_player_and_keeps_role_missing():
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
+        capabilities={"entity_discovery": True, "entity_tracking": False})
+    raw = [{"entity_type": "reticle", "semantic_role": "player",
+        "source_observation_id": "ep:1", "visual_evidence": "Four-corner marker crosshair at screen center",
+        "recognition_method": "edges", "search_region": [.45, .45, .1, .1],
+        "min_area": 4, "max_area": 500, "applicability": {}}]
+    accepted = harness._validate_visual_entity_discovery(raw, observation_id="ep:1",
+        source_screenshot="unused.png", request_id="request-1")
+    assert accepted == []
+    assert harness._missing_entity_discovery_roles() == ["player", "actionable"]
+    assert "cursor/selection marker" in harness.metrics["visual_entity_validation_errors"][-1]["reason"]
+
+
+def test_entity_discovery_rejects_player_template_over_known_source_pointer():
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
+        capabilities={"entity_discovery": True, "entity_tracking": False})
+    raw = {"entity_type": "core", "semantic_role": "player", "source_observation_id": "ep:2",
+        "visual_evidence": "Distinct blue Core structure with a visible round body",
+        "recognition_method": "template", "search_region": [.48, .48, .04, .04],
+        "template_region": [.48, .48, .04, .04], "min_area": 4, "max_area": 500,
+        "applicability": {"lifecycle_states": ["active"]}}
+    assert harness._validate_visual_entity_discovery([raw], observation_id="ep:2",
+        source_screenshot="frame.jpg", source_pointer_normalized=(.5, .5)) == []
+    assert "source-frame mouse pointer" in harness.metrics["visual_entity_validation_errors"][-1]["reason"]
+    raw["search_region"] = [.7, .4, .1, .1]
+    raw["template_region"] = [.7, .4, .1, .1]
+    found = harness._validate_visual_entity_discovery([raw], observation_id="ep:2",
+        source_screenshot="frame.jpg", source_pointer_normalized=(.5, .5))
+    assert len(found) == 1
 
 
 def test_reserved_coaching_slot_is_not_replaced_by_strategy_reassessment():

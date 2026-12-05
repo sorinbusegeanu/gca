@@ -338,7 +338,7 @@ V81C_PROMPTS = {
     "rejection_investigation": "Inspect the current screenshot and recent physically executed actions with their observed effects. Identify only explicit visible indicators that an action was rejected. For each indicator, report its localized screen region, meaning, and the associated action only when evidence supports attribution. Do not infer rejection from lack of progress alone. Return visual findings; do not recommend or execute actions.",
     "objective_understanding": "Use the public instructions and first informative screenshot to initialize gameplay immediately. Return a compact objective_model with the primary objective, the most useful immediate intermediate objective, visible progress-indicator claims, resources and constraints. Also return initial_guidance with one actionable sub-objective, a concise approach and only supplied candidate IDs. List up to three essential mechanics hypotheses as unconfirmed hypotheses, never as facts. Cite screenshot claims with the exact current observation ID and public-instruction claims with public_instruction. Preserve established identities. Never use evaluator scores.",
     "indicator_discovery": "Use the accepted objectives, public instructions and current screenshot. Find visible HUD or playfield indicators whose changes show objective progress, setbacks, or terminal outcomes. Return progress_indicators using the supplied schema. Each region is [x,y,width,height] normalized to 0..1. objective_id must be 'primary' or an ID present in the accepted objective model. Use numeric_ocr for numeric/proportional/count values, color_fill for numeric/proportional bars, connected_components for counts, spatial_measurement for spatial values, visual_template for boolean/categorical/event states, and region_change only for explicitly objective-related transitions. Use a supported reward_direction for the value_type. Give concise visual evidence and current observation provenance where the schema requests it. Never use evaluator scores. Return an empty list only when no visible, measurable indicator can be identified; do not invent values or controls.",
-    "entity_discovery": "Inspect the current active-gameplay screenshot and public game controls. Describe at most six visually distinctive entities useful for objective progress, survival, or interaction. The registry must include a player and at least one actionable entity (target, resource, threat, interactable, or objective); prioritize whichever required role is listed as missing. Preserve accurate previously accepted descriptions and correct any supplied validation feedback. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible distinguishing characteristics, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. Both search_region and template_region use normalized [x, y, width, height] coordinates relative to the full screenshot. x and y are in [0,1); width and height must be positive; x + width and y + height must each be <= 1. In applicability, use exact current scene IDs and lifecycle_states only from unknown, uncertain, title, overlay, loading, active, failure, success, recovery, recovery_exhausted; this request is for active gameplay, so use active. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give a valid template_region in this screenshot. Do not invent entities or use evaluator state.",
+    "entity_discovery": "Inspect the current active-gameplay screenshot and public game controls. Describe at most six visually distinctive entities useful for objective progress, survival, or interaction. The registry must include a player and at least one actionable entity (target, resource, threat, interactable, or objective); prioritize whichever required role is listed as missing. Identify the controllable character/object from the public controls and visible gameplay evidence. Do not call a mouse cursor, crosshair, reticle, hover highlight, or selection marker the player. For an actionable role, identify a specific visible object or object class that the instructions say can be acted on; do not label an entire terrain/background region as a single target without explaining its actionability. Preserve accurate previously accepted descriptions and correct supplied validation feedback. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible distinguishing characteristics, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. Both search_region and template_region use normalized [x, y, width, height] coordinates relative to the full screenshot. x and y are in [0,1); width and height must be positive; x + width and y + height must each be <= 1. In applicability, use exact current scene IDs and lifecycle_states only from unknown, uncertain, title, overlay, loading, active, failure, success, recovery, recovery_exhausted; this request is for active gameplay, so use active. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give a valid template_region in this screenshot. Do not invent entities or use evaluator state.",
     "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable predicate: indicator_change (increase/decrease/change), target_state, entity_appearance, entity_disappearance, entity_movement (minimum distance), rejection, or lifecycle_transition. State the expected outcome and bounded observation window. Proposed actions are not evidence until the candidate's physical dispatch is observed; unavailable evidence must remain uncertain.",
     "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. When useful, also return one compact reusable_behavior configuration (follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction, or follow_path) tied to a currently recognized entity or visible region, with only documented controls and measurable completion/failure predicates. Include a program_definition with its objective, expected visible progress, applicability, and completion/failure predicates. Omit either definition when evidence is insufficient. Ground proposals in the current screenshot, available controls and established action effects. Return the execution program and expected observable outcome.",
     "strategy_reassessment": V85_STRATEGY_REASSESSMENT_PROMPT,
@@ -2606,6 +2606,9 @@ class HybridHarness:
                     "current_source_observation_id": observation.observation_id,
                     "current_scene_id": self.scene_id,
                     "source_lifecycle_state": self.lifecycle_manager.state,
+                    "source_pointer": (getattr(observation, "held_state", None) or {}).get("pointer"),
+                    "viewport_size": [getattr(self._game, "width", None),
+                        getattr(self._game, "height", None)],
                     "allowed_lifecycle_states": ["unknown", "uncertain", "title", "overlay",
                         "loading", "active", "failure", "success", "recovery",
                         "recovery_exhausted"],
@@ -2622,7 +2625,9 @@ class HybridHarness:
                         "The required roles are player and at least one actionable role "
                         "(target, resource, threat, interactable, or objective). Discover the "
                         "missing_required_roles from this exact active screenshot; preserve existing "
-                        "validated definitions."),
+                        "validated definitions. The source_pointer is the known cursor position: "
+                        "do not use its cursor/hover-highlight region as the player; the player must "
+                        "be a distinct visible entity elsewhere in the screenshot."),
                     "refinement_reason": "missing or unreliable relevant tracks"},
                     ensure_ascii=False, separators=(",", ":"))))
         if request_type == "minimal_coaching" and self.objective_reward_mode == "coach":
@@ -5965,10 +5970,18 @@ class HybridHarness:
         return hashlib.sha256(repr(signature).encode("utf-8")).hexdigest()[:20]
 
     def _missing_entity_discovery_roles(self) -> list[str]:
+        pointer_terms = ("cursor", "crosshair", "reticle", "pointer", "hover marker",
+                         "selection marker", "four-corner marker")
+        descriptions = list(self.visual_entity_descriptions)
         roles = {str(getattr(item, "semantic_role", "")).strip().lower()
-                 for item in self.visual_entity_descriptions}
+                 for item in descriptions}
         missing = []
-        if "player" not in roles:
+        grounded_players = [item for item in descriptions
+            if str(getattr(item, "semantic_role", "")).strip().lower() == "player"
+            and str(getattr(item, "evidence", "")).strip()
+            and not any(term in str(getattr(item, "evidence", "")).lower()
+                        for term in pointer_terms)]
+        if not grounded_players:
             missing.append("player")
         actionable = {"target", "resource", "threat", "interactable", "objective"}
         if not roles.intersection(actionable):
@@ -5988,17 +6001,34 @@ class HybridHarness:
 
     def _validate_visual_entity_discovery(self, raw_entities: Any, *,
             observation_id: str, source_screenshot: str,
-            request_id: str | None = None) -> list[VisualEntityDescription]:
+            request_id: str | None = None,
+            source_pointer_normalized: tuple[float, float] | None = None) -> list[VisualEntityDescription]:
         """Validate a focused VLM discovery response against its source frame."""
         if not isinstance(raw_entities, list):
             self.metrics.setdefault("visual_entity_validation_errors", []).append({
                 "request_id": request_id, "reason": "visual_entities must be an array"})
             return []
         descriptions = []
+        pointer_terms = ("cursor", "crosshair", "reticle", "pointer", "hover marker",
+                         "selection marker", "four-corner marker")
         for index, item in enumerate(raw_entities[:6]):
             try:
-                descriptions.append(VisualEntityDescription.from_mapping(item,
-                    observation_id=observation_id, source_screenshot=source_screenshot))
+                description = VisualEntityDescription.from_mapping(item,
+                    observation_id=observation_id, source_screenshot=source_screenshot)
+                if (description.semantic_role == "player" and
+                        any(term in description.evidence.lower() for term in pointer_terms)):
+                    raise ValueError("player description identifies a cursor/selection marker, not a grounded entity")
+                if (description.semantic_role == "player" and source_pointer_normalized is not None
+                        and description.template_region is not None):
+                    px, py = source_pointer_normalized
+                    x, y, width, height = description.template_region
+                    # The rendered cursor glyph can extend beyond its event
+                    # coordinate, so reject templates within a small viewport
+                    # margin of the known source-frame pointer.
+                    margin = .025
+                    if x - margin <= px <= x + width + margin and y - margin <= py <= y + height + margin:
+                        raise ValueError("player template overlaps the source-frame mouse pointer/hover target")
+                descriptions.append(description)
             except (TypeError, ValueError) as exc:
                 self.metrics.setdefault("visual_entity_validation_errors", []).append({
                     "request_id": request_id, "entity_index": index,
@@ -8013,10 +8043,26 @@ class HybridHarness:
                                 raw_entities = []
                             validation_error_start = len(self.metrics.get(
                                 "visual_entity_validation_errors", ()))
+                            source_pointer_normalized = None
+                            held_state = getattr(observation, "held_state", None) or {}
+                            pointer = held_state.get("pointer") if isinstance(held_state, dict) else None
+                            viewport_width = getattr(self._game, "width", None)
+                            viewport_height = getattr(self._game, "height", None)
+                            try:
+                                if (isinstance(pointer, (list, tuple)) and len(pointer) == 2 and
+                                        viewport_width and viewport_height):
+                                    pointer_x, pointer_y = float(pointer[0]), float(pointer[1])
+                                    if math.isfinite(pointer_x) and math.isfinite(pointer_y):
+                                        source_pointer_normalized = (
+                                            pointer_x / float(viewport_width),
+                                            pointer_y / float(viewport_height))
+                            except (TypeError, ValueError, OverflowError):
+                                source_pointer_normalized = None
                             visual_entity_descriptions = self._validate_visual_entity_discovery(
                                 raw_entities, observation_id=request.observation_id,
                                 source_screenshot=request.source_screenshot_path or "",
-                                request_id=request.request_id)
+                                request_id=request.request_id,
+                                source_pointer_normalized=source_pointer_normalized)
                             validation_errors = list(self.metrics.get(
                                 "visual_entity_validation_errors", ()))[validation_error_start:]
                             if trace_writer is not None:

@@ -221,6 +221,11 @@ def _evidence_priority(reason: str, capture: Any, observation_id: str) -> int:
         return 70
     if reason == "controller_failure_or_handoff":
         return 80
+    if reason == "entity_discovery_source":
+        # Keep the exact frame used to validate durable discovery definitions.
+        # It may displace ordinary visual samples but remains below final and
+        # initial episode states.
+        return 95
     return 10
 
 
@@ -2881,6 +2886,11 @@ async def _run_game(
                     significant_reason = "controller_failure_or_handoff"
                 elif trace.get("proposal_id"):
                     significant_reason = "strategic_decision"
+                request_routes = harness.metrics.get("capability_request_routes", ())
+                latest_route = request_routes[-1] if request_routes else {}
+                if (latest_route.get("request_type") == "entity_discovery" and
+                        latest_route.get("observation_id") == observation.observation_id):
+                    significant_reason = "entity_discovery_source"
                 if significant_reason:
                     queue_evidence(capture_result, observation.observation_id, significant_reason)
             if decision.model_request and not isinstance(harness, HybridHarness):

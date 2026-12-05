@@ -42,6 +42,7 @@ from gca.gga_benchmark import (
     should_defer_finite_cpu_action,
     input_event_confirms_action_dispatch,
     attach_physical_input_origin,
+    _evidence_priority,
 )
 
 
@@ -66,6 +67,14 @@ def test_ram_screenshot_store_is_write_on_demand_pinned_and_thread_safe():
         finally:
             store.close()
     asyncio.run(scenario())
+
+
+def test_entity_discovery_source_screenshot_outranks_ordinary_evidence():
+    capture = SimpleNamespace(metadata={"frame_id": 7})
+    assert _evidence_priority("entity_discovery_source", capture, "episode:7") == 95
+    assert _evidence_priority("action_rejection_or_learning", capture, "episode:8") < 95
+    assert _evidence_priority("initial_state", capture, "episode:0") == 100
+    assert _evidence_priority("final_state", capture, "episode:9") > 95
 
 
 def test_priority_evidence_victim_and_physical_tactical_dispatch_deduplication():
