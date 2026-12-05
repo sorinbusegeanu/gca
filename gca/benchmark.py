@@ -479,7 +479,7 @@ def parser() -> argparse.ArgumentParser:
                         help="V7 periodic strategic reassessment interval")
     result.add_argument("--strategic-context-token-budget", type=int, default=32768,
                         help="approximate V7 prompt context budget including image/output allowance")
-    result.add_argument("--hybrid-response-mode", choices=("strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "native-qwen", "compact-structured", "v7-coaching", "v7.1-coaching", "v8.0-coaching"), default=None,
+    result.add_argument("--hybrid-response-mode", choices=("strategic", "macro-first", "v5-structured", "v5.1-structured", "v6-structured", "native-qwen", "compact-structured", "v7-coaching", "v7.1-coaching", "v8.0-coaching", "v8.1-coaching", "v8.1b-coaching", "v8.1c-coaching"), default=None,
                         help="versioned hybrid response contract; v5-structured uses a dedicated schema tool response")
     result.add_argument("--objective-reward-mode", choices=("disabled", "observe", "learn", "coach"),
                         default=None, help="V8.2 objective reward capability mode")

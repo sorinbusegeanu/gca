@@ -58,6 +58,10 @@ class LifecycleDecision:
     evidence: tuple[str, ...] = ()
     control_required: bool = False
     escalate: bool = False
+    # OCR findings belong to the immutable source frame. They can describe a
+    # short-lived source state without overriding the current state selected
+    # from newer evidence.
+    source_recognition: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -552,6 +556,11 @@ class VisualLifecycleManager:
     RETRY_BACKOFF_S = 1.0
     TRANSITION_GRACE_S = 1.0
     OCR_MAX_AGE_S = 2.0
+    OCR_CURRENT_MAX_AGE_S = 0.45
+    OCR_STARTUP_WINDOW_S = 5.0
+    OCR_STARTUP_INTERVAL_S = 0.20
+    OCR_UNRESOLVED_INTERVAL_S = 0.35
+    OCR_STEADY_INTERVAL_S = 0.75
     OWNERSHIP_LIMIT_S = 5.0
     DISPATCH_CONFIRMATION_S = 0.45
     LIFECYCLE_CONFLICT_MARGIN = 0.035
@@ -669,7 +678,9 @@ class VisualLifecycleManager:
     def _canonical(key: str) -> str:
         return normalize_key(key) or key
 
-    def _consume_ocr(self, observation, scene_id: str | None, now: float, features=None) -> None:
+    def _consume_ocr(self, observation, scene_id: str | None, now: float, features=None
+                     ) -> _OcrResult | None:
+        completed: _OcrResult | None = None
         if self._task is not None and self._task.done():
             source = self._task_source or (None, None, None, True, None, None, None, None, None)
             # Older callers/tests may have queued the pre-frame-provenance tuple.
@@ -680,7 +691,8 @@ class VisualLifecycleManager:
                 text = self._task.result()
             except Exception:
                 text = ""
-            self._text_source = _OcrResult(text, *source)
+            completed = _OcrResult(text, *source)
+            self._text_source = completed
             self._text = text
             self._task = None
             self._task_source = None
@@ -711,8 +723,14 @@ class VisualLifecycleManager:
                     visual_distance > 0.12):
                 self._text = ""
                 self._text_source = None
+        if observation.t <= self.OCR_STARTUP_WINDOW_S:
+            ocr_interval = self.OCR_STARTUP_INTERVAL_S
+        elif self.state in {"unknown", "uncertain", "loading", "title"}:
+            ocr_interval = self.OCR_UNRESOLVED_INTERVAL_S
+        else:
+            ocr_interval = self.OCR_STEADY_INTERVAL_S
         if (self.ocr_executable and path and self._task is None and
-                now - self._last_ocr_schedule >= 0.5):
+                now - self._last_ocr_schedule >= ocr_interval):
             # Lifecycle observation is also used directly by synchronous
             # offline callers and unit tests.  Only create the worker
             # coroutine when an event loop owns the asynchronous OCR task.
@@ -722,7 +740,7 @@ class VisualLifecycleManager:
             try:
                 asyncio.get_running_loop()
             except RuntimeError:
-                return
+                return completed
             self._task_source = (getattr(observation, "observation_id", None),
                                  getattr(frame, "frame_id", None), captured,
                                  timestamp_uncertain,
@@ -733,6 +751,7 @@ class VisualLifecycleManager:
                                      getattr(observation, "screenshot_path", None) or "") or None)
             self._task = asyncio.create_task(asyncio.to_thread(_ocr_image, path, self.ocr_executable))
             self._last_ocr_schedule = now
+        return completed
 
     @property
     def recovery_program_running(self) -> bool:
@@ -895,7 +914,8 @@ class VisualLifecycleManager:
         scene_id = scene_id or getattr(observation, "scene_id", None)
         self._observe_recovery_program(observation)
         self._confirm_pending_dispatch(observation)
-        self._consume_ocr(observation, scene_id, now, features)
+        completed_ocr = self._consume_ocr(observation, scene_id, now, features)
+        current_capture, capture_uncertain, current_frame = self._capture_metadata(observation)
         controls = {self._canonical(str(key)) for key in allowed_keys}
         lifecycle = {self._canonical(str(key)) for key in lifecycle_keys}
         instructions = str(public_instructions)
@@ -905,12 +925,33 @@ class VisualLifecycleManager:
             not ocr_source.capture_timestamp_uncertain and
             (ocr_source.episode_id is None or ocr_source.episode_id == observation.episode_id) and
             ocr_source.scene_id == scene_id)
+        source_recognition = None
+        if completed_ocr is not None:
+            source_state = self.classify_text(completed_ocr.text)
+            source_capture = completed_ocr.captured_at_monotonic_s
+            source_is_current_episode = (completed_ocr.episode_id is None or
+                                         completed_ocr.episode_id == observation.episode_id)
+            if (source_state is not None and source_capture is not None and
+                    math.isfinite(float(source_capture)) and source_is_current_episode):
+                source_recognition = {
+                    "state": source_state,
+                    "source_observation_id": completed_ocr.observation_id,
+                    "source_frame_id": completed_ocr.frame_id,
+                    "source_capture_monotonic_s": float(source_capture),
+                    "source_capture_timestamp_uncertain": completed_ocr.capture_timestamp_uncertain,
+                    "source_episode_id": completed_ocr.episode_id,
+                    "source_scene_id": completed_ocr.scene_id,
+                    "source_screenshot": completed_ocr.screenshot_reference,
+                    "recognized_at_monotonic_s": now,
+                }
         # OCR can finish after a newer lifecycle input was dispatched. Its
         # classification remains diagnostic, but cannot verify that dispatch.
         ocr_after_dispatch = (self._last_dispatch_monotonic_s is None or
             ocr_timestamp_valid and ocr_capture >= self._last_dispatch_monotonic_s)
-        text_state = self.classify_text(self._text) if ocr_after_dispatch else None
-        current_capture, capture_uncertain, current_frame = self._capture_metadata(observation)
+        ocr_age = (float(current_capture) - float(ocr_capture)
+            if current_capture is not None and ocr_capture is not None else float("inf"))
+        ocr_fresh_for_current = (ocr_timestamp_valid and 0.0 <= ocr_age <= self.OCR_CURRENT_MAX_AGE_S)
+        text_state = self.classify_text(self._text) if ocr_after_dispatch and ocr_fresh_for_current else None
         ranked = []
         for item in visual_matches:
             if (item.get("kind") != "lifecycle" or
@@ -1119,7 +1160,6 @@ class VisualLifecycleManager:
         # separate input-free baseline comparison below rejects ordinary menu
         # animation and still requires distinct post-dispatch frames.
         screen_activity = bool(features is not None and
-            not bool(getattr(features, "static", False)) and
             float(getattr(features, "difference", 0.0) or 0.0) >= .004 and
             float(getattr(features, "changed_fraction", 0.0) or 0.0) >= .02)
         baseline = list(self._gameplay_activity_idle_baseline)
@@ -1393,7 +1433,8 @@ class VisualLifecycleManager:
                     self._ownership_timed_out or recovery_failed or (state != "active" and actionable and action is None))
         return LifecycleDecision(state, action, transition, recovery_failed,
             state_evidence_confidence,
-            tuple(evidence), control_required=control_required, escalate=escalate)
+            tuple(evidence), control_required=control_required, escalate=escalate,
+            source_recognition=source_recognition)
 
 
 class RejectionFeedback:

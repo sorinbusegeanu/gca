@@ -793,7 +793,7 @@ def test_low_amplitude_gameplay_motion_confirms_active_after_idle_baseline():
             "episode_id": "ep", "scene_id": "scene",
             "input_dispatch_monotonic_s": dispatch,
         },))
-        features = SimpleNamespace(perceptual_hash=f"frame-{index}", static=False,
+        features = SimpleNamespace(perceptual_hash=f"frame-{index}", static=True,
             difference=difference, changed_fraction=changed,
             motion_x=motion, motion_y=0.0,
             source_frame_id=index, source_capture_monotonic_s=capture,
@@ -825,6 +825,64 @@ def test_sync_lifecycle_observation_does_not_schedule_ocr_without_event_loop():
         captured_at_monotonic_s=time.monotonic())
     manager.observe(observation, scene_id="scene")
     assert manager._task is None
+
+
+def test_delayed_ocr_recognizes_original_source_state_without_overwriting_current(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from types import SimpleNamespace
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    import harnesses.lifecycle as lifecycle
+
+    async def run():
+        monkeypatch.setattr(lifecycle, "_ocr_image", lambda *_args: "Loading...")
+        manager = VisualLifecycleManager(ocr_executable="tesseract")
+        image = BytesIO()
+        Image.new("RGB", (80, 60), "black").save(image, format="JPEG")
+        captured = time.monotonic()
+        source_frame = preprocess_frame(CapturedFrame(31, "ep", captured, captured,
+            image.getvalue()))
+        source = replace(_observation(1), visual_frame=source_frame,
+            screenshot_path=None, captured_at_monotonic_s=captured,
+            capture_timestamp_uncertain=False)
+        manager.observe(source, features=SimpleNamespace(perceptual_hash="0000000000000000"),
+            scene_id="scene")
+        first_task = manager._task
+        assert first_task is not None
+        await first_task
+
+        later_capture = captured + .2
+        current_frame = preprocess_frame(CapturedFrame(32, "ep", later_capture, later_capture,
+            image.getvalue()))
+        current = replace(_observation(2), visual_frame=current_frame,
+            screenshot_path=None, captured_at_monotonic_s=later_capture,
+            capture_timestamp_uncertain=False)
+        # This startup cadence is intentionally faster than the steady-state
+        # OCR cadence while preserving one in-flight request.
+        manager._last_ocr_schedule = time.monotonic() - .3
+        result = manager.observe(current,
+            features=SimpleNamespace(perceptual_hash="ffffffffffffffff"), scene_id="scene")
+        assert result.source_recognition == {
+            "state": "loading",
+            "source_observation_id": "ep:1",
+            "source_frame_id": 31,
+            "source_capture_monotonic_s": captured,
+            "source_capture_timestamp_uncertain": False,
+            "source_episode_id": "ep",
+            "source_scene_id": "scene",
+            "source_screenshot": None,
+            "recognized_at_monotonic_s": result.source_recognition["recognized_at_monotonic_s"],
+        }
+        assert result.state == "uncertain"
+        assert manager._text == ""
+        assert manager._task is not None and manager._task is not first_task
+        manager._task.cancel()
+        try:
+            await manager._task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(run())
 
 
 def test_scene_change_invalidates_old_dispatch_and_new_scene_input_can_qualify():
