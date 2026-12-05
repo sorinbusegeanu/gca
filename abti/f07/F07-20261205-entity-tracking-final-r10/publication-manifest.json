@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "run_id": "F07-20261205-entity-tracking-final-r10",
+  "episode_id": "F07-20261205-entity-tracking-final-r10_r01_cavebots",
+  "source_directory": "/home/zodrak/gca/data/experiments/V1/F07-20261205-entity-tracking-final-r10",
+  "publication_status": "complete",
+  "sensitive_content_scan": "clean",
+  "raw_source_files_copied_byte_for_byte": [
+    "config.json",
+    "results.json",
+    "episodes/F07-20261205-entity-tracking-final-r10_r01_cavebots/trace.jsonl",
+    "episodes/F07-20261205-entity-tracking-final-r10_r01_cavebots/trace_metrics.json"
+  ],
+  "entity_discovery_request_count": 7,
+  "entity_discovery_source_screenshots_published": 7,
+  "missing_entity_discovery_source_screenshots": [],
+  "discovery_event_records": 65,
+  "files": [
+    {
+      "path": "codex-cli-warnings-and-inference-errors.txt",
+      "size_bytes": 855,
+      "sha256": "0e70635ab5992b4964888d3009377b44909f0a60478b4d7a606482ac1367ab12",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "config.json",
+      "size_bytes": 6148,
+      "sha256": "0b4a6f58d57e5f738d651ffb4708d41562c0e2b54f9c619868c780ba40ca43cb",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "entity-discovery-request-response-events.jsonl",
+      "size_bytes": 212213,
+      "sha256": "96534c051d4e55e55d18775e060c9e5eb0b98095099fdd15117efc850274ddd4",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "entity-discovery-source-screenshots/frame_00000344.jpg",
+      "size_bytes": 100307,
+      "sha256": "59d079fce7eedc593cf9dd29165e2375d97fcac92872fa49462458bf57281dc5",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "entity-discovery-source-screenshots/frame_00000552.jpg",
+      "size_bytes": 94961,
+      "sha256": "c8cdc83f8036d5e9f09c057032657c5fb33f1c85b4cf05451cb899d35fb44600",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "entity-discovery-source-screenshots/frame_00000756.jpg",
+      "size_bytes": 98344,
+      "sha256": "b741b2b4f71585fff01c849c9232e37c07f41ff71860f8f72c33a93e43b4fea3",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "entity-discovery-source-screenshots/frame_00000972.jpg",
+      "size_bytes": 92731,
+      "sha256": "164fc4747b1540a726f3e9d7f9463658fe29b60bcc7415c67fa7caae6a9b4f80",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "entity-discovery-source-screenshots/frame_00001220.jpg",
+      "size_bytes": 101858,
+      "sha256": "42f663c3d9ace5df06a8b6f1070368deed587143ccd8effdca480b8517203369",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "entity-discovery-source-screenshots/frame_00001624.jpg",
+      "size_bytes": 99507,
+      "sha256": "4f0f416cc5e872c9faf0fa0e05f05d188e7f7a7b4c1d7e9b2b9e7dd210975ceb",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "entity-discovery-source-screenshots/frame_00001867.jpg",
+      "size_bytes": 100040,
+      "sha256": "0cc0e9b4ee3b87c072cc0e45062fc00203c2b29dce7e12da1bfe0cde4b284c1a",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r10_r01_cavebots/trace.jsonl",
+      "size_bytes": 9300897,
+      "sha256": "373e4d636f3301b28621ef09f30ffd2ca6ad0dc2ea942d6952533ce362b1e9d5",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "episodes/F07-20261205-entity-tracking-final-r10_r01_cavebots/trace_metrics.json",
+      "size_bytes": 585,
+      "sha256": "347375b0a4d4a7688ac6a5e244ccafd6d4b08e7e05cdb751f6650c3e34823aa3",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "missing-discovery-source-screenshots.json",
+      "size_bytes": 20,
+      "sha256": "39c43a76f4a715e7ea263ae7301b02dc759abfcbdef29f8e78ee1f7462b6acd1",
+      "sensitive_scan": "clean"
+    },
+    {
+      "path": "results.json",
+      "size_bytes": 2113097,
+      "sha256": "e7f2195db8abd8449c7972c23bbea1ad7d994fabad6fa8d891ea990aed567647",
+      "sensitive_scan": "clean"
+    }
+  ]
+}
