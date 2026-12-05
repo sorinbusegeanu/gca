@@ -136,6 +136,11 @@ class ObjectTracker:
         self._next_id = 1
         self._id_namespace = uuid.uuid4().hex[:10]
         self._template_progress: dict[str, dict[str, Any]] = {}
+        # Discovery search regions describe where an entity was initially
+        # grounded. Once a template has been found, continue searching the
+        # viewport so moving entities do not disappear outside that seed ROI.
+        self._template_global_search: set[str] = set()
+        self._template_roi_misses: dict[str, int] = {}
         self._component_progress: dict[str, dict[str, Any]] = {}
         self._detector_signature: str | None = None
         self._track_scene_id: str | None = None
@@ -147,6 +152,8 @@ class ObjectTracker:
         self._next_id = 1
         self._id_namespace = uuid.uuid4().hex[:10]
         self._template_progress.clear()
+        self._template_global_search.clear()
+        self._template_roi_misses.clear()
         self._component_progress.clear()
         self._detector_signature = None
         self._track_scene_id = None
@@ -196,7 +203,11 @@ class ObjectTracker:
                 scene_id=scene_id, deadline_s=deadline_s, frame_id=frame_id,
                 definition_signature=definition_signature, geometry=geometry)
         offset_x = offset_y = 0
-        if description.region is not None:
+        search_region = description.region
+        if (description.recognition_method == "template" and
+                description.entity_type in self._template_global_search):
+            search_region = None
+        if search_region is not None:
             rx, ry, rw, rh = description.region
             if deadline_s is not None and time.perf_counter() >= deadline_s:
                 return list(self.tracks.values())
@@ -239,6 +250,18 @@ class ObjectTracker:
                 return []
             if timestamp_s - source_timestamp_s > .6:
                 return list(self.tracks.values())
+            if components:
+                self._template_global_search.add(description.entity_type)
+                self._template_roi_misses.pop(description.entity_type, None)
+            elif description.entity_type not in self._template_global_search:
+                # Discovery is asynchronous: by the time a definition is
+                # committed, its grounded search window can already be stale.
+                # After two complete misses, broaden the search so a moving
+                # player or target can be reacquired without another VLM call.
+                misses = self._template_roi_misses.get(description.entity_type, 0) + 1
+                self._template_roi_misses[description.entity_type] = misses
+                if misses >= 2:
+                    self._template_global_search.add(description.entity_type)
             return self._associate(components, description, source_observation_id,
                 source_timestamp_s, frame_id=progress.get("source_frame_id"))
         return list(self.tracks.values())
@@ -338,7 +361,8 @@ class ObjectTracker:
             return list(self.tracks.values())
         components = [component for component in progress["components"]
             if (description.max_area is None or component.area <= description.max_area)
-            and self._shape_matches(component, description.shape)]
+            and self._shape_matches(component, description.shape,
+                require_fill=description.recognition_method == "color")]
         source_timestamp_s = float(progress["source_timestamp_s"])
         source_observation_id = str(progress["source_observation_id"])
         source_frame_id = progress.get("source_frame_id")
@@ -351,7 +375,8 @@ class ObjectTracker:
             source_timestamp_s, offset_x, offset_y, frame_id=source_frame_id)
 
     @staticmethod
-    def _shape_matches(component: VisualComponent, shape: str) -> bool:
+    def _shape_matches(component: VisualComponent, shape: str, *,
+                       require_fill: bool = True) -> bool:
         if shape == "any":
             return True
         x0, y0, x1, y1 = component.bbox
@@ -359,13 +384,13 @@ class ObjectTracker:
         ratio = width / height
         occupancy = component.area / (width * height)
         if shape == "square":
-            return .7 <= ratio <= 1.43 and occupancy >= .45
+            return .7 <= ratio <= 1.5 and (not require_fill or occupancy >= .25)
         if shape == "horizontal":
             return ratio >= 1.5
         if shape == "vertical":
             return ratio <= 2 / 3
         if shape == "roundish":
-            return .75 <= ratio <= 1.33 and occupancy >= .45
+            return .65 <= ratio <= 1.5 and (not require_fill or occupancy >= .25)
         return False
 
     @staticmethod
@@ -655,7 +680,8 @@ class ObjectTracker:
             component = VisualComponent(area, (x,y,x+tw,y+th), (x+tw/2,y+th/2), similarity, (x,y))
             if (similarity >= description.template_threshold and
                     description.min_area <= area <= (description.max_area or width*height) and
-                    ObjectTracker._shape_matches(component, description.shape)):
+                    ObjectTracker._shape_matches(component, description.shape,
+                        require_fill=False)):
                 state["detections"].append(VisualComponent(area,
                     (x+offset_x,y+offset_y,x+tw+offset_x,y+th+offset_y),
                     (x+tw/2+offset_x,y+th/2+offset_y), similarity, (x+offset_x,y+offset_y)))

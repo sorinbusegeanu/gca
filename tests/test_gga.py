@@ -50,8 +50,10 @@ def test_ram_screenshot_store_is_write_on_demand_pinned_and_thread_safe():
     async def scenario():
         store = _RamScreenshotStore("episode-test", capacity=8)
         try:
-            frame = store.store(7, b"frame-data", ".jpg")
+            frame = store.store(7, b"frame-data", ".jpg", alias_frame_ids=(70,))
             assert not frame.exists()
+            aliased = store.frame_capture(70)
+            assert aliased is not None and aliased.compressed_data == b"frame-data"
             store.pin((frame,), "model-request")
             await asyncio.gather(*(store.materialize_paths((frame,)) for _ in range(4)))
             assert frame.read_bytes() == b"frame-data"
@@ -69,12 +71,89 @@ def test_ram_screenshot_store_is_write_on_demand_pinned_and_thread_safe():
     asyncio.run(scenario())
 
 
+def test_ram_screenshot_store_returns_source_frame_for_entity_audit():
+    store = _RamScreenshotStore("entity-audit", capacity=4)
+    try:
+        store.store(42, b"jpeg-frame", ".jpg")
+        capture = store.frame_capture(42)
+        assert capture is not None
+        assert capture.compressed_data == b"jpeg-frame"
+        assert capture.metadata["frame_id"] == 42
+        assert capture.metadata["episode_id"] == "entity-audit"
+        assert capture.path.suffix == ".jpg"
+        assert store.frame_capture(43) is None
+    finally:
+        store.close()
+
+
+def test_lean_decision_trace_preserves_entity_tracking_evidence(tmp_path, monkeypatch):
+    import gca.gga_benchmark as benchmark
+
+    captured = []
+    class Writer:
+        artifact_profile = "lean"
+        def record_producer_overhead(self, _seconds):
+            pass
+        def emit(self, event_type, payload, **_kwargs):
+            captured.append((event_type, payload))
+
+    monkeypatch.setitem(benchmark._TRACE_WRITERS, tmp_path, Writer())
+    track = {"track_id": "track-1", "frame_id": 17,
+        "captured_at_monotonic_s": 12.5, "centroid": [50.0, 20.0]}
+    benchmark._write_jsonl(tmp_path / "decisions.jsonl", {
+        "step": 3, "elapsed_s": 1.0,
+        "hybrid": {"entity_tracking": {"track_count": 1, "tracks": [track]}},
+    })
+    assert captured[0][0] == "agent.decision"
+    assert captured[0][1]["hybrid"]["entity_tracking"]["tracks"] == [track]
+
+
+def test_entity_tracking_trace_snapshots_source_provenance():
+    from gca.gga_benchmark import _entity_tracking_trace
+
+    row = {"track_id": "track-2", "entity_type": "core_bot",
+        "semantic_role": "player", "frame_id": 24, "observation_id": "episode:24",
+        "source_observation_id": "episode:24", "captured_at_monotonic_s": 8.25,
+        "centroid": (240.0, 180.0), "bbox": (232, 170, 248, 190),
+        "confidence": .91, "episode_id": "episode", "scene_id": "scene",
+        "detector_revision": "rev-1", "coordinate_space": "viewport_pixels"}
+    harness = SimpleNamespace(_current_entity_evidence=lambda: [row], entity_worker=None)
+    result = _entity_tracking_trace(harness)
+    assert result["track_count"] == 1
+    assert result["tracks"][0]["frame_id"] == 24
+    assert result["tracks"][0]["captured_at_monotonic_s"] == 8.25
+    assert result["tracks"][0]["centroid"] == (240.0, 180.0)
+
+
+def test_entity_tracking_trace_includes_detector_configuration_and_progress():
+    from gca.gga_benchmark import _entity_tracking_trace
+    description = SimpleNamespace(entity_type="player", semantic_role="player",
+        recognition_method="template", region=(.1, .2, .4, .5),
+        template_region=(.4, .4, .1, .1), template_threshold=.8, shape="any",
+        min_area=20, max_area=300, applicable_scenes=(),
+        applicable_lifecycle_states=(), source_observation_id="episode:3")
+    tracker = SimpleNamespace(tracks={"track-1": object()}, has_pending_search=True)
+    harness = SimpleNamespace(_current_entity_evidence=lambda: [], entity_worker=None,
+        visual_entity_descriptions=[description], visual_entity_trackers={"player": tracker},
+        _entity_detector_revisions={"player": "rev-7"})
+    result = _entity_tracking_trace(harness)
+    assert result["detectors"] == [{
+        "entity_type": "player", "semantic_role": "player",
+        "recognition_method": "template", "search_region": (.1, .2, .4, .5),
+        "template_region": (.4, .4, .1, .1), "template_threshold": .8,
+        "shape": "any", "min_area": 20, "max_area": 300,
+        "applicable_scenes": [], "applicable_lifecycle_states": [],
+        "revision": "rev-7", "track_count": 1, "search_pending": True,
+    }]
+
+
 def test_entity_discovery_source_screenshot_outranks_ordinary_evidence():
     capture = SimpleNamespace(metadata={"frame_id": 7})
     assert _evidence_priority("entity_discovery_source", capture, "episode:7") == 95
     assert _evidence_priority("action_rejection_or_learning", capture, "episode:8") < 95
     assert _evidence_priority("initial_state", capture, "episode:0") == 100
     assert _evidence_priority("final_state", capture, "episode:9") > 95
+    assert 95 < _evidence_priority("entity_tracking_source", capture, "episode:7") < 100
 
 
 def test_priority_evidence_victim_and_physical_tactical_dispatch_deduplication():

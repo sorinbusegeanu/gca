@@ -110,6 +110,7 @@ class _RamScreenshotStore:
         self.max_bytes = max(1, int(max_bytes))
         self._entries: OrderedDict[Path, dict[str, Any]] = OrderedDict()
         self._owners: dict[str, set[Path]] = {}
+        self._frame_paths: dict[int, Path] = {}
         self._bytes = 0
         self._lock = threading.RLock()
         self.last_materialization_s = 0.0
@@ -117,12 +118,15 @@ class _RamScreenshotStore:
             "materializations": 0, "materialization_s": 0.0,
             "materialization_failures": 0, "evictions": 0}
 
-    def store(self, frame_id: int, data: bytes, suffix: str) -> Path:
+    def store(self, frame_id: int, data: bytes, suffix: str, *,
+              alias_frame_ids: tuple[int, ...] | list[int] = ()) -> Path:
         target = self.directory / f"frame_{int(frame_id):08d}{suffix}"
         blob = bytes(data)
         with self._lock:
             if target in self._entries:
                 self._entries.move_to_end(target)
+                for alias in alias_frame_ids:
+                    self._frame_paths[int(alias)] = target
                 return target
             while (len(self._entries) >= self.capacity or self._bytes + len(blob) > self.max_bytes):
                 expired = next((path for path, entry in self._entries.items()
@@ -131,6 +135,9 @@ class _RamScreenshotStore:
                     raise BufferError("all RAM screenshots are leased; frame capacity exhausted")
                 entry = self._entries.pop(expired)
                 self._bytes -= entry["size"]
+                for alias, alias_path in list(self._frame_paths.items()):
+                    if alias_path == expired:
+                        self._frame_paths.pop(alias, None)
                 self.metrics["evictions"] += 1
                 if entry["materialized"]:
                     with contextlib.suppress(OSError):
@@ -138,6 +145,9 @@ class _RamScreenshotStore:
             self._entries[target] = {"data": blob, "size": len(blob), "owners": set(),
                                      "materialized": False, "frame_id": int(frame_id)}
             self._bytes += len(blob)
+            self._frame_paths[int(frame_id)] = target
+            for alias in alias_frame_ids:
+                self._frame_paths[int(alias)] = target
             self.metrics["frames_registered"] += 1
             self.metrics["bytes_retained"] = self._bytes
         return target
@@ -145,6 +155,20 @@ class _RamScreenshotStore:
     def has(self, path: Path) -> bool:
         with self._lock:
             return path in self._entries
+
+    def frame_capture(self, frame_id: int):
+        """Return a stable in-memory capture for evidence tied to a source frame."""
+        from types import SimpleNamespace
+        wanted = int(frame_id)
+        with self._lock:
+            path = self._frame_paths.get(wanted)
+            entry = self._entries.get(path) if path is not None else None
+            if entry is not None:
+                self._entries.move_to_end(path)
+                return SimpleNamespace(
+                    compressed_data=bytes(entry["data"]), path=path,
+                    metadata={"frame_id": wanted, "episode_id": self.episode_id})
+        return None
 
     def pin(self, paths: tuple[Path, ...] | list[Path], owner: str) -> None:
         with self._lock:
@@ -197,6 +221,7 @@ class _RamScreenshotStore:
         with self._lock:
             self._entries.clear()
             self._owners.clear()
+            self._frame_paths.clear()
             self._bytes = 0
             self.metrics["bytes_retained"] = 0
         with contextlib.suppress(OSError):
@@ -226,6 +251,10 @@ def _evidence_priority(reason: str, capture: Any, observation_id: str) -> int:
         # It may displace ordinary visual samples but remains below final and
         # initial episode states.
         return 95
+    if reason == "entity_tracking_source":
+        # Preserve the exact frame behind a published detection so its box can
+        # be audited later, even when ordinary screenshots are evicted.
+        return 96
     return 10
 
 
@@ -809,7 +838,7 @@ def _write_jsonl(path: Path, event: dict[str, Any]) -> None:
                     "action_effects", "internal_reward_updates", "guidance_effect", "tactical_recommendation",
                     "generated_controller_id", "generated_controller_result",
                     "execution_lifecycle_owner", "decision_phase_latency_s",
-                    "decision_phase_monotonic_s")
+                    "decision_phase_monotonic_s", "entity_tracking")
                     if hybrid.get(key) is not None}
             explorer = event.get("explorer") or {}
             if isinstance(explorer, dict):
@@ -837,6 +866,43 @@ def _write_jsonl(path: Path, event: dict[str, Any]) -> None:
         critical = event_type in {"input.dispatched", "evaluator.score", "action.execution"}
         writer.emit(event_type, event, elapsed_s=event.get("elapsed_s", event.get("t")),
                     correlations=correlations, critical=critical)
+
+
+def _entity_tracking_trace(harness: HybridHarness) -> dict[str, Any]:
+    """Return a compact snapshot of fresh entity evidence and worker health."""
+    tracks = harness._current_entity_evidence()
+    worker = getattr(harness, "entity_worker", None)
+    rows = [{key: row.get(key) for key in (
+        "track_id", "entity_type", "semantic_role", "bbox", "centroid", "velocity",
+        "confidence", "missed_observations", "observation_id", "source_observation_id",
+        "frame_id", "captured_at_monotonic_s", "freshness_s", "episode_id", "scene_id",
+        "detector_revision", "coordinate_space") if key in row} for row in tracks[:32]]
+    worker_metrics = (worker.performance_snapshot()
+        if worker is not None and callable(getattr(worker, "performance_snapshot", None))
+        else None)
+    detector_rows = []
+    for description in getattr(harness, "visual_entity_descriptions", ()):
+        tracker = getattr(harness, "visual_entity_trackers", {}).get(description.entity_type)
+        detector_rows.append({
+            "entity_type": description.entity_type,
+            "semantic_role": description.semantic_role,
+            "recognition_method": description.recognition_method,
+            "search_region": description.region,
+            "template_region": description.template_region,
+            "template_threshold": description.template_threshold,
+            "shape": description.shape,
+            "min_area": description.min_area,
+            "max_area": description.max_area,
+            "applicable_scenes": list(description.applicable_scenes),
+            "applicable_lifecycle_states": list(description.applicable_lifecycle_states),
+            "revision": getattr(harness, "_entity_detector_revisions", {}).get(
+                description.entity_type),
+            "track_count": len(getattr(tracker, "tracks", {})) if tracker is not None else 0,
+            "search_pending": bool(getattr(tracker, "has_pending_search", False))
+                if tracker is not None else False,
+        })
+    return {"track_count": len(rows), "tracks": rows, "worker": worker_metrics,
+            "detectors": detector_rows}
 
 
 def _screenshot_reference(episode_dir: Path, value: Any) -> dict[str, Any] | None:
@@ -2550,8 +2616,11 @@ async def _run_game(
             observation_id = f"{episode_id}:{observations}"
             if artifact_profile == "lean" and ram_store is not None:
                 source_frame_id = int(capture_metadata.get("frame_id", observations))
+                visual_frame_id = capture_metadata.get("visual_frame_id")
                 agent_shot = ram_store.store(source_frame_id,
-                    capture_result.compressed_data, image_suffix)
+                    capture_result.compressed_data, image_suffix,
+                    alias_frame_ids=((int(visual_frame_id),)
+                        if visual_frame_id is not None else ()))
                 saved_shot = agent_shot
                 screenshot_alias = agent_shot
                 archive_queued = None
@@ -2956,8 +3025,31 @@ async def _run_game(
                     "action_effects", "internal_reward_updates", "guidance_effect",
                     "tactical_recommendation", "generated_controller_id",
                     "generated_controller_result", "execution_lifecycle_owner",
-                    "decision_phase_latency_s", "decision_phase_monotonic_s")
+                    "decision_phase_latency_s", "decision_phase_monotonic_s",
+                    "entity_tracking")
                     if live_trace.get(key) is not None}
+                # Keep entity-recognition evidence in the authoritative lean
+                # trace. Older in-process harnesses may not populate the
+                # expanded trace snapshot, so read the validated published
+                # worker result here while the current observation is known.
+                if harness.capabilities.entity_tracking:
+                    entity_snapshot = _entity_tracking_trace(harness)
+                    hybrid_record["entity_tracking"] = entity_snapshot
+                    # Retain the exact source images behind published entity
+                    # rows while they are still in the bounded RAM frame ring.
+                    # This makes later box overlays auditable and prevents the
+                    # ordinary evidence cap from evicting all detection frames.
+                    if ram_store is not None:
+                        for row in entity_snapshot.get("tracks", ()):
+                            source_frame_id = row.get("frame_id")
+                            if source_frame_id is None:
+                                continue
+                            source_capture = ram_store.frame_capture(int(source_frame_id))
+                            if source_capture is not None:
+                                queue_evidence(source_capture,
+                                    str(row.get("source_observation_id") or
+                                        f"{episode_id}:{source_frame_id}"),
+                                    "entity_tracking_source")
                 explorer_record = {
                     "internal_reward_updates": list(harness.last_reward_updates),
                     "recovery_count": harness.recovery_count,

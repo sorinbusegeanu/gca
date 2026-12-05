@@ -334,6 +334,82 @@ def test_template_matching_keeps_multiple_objects_and_search_boundaries(tmp_path
                    for x, y in centroids)
 
 
+def test_confirmed_template_track_expands_beyond_initial_discovery_region(tmp_path):
+    """The discovered ROI seeds a moving template; it must not pin the track."""
+    source = Image.new("RGB", (100, 80), "gray")
+    template = Image.new("RGB", (12, 12), "gray")
+    draw = ImageDraw.Draw(template)
+    draw.rectangle((1, 2, 4, 9), fill=(245, 240, 230))
+    draw.line((7, 1, 10, 10), fill=(40, 120, 230), width=2)
+    source.paste(template, (22, 20))
+    path = tmp_path / "moving-player.png"
+    source.save(path)
+    description = VisualEntityDescription("player", "player", min_area=8,
+        max_area=1000, recognition_method="template", template_screenshot=str(path),
+        region=(.18, .18, .24, .24), template_region=(.22, .25, .12, .15),
+        template_threshold=.92)
+    tracker = ObjectTracker(max_distance=80)
+    first = Image.new("RGB", (100, 80), "gray")
+    first.paste(template, (22, 20))
+    initial = tracker.update(first, description, observation_id="obs-1",
+        timestamp_s=10.0, scene_id="scene", frame_id=1)
+    assert len(initial) == 1
+    assert initial[0].last_frame_id == 1
+    assert "player" in tracker._template_global_search
+
+    moved = Image.new("RGB", (100, 80), "gray")
+    moved.paste(template, (58, 42))  # Outside the original normalized search region.
+    current = tracker.update(moved, description, observation_id="obs-2",
+        timestamp_s=10.2, scene_id="scene", frame_id=2)
+    assert len(current) == 1
+    assert current[0].track_id == initial[0].track_id
+    assert current[0].last_observation_id == "obs-2"
+    assert current[0].last_frame_id == 2
+    assert current[0].centroid[0] > initial[0].centroid[0]
+    assert current[0].velocity[0] > 0
+
+
+def test_template_expands_search_after_delayed_discovery_misses(tmp_path):
+    source = Image.new("RGB", (100, 80), "gray")
+    template = Image.new("RGB", (12, 12), "gray")
+    draw = ImageDraw.Draw(template)
+    draw.rectangle((1, 1, 4, 9), fill="white")
+    draw.line((7, 1, 10, 10), fill=(30, 90, 230), width=2)
+    source.paste(template, (22, 20))
+    path = tmp_path / "delayed-discovery.png"
+    source.save(path)
+    description = VisualEntityDescription("player", "player", min_area=8,
+        max_area=1000, recognition_method="template", template_screenshot=str(path),
+        region=(.18, .18, .24, .24), template_region=(.22, .25, .12, .15),
+        template_threshold=.92)
+    tracker = ObjectTracker(max_distance=80)
+    for index, timestamp in ((1, 10.0), (2, 10.2)):
+        empty = Image.new("RGB", (100, 80), "gray")
+        assert tracker.update(empty, description, observation_id=f"miss-{index}",
+            timestamp_s=timestamp, scene_id="scene", frame_id=index) == []
+    assert "player" in tracker._template_global_search
+    moved = Image.new("RGB", (100, 80), "gray")
+    moved.paste(template, (58, 42))
+    detected = tracker.update(moved, description, observation_id="reacquired",
+        timestamp_s=10.4, scene_id="scene", frame_id=3)
+    assert len(detected) == 1
+    assert detected[0].last_frame_id == 3
+    assert detected[0].centroid[0] > 60
+
+
+def test_template_and_edge_shape_filters_allow_detector_appropriate_geometry():
+    from harnesses.cpu.perception import VisualComponent
+
+    # Template crops include small amounts of surrounding background; their
+    # declared shape applies to the detected box geometry, not pixel fill.
+    template_component = VisualComponent(250, (0, 0, 20, 15), (10, 7.5), .9, (0, 0))
+    assert ObjectTracker._shape_matches(template_component, "roundish", require_fill=False)
+    # Edge masks naturally have low fill inside a square object's bounding box.
+    edge_component = VisualComponent(60, (0, 0, 20, 20), (10, 10), .9, (0, 0))
+    assert ObjectTracker._shape_matches(edge_component, "square", require_fill=False)
+    assert not ObjectTracker._shape_matches(edge_component, "square", require_fill=True)
+
+
 def test_entity_worker_discards_frame_from_obsolete_capture_scene(tmp_path):
     from io import BytesIO
     from types import SimpleNamespace
@@ -555,6 +631,81 @@ def test_visual_entity_discovery_contract_validates_evidence_and_applicability(t
     with pytest.raises(ValueError, match="source observation"):
         VisualEntityDescription.from_mapping({**row, "source_observation_id": "old"},
             observation_id="o1", source_screenshot=str(path))
+
+
+def test_player_discovery_may_distinguish_a_real_entity_from_the_cursor(tmp_path):
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    path = tmp_path / "frame.png"
+    Image.new("RGB", (100, 80), "black").save(path)
+    common = {"semantic_role": "player", "source_observation_id": "obs:4",
+        "search_region": [.3, .4, .1, .15], "recognition_method": "template",
+        "min_area": 10, "max_area": 300, "applicability": {"lifecycle_states": ["active"]},
+        "template_region": [.3, .4, .1, .15]}
+    grounded = {**common, "entity_type": "core_bot",
+        "visual_evidence": "Silver Core bot, distinct from the cursor marker near the bottom."}
+    cursor_claim = {**common, "entity_type": "cursor_player",
+        "visual_evidence": "The cursor marker represents the player."}
+    harness = SimpleNamespace(metrics={})
+    accepted = HybridHarness._validate_visual_entity_discovery(harness,
+        [grounded, cursor_claim], observation_id="obs:4", source_screenshot=str(path))
+    assert [item.entity_type for item in accepted] == ["core_bot"]
+    assert harness.metrics["visual_entity_validation_errors"][0]["entity_index"] == 1
+
+
+def test_template_discovery_rejects_area_bounds_that_exclude_the_template_crop(tmp_path):
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    path = tmp_path / "frame.png"
+    Image.new("RGB", (100, 80), "black").save(path)
+    raw = {"entity_type": "core", "semantic_role": "player",
+        "source_observation_id": "obs:7", "visual_evidence": "Blue robot on the path",
+        "search_region": [.3, .2, .2, .2], "recognition_method": "template",
+        "template_region": [.3, .2, .2, .2], "min_area": 20, "max_area": 100,
+        "applicability": {"lifecycle_states": ["active"]}}
+    harness = SimpleNamespace(metrics={})
+    accepted = HybridHarness._validate_visual_entity_discovery(harness, [raw],
+        observation_id="obs:7", source_screenshot=str(path))
+    assert accepted == []
+    assert "template crop area is 320" in harness.metrics["visual_entity_validation_errors"][0]["reason"]
+    accepted = HybridHarness._validate_visual_entity_discovery(harness,
+        [{**raw, "max_area": 400}], observation_id="obs:7", source_screenshot=str(path))
+    assert len(accepted) == 1
+
+
+def test_entity_evidence_uses_causal_published_snapshot_not_future_worker_cache():
+    import time
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching")
+    description = VisualEntityDescription("bot", "player", min_area=1,
+        applicable_scenes=("scene",), applicable_lifecycle_states=("active",))
+    harness.configure_visual_entities([description])
+    now = time.monotonic()
+    harness._episode_id = "episode"
+    harness.scene_id = "scene"
+    harness._latest_observation_capture_time = now
+    harness.lifecycle_manager.state = "active"
+    published = {"track_id": "published-track", "entity_type": "bot",
+        "semantic_role": "player", "detector_revision": harness._entity_detector_revisions["bot"],
+        "episode_id": "episode", "scene_id": "scene", "confidence": .9,
+        "missed_observations": 0, "captured_at_monotonic_s": now - .1,
+        "track_timestamp_s": now - .1, "frame_id": 14, "observation_id": "episode:14",
+        "centroid": (200, 120), "bbox": (190, 110, 210, 130), "velocity": (2, 0)}
+    future = {**published, "track_id": "future-track",
+        "captured_at_monotonic_s": now + .1, "track_timestamp_s": now + .1}
+    calls = []
+    harness.entity_worker = SimpleNamespace(is_alive=True,
+        latest=lambda **kwargs: (calls.append(kwargs) or SimpleNamespace(payload=[published])))
+    harness._entity_detection_results["bot"] = [future]
+
+    evidence = harness._current_entity_evidence()
+    assert [row["track_id"] for row in evidence] == ["published-track"]
+    assert evidence[0]["frame_id"] == 14
+    assert calls[0]["not_after_monotonic_s"] == now
 
 
 def test_obstacle_is_a_canonical_discovery_role(tmp_path):

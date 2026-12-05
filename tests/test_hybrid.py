@@ -28,6 +28,23 @@ from gca.gga import load_practice_games
 from gca.gga_benchmark import _game_context
 
 
+def test_visual_worker_caches_exact_screencast_bytes_in_ram_ring():
+    from gca.gga_benchmark import _RamScreenshotStore
+
+    store = _RamScreenshotStore("visual-source-cache", capacity=8)
+    try:
+        harness = SimpleNamespace(_ram_screenshot_store=store)
+        frame = SimpleNamespace(frame_id=91, episode_id="visual-source-cache",
+            compressed_rgb=b"source-jpeg", source_format="jpeg")
+        HybridHarness._cache_visual_source_frame(harness, frame)
+        capture = store.frame_capture(91)
+        assert capture is not None
+        assert capture.compressed_data == b"source-jpeg"
+        assert capture.metadata["episode_id"] == "visual-source-cache"
+    finally:
+        store.close()
+
+
 def test_guidance_parser_normalizes_model_output_and_rejects_bad_fields() -> None:
     guidance = parse_guidance("GUIDANCE_JSON:" + json.dumps({
         "scene_interpretation": "player near exit",
@@ -818,6 +835,7 @@ def test_cpu_decision_does_not_wait_for_background_inference() -> None:
             elapsed = time.monotonic() - started
             assert elapsed < 0.5
             assert proposal.decision.plan.actions
+            assert controller.last_trace["entity_tracking"]["track_count"] == 0
             assert controller._task is not None and not controller._task.done()
             await controller.close()
 
