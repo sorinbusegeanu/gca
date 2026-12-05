@@ -88,6 +88,9 @@ class AdaptiveExplorer:
         self.exploration_reward_counts: dict[tuple[str, str], int] = {}
         self.controllability_reward_counts: dict[tuple[str, str], int] = {}
         self._counted_trial_ids: set[str] = set()
+        self._physically_dispatched_candidate_ids: set[str] = set()
+        self._dispatch_confirmed_trial_ids: set[str] = set()
+        self._primitive_coverage_cursor = 0
         self._trial_component_values: dict[str, dict[str, Any]] = {}
         self.objective_reward_stats: dict[tuple[str, str], list[float]] = {}
         self.objective_outcome_counts: dict[str, dict[str, int]] = {
@@ -127,6 +130,9 @@ class AdaptiveExplorer:
         self._decision_index = 0
         self.recovery_count = 0
         self._active_trial_action: int | None = None
+        self.last_selected_action_index: int | None = None
+        self.last_selected_candidate_id: str | None = None
+        self.last_selected_trial_id: str | None = None
         self._active_trial_candidate_id: str | None = None
         self._active_trial_remaining = 0
         self._active_trial_id: str | None = None
@@ -247,6 +253,9 @@ class AdaptiveExplorer:
         self.exploration_reward_counts.clear()
         self.controllability_reward_counts.clear()
         self._counted_trial_ids.clear()
+        self._physically_dispatched_candidate_ids.clear()
+        self._dispatch_confirmed_trial_ids.clear()
+        self._primitive_coverage_cursor = 0
         self._trial_component_values.clear()
         self.objective_reward_stats.clear()
         for counts in self.objective_outcome_counts.values():
@@ -266,6 +275,9 @@ class AdaptiveExplorer:
         self._decision_index = 0
         self.recovery_count = 0
         self._active_trial_action = None
+        self.last_selected_action_index = None
+        self.last_selected_candidate_id = None
+        self.last_selected_trial_id = None
         self._active_trial_candidate_id = None
         self._active_trial_remaining = 0
         self._active_trial_id = None
@@ -1033,6 +1045,9 @@ class AdaptiveExplorer:
         if active_index is not None and not interrupt_reason:
             action_index = active_index
             self._active_trial_action = active_index
+            self.last_selected_action_index = active_index
+            self.last_selected_candidate_id = self._active_trial_candidate_id
+            self.last_selected_trial_id = self._active_trial_id
             self._active_trial_remaining = max(0, self._active_trial_remaining - 1)
             if (self.candidates[active_index].get("action") == "set_keys" and
                     elapsed >= self._active_trial_max_duration_s):
@@ -1103,6 +1118,9 @@ class AdaptiveExplorer:
                 # Retain the least-bad action and allow another evidence window.
                 self._avoid_candidate_once = None
             self._active_trial_id = uuid.uuid4().hex
+            self.last_selected_action_index = action_index
+            self.last_selected_candidate_id = self._active_trial_candidate_id
+            self.last_selected_trial_id = self._active_trial_id
             self._active_trial_context_key = context_key
             self._active_trial_context_dimensions = dict(self._context_dimensions)
             self._active_trial_started_at_s = time.monotonic()
@@ -1385,6 +1403,9 @@ class AdaptiveExplorer:
                 candidate_id != self._active_trial_candidate_id or
                 not math.isfinite(dispatched_at_monotonic_s)):
             return False
+        if trial_id not in self._dispatch_confirmed_trial_ids:
+            self._dispatch_confirmed_trial_ids.add(trial_id or "")
+            self._physically_dispatched_candidate_ids.add(candidate_id)
         new_held_trial = bool(continuing_held_input and
                               self._active_trial_window_trial_id != trial_id)
         if self._active_trial_execution_started_at_s is None or new_held_trial:
@@ -1565,6 +1586,30 @@ class AdaptiveExplorer:
             item["eligible"] = True
         self.last_selection_scores = sorted((dict(item) for item in score_by_id.values()),
             key=lambda item: (item["final_score"], item["candidate_id"]), reverse=True)
+        # Give every applicable primitive candidate one real physical execution
+        # before score exploitation can repeatedly favor an earlier action.
+        # Proposals that never reach the executor do not count as coverage.
+        base_ids = {self._action_id(index, action)
+                    for index, action in enumerate(self._base_candidates)}
+        untested = [index for index in eligible
+            if self._action_id(index, self.candidates[index]) in base_ids and
+            self._action_id(index, self.candidates[index]) not in
+                self._physically_dispatched_candidate_ids]
+        if untested:
+            start = self._primitive_coverage_cursor % max(1, len(self.candidates))
+            ordered = sorted(untested, key=lambda index: ((index - start) % len(self.candidates), index))
+            index = ordered[0]
+            self._primitive_coverage_cursor = index
+            candidate_id = self._action_id(index, self.candidates[index])
+            for row in self.last_selection_scores:
+                if row["candidate_id"] == candidate_id:
+                    row["rationale"] = "primitive coverage: awaiting confirmed physical trial"
+                    break
+            self._candidate_contexts[candidate_id] = context
+            coverage_reason = "primitive coverage: awaiting confirmed physical execution"
+            if self._guidance and candidate_id in self._guidance.preferred_actions:
+                coverage_reason += "; VLM-preferred candidate"
+            return index, coverage_reason
         maximum = max(item["final_score"] for item in scores)
         best = [item for item in scores if math.isclose(item["final_score"], maximum, abs_tol=1e-12)]
         tactical = [item for item in best if item["candidate_id"] == self._tactical_candidate_id]

@@ -809,7 +809,8 @@ def _write_jsonl(path: Path, event: dict[str, Any]) -> None:
             if isinstance(explorer, dict):
                 payload["explorer"] = {key: explorer.get(key) for key in (
                     "trial_horizon_s", "selected_action_index", "internal_reward_updates",
-                    "recovery_count") if explorer.get(key) is not None}
+                    "selected_candidate_id", "selected_trial_id", "recovery_count")
+                    if explorer.get(key) is not None}
         writer.record_producer_overhead(time.perf_counter() - instrumentation_started)
         writer.emit(event_type, payload, elapsed_s=event.get("elapsed_s", event.get("t")),
                     correlations=correlations,
@@ -1163,13 +1164,14 @@ def same_owned_held_action(action: dict[str, Any], executor: ActionExecutor,
 
 def same_running_cpu_execution(action: dict[str, Any], execution_context: Mapping[str, Any],
                                *, controller_id: str, candidate_id: str | None,
-                               trial_id: str | None) -> bool:
+                               trial_id: str | None,
+                               urgent_interruption: bool = False) -> bool:
     """Whether a running physical action still belongs to this CPU trial.
 
     Decision cadence is independent of command duration: a fresh decision that
     retains the same candidate and trial must not cancel its in-flight command.
     """
-    if (execution_context.get("state") != "running" or not trial_id or
+    if (urgent_interruption or execution_context.get("state") != "running" or not trial_id or
             execution_context.get("controller_id") != controller_id or
             execution_context.get("candidate_id") != candidate_id or
             execution_context.get("trial_id") != trial_id):
@@ -1200,15 +1202,100 @@ def input_event_confirms_action_dispatch(action: Mapping[str, Any] | None,
     """Match the first physical event that actually begins a high-level action."""
     kind = str((action or {}).get("action", ""))
     event_kind = str(event.get("event", ""))
-    if kind in {"press_key", "press_keys", "set_keys", "key_chunk"}:
-        return event_kind == "keydown"
+    from harnesses.actions import normalize_key
+    def canonical_key(value: Any) -> str | None:
+        if isinstance(value, str) and value.isspace():
+            return "Space"
+        return normalize_key(str(value)) if value is not None else None
+    if kind in {"press_key", "press_keys", "key_chunk"}:
+        if event_kind != "keydown":
+            return False
+        if kind == "press_key":
+            requested = ((action or {}).get("key"),)
+        elif kind == "key_chunk":
+            steps = (action or {}).get("steps") or (action or {}).get("chunk") or ()
+            first_step = next((step for step in steps if isinstance(step, Mapping)), {})
+            requested = tuple(first_step.get("keys", ()))
+        else:
+            requested = tuple((action or {}).get("keys", ()))
+        actual = canonical_key(event.get("key"))
+        return bool(actual and any(canonical_key(key) == actual for key in requested))
+    if kind == "set_keys":
+        if event_kind != "set_keys_applied":
+            return False
+        requested = {normalize_key(str(key)) for key in (action or {}).get("keys", ())}
+        actual = {normalize_key(str(key)) for key in event.get("keys", ())}
+        return requested == actual
     if kind in {"click", "click_hold", "drag"}:
-        return event_kind == "mousedown"
+        if event_kind != "mousedown":
+            return False
+        requested_button = str((action or {}).get("button", (action or {}).get("button_name", "left"))).casefold()
+        actual_button = event.get("button_name") or {0: "left", 1: "middle", 2: "right"}.get(
+            event.get("button", 0), str(event.get("button")))
+        if requested_button != str(actual_button).casefold():
+            return False
+        if kind != "drag" and "x" in (action or {}) and "y" in (action or {}):
+            try:
+                return (abs(float(event.get("client_x")) - float((action or {})["x"])) <= 1.0 and
+                        abs(float(event.get("client_y")) - float((action or {})["y"])) <= 1.0)
+            except (TypeError, ValueError):
+                return False
+        return True
     if kind == "mouse_move":
-        return event_kind == "mousemove"
+        if event_kind != "mousemove":
+            return False
+        try:
+            return (abs(float(event.get("client_x")) - float((action or {}).get("x"))) <= 1.0 and
+                    abs(float(event.get("client_y")) - float((action or {}).get("y"))) <= 1.0)
+        except (TypeError, ValueError):
+            return False
     if kind == "scroll":
-        return event_kind == "wheel"
+        try:
+            return (event_kind == "wheel" and
+                float(event.get("delta_x", 0)) == float((action or {}).get("delta_x", 0)) and
+                float(event.get("delta_y", 0)) == float((action or {}).get("delta_y", 0)))
+        except (TypeError, ValueError):
+            return False
     return False
+
+
+def physical_control_identity(event: Mapping[str, Any]) -> str | None:
+    """Return a stable key/button identity for held-input provenance tracking."""
+    event_kind = str(event.get("event", "")).lower()
+    if event_kind in {"keydown", "keyup"}:
+        key = event.get("key")
+        return f"key:{str(key).strip().casefold()}" if key is not None else None
+    if event_kind in {"mousedown", "mouseup"}:
+        button = event.get("button_name") or {0: "left", 1: "middle", 2: "right"}.get(
+            event.get("button"), str(event.get("button", "left")))
+        return f"mouse:{str(button).strip().casefold()}"
+    return None
+
+
+def attach_physical_input_origin(dispatched: dict[str, Any],
+                                 origins: dict[str, dict[str, Any]]) -> None:
+    """Keep a release linked to the physical dispatch that began its hold."""
+    identity = physical_control_identity(dispatched)
+    event_kind = str(dispatched.get("event", "")).lower()
+    if identity is None:
+        return
+    if event_kind in {"keydown", "mousedown"}:
+        origins[identity] = {
+            "event_id": dispatched.get("event_id"),
+            "execution_id": dispatched.get("execution_id"),
+            "candidate_id": dispatched.get("candidate_id"),
+            "trial_id": dispatched.get("trial_id"),
+            "source_observation_id": dispatched.get("source_observation_id"),
+            "context_key": dispatched.get("context_key"),
+            "scene_id": dispatched.get("scene_id"),
+            "dispatch_monotonic_s": dispatched.get("input_dispatch_monotonic_s"),
+        }
+    elif event_kind in {"keyup", "mouseup"}:
+        origin = origins.pop(identity, None)
+        if origin is not None:
+            # Top-level fields retain the current logical trial; the nested
+            # origin identifies the physical input interval being closed.
+            dispatched["physical_input_origin"] = origin
 
 
 class GeneratedInputTimeTracker:
@@ -1379,6 +1466,7 @@ async def _execute_program(
     tactical_request_id: str | None = None,
     execution_events: list[dict[str, Any]] | None = None,
     execution_context: dict[str, Any] | None = None,
+    on_action_completed: Callable[[Mapping[str, Any], float, float, Mapping[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
     for action in actions:
         action_execution_id = f"{execution_id or uuid.uuid4().hex}:{uuid.uuid4().hex[:8]}"
@@ -1451,6 +1539,8 @@ async def _execute_program(
         if execution_events is not None:
             execution_events.append({**event_base, "state": "completed",
                                      "completed_at_monotonic_s": completed_at})
+        if on_action_completed is not None:
+            on_action_completed(action, action_started_at, completed_at, event_base)
         execution_metrics["effective_actions"] = execution_metrics.get("effective_actions", 0) + 1
         if record_observation_to_action:
             execution_metrics.setdefault("observation_to_action_s", []).append(
@@ -1482,6 +1572,7 @@ async def _replace_program(
     release_owner: dict[str, Any] | None = None,
     preserve_inputs_for_same_owner_key_transition: bool = False,
     preserve_running_same_trial: bool = False,
+    on_action_completed: Callable[[Mapping[str, Any], float, float, Mapping[str, Any]], None] | None = None,
 ) -> asyncio.Task | None:
     if not actions:
         return running
@@ -1512,6 +1603,7 @@ async def _replace_program(
         tactical_request_id=tactical_request_id,
         execution_events=execution_events,
         execution_context=execution_context,
+        on_action_completed=on_action_completed,
     ))
 
 
@@ -1732,6 +1824,7 @@ async def _run_game(
     tactical_dispatch_identities: set[str] = set()
     generated_input_time = GeneratedInputTimeTracker()
     held_execution: dict[str, Any] = {}
+    physical_control_origins: dict[str, dict[str, Any]] = {}
     frames: deque[ObservationFrame] = deque(maxlen=8)
     latest_observation: HarnessObservation | None = None
     latest_observation_updated = asyncio.Event()
@@ -1779,8 +1872,40 @@ async def _run_game(
         context = _game_context(game, seed, harness.action_contract)
         cpu_controller = isinstance(harness, (AdaptiveExplorer, HybridHarness))
         await manager.page.evaluate("() => { try { window.focus(); document.body.focus(); } catch (_) {} }")
+        test_ui_start: dict[str, Any] | None = None
+        # Functional CPU-isolation runs may need the public menu opened before
+        # timing starts when lifecycle startup recognition is the independent
+        # variable. This is deliberately opt-in and never enters CPU execution
+        # or learning traces as an agent action.
+        if os.environ.get("GCA_F02_TEST_PUBLIC_UI_START") == "1":
+            if game.game_id != "cavebots":
+                raise ValueError("GCA_F02_TEST_PUBLIC_UI_START is only valid for Cavebots")
+            geometry = await manager.page.evaluate("""() => ({
+                viewport: {width: innerWidth, height: innerHeight},
+                canvas: (() => { const c = document.querySelector('canvas');
+                    if (!c) return null; const r = c.getBoundingClientRect();
+                    return {x:r.x, y:r.y, width:r.width, height:r.height}; })()
+            })""")
+            canvas = geometry.get("canvas") if isinstance(geometry, Mapping) else None
+            if isinstance(canvas, Mapping) and canvas.get("width") and canvas.get("height"):
+                x = float(canvas["x"]) + float(canvas["width"]) * .5
+                y = float(canvas["y"]) + float(canvas["height"]) * .375
+            else:
+                x, y = game.width * .5, game.height * .375
+            # Some canvas games install their pointer handlers after the first
+            # render; the setup click must not race that initialization.
+            await asyncio.sleep(1.0)
+            await manager.page.mouse.click(x, y)
+            await asyncio.sleep(.25)
+            test_ui_start = {"source": "test_only_public_ui_setup",
+                "control": "visible PLAY button", "coordinate_space": "viewport_pixels",
+                "x": x, "y": y, "page_geometry": geometry,
+                "excluded_from_agent_execution_metrics": True}
         started = time.monotonic()
         manager._screenshotter.begin_episode(started, episode_id=episode_id)
+        if test_ui_start is not None:
+            trace_writer.emit("test.public_ui_setup", test_ui_start, elapsed_s=0.0,
+                correlations={"episode_id": episode_id}, critical=True)
         stop_score_sampling = asyncio.Event()
         score_sampler = asyncio.create_task(_sample_scores(
             manager,
@@ -1797,6 +1922,17 @@ async def _run_game(
             await harness.activate(context)
         else:
             await harness.reset(context, preserve_history=game_index > 0)
+        def confirm_completed_cpu_action(action: Mapping[str, Any], started_at: float,
+                                         completed_at: float, event: Mapping[str, Any]) -> None:
+            # `wait` has no low-level input event. Its verified executor start
+            # and successful completion form the dispatch evidence instead.
+            if not cpu_controller or action.get("action") != "wait":
+                return
+            explorer = harness.explorer if isinstance(harness, HybridHarness) else harness
+            candidate = event.get("candidate_id")
+            trial = event.get("trial_id")
+            if candidate and trial:
+                explorer.confirm_physical_dispatch(str(candidate), str(trial), started_at)
         def record_input(event: dict[str, Any]) -> None:
             nonlocal action_reply_at, pointer
             dispatch_started_at = time.monotonic()
@@ -1835,6 +1971,7 @@ async def _run_game(
                           "dispatch_context_key": dispatch_context,
                           "episode_id": episode_id,
                           "input_dispatch_monotonic_s": time.monotonic()}
+            attach_physical_input_origin(dispatched, physical_control_origins)
             if "client_x" in dispatched:
                 dispatched["coordinate_space"] = "pixels"
             actual_inputs_since_observation.append(dispatched)
@@ -2554,7 +2691,9 @@ async def _run_game(
                     "internal_reward_updates": list(harness.last_reward_updates),
                     "recovery_count": harness.recovery_count,
                     "trial_horizon_s": harness.last_trial_horizon_s,
-                    "selected_action_index": harness._decision_index - 1,
+                    "selected_action_index": live_trace.get("selected_candidate_index"),
+                    "selected_candidate_id": live_trace.get("selected_candidate_id"),
+                    "selected_trial_id": live_trace.get("selected_trial_id"),
                 }
             else:
                 hybrid_record = dict(harness.last_trace) if isinstance(harness, HybridHarness) else None
@@ -2564,7 +2703,13 @@ async def _run_game(
                     "recovery_count": harness.recovery_count,
                     "objectives": list(harness.objective_categories),
                     "trial_horizon_s": harness.last_trial_horizon_s,
-                    "selected_action_index": harness._decision_index - 1}
+                    "selected_action_index": (explorer_for_trace.last_selected_action_index
+                        if (explorer_for_trace := (harness.explorer if isinstance(harness, HybridHarness)
+                            else harness if isinstance(harness, AdaptiveExplorer) else None)) else None),
+                    "selected_candidate_id": (explorer_for_trace.last_selected_candidate_id
+                        if explorer_for_trace else None),
+                    "selected_trial_id": (explorer_for_trace.last_selected_trial_id
+                        if explorer_for_trace else None)}
                     if cpu_controller else None)
             _write_jsonl(trace_path, {
                 "step": decisions - 1,
@@ -2627,7 +2772,8 @@ async def _run_game(
             urgent_cpu_interrupt = trial_interrupt_reason in {
                 "confirmed_rejection", "objective_regression", "emerging_threat",
                 "confirmed_scene_transition", "candidate_unavailable",
-            }
+            } or bool(proposal is not None and "visual lifecycle" in
+                      str(proposal.decision.note or ""))
             same_owner_finite_action = bool(
                 cpu_controller and macro_proposal is None and active_macro is None and
                 proposal is not None and proposed_controller_id == getattr(harness, "controller_id", None) and
@@ -2638,17 +2784,18 @@ async def _run_game(
                     urgent_interruption=urgent_cpu_interrupt)
             )
             preserve_running_cpu_execution = bool(
-                same_owner_finite_action or (cpu_controller and macro_proposal is None and
+                not urgent_cpu_interrupt and (same_owner_finite_action or (cpu_controller and macro_proposal is None and
                     proposal is not None and proposed_controller_id == getattr(harness, "controller_id", None) and
                     len(executed_actions) == 1 and program is not None and not program.done() and
                     same_running_cpu_execution(executed_actions[0], execution_context,
                         controller_id=proposed_controller_id, candidate_id=proposed_candidate_id,
-                        trial_id=proposed_trial_id))
+                        trial_id=proposed_trial_id, urgent_interruption=urgent_cpu_interrupt)))
             )
             same_owner_key_transition = bool(
                 cpu_controller and len(executed_actions) == 1 and
                 executed_actions[0].get("action") == "set_keys" and held_execution and
-                held_execution.get("controller_id") == proposed_controller_id
+                held_execution.get("controller_id") == proposed_controller_id and
+                not urgent_cpu_interrupt
             )
             if (proposal is not None and proposal.release_inputs and
                     not same_owner_key_transition and not preserve_running_cpu_execution):
@@ -2933,7 +3080,8 @@ async def _run_game(
                     same_owner_key_transition = bool(
                         len(executed_actions) == 1 and
                         executed_actions[0].get("action") == "set_keys" and release_owner and
-                        release_owner.get("controller_id") == selected_controller_id
+                        release_owner.get("controller_id") == selected_controller_id and
+                        not urgent_cpu_interrupt
                     )
                     program = await _replace_program(
                         executor, manager, program, executed_actions,
@@ -2953,6 +3101,7 @@ async def _run_game(
                         execution_context=execution_context,
                         release_owner=release_owner,
                         preserve_inputs_for_same_owner_key_transition=same_owner_key_transition,
+                        on_action_completed=confirm_completed_cpu_action,
                     )
                     held_buttons.clear()
                     program_started_at = time.monotonic()

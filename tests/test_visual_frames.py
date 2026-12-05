@@ -165,6 +165,34 @@ def test_visual_assessment_worker_accepts_ram_only_frame_and_tracks_source():
         worker.close()
 
 
+def test_visual_assessor_falls_back_to_current_periodic_frame_when_worker_is_late():
+    import asyncio
+    from harnesses.base import HarnessObservation
+    from harnesses.cpu.visual import VisualPerformanceAssessor
+    assessor = VisualPerformanceAssessor(stagnation_window=3)
+    worker = assessor.enable_async_worker()
+    try:
+        signals = []
+        frames = []
+        for frame_id in range(10, 16):
+            frame = preprocess_frame(_packet(frame_id, episode="periodic", color=(20, 20, 20)))
+            frames.append(frame)
+            obs = HarnessObservation(step_index=frame_id, t=frame_id / 5,
+                screenshot_path=None, visual_frame=frame, episode_id="periodic",
+                observation_id=f"periodic:{frame_id}",
+                captured_at_monotonic_s=frame.captured_at_monotonic_s)
+            signals.append(asyncio.run(assessor.assess(None, obs)))
+        assert all(signal.new_evidence for signal in signals)
+        assert [signal.source_frame_id for signal in signals] == list(range(10, 16))
+        assert all("visual assessment pending" not in signal.evidence for signal in signals)
+        assert signals[-1].stagnated is True
+        assert assessor.last_features.source_episode_id == "periodic"
+        duplicate = asyncio.run(assessor.assess(None, obs))
+        assert not duplicate.new_evidence and "duplicate visual result" in duplicate.evidence
+    finally:
+        worker.close()
+
+
 def test_reused_visual_workers_reset_cleanly_between_game_episodes():
     from harnesses.hybrid import HybridHarness
     harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")

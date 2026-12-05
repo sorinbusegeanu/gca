@@ -536,14 +536,19 @@ class CDPScreenshotter:
                     "timing_s": dict(self.last_capture_timing_s)}
         visual_frame = None
         if require_visual_frame:
-            visual_frame = self.frame_preprocessor.latest(episode_id=self._episode_id, max_age_s=.25)
-            # Scored observations must use a complete, fresh representation. Warmup
-            # captures are excluded from gameplay and only exercise the CDP path.
+            # The screenshot bytes, metadata and prepared representation must all
+            # describe this capture. A merely recent frame can belong to the
+            # preceding observation, causing duplicate assessments and mismatched
+            # action attribution when preprocessing is still catching up.
+            visual_frame = (self.frame_preprocessor.find(capture_frame_id, episode_id=self._episode_id)
+                            if capture_frame_id is not None else None)
+            # Scored observations wait briefly for their own prepared frame.
+            # Warmup captures are excluded from gameplay and only exercise CDP.
             deadline = time.monotonic() + .2
             while visual_frame is None and time.monotonic() < deadline:
                 await asyncio.sleep(.001)
-                visual_frame = self.frame_preprocessor.latest(
-                    episode_id=self._episode_id, max_age_s=.25)
+                visual_frame = (self.frame_preprocessor.find(capture_frame_id,
+                    episode_id=self._episode_id) if capture_frame_id is not None else None)
             if visual_frame is None:
                 raise RuntimeError("no fresh fully preprocessed screenshot frame is available "
                     f"(episode={self._episode_id}, capture_frame_id={capture_frame_id}, "

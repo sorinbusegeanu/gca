@@ -364,6 +364,23 @@ def test_lifecycle_recognizes_terminal_and_overlay_text():
     assert VisualLifecycleManager.classify_text("Loading, please wait") == "loading"
 
 
+def test_cavebots_play_menu_ocr_selects_visible_start_control():
+    from harnesses.lifecycle import _OcrResult
+    now = time.monotonic()
+    text = "CaveBots PLAY SETTINGS CREDITS"
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager._text = text
+    manager._text_source = _OcrResult(text, "ep:0", 7, now, False, .2,
+        "scene", "abcd", "ep", None)
+    observation = replace(_observation(0, .2), captured_at_monotonic_s=now)
+    decision = manager.observe(observation, features=_features("abcd"),
+        scene_id="scene", allowed_keys={"ArrowLeft"}, allow_mouse=True,
+        viewport=(1600, 900))
+    assert decision.state == "title"
+    assert decision.action == {"action": "click", "x": 800, "y": 338}
+    assert any("OCR-confirmed Play" in item for item in decision.evidence)
+
+
 def test_learned_lifecycle_signature_supplies_its_public_transition_action():
     manager = VisualLifecycleManager(enabled=True, ocr_executable=None)
     item = {"kind": "lifecycle", "label": "title", "meaning": "Start menu",

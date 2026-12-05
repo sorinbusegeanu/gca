@@ -842,7 +842,11 @@ def test_structured_guidance_is_applied_on_shared_cpu_path() -> None:
             first = HarnessObservation(0, 0.0, screenshot_path=frame, remaining_s=100,
                                       episode_id="ep", observation_id="ep:0",
                                       captured_at_monotonic_s=time.monotonic())
-            await controller.decide(first)
+            first_proposal = await controller.decide(first)
+            assert first_proposal.candidate_id is not None
+            assert controller.explorer.confirm_physical_dispatch(
+                first_proposal.candidate_id, first_proposal.candidate_trial_id,
+                time.monotonic())
             await asyncio.sleep(0)
             second = HarnessObservation(1, 0.2, screenshot_path=frame, remaining_s=99.8,
                                         episode_id="ep", observation_id="ep:1",

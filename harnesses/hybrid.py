@@ -4383,6 +4383,11 @@ class HybridHarness:
             "immediate_proposal_used": immediate_used,
             "cpu_action": cpu.decision.plan.actions[0] if cpu.decision.plan.actions else None,
             "cpu_candidate_id": cpu.candidate_id,
+            "cpu_candidate_index": self.explorer.last_selected_action_index,
+            "selected_candidate_index": (next((index for index, candidate in enumerate(self.explorer.candidates)
+                if result.candidate_id and self.explorer._action_id(index, candidate) == result.candidate_id), None)),
+            "selected_candidate_id": result.candidate_id,
+            "selected_trial_id": result.candidate_trial_id,
             "selected_action": selected_plan.actions[0] if selected_plan.actions else None,
             "selected_execution_mode": _final_execution_mode(
                 macro_selected=macro_proposal is not None,

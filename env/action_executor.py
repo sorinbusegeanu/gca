@@ -619,6 +619,9 @@ class ActionExecutor:
         keys = action.get("keys") or []
         LOGGER.info("Executing Action: set_keys keys=%s", keys)
         await self._transition_keys(keys)
+        # Acknowledge the complete target state, including release-only changes.
+        self._report_input({"event": "set_keys_applied",
+                            "keys": sorted(self._pressed_keys)})
         if "duration" in action:
             duration = self._coerce_duration(action.get("duration"), self.hold_duration)
             if duration > 0:

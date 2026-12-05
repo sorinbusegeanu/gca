@@ -24,6 +24,8 @@ from harnesses.cpu.perception import OBSERVATION_IMAGE_CACHE
 
 
 _START = re.compile(r"\b(title|press .{1,18} to start|click .{1,18} to start|start game|new game)\b", re.I)
+_PLAY_MENU = re.compile(r"\bplay\b", re.I)
+_MENU_CONTEXT = re.compile(r"\b(settings|credits|options)\b", re.I)
 _FAIL = re.compile(r"\b(game over|you died|dead|try again|failed|failure|restart)\b", re.I)
 _SUCCESS = re.compile(r"\b(level complete|level completed|you win|victory|mission complete|success)\b", re.I)
 _OVERLAY = re.compile(r"\b(pause|paused|resume|continue|settings|confirm|cancel|dialog)\b", re.I)
@@ -643,7 +645,7 @@ class VisualLifecycleManager:
     def classify_text(text: str) -> str | None:
         if _SUCCESS.search(text): return "success"
         if _FAIL.search(text): return "failure"
-        if _START.search(text): return "title"
+        if _START.search(text) or (_PLAY_MENU.search(text) and _MENU_CONTEXT.search(text)): return "title"
         if _OVERLAY.search(text): return "overlay"
         if _LOADING.search(text): return "loading"
         return None
@@ -1245,6 +1247,14 @@ class VisualLifecycleManager:
                 raw = {"action": "press_key", "key": key, "duration": 0.05}
             elif _CLICK_START.search(instructions) and allow_mouse and visual and visual.get("region"):
                 raw = {"action": "click"}
+            elif (_PLAY_MENU.search(self._text) and _MENU_CONTEXT.search(self._text)
+                    and allow_mouse):
+                # OCR confirms a visible Play menu item. Its screen-relative
+                # target is estimated from the first prominent menu row; this
+                # remains a public-image-driven fallback when OCR has no boxes.
+                raw = {"action": "click", "x": .5, "y": .375,
+                       "coordinate_space": "normalized"}
+                evidence.append("OCR-confirmed Play menu control; selected first menu row")
             else:
                 raw = None
         elif state in {"failure", "overlay", "success", "recovery"}:

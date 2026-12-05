@@ -41,6 +41,7 @@ from gca.gga_benchmark import (
     same_running_cpu_execution,
     should_defer_finite_cpu_action,
     input_event_confirms_action_dispatch,
+    attach_physical_input_origin,
 )
 
 
@@ -294,9 +295,38 @@ def test_action_evidence_window_requires_the_matching_physical_dispatch():
     assert input_event_confirms_action_dispatch(action, {"event": "keydown", "key": "Space"})
     assert not input_event_confirms_action_dispatch(action, {"event": "keyup", "key": "Space"})
     assert input_event_confirms_action_dispatch({"action": "click", "x": 2, "y": 3},
-                                               {"event": "mousedown"})
+        {"event": "mousedown", "client_x": 2, "client_y": 3, "button": 0})
     assert not input_event_confirms_action_dispatch({"action": "click", "x": 2, "y": 3},
-                                                    {"event": "mousemove"})
+        {"event": "mousemove", "client_x": 2, "client_y": 3})
+
+
+def test_dispatch_confirmation_matches_requested_controls_and_coordinates():
+    assert not input_event_confirms_action_dispatch(
+        {"action": "press_key", "key": "Space"}, {"event": "keydown", "key": "Enter"})
+    assert input_event_confirms_action_dispatch(
+        {"action": "press_key", "key": "Space"}, {"event": "keydown", "key": " "})
+    assert not input_event_confirms_action_dispatch(
+        {"action": "click", "x": 20, "y": 30, "button": "left"},
+        {"event": "mousedown", "client_x": 20, "client_y": 30, "button": 2})
+    assert input_event_confirms_action_dispatch(
+        {"action": "click", "x": 20, "y": 30, "button": "left"},
+        {"event": "mousedown", "client_x": 20, "client_y": 30, "button": 0})
+    assert not input_event_confirms_action_dispatch(
+        {"action": "mouse_move", "x": 20, "y": 30},
+        {"event": "mousemove", "client_x": 21, "client_y": 80})
+    assert input_event_confirms_action_dispatch(
+        {"action": "set_keys", "keys": []},
+        {"event": "set_keys_applied", "keys": []})
+
+
+def test_same_running_cpu_execution_does_not_suppress_urgent_interruption():
+    context = {"state": "running", "controller_id": "cpu", "candidate_id": "c",
+        "trial_id": "t", "action": {"action": "press_key", "key": "Space"}}
+    action = {"action": "press_key", "key": "Space"}
+    assert same_running_cpu_execution(action, context, controller_id="cpu",
+        candidate_id="c", trial_id="t")
+    assert not same_running_cpu_execution(action, context, controller_id="cpu",
+        candidate_id="c", trial_id="t", urgent_interruption=True)
 
 
 def test_action_executor_honors_configured_finite_durations():
@@ -823,3 +853,24 @@ def test_standard_results_table_appends_once_without_rewriting_history(tmp_path:
     assert label == "V1.1 (run run-abc)"
     assert updated.count("| V1.1 |") == 1
     assert updated.count("| V1.1 (run run-abc) |") == 1
+
+
+def test_released_held_input_retains_original_physical_dispatch_provenance():
+    origins = {}
+    keydown = {"event": "keydown", "key": "ArrowLeft", "event_id": "physical-down",
+        "execution_id": "exec-old", "candidate_id": "candidate-old", "trial_id": "trial-old",
+        "input_dispatch_monotonic_s": 10.0}
+    attach_physical_input_origin(keydown, origins)
+    keyup = {"event": "keyup", "key": "ArrowLeft", "event_id": "physical-up",
+        "execution_id": "exec-current", "candidate_id": "candidate-current", "trial_id": "trial-current",
+        "input_dispatch_monotonic_s": 11.0}
+    attach_physical_input_origin(keyup, origins)
+    assert keyup["candidate_id"] == "candidate-current"
+    assert keyup["trial_id"] == "trial-current"
+    assert keyup["physical_input_origin"] == {
+        "event_id": "physical-down", "execution_id": "exec-old",
+        "candidate_id": "candidate-old", "trial_id": "trial-old",
+        "source_observation_id": None, "context_key": None, "scene_id": None,
+        "dispatch_monotonic_s": 10.0,
+    }
+    assert origins == {}

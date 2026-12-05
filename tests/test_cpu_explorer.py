@@ -910,3 +910,23 @@ def test_tactical_entity_candidate_refreshes_coordinates_and_expires_when_track_
     assert tactical["x"] == .75 and tactical["y"] == 500 / 600
     explorer.update_visual_candidates([], timestamp_s=now + .9)
     assert "tactical:entity:interact:gem-1" not in explorer._tactical_candidates
+
+
+def test_primitive_candidates_receive_physical_execution_coverage_before_reuse():
+    explorer = AdaptiveExplorer(ExplorerConfig(seed=3, max_actions=24))
+    asyncio.run(explorer.activate(_context()))
+    assert len(explorer._base_candidates) > 2
+    selected_indices = []
+    for trial_number in range(len(explorer._base_candidates)):
+        index, rationale = explorer._select("ctx|objective=unknown", force_explore=False)
+        assert "primitive coverage" in rationale
+        selected_indices.append(index)
+        candidate_id = explorer._action_id(index, explorer.candidates[index])
+        trial_id = f"trial-{trial_number}"
+        explorer._active_trial_action = index
+        explorer._active_trial_candidate_id = candidate_id
+        explorer._active_trial_id = trial_id
+        assert explorer.confirm_physical_dispatch(candidate_id, trial_id, 100 + trial_number)
+        assert candidate_id in explorer._physically_dispatched_candidate_ids
+    assert selected_indices == list(range(len(explorer._base_candidates)))
+    assert len(set(selected_indices)) == len(explorer._base_candidates)
