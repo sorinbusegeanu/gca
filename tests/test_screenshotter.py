@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from PIL import Image
 
-from env.browser_manager import CDPScreenshotter, ScreenshotConfig
+from env.browser_manager import BrowserConfig, BrowserGameManager, CDPScreenshotter, ScreenshotConfig
 
 
 def test_capture_reports_individual_timing_stages(tmp_path):
@@ -48,6 +48,40 @@ def test_lean_capture_returns_ram_frame_without_persisting_screenshot(tmp_path):
         assert not capture.path.exists()
         assert screenshotter._archive_queue.empty()
         await screenshotter.close()
+    asyncio.run(run())
+
+
+def test_unscored_warmup_capture_does_not_require_preprocessed_frame(tmp_path):
+    image = Image.new("RGB", (8, 8), "white")
+    buffer = BytesIO(); image.save(buffer, format="PNG")
+
+    class Session:
+        def __init__(self):
+            self.calls = []
+
+        async def send(self, method, params):
+            self.calls.append(method)
+            assert method == "Page.captureScreenshot"
+            return {"data": base64.b64encode(buffer.getvalue()).decode()}
+
+    async def run():
+        manager = BrowserGameManager(BrowserConfig(game_url="http://example.test",
+            width=8, height=8, screenshot_dir=tmp_path, persist_screenshots=False,
+            capture_mode="periodic"))
+        session = Session()
+        manager.context = object()
+        manager.page = object()
+        manager._new_cdp_session = lambda: asyncio.sleep(0, result=session)
+        manager._screenshotter.frame_preprocessor.latest = lambda **_kwargs: pytest.fail(
+            "unscored warmup must not require a preprocessed gameplay frame")
+        try:
+            path = await manager.warmup_screenshot("warmup.png")
+            assert session.calls == ["Page.captureScreenshot"]
+            assert not path.exists()
+            assert manager._screenshotter._episode_id == "unassigned"
+        finally:
+            await manager._screenshotter.close()
+
     asyncio.run(run())
 
 

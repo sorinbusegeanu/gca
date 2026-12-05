@@ -1711,7 +1711,7 @@ async def _run_game(
             raise RuntimeError("browser page did not start")
         # Warm the CDP session and capture path outside the timed episode. This
         # frame is never inserted into the scored observation sequence.
-        await manager.capture_screenshot("gga_capture_warmup.png")
+        await manager.warmup_screenshot("gga_capture_warmup.png")
         video_obj = manager.page.video if artifact_profile == "diagnostic" else None
         context = _game_context(game, seed, harness.action_contract)
         cpu_controller = isinstance(harness, (AdaptiveExplorer, HybridHarness))

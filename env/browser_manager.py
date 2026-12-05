@@ -458,15 +458,17 @@ class CDPScreenshotter:
         page: Page | None,
         name: str,
         new_cdp_session: Callable[[], Awaitable[CDPSession]],
+        require_visual_frame: bool = True,
     ) -> Path:
         captured = await self.capture_with_metadata(context=context, page=page, name=name,
-            new_cdp_session=new_cdp_session)
+            new_cdp_session=new_cdp_session, require_visual_frame=require_visual_frame)
         await self.await_archives((captured.path,))
         return captured.path
 
     async def capture_with_metadata(
         self, *, context: BrowserContext | None, page: Page | None, name: str,
         new_cdp_session: Callable[[], Awaitable[CDPSession]],
+        require_visual_frame: bool = True,
     ) -> ScreenshotCapture:
         target = self.config.screenshot_dir / name
         total_started = time.perf_counter()
@@ -528,33 +530,35 @@ class CDPScreenshotter:
                     "persistence_latency_s": None, "archive_enqueue_s": persist_s,
                     "capture_duration_s": rpc_s,
                     "timing_s": dict(self.last_capture_timing_s)}
-        visual_frame = self.frame_preprocessor.latest(episode_id=self._episode_id, max_age_s=.25)
-        # If this is the first frame of an episode, wait a bounded time for its
-        # initial complete representation. Later observations use the latest
-        # already-complete fresh frame while newer frames continue preprocessing.
-        deadline = time.monotonic() + .2
-        while visual_frame is None and time.monotonic() < deadline:
-            await asyncio.sleep(.001)
+        visual_frame = None
+        if require_visual_frame:
             visual_frame = self.frame_preprocessor.latest(episode_id=self._episode_id, max_age_s=.25)
-        if visual_frame is None:
-            raise RuntimeError("no fresh fully preprocessed screenshot frame is available "
-                f"(episode={self._episode_id}, capture_frame_id={capture_frame_id}, "
-                f"preprocess_error={self.frame_preprocessor.last_error}, "
-                f"worker_alive={self.frame_preprocessor._thread.is_alive()}, "
-                f"input_queue={self.frame_preprocessor.input.qsize()}, "
-                f"output_queue={self.frame_preprocessor.output.occupancy})")
-        screenshot_data = visual_frame.compressed_rgb
-        target = target.with_suffix(".jpg" if visual_frame.source_format == "jpeg" else ".png")
-        capture_frame_id = visual_frame.frame_id
-        capture_started_monotonic_s = visual_frame.captured_at_monotonic_s
-        metadata = {**metadata, "frame_id": visual_frame.frame_id,
-            "captured_at_monotonic_s": visual_frame.captured_at_monotonic_s,
-            "timestamp_uncertain": visual_frame.timestamp_uncertain,
-            "source": visual_frame.source,
-            "cdp_timestamp": visual_frame.cdp_timestamp,
-            "timestamp_uncertainty_s": visual_frame.timestamp_uncertainty_s,
-            "episode_id": visual_frame.episode_id,
-            "source_frame_id": visual_frame.frame_id}
+            # Scored observations must use a complete, fresh representation. Warmup
+            # captures are excluded from gameplay and only exercise the CDP path.
+            deadline = time.monotonic() + .2
+            while visual_frame is None and time.monotonic() < deadline:
+                await asyncio.sleep(.001)
+                visual_frame = self.frame_preprocessor.latest(
+                    episode_id=self._episode_id, max_age_s=.25)
+            if visual_frame is None:
+                raise RuntimeError("no fresh fully preprocessed screenshot frame is available "
+                    f"(episode={self._episode_id}, capture_frame_id={capture_frame_id}, "
+                    f"preprocess_error={self.frame_preprocessor.last_error}, "
+                    f"worker_alive={self.frame_preprocessor._thread.is_alive()}, "
+                    f"input_queue={self.frame_preprocessor.input.qsize()}, "
+                    f"output_queue={self.frame_preprocessor.output.occupancy})")
+            screenshot_data = visual_frame.compressed_rgb
+            target = target.with_suffix(".jpg" if visual_frame.source_format == "jpeg" else ".png")
+            capture_frame_id = visual_frame.frame_id
+            capture_started_monotonic_s = visual_frame.captured_at_monotonic_s
+            metadata = {**metadata, "frame_id": visual_frame.frame_id,
+                "captured_at_monotonic_s": visual_frame.captured_at_monotonic_s,
+                "timestamp_uncertain": visual_frame.timestamp_uncertain,
+                "source": visual_frame.source,
+                "cdp_timestamp": visual_frame.cdp_timestamp,
+                "timestamp_uncertainty_s": visual_frame.timestamp_uncertainty_s,
+                "episode_id": visual_frame.episode_id,
+                "source_frame_id": visual_frame.frame_id}
         if self.config.persist_captures:
             self.schedule_archive(screenshot_data, (target,))
         capture_fps = None
@@ -1029,6 +1033,16 @@ class BrowserGameManager:
             page=self.page,
             name=name,
             new_cdp_session=self._new_cdp_session,
+        )
+
+    async def warmup_screenshot(self, name: str) -> Path:
+        """Exercise CDP capture without requiring an unscored frame to be preprocessed."""
+        return await self._screenshotter.capture(
+            context=self.context,
+            page=self.page,
+            name=name,
+            new_cdp_session=self._new_cdp_session,
+            require_visual_frame=False,
         )
 
     async def capture_screenshot_with_metadata(self, name: str) -> ScreenshotCapture:
