@@ -28,6 +28,35 @@ from gca.gga import load_practice_games
 from gca.gga_benchmark import _game_context
 
 
+def test_entity_discovery_request_retains_source_pointer_after_observation_compaction():
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    harness._game = SimpleNamespace(width=1600, height=900, player=None)
+    harness.scene_id = "scene"
+    harness._minimal_context = lambda *_args: ()
+    harness._macro_runtime_constraints = lambda: None
+    captured = {}
+
+    async def capture(request, observation):
+        captured["request"] = request
+        captured["observation"] = observation
+        return None
+
+    harness.propose = capture
+
+    async def schedule():
+        observation = HarnessObservation(step_index=0, t=0,
+            screenshot_path=Path("/tmp/source-frame.jpg"), episode_id="episode",
+            observation_id="episode:42", captured_at_monotonic_s=100.0,
+            held_state={"pointer": (800, 450)})
+        harness._schedule_minimal(observation, (), "entity_discovery")
+        await harness._task
+
+    asyncio.run(schedule())
+    assert captured["request"].source_pointer_normalized == (.5, .5)
+    assert captured["observation"].held_state is None
+
+
 def test_visual_worker_caches_exact_screencast_bytes_in_ram_ring():
     from gca.gga_benchmark import _RamScreenshotStore
 

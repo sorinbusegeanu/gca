@@ -1929,6 +1929,7 @@ class HybridHarness:
         self.visual_entity_descriptions: list[VisualEntityDescription] = []
         self.visual_entity_trackers: dict[str, ObjectTracker] = {}
         self._entity_detection_results: dict[str, list[dict[str, Any]]] = {}
+        self._entity_detector_health: dict[str, dict[str, Any]] = {}
         self._entity_detector_revisions: dict[str, str] = {}
         self.learned_rejections: list[dict[str, Any]] = []
         self._rejection_dispatch_history = []
@@ -2799,6 +2800,7 @@ class HybridHarness:
                 tracker.reset()
             self.visual_entity_trackers.clear()
             self._entity_detection_results.clear()
+            self._entity_detector_health.clear()
             self._previous_entity_descriptions = ()
             self._entity_detector_cursor = 0
         self.learned_rejections = []
@@ -5983,6 +5985,7 @@ class HybridHarness:
             if invalidated:
                 for entity_type in invalidated:
                     self._entity_detection_results.pop(entity_type, None)
+                    getattr(self, "_entity_detector_health", {}).pop(entity_type, None)
                 self.explorer.invalidate_visual_candidates(invalidated)
                 if hasattr(self, "_entity_worker_results"):
                     self._entity_worker_results = []
@@ -6004,17 +6007,12 @@ class HybridHarness:
         return hashlib.sha256(repr(signature).encode("utf-8")).hexdigest()[:20]
 
     def _missing_entity_discovery_roles(self) -> list[str]:
-        pointer_terms = ("cursor", "crosshair", "reticle", "pointer", "hover marker",
-                         "selection marker", "four-corner marker")
         descriptions = list(self.visual_entity_descriptions)
         roles = {str(getattr(item, "semantic_role", "")).strip().lower()
                  for item in descriptions}
         missing = []
         grounded_players = [item for item in descriptions
-            if str(getattr(item, "semantic_role", "")).strip().lower() == "player"
-            and str(getattr(item, "evidence", "")).strip()
-            and not any(term in str(getattr(item, "evidence", "")).lower()
-                        for term in pointer_terms)]
+            if HybridHarness._player_description_semantically_grounded(item)]
         if not grounded_players:
             missing.append("player")
         actionable = {"target", "resource", "threat", "interactable", "objective"}
@@ -6026,12 +6024,72 @@ class HybridHarness:
         if self._missing_entity_discovery_roles():
             return True
         # Discovery completeness is definition-based when tracking is disabled;
-        # tracking health can only trigger refinement when that capability runs.
+        # repeated completed failures can trigger a new definition when tracking
+        # is enabled. A detector that has already worked and is currently absent
+        # is treated as temporary invisibility or an off-screen entity.
         if not self.capabilities.entity_tracking:
             return False
-        evidence = self._current_entity_evidence()
-        return any(not any(row.get("entity_type") == item.entity_type for row in evidence)
+        return any(self._entity_detector_has_persistent_failure(item.entity_type)
                    for item in self.visual_entity_descriptions)
+
+    @staticmethod
+    def _player_description_semantically_grounded(description: Any) -> bool:
+        """Shared eligibility rule for validated and registered player roles."""
+        if str(getattr(description, "semantic_role", "")).strip().lower() != "player":
+            return False
+        evidence = str(getattr(description, "evidence", "")).strip().lower()
+        if not evidence or not getattr(description, "source_observation_id", None):
+            return False
+        if re.search(r"\b(?:not discernible|not visible|not identifiable|cannot identify|"
+                     r"can't identify|not clearly distinguishable|unclear where|not apparent)\b",
+                     evidence):
+            return False
+        pointer_terms = (r"cursor|crosshair|reticle|pointer|hover marker|"
+                         r"selection marker|four-corner marker")
+        mentions_pointer = bool(re.search(rf"\b(?:{pointer_terms})\b", evidence))
+        explicitly_distinguishes_pointer = bool(re.search(
+            rf"\b(?:distinct|separate|different|unlike|not|away\s+from|apart\s+from)\b[^.\n]{{0,48}}\b(?:the\s+)?(?:{pointer_terms})\b",
+            evidence))
+        marker_only = bool(re.search(
+            r"\b(?:cursor|crosshair|reticle|pointer|hover marker|selection marker)\b",
+            evidence)) and not explicitly_distinguishes_pointer
+        if marker_only or (mentions_pointer and not explicitly_distinguishes_pointer):
+            return False
+        if getattr(description, "recognition_method", None) == "template":
+            return bool(getattr(description, "template_screenshot", None) and
+                        getattr(description, "template_region", None))
+        return getattr(description, "region", None) is not None
+
+    @staticmethod
+    def _validate_player_template_source(description: VisualEntityDescription,
+                                         source_screenshot: str) -> tuple[int, int, int, int]:
+        """Verify the template crop is an informative region of the cited frame."""
+        region = description.template_region
+        if region is None or description.region is None:
+            raise ValueError("player template requires source and search regions")
+        sx, sy, sw, sh = description.region
+        tx, ty, tw, th = region
+        tolerance = 1e-6
+        if (tx < sx - tolerance or ty < sy - tolerance or
+                tx + tw > sx + sw + tolerance or ty + th > sy + sh + tolerance):
+            raise ValueError("player template crop must lie inside its source-grounded search region")
+        try:
+            with Image.open(source_screenshot) as source:
+                source.load()
+                width, height = source.size
+                box = (round(tx * width), round(ty * height),
+                       round((tx + tw) * width), round((ty + th) * height))
+                crop = source.crop(box).convert("L")
+                if crop.width < 8 or crop.height < 8:
+                    raise ValueError("player template crop is too small to identify an entity")
+                deviation = ImageStat.Stat(crop).stddev[0]
+                if not math.isfinite(deviation) or deviation < 2.0:
+                    raise ValueError("player template crop lacks visible source detail")
+                return box
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, ValueError):
+                raise
+            raise ValueError("player template source screenshot is unavailable") from exc
 
     def _validate_visual_entity_discovery(self, raw_entities: Any, *,
             observation_id: str, source_screenshot: str,
@@ -6051,13 +6109,11 @@ class HybridHarness:
                 evidence = description.evidence.lower()
                 mentions_pointer = bool(re.search(rf"\b(?:{pointer_terms})\b", evidence))
                 explicitly_distinguishes_pointer = bool(re.search(
-                    rf"\b(?:distinct|separate|different|unlike|not)\b[^.\n]{{0,24}}\b(?:the\s+)?(?:{pointer_terms})\b",
+                    rf"\b(?:distinct|separate|different|unlike|not|away\s+from|apart\s+from)\b[^.\n]{{0,48}}\b(?:the\s+)?(?:{pointer_terms})\b",
                     evidence))
                 describes_marker = bool(re.search(
                     r"\b(?:four[- ]cornered|cornered|bracketed|reticle|crosshair|marker)\b",
                     evidence))
-                describes_physical_entity = bool(re.search(
-                    r"\b(?:robot|bot|character|avatar|creature|vehicle|sprite)\b", evidence))
                 if (description.semantic_role == "player" and re.search(
                         r"\b(?:not discernible|not visible|not identifiable|cannot identify|"
                         r"can't identify|not clearly distinguishable|unclear where|not apparent)\b",
@@ -6066,29 +6122,20 @@ class HybridHarness:
                 if (description.semantic_role == "player" and mentions_pointer and
                         not explicitly_distinguishes_pointer):
                     raise ValueError("player description identifies a cursor/selection marker, not a grounded entity")
-                if (description.semantic_role == "player" and mentions_pointer and
-                        describes_marker and not describes_physical_entity):
-                    raise ValueError("player description is ambiguous with the visible pointer/reticle")
-                if description.semantic_role == "player" and source_pointer_normalized is not None:
-                    px, py = source_pointer_normalized
-                    x, y, width, height = (description.template_region or description.region)
-                    # Rendered cursor glyphs and screenshot/input coordinate
-                    # transforms can differ by several dozen viewport pixels.
-                    # Use a conservative margin so a pointer-shaped template
-                    # is not promoted to the player track.
-                    margin = .07
-                    if x - margin <= px <= x + width + margin and y - margin <= py <= y + height + margin:
-                        raise ValueError("player template overlaps the source-frame mouse pointer/hover target")
+                if (description.semantic_role == "player" and describes_marker and
+                        not explicitly_distinguishes_pointer):
+                    raise ValueError("player description identifies a cursor/selection marker, not a grounded entity")
+                template_box = None
                 if description.recognition_method == "template" and description.template_region:
-                    try:
-                        with Image.open(source_screenshot) as source_image:
-                            tx, ty, tw, th = description.template_region
-                            template_area = (round(tw * source_image.width) *
-                                             round(th * source_image.height))
-                    except OSError:
-                        template_area = None
-                    if template_area is not None and not (
-                            description.min_area <= template_area <= (description.max_area or 0)):
+                    if description.semantic_role == "player":
+                        template_box = HybridHarness._validate_player_template_source(
+                            description, source_screenshot)
+                    with Image.open(source_screenshot) as source_image:
+                        tx, ty, tw, th = description.template_region
+                        template_area = (round(tw * source_image.width) *
+                                         round(th * source_image.height))
+                    if not (description.min_area <= template_area <=
+                            (description.max_area or 0)):
                         # The full template crop is the detector's matched
                         # component. Normalize inconsistent model-supplied
                         # area bounds instead of discarding an otherwise
@@ -6105,6 +6152,26 @@ class HybridHarness:
                         })
                         description = replace(description, min_area=normalized_min,
                                               max_area=normalized_max)
+                if (description.semantic_role == "player" and
+                        source_pointer_normalized is not None and template_box is not None):
+                    px, py = source_pointer_normalized
+                    if (not math.isfinite(px) or not math.isfinite(py) or
+                            not (0 <= px <= 1 and 0 <= py <= 1)):
+                        raise ValueError("source screenshot pointer coordinates are invalid")
+                    image_width, image_height = Image.open(source_screenshot).size
+                    px *= image_width
+                    py *= image_height
+                    left, top, right, bottom = template_box
+                    pointer_inside = left <= px <= right and top <= py <= bottom
+                    center_x, center_y = (left + right) / 2, (top + bottom) / 2
+                    center_distance = math.hypot(px - center_x, py - center_y)
+                    isolated_entity_offset = center_distance >= max(
+                        6.0, min(right - left, bottom - top) * .25)
+                    if pointer_inside and not (
+                            explicitly_distinguishes_pointer and isolated_entity_offset):
+                        raise ValueError("player template identifies the source-frame cursor/selection marker")
+                if description.semantic_role == "player" and not HybridHarness._player_description_semantically_grounded(description):
+                    raise ValueError("player description is not grounded in a distinct source-frame entity")
                 descriptions.append(description)
             except (TypeError, ValueError) as exc:
                 self.metrics.setdefault("visual_entity_validation_errors", []).append({
@@ -6114,22 +6181,29 @@ class HybridHarness:
 
     def _preserve_satisfied_entity_definitions(
             self, descriptions: list[VisualEntityDescription]) -> list[VisualEntityDescription]:
-        """Keep validated same-role definitions stable while filling missing roles."""
+        """Keep healthy definitions while allowing replacement of failed detectors."""
         missing_roles = set(self._missing_entity_discovery_roles())
         existing_by_type = {item.entity_type: item for item in self.visual_entity_descriptions}
         retained = []
         preserved_types = []
+        refined_types = []
         for item in descriptions:
             existing = existing_by_type.get(item.entity_type)
-            if (existing is not None and item.semantic_role not in missing_roles and
-                    existing.semantic_role == item.semantic_role):
-                preserved_types.append(item.entity_type)
-                continue
+            if existing is not None and existing.semantic_role == item.semantic_role:
+                if item.semantic_role not in missing_roles:
+                    if not self._entity_detector_has_persistent_failure(item.entity_type):
+                        preserved_types.append(item.entity_type)
+                        continue
+                    refined_types.append(item.entity_type)
             retained.append(item)
         if preserved_types:
             self.metrics.setdefault("visual_entity_definition_preserved", []).append({
                 "entity_types": preserved_types,
                 "reason": "targeted_discovery_preserves_satisfied_role_definition"})
+        if refined_types:
+            self.metrics.setdefault("visual_entity_definition_refined", []).append({
+                "entity_types": refined_types,
+                "reason": "validated_replacement_for_persistently_failing_detector"})
         return retained
 
     def _evaluate_active_reusable_behavior(self, observation: HarnessObservation,
@@ -6605,11 +6679,19 @@ class HybridHarness:
                 except Exception:
                     logger.exception("entity detector failed: type=%s episode=%s frame=%s",
                         description.entity_type, frame.episode_id, frame.frame_id)
+                    record_health = getattr(self, "_record_entity_detector_health", None)
+                    if callable(record_health):
+                        record_health(description.entity_type, frame=frame,
+                            tracker=tracker, error=True)
                     clear_pending = getattr(tracker, "clear_pending", None)
                     if callable(clear_pending):
                         clear_pending()
                     processed_detectors += 1
                     continue
+                record_health = getattr(self, "_record_entity_detector_health", None)
+                if callable(record_health):
+                    record_health(description.entity_type, frame=frame,
+                        tracker=tracker, tracks=tracks)
                 processed_detectors += 1
                 for track in tracks:
                     if track.confidence >= .35:
@@ -6659,6 +6741,58 @@ class HybridHarness:
                     if row.get("episode_id") == frame.episode_id and age <= .6:
                         combined.append({**row, "freshness_s": age})
         return combined, 1.0 if combined else .5
+
+    def _record_entity_detector_health(self, entity_type: str, *, frame: VisualFrame,
+            tracker: Any, tracks: list[Any] | None = None, error: bool = False) -> None:
+        """Count completed detector passes separately from temporary invisibility."""
+        health = self._entity_detector_health.setdefault(entity_type, {
+            "completed_searches": 0, "successful_searches": 0,
+            "consecutive_empty_searches": 0, "runtime_errors": 0,
+            "first_consecutive_empty_at_monotonic_s": None,
+            "last_outcome": "unobserved", "last_completed_at_monotonic_s": None,
+            "last_detection_at_monotonic_s": None,
+        })
+        if error:
+            health["runtime_errors"] = int(health.get("runtime_errors", 0)) + 1
+            health["last_outcome"] = "runtime_error"
+            health["last_completed_at_monotonic_s"] = frame.captured_at_monotonic_s
+            return
+        if bool(getattr(tracker, "has_pending_search", False)):
+            return
+        health["completed_searches"] = int(health.get("completed_searches", 0)) + 1
+        health["last_completed_at_monotonic_s"] = frame.captured_at_monotonic_s
+        fresh = any(getattr(track, "entity_type", None) == entity_type and
+                    getattr(track, "missed_observations", 1) == 0 and
+                    getattr(track, "last_frame_id", None) == frame.frame_id
+                    for track in (tracks or ()))
+        if fresh:
+            health["successful_searches"] = int(health.get("successful_searches", 0)) + 1
+            health["consecutive_empty_searches"] = 0
+            health["first_consecutive_empty_at_monotonic_s"] = None
+            health["last_outcome"] = "detected"
+            health["last_detection_at_monotonic_s"] = frame.captured_at_monotonic_s
+        else:
+            if int(health.get("consecutive_empty_searches", 0)) == 0:
+                health["first_consecutive_empty_at_monotonic_s"] = frame.captured_at_monotonic_s
+            health["consecutive_empty_searches"] = int(
+                health.get("consecutive_empty_searches", 0)) + 1
+            health["last_outcome"] = "no_match_or_not_visible"
+
+    def _entity_detector_has_persistent_failure(self, entity_type: str) -> bool:
+        health = getattr(self, "_entity_detector_health", {}).get(entity_type, {})
+        # Once a detector has worked, later misses are treated as temporary
+        # invisibility/off-screen movement. A replacement is permitted only
+        # when completed fresh searches have never found the entity, or the
+        # detector repeatedly raised runtime errors.
+        never_succeeded = int(health.get("successful_searches", 0)) == 0
+        first_empty = health.get("first_consecutive_empty_at_monotonic_s")
+        last_completed = health.get("last_completed_at_monotonic_s")
+        persistent_empty = (int(health.get("consecutive_empty_searches", 0)) >= 8 and
+            first_empty is not None and last_completed is not None and
+            float(last_completed) - float(first_empty) >= 3.0)
+        return never_succeeded and (
+            persistent_empty or
+            int(health.get("runtime_errors", 0)) >= 3)
 
     @staticmethod
     def _entity_row_is_fresh(row: dict[str, Any], decision_time_s: float, *,
@@ -7744,6 +7878,21 @@ class HybridHarness:
             self.vlm._client.config.system_prompt = self._minimal_system_prompt(
                 request_type, constraints, candidate_ids)
         memory_context = self._minimal_context(observation, request_type, candidates)
+        source_pointer_normalized = None
+        held_state = getattr(observation, "held_state", None) or {}
+        pointer = held_state.get("pointer") if isinstance(held_state, dict) else None
+        viewport_width = getattr(self._game, "width", None)
+        viewport_height = getattr(self._game, "height", None)
+        try:
+            if (isinstance(pointer, (list, tuple)) and len(pointer) == 2 and
+                    viewport_width and viewport_height):
+                pointer_x, pointer_y = float(pointer[0]), float(pointer[1])
+                normalized = (pointer_x / float(viewport_width),
+                              pointer_y / float(viewport_height))
+                if (all(math.isfinite(value) and 0 <= value <= 1 for value in normalized)):
+                    source_pointer_normalized = normalized
+        except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+            source_pointer_normalized = None
         augmented = replace(observation, game_knowledge=None, memory_context=memory_context,
             public_info=None, recent_observations=(), frame_history=(), action_outcome=None,
             previous_result=None, held_state=None, last_action=None, program_left_s=None)
@@ -7759,6 +7908,7 @@ class HybridHarness:
             source_scene_id=self.scene_id, source_scene_hash=fingerprint,
             candidate_ids=tuple(candidate["id"] for candidate in candidates),
             source_screenshot_path=str(observation.screenshot_archive_path or observation.screenshot_path),
+            source_pointer_normalized=source_pointer_normalized,
             target_controller_id=(self._active_generated_runtime.controller_id
                                   if self._active_generated_runtime else None),
             target_controller_version=(self._active_generated_spec.version
@@ -7885,6 +8035,7 @@ class HybridHarness:
             trace_writer.emit("model.request.created", {
                 "deadline_monotonic_s": request.deadline_monotonic_s,
                 "source_scene_id": request.source_scene_id,
+                "source_pointer_normalized": request.source_pointer_normalized,
             }, elapsed_s=observation.t,
                 correlations={"request_id": request.request_id,
                               "observation_id": request.observation_id}, critical=True)
@@ -8066,6 +8217,7 @@ class HybridHarness:
                 "triggering_events": list(request.triggering_events),
                 "context_assembly_s": (self.metrics["context_assembly_s"][-1]
                                         if self.metrics.get("context_assembly_s") else None),
+                "source_pointer_normalized": request.source_pointer_normalized,
             }
             # Dataset capture writes the assembled request before inference. Keep
             # the legacy post-response request write for ordinary benchmark runs.
@@ -8195,26 +8347,11 @@ class HybridHarness:
                             entity_response_received_s = time.monotonic()
                             validation_error_start = len(self.metrics.get(
                                 "visual_entity_validation_errors", ()))
-                            source_pointer_normalized = None
-                            held_state = getattr(observation, "held_state", None) or {}
-                            pointer = held_state.get("pointer") if isinstance(held_state, dict) else None
-                            viewport_width = getattr(self._game, "width", None)
-                            viewport_height = getattr(self._game, "height", None)
-                            try:
-                                if (isinstance(pointer, (list, tuple)) and len(pointer) == 2 and
-                                        viewport_width and viewport_height):
-                                    pointer_x, pointer_y = float(pointer[0]), float(pointer[1])
-                                    if math.isfinite(pointer_x) and math.isfinite(pointer_y):
-                                        source_pointer_normalized = (
-                                            pointer_x / float(viewport_width),
-                                            pointer_y / float(viewport_height))
-                            except (TypeError, ValueError, OverflowError):
-                                source_pointer_normalized = None
                             visual_entity_descriptions = self._validate_visual_entity_discovery(
                                 raw_entities, observation_id=request.observation_id,
                                 source_screenshot=request.source_screenshot_path or "",
                                 request_id=request.request_id,
-                                source_pointer_normalized=source_pointer_normalized)
+                                source_pointer_normalized=request.source_pointer_normalized)
                             visual_entity_descriptions = self._preserve_satisfied_entity_definitions(
                                 visual_entity_descriptions)
                             validation_errors = list(self.metrics.get(

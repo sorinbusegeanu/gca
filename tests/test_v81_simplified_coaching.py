@@ -514,7 +514,8 @@ def test_eligible_request_wait_ages_while_inference_is_running(monkeypatch):
     assert now[0] - first_eligible_at == 25.0
     harness.visual_entity_descriptions = [
         SimpleNamespace(entity_type="avatar", semantic_role="player",
-            evidence="Controllable blue character"),
+            evidence="Controllable blue character", source_observation_id="ep:1",
+            recognition_method="edges", region=(.1, .1, .2, .2)),
         SimpleNamespace(entity_type="ore", semantic_role="resource",
             evidence="Visible red crystal")]
     now[0] += 1.0
@@ -603,7 +604,9 @@ def test_entity_discovery_requires_active_lifecycle_and_both_required_roles(monk
     assert harness._select_v81c_request_type(None) == "entity_discovery"
 
     harness.visual_entity_descriptions = [SimpleNamespace(entity_type="avatar",
-        semantic_role="player", evidence="Controllable character")]
+        semantic_role="player", evidence="Controllable character",
+        source_observation_id="ep:1", recognition_method="edges",
+        region=(.1, .1, .2, .2))]
     assert harness._visual_entity_refinement_due()
     assert harness._missing_entity_discovery_roles() == ["actionable"]
     harness.visual_entity_descriptions.append(SimpleNamespace(entity_type="crystal",
@@ -646,21 +649,31 @@ def test_entity_discovery_rejects_cursor_as_player_and_keeps_role_missing():
     assert "cursor/selection marker" in harness.metrics["visual_entity_validation_errors"][-1]["reason"]
 
 
-def test_entity_discovery_rejects_player_template_over_known_source_pointer():
+def test_entity_discovery_rejects_player_template_over_known_source_pointer(tmp_path):
+    from PIL import Image, ImageDraw
+
     harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
         capabilities={"entity_discovery": True, "entity_tracking": False})
+    screenshot = Image.new("RGB", (100, 100), "black")
+    draw = ImageDraw.Draw(screenshot)
+    draw.ellipse((40, 40, 60, 60), fill=(140, 180, 220))
+    draw.ellipse((46, 46, 54, 54), fill=(240, 210, 80))
+    draw.rectangle((70, 40, 90, 60), fill=(40, 150, 210))
+    draw.line((72, 42, 88, 58), fill=(230, 210, 70), width=3)
+    screenshot_path = tmp_path / "frame.png"
+    screenshot.save(screenshot_path)
     raw = {"entity_type": "core", "semantic_role": "player", "source_observation_id": "ep:2",
         "visual_evidence": "Distinct blue Core structure with a visible round body",
-        "recognition_method": "template", "search_region": [.48, .48, .04, .04],
-        "template_region": [.48, .48, .04, .04], "min_area": 4, "max_area": 500,
+        "recognition_method": "template", "search_region": [.4, .4, .2, .2],
+        "template_region": [.4, .4, .2, .2], "min_area": 4, "max_area": 500,
         "applicability": {"lifecycle_states": ["active"]}}
     assert harness._validate_visual_entity_discovery([raw], observation_id="ep:2",
-        source_screenshot="frame.jpg", source_pointer_normalized=(.5, .5)) == []
-    assert "source-frame mouse pointer" in harness.metrics["visual_entity_validation_errors"][-1]["reason"]
-    raw["search_region"] = [.7, .4, .1, .1]
-    raw["template_region"] = [.7, .4, .1, .1]
+        source_screenshot=str(screenshot_path), source_pointer_normalized=(.5, .5)) == []
+    assert "source-frame cursor/selection marker" in harness.metrics["visual_entity_validation_errors"][-1]["reason"]
+    raw["search_region"] = [.7, .4, .2, .2]
+    raw["template_region"] = [.7, .4, .2, .2]
     found = harness._validate_visual_entity_discovery([raw], observation_id="ep:2",
-        source_screenshot="frame.jpg", source_pointer_normalized=(.5, .5))
+        source_screenshot=str(screenshot_path), source_pointer_normalized=(.5, .5))
     assert len(found) == 1
 
 

@@ -871,9 +871,11 @@ class ObjectTracker:
                 state.get("global_search", False) else
                 description.template_threshold)
             if (similarity >= effective_threshold and
-                    description.min_area <= area <= (description.max_area or width*height) and
-                    ObjectTracker._shape_matches(component, description.shape,
-                        require_fill=False)):
+                    description.min_area <= area <= (description.max_area or width*height)):
+                # The template crop is the identity evidence. Its rectangle may
+                # include padding or a nearby reticle even when the described
+                # entity shape is roundish/vertical; applying component-shape
+                # filters to that crop would reject an otherwise exact match.
                 state["detections"].append(VisualComponent(area,
                     (x+offset_x,y+offset_y,x+tw+offset_x,y+th+offset_y),
                     (x+tw/2+offset_x,y+th/2+offset_y), similarity, (x+offset_x,y+offset_y)))

@@ -66,6 +66,10 @@ class StrategicRequest:
     candidate_ids: tuple[str, ...] = ()
     # Host-only provenance path; never serialized to model/controller context.
     source_screenshot_path: str | None = None
+    # Original viewport pointer position for the screenshot that produced this
+    # request. This survives request-observation compaction for source-grounded
+    # cursor/entity disambiguation.
+    source_pointer_normalized: tuple[float, float] | None = None
     # Snapshot of the active generated controller targeted by a strategic directive.
     target_controller_id: str | None = None
     target_controller_version: str | None = None
