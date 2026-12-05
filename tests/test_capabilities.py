@@ -6,7 +6,7 @@ from harnesses.capabilities import CapabilityConfig
 @pytest.mark.parametrize("name", [
     "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
     "semantic_learning", "reusable_behaviors", "productive_persistence",
-    "mechanics_experiments", "continuous_capture",
+    "mechanics_experiments", "continuous_capture", "slow_llm",
 ])
 def test_all_capabilities_are_enabled_by_default_and_individually_overridable(name):
     assert getattr(CapabilityConfig(), name) is True
@@ -23,10 +23,11 @@ def test_unknown_and_non_boolean_capabilities_are_rejected():
 def test_benchmark_cli_enables_capabilities_by_default_and_accepts_ablation():
     from gca.benchmark import parser
     default = parser().parse_args(["--suite", "gga-practice"])
-    assert default.entity_discovery and default.entity_tracking
-    assert default.dynamic_cpu_candidates and default.semantic_learning
-    assert default.reusable_behaviors and default.productive_persistence
-    assert default.mechanics_experiments and default.continuous_capture
+    assert default.entity_discovery is None and default.entity_tracking is None
+    assert default.dynamic_cpu_candidates is None and default.semantic_learning is None
+    assert default.reusable_behaviors is None and default.productive_persistence is None
+    assert default.mechanics_experiments is None and default.continuous_capture is None
+    assert default.slow_llm is None
     ablated = parser().parse_args(["--suite", "gga-practice", "--no-continuous-capture"])
     assert not ablated.continuous_capture
 
@@ -44,3 +45,75 @@ def test_v883_profile_enables_tactical_vlm_and_lean_artifacts_by_default():
     assert all(profile["capabilities"].values())
     assert parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.7"]).tactical_vlm is None
     assert parser().parse_args(["--suite", "gga-practice", "--no-tactical-vlm"]).tactical_vlm is False
+
+
+def test_v889_cumulative_profiles_resolve_capabilities_and_protocol():
+    from gca.benchmark import parser
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_benchmark import _resolve_version_execution_profile, _version_execution_profile
+
+    expected_onsets = {
+        "continuous_capture": 2, "slow_llm": 3, "entity_discovery": 4,
+        "entity_tracking": 5, "dynamic_cpu_candidates": 6,
+        "semantic_learning": 8, "reusable_behaviors": 9,
+        "productive_persistence": 10, "mechanics_experiments": 11,
+        "tactical_vlm": 12,
+    }
+    for index in range(1, 15):
+        version = f"V8.8.9-E{index:02d}"
+        profile = _version_execution_profile(version)
+        assert profile["strict_protocol"] is True
+        assert profile["duration_s_per_game"] == 300 and profile["runs"] == 1
+        for name, onset in expected_onsets.items():
+            assert profile["capabilities"][name] is (index >= onset)
+        assert profile["objective_reward_mode"] == ("coach" if index >= 7 else "disabled")
+        args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+            "--benchmark-version", version])
+        assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+            duration_s=300, run_count=1, base_seed=67) == "V8.1"
+        assert args.model == "gpt-6-luna" and args.reasoning_effort == "medium"
+    e12, e13, e14 = (_version_execution_profile(f"V8.8.9-E{i:02d}") for i in (12, 13, 14))
+    assert (e12["tactical_response_mode"], e12["tactical_max_image"],
+            e12["tactical_adaptive_visual_input"]) == ("numeric", 384, False)
+    assert (e13["tactical_response_mode"], e13["tactical_max_image"],
+            e13["tactical_adaptive_visual_input"]) == ("structured", 384, False)
+    assert (e14["tactical_response_mode"], e14["tactical_max_image"],
+            e14["tactical_adaptive_visual_input"]) == ("structured", 768, True)
+
+
+def test_v889_profiles_reject_non_cumulative_capability_and_protocol_overrides():
+    from gca.benchmark import parser
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_benchmark import _resolve_version_execution_profile
+
+    args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+        "--benchmark-version", "V8.8.9-E01", "--continuous-capture"])
+    with pytest.raises(SystemExit, match="continuous_capture=False"):
+        _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+            duration_s=300, run_count=1, base_seed=67)
+    args = parser().parse_args(["--suite", "gga-practice", "--agent", "hybrid",
+        "--benchmark-version", "V8.8.9-E14"])
+    with pytest.raises(SystemExit, match="300 seconds"):
+        _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+            duration_s=600, run_count=1, base_seed=67)
+
+
+def test_slow_llm_switch_suppresses_every_strategic_request_path():
+    from harnesses.base import HarnessObservation
+    harness = __import__("harnesses.hybrid", fromlist=["HybridHarness"]).HybridHarness(
+        model_id="catalog/models/game2player-4b.yaml", response_mode="v8.1b-coaching",
+        capabilities={"slow_llm": False})
+    observation = HarnessObservation(0, 0, episode_id="ep", observation_id="obs")
+    harness._schedule(observation)
+    harness._schedule_minimal(observation, (), "objective_understanding")
+    assert harness._task is None
+    assert harness.metrics["strategic_requests_suppressed"] == 2
+    assert harness._last_capability_route_reason == "slow_llm_disabled_by_experiment_profile"
+
+
+def test_abti_cli_exposes_all_capability_overrides():
+    from tools.abti.cli import _parser
+    args = _parser().parse_args(["benchmark", "--version", "V8.8.9-E01",
+        "--no-slow-llm", "--no-entity-tracking", "--objective-reward-mode", "disabled"])
+    assert args.slow_llm is False and args.entity_tracking is False
+    assert args.objective_reward_mode == "disabled"

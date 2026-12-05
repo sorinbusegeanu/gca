@@ -321,7 +321,9 @@ def test_obstacle_semantic_role_populates_obstacle_context_bucket():
     explorer.viewport = (100, 100)
     explorer._base_candidates = [{"action": "wait"}]
     explorer.candidates = list(explorer._base_candidates)
-    explorer.update_visual_candidates([{"track_id": "wall-1", "entity_type": "wall",
+    explorer.update_visual_candidates([{"track_id": "player-1", "entity_type": "player",
+        "semantic_role": "player", "centroid": (20, 50), "confidence": .9,
+        "missed_observations": 0, "timestamp_s": 1}, {"track_id": "wall-1", "entity_type": "wall",
         "semantic_role": "obstacle", "centroid": (80, 50), "confidence": .9,
         "missed_observations": 0, "timestamp_s": 1}], player_position=(20, 50), timestamp_s=1)
     assert "obstacle" in explorer._semantic_context
@@ -574,7 +576,9 @@ def test_visual_candidates_populate_structured_gameplay_context():
     explorer.viewport = (800, 600)
     entity = {"track_id": "coin-4", "entity_type": "coin", "semantic_role": "resource",
         "centroid": (600, 300), "confidence": .95, "missed_observations": 0, "timestamp_s": 1}
-    explorer.update_visual_candidates([entity], player_position=(200, 300),
+    player = {"track_id": "player-1", "entity_type": "player", "semantic_role": "player",
+        "centroid": (200, 300), "confidence": .9, "missed_observations": 0, "timestamp_s": 1}
+    explorer.update_visual_candidates([entity, player], player_position=(200, 300),
         lifecycle_state="active", objective_id="collect", health_value=.8,
         indicator_states={"crystals": 3}, timestamp_s=1,
         gameplay_context={"strategy": "approach resource", "execution": "cpu",
@@ -583,13 +587,14 @@ def test_visual_candidates_populate_structured_gameplay_context():
     assert "objective=collect" in first and "lifecycle=active" in first
     assert "target=coin_right_level_far" in first and "health=high" in first
     assert "strategy=approach_resource" in first and "mechanics=arrows_move" in first
-    explorer.update_visual_candidates([entity], player_position=(205, 305),
+    player = {**player, "centroid": (205, 305), "timestamp_s": 1.2}
+    explorer.update_visual_candidates([entity, player], player_position=(205, 305),
         lifecycle_state="active", objective_id="collect", health_value=.8,
         indicator_states={"crystals": 3}, timestamp_s=1.2,
         gameplay_context={"strategy": "approach resource", "execution": "cpu",
             "mechanics": ["arrows move"], "controls": ["ArrowLeft", "ArrowRight"]})
     assert explorer._context_key(None) == first
-    explorer.update_visual_candidates([entity], player_position=(205, 305),
+    explorer.update_visual_candidates([entity, player], player_position=(205, 305),
         lifecycle_state="active", objective_id="survive", health_value=.8,
         timestamp_s=1.4)
     assert explorer._context_key(None) != first
@@ -805,7 +810,10 @@ def test_visual_entity_candidates_have_stable_semantic_ids_and_hierarchical_cont
     explorer._allow_mouse = True
     explorer.update_visual_candidates([
         {"track_id": "entity:7", "entity_type": "coin", "semantic_role": "resource",
-         "centroid": (600, 300)}], player_position=(200, 300), health_value=1.0,
+         "centroid": (600, 300)},
+        {"track_id": "player:1", "entity_type": "player", "semantic_role": "player",
+         "centroid": (200, 300), "confidence": .9, "missed_observations": 0,
+         "timestamp_s": 1.0}], player_position=(200, 300), health_value=1.0,
         timestamp_s=1.0)
     first = {item["id"]: item["action"] for item in explorer.action_candidates()}
     assert any(action["action"] == "click" for action in first.values())
@@ -814,7 +822,10 @@ def test_visual_entity_candidates_have_stable_semantic_ids_and_hierarchical_cont
     explorer.stats[("moving:novel", approach_id)] = [1.0, 2.0]
     explorer.update_visual_candidates([
         {"track_id": "entity:7", "entity_type": "coin", "semantic_role": "resource",
-         "centroid": (640, 300)}], player_position=(200, 300), health_value=.8,
+         "centroid": (640, 300)},
+        {"track_id": "player:1", "entity_type": "player", "semantic_role": "player",
+         "centroid": (200, 300), "confidence": .9, "missed_observations": 0,
+         "timestamp_s": 2.0}], player_position=(200, 300), health_value=.8,
         timestamp_s=2.0)
     second = {item["id"]: item["action"] for item in explorer.action_candidates()}
     assert click_id in second
@@ -834,13 +845,15 @@ def test_tactical_entity_candidate_refreshes_coordinates_and_expires_when_track_
     now = time.monotonic()
     entity = {"track_id": "gem-1", "entity_type": "gem", "semantic_role": "resource",
         "centroid": (200, 100), "confidence": .9, "missed_observations": 0, "timestamp_s": now}
-    explorer.update_visual_candidates([entity], timestamp_s=now)
+    player = {"track_id": "player-1", "entity_type": "player", "semantic_role": "player",
+        "centroid": (400, 300), "confidence": .9, "missed_observations": 0, "timestamp_s": now}
+    explorer.update_visual_candidates([entity, player], timestamp_s=now)
     candidate_id = explorer.register_tactical_candidate({"action": "click", "x": .25,
         "y": .16, "coordinate_space": "normalized"}, semantic_key="entity:interact:gem-1",
         target_entity_id="gem-1", target_entity_mode="interact")
     assert candidate_id is not None
     moved = {**entity, "centroid": (600, 500), "timestamp_s": now + .2}
-    explorer.update_visual_candidates([moved], timestamp_s=now + .2)
+    explorer.update_visual_candidates([moved, {**player, "timestamp_s": now + .2}], timestamp_s=now + .2)
     tactical = next(row for row in explorer.candidates
         if row.get("_candidate_key") == "tactical:entity:interact:gem-1")
     assert tactical["x"] == .75 and tactical["y"] == 500 / 600

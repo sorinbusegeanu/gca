@@ -86,6 +86,85 @@ def test_failing_detector_advances_round_robin_cursor_and_keeps_other_results():
     assert harness._entity_detector_cursor == 2
 
 
+def test_detector_slices_share_one_absolute_processing_deadline(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    import threading
+    import harnesses.hybrid as hybrid_module
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.hybrid import HybridHarness
+
+    clock = [100.0]
+    monkeypatch.setattr(hybrid_module.time, "perf_counter", lambda: clock[0])
+    image = Image.new("RGB", (16, 16), "black")
+    data = BytesIO(); image.save(data, format="PNG")
+    descriptions = [VisualEntityDescription(f"d{i}", "target",
+        ({"lower": [240, 0, 0], "upper": [255, 10, 10]},), min_area=1)
+        for i in range(3)]
+    seen_deadlines = []
+    class SlowTracker:
+        has_pending_search = False
+        def update(self, *_args, deadline_s, **_kwargs):
+            seen_deadlines.append(deadline_s)
+            # Consume exactly this detector's allocation.
+            clock[0] = deadline_s
+            return []
+    harness = SimpleNamespace(visual_entity_descriptions=descriptions,
+        visual_entity_trackers={item.entity_type: SlowTracker() for item in descriptions},
+        _entity_detection_results={}, _entity_worker_lock=threading.RLock(), entity_worker=None,
+        scene_id="scene", lifecycle_manager=SimpleNamespace(state="active"),
+        explorer=SimpleNamespace(viewport=(16, 16)), entity_detector_budget=3,
+        entity_detector_budget_s=.012, _entity_detector_cursor=0,
+        _entity_detector_revisions={})
+    frame = preprocess_frame(CapturedFrame(1, "ep", 1.0, 1.0, data.getvalue(),
+        source_format="png", source_scene_id="scene"))
+    HybridHarness._process_visual_entity_frame(harness, frame)
+    assert len(seen_deadlines) == 3
+    assert seen_deadlines == pytest.approx([100.004, 100.008, 100.012])
+    assert max(seen_deadlines) <= 100.012
+
+
+def test_detector_skipped_at_overall_deadline_gets_next_round_robin_opportunity(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    import threading
+    import harnesses.hybrid as hybrid_module
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.hybrid import HybridHarness
+
+    clock = [200.0]
+    monkeypatch.setattr(hybrid_module.time, "perf_counter", lambda: clock[0])
+    image = Image.new("RGB", (12, 12), "black")
+    data = BytesIO(); image.save(data, format="PNG")
+    descriptions = [VisualEntityDescription(f"d{i}", "target",
+        ({"lower": [240, 0, 0], "upper": [255, 10, 10]},), min_area=1)
+        for i in range(3)]
+    calls = []
+    class OverrunTracker:
+        has_pending_search = False
+        def __init__(self, name): self.name = name
+        def update(self, *_args, deadline_s, **_kwargs):
+            calls.append(self.name)
+            clock[0] = 200.01
+            return []
+    harness = SimpleNamespace(visual_entity_descriptions=descriptions,
+        visual_entity_trackers={item.entity_type: OverrunTracker(item.entity_type) for item in descriptions},
+        _entity_detection_results={}, _entity_worker_lock=threading.RLock(), entity_worker=None,
+        scene_id="scene", lifecycle_manager=SimpleNamespace(state="active"),
+        explorer=SimpleNamespace(viewport=(12, 12)), entity_detector_budget=3,
+        entity_detector_budget_s=.01, _entity_detector_cursor=0, _entity_detector_revisions={})
+    frame = preprocess_frame(CapturedFrame(1, "ep", 1.0, 1.0, data.getvalue(),
+        source_format="png", source_scene_id="scene"))
+    HybridHarness._process_visual_entity_frame(harness, frame)
+    assert calls == ["d0"]
+    assert harness._entity_detector_cursor == 1
+    # A new frame receives a new deadline and begins at the unserved position.
+    clock[0] = 201.0
+    HybridHarness._process_visual_entity_frame(harness, replace(frame, frame_id=2,
+        captured_at_monotonic_s=1.1))
+    assert calls[1] == "d1"
+
+
 def test_tracker_reset_renews_identity_namespace():
     description = VisualEntityDescription("orb", "target",
         ({"lower": [240, 0, 0], "upper": [255, 20, 20]},), min_area=4)

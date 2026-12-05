@@ -109,7 +109,9 @@ def test_connected_components_resumes_without_losing_component_state():
         deadline_s=time.perf_counter() - 1, progress=progress)
     assert partial == []
     assert progress["complete"] is False
-    assert isinstance(progress["source_mask"], bytes)
+    # Initialization is itself resumable: the immutable source image is kept
+    # until the deadline permits its one-time binary conversion.
+    assert progress["source_mask_image"].size == mask.size
     # A subsequent caller image cannot replace the original source mask.
     connected_components(Image.new("L", mask.size, 0), min_area=1, progress=progress)
     assert progress["complete"] is True
@@ -126,3 +128,26 @@ def test_dense_connected_component_scanning_respects_expired_deadline():
     assert not state["complete"]
     assert state["scan_position"] == 0
     assert state["component"] is None
+
+
+def test_color_mask_preparation_resumes_by_rows_and_matches_uninterrupted_result():
+    import time
+    from harnesses.cpu.perception import color_mask
+
+    image = Image.new("RGB", (96, 64), "black")
+    ImageDraw.Draw(image).rectangle((8, 4, 80, 58), fill=(20, 180, 40))
+    ranges = ({"lower": [10, 160, 30], "upper": [30, 200, 60]},)
+    expected = color_mask(image, ranges)
+    state = {}
+    partial = color_mask(image, ranges, rows_per_slice=1,
+        deadline_s=time.perf_counter() + .0001, progress=state)
+    assert partial is None
+    assert state["row"] < image.height
+    assert "mask_image" in state
+    for _ in range(image.height + 2):
+        partial = color_mask(image, ranges, rows_per_slice=1,
+            deadline_s=time.perf_counter() + .05, progress=state)
+        if partial is not None:
+            break
+    assert partial is not None
+    assert partial.tobytes() == expected.tobytes()

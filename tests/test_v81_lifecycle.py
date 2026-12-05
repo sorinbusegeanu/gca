@@ -762,6 +762,90 @@ def test_generic_activity_requires_distinct_certain_post_input_frames():
     assert uncertain.state != "active"
 
 
+def test_scene_change_invalidates_old_dispatch_and_new_scene_input_can_qualify():
+    from types import SimpleNamespace
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+
+    def observe(index, capture, scene, *, difference=.01, dispatch=None, held=None):
+        events = (() if dispatch is None else ({"event": "keydown", "key": "ArrowRight",
+            "episode_id": "ep", "scene_id": scene,
+            "input_dispatch_monotonic_s": dispatch},))
+        features = SimpleNamespace(perceptual_hash=f"{scene}-{index}", static=False,
+            difference=difference, changed_fraction=.15 if difference > .025 else .01,
+            motion_x=1.0 if difference > .025 else 0.0, motion_y=0.0,
+            source_frame_id=index, source_capture_monotonic_s=capture,
+            source_timestamp_uncertain=False, source_episode_id="ep", source_scene_id=scene)
+        observation = replace(_observation(index), episode_id="ep", scene_id=scene,
+            captured_at_monotonic_s=capture, held_state=held,
+            action_outcome=ActionOutcome(input_events=events))
+        return manager.observe(observation, features=features, scene_id=scene,
+            allowed_keys=("ArrowRight",))
+
+    observe(1, now, "scene-a", difference=.01,
+        dispatch=now - .01, held={"keys": ["ArrowRight"]})
+    assert manager._gameplay_activity_dispatches
+    # The old held control and dispatch are discarded at the scene boundary.
+    observe(2, now + .1, "scene-b", difference=.1,
+        held={"keys": ["ArrowRight"]})
+    assert not manager._gameplay_activity_dispatches
+    assert manager._gameplay_activity_streak == 0
+    observe(3, now + .2, "scene-b", difference=.01)
+    observe(4, now + .3, "scene-b", difference=.01)
+    first = observe(5, now + .4, "scene-b", difference=.1,
+        dispatch=now + .39, held={"keys": ["ArrowRight"]})
+    assert first.state != "active"
+    assert manager._gameplay_activity_streak == 1
+    second = observe(6, now + .5, "scene-b", difference=.12,
+        held={"keys": ["ArrowRight"]})
+    assert second.state == "active"
+
+
+def test_unrelated_held_key_and_released_input_do_not_extend_dispatch_evidence():
+    from types import SimpleNamespace
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+
+    def observe(index, capture, events=(), held=None, difference=.01):
+        scene = "scene"
+        features = SimpleNamespace(perceptual_hash=str(index), static=False,
+            difference=difference, changed_fraction=.15 if difference > .025 else .01,
+            motion_x=1.0 if difference > .025 else 0.0, motion_y=0.0,
+            source_frame_id=index, source_capture_monotonic_s=capture,
+            source_timestamp_uncertain=False, source_episode_id="ep", source_scene_id=scene)
+        observation = replace(_observation(index), episode_id="ep", scene_id=scene,
+            captured_at_monotonic_s=capture, held_state=held,
+            action_outcome=ActionOutcome(input_events=tuple(events)))
+        return manager.observe(observation, features=features, scene_id=scene,
+            allowed_keys=("ArrowRight", "q"))
+
+    observe(1, now - .4)
+    observe(2, now - .2)
+    observe(3, now, ({"event": "keydown", "key": "ArrowRight", "episode_id": "ep",
+        "scene_id": "scene", "input_dispatch_monotonic_s": now - .01},),
+        held={"keys": ["ArrowRight"]})
+    # A different held key cannot extend the expired ArrowRight dispatch.
+    observe(4, now + 1.2, held={"keys": ["q"]}, difference=.12)
+    assert manager._gameplay_activity_streak == 0
+    assert not manager._gameplay_activity_dispatches
+
+    # A new physical input can qualify only while its own held interval remains
+    # open, and the corresponding keyup closes that interval.
+    observe(5, now + 1.3, ({"event": "keydown", "key": "ArrowRight", "episode_id": "ep",
+        "scene_id": "scene", "input_dispatch_monotonic_s": now + 1.29},),
+        held={"keys": ["ArrowRight"]}, difference=.01)
+    observe(6, now + 1.8, held={"keys": ["ArrowRight"]}, difference=.12)
+    assert manager._gameplay_activity_streak == 1
+    observe(7, now + 2.5, ({"event": "keyup", "key": "ArrowRight", "episode_id": "ep",
+        "scene_id": "scene", "input_dispatch_monotonic_s": now + 2.49},),
+        held={}, difference=.12)
+    assert manager._gameplay_activity_streak == 0
+
+
 def test_animated_title_and_unrelated_held_input_do_not_confirm_gameplay():
     from types import SimpleNamespace
 
@@ -1357,13 +1441,20 @@ def test_uncertain_screens_keep_dispatching_while_strategic_request_is_pending(t
         screenshot = tmp_path / "scene.png"
         Image.new("RGB", (32, 32), "red").save(screenshot)
         try:
+            baseline_pauses = 0
             for step in range(35):
                 observation = replace(_observation(step), screenshot_path=screenshot,
                     episode_id="test", captured_at_monotonic_s=time.monotonic(), remaining_s=20)
                 result = await harness.decide(observation)
-                assert result.decision.plan.actions
+                if not result.decision.plan.actions:
+                    # The harness may briefly release controls to collect its
+                    # bounded input-free animation baseline, then CPU play resumes.
+                    baseline_pauses += 1
+                else:
+                    assert baseline_pauses <= 2
                 assert harness.last_trace["execution_lifecycle_owner"] is None
                 assert harness.last_trace["inference_pending"]
+            assert baseline_pauses <= 2
         finally:
             await harness.close()
 

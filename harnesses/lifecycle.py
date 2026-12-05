@@ -577,6 +577,7 @@ class VisualLifecycleManager:
         self._gameplay_activity_scene_id: str | None = None
         self._gameplay_activity_idle_baseline: deque[tuple[float, float, float]] = deque(maxlen=8)
         self._gameplay_activity_last_dispatch_s: float | None = None
+        self._gameplay_activity_dispatches: dict[str, dict[str, Any]] = {}
         self.metrics = self._new_metrics()
 
     @staticmethod
@@ -622,6 +623,7 @@ class VisualLifecycleManager:
         self._gameplay_activity_scene_id = None
         self._gameplay_activity_idle_baseline.clear()
         self._gameplay_activity_last_dispatch_s = None
+        self._gameplay_activity_dispatches.clear()
         self.metrics = self._new_metrics()
 
     @staticmethod
@@ -814,6 +816,11 @@ class VisualLifecycleManager:
     def recovery_context_state(self):
         return self._unresolved_state if self.state == "recovery_exhausted" else self.state
 
+    @property
+    def requires_idle_baseline(self) -> bool:
+        """Whether uncertain lifecycle needs two fresh input-free visual samples."""
+        return self.state == "uncertain" and len(self._gameplay_activity_idle_baseline) < 2
+
     def accept_alternative(self, identity) -> bool:
         if identity in self._strategic_alternatives:
             return False
@@ -990,31 +997,90 @@ class VisualLifecycleManager:
             self._gameplay_activity_last_identity = None
             self._gameplay_activity_last_capture_s = None
             self._gameplay_activity_idle_baseline.clear()
+            self._gameplay_activity_last_dispatch_s = None
+            self._gameplay_activity_dispatches.clear()
             self._gameplay_activity_scene_id = scene_id
-        dispatch_times = []
         allowed_game_controls = {self._canonical(str(key)) for key in controls - lifecycle}
-        for event in _dispatch_events(observation):
-            timestamp = event.get("input_dispatch_monotonic_s")
-            kind = str(event.get("event", "")).casefold()
-            key = self._canonical(str(event.get("key", "")))
-            valid_key = kind in {"keydown", "key_down", "keyboarddown"} and key in allowed_game_controls
-            valid_mouse = allow_mouse and kind in {"mousedown", "mouse_down", "mousemove", "mouse_move"}
-            if (isinstance(timestamp, (int, float)) and math.isfinite(float(timestamp)) and
-                    (valid_key or valid_mouse) and feature_capture is not None and
-                    float(timestamp) <= feature_capture):
-                dispatch_times.append(float(timestamp))
-        if dispatch_times:
-            latest_dispatch = max(dispatch_times)
-            self._gameplay_activity_last_dispatch_s = max(
-                latest_dispatch, self._gameplay_activity_last_dispatch_s or latest_dispatch)
         held_state = getattr(observation, "held_state", None)
-        held_control = bool(isinstance(held_state, dict) and
-            (held_state.get("keys") or held_state.get("buttons") or
-             held_state.get("held_keys") or held_state.get("held_buttons")))
-        confirmed_input_interval = bool(feature_capture is not None and
-            self._gameplay_activity_last_dispatch_s is not None and
-            self._gameplay_activity_last_dispatch_s <= feature_capture and
-            (held_control or feature_capture - self._gameplay_activity_last_dispatch_s <= 1.0))
+        held_keys: set[str] = set()
+        held_buttons: set[str] = set()
+        if isinstance(held_state, dict):
+            held_keys = {"key:" + self._canonical(str(key)) for key in
+                (held_state.get("keys") or held_state.get("held_keys") or ())}
+            button_names = {0: "left", 1: "middle", 2: "right",
+                            "0": "left", "1": "middle", "2": "right"}
+            held_buttons = {"button:" + str(button_names.get(button, button)).casefold()
+                for button in (held_state.get("buttons") or held_state.get("held_buttons") or ())}
+        for event in _dispatch_events(observation):
+            kind = str(event.get("event", "")).casefold()
+            event_episode = event.get("episode_id", observation.episode_id)
+            event_scene = event.get("scene_id", event.get("source_scene_id", scene_id))
+            if event_episode != observation.episode_id or event_scene != scene_id:
+                continue
+            timestamp = event.get("input_dispatch_monotonic_s")
+            if not isinstance(timestamp, (int, float)) or not math.isfinite(float(timestamp)):
+                continue
+            timestamp = float(timestamp)
+            key = self._canonical(str(event.get("key", "")))
+            if kind in {"keydown", "key_down", "keyboarddown"} and key in allowed_game_controls:
+                identity = "key:" + key
+                self._gameplay_activity_dispatches[identity] = {
+                    "control": identity, "timestamp_s": timestamp,
+                    "episode_id": event_episode, "scene_id": event_scene,
+                    "held_capable": True, "released_at_s": None}
+                self._gameplay_activity_last_dispatch_s = max(
+                    timestamp, self._gameplay_activity_last_dispatch_s or timestamp)
+            elif kind in {"keyup", "key_up", "keyboardup"}:
+                identity = "key:" + key
+                record = self._gameplay_activity_dispatches.get(identity)
+                if record and record["episode_id"] == event_episode and record["scene_id"] == event_scene:
+                    record["released_at_s"] = timestamp
+            elif kind in {"mousedown", "mouse_down"} and allow_mouse:
+                number = event.get("button", event.get("button_name", "left"))
+                names = {0: "left", 1: "middle", 2: "right",
+                         "0": "left", "1": "middle", "2": "right"}
+                identity = "button:" + str(names.get(number, number)).casefold()
+                self._gameplay_activity_dispatches[identity] = {
+                    "control": identity, "timestamp_s": timestamp,
+                    "episode_id": event_episode, "scene_id": event_scene,
+                    "held_capable": True, "released_at_s": None}
+                self._gameplay_activity_last_dispatch_s = max(
+                    timestamp, self._gameplay_activity_last_dispatch_s or timestamp)
+            elif kind in {"mouseup", "mouse_up"}:
+                number = event.get("button", event.get("button_name", "left"))
+                names = {0: "left", 1: "middle", 2: "right",
+                         "0": "left", "1": "middle", "2": "right"}
+                identity = "button:" + str(names.get(number, number)).casefold()
+                record = self._gameplay_activity_dispatches.get(identity)
+                if record and record["episode_id"] == event_episode and record["scene_id"] == event_scene:
+                    record["released_at_s"] = timestamp
+            elif kind in {"mousemove", "mouse_move"} and allow_mouse:
+                identity = f"mouse_move:{event.get('event_id', timestamp)}"
+                self._gameplay_activity_dispatches[identity] = {
+                    "control": "mouse_move", "timestamp_s": timestamp,
+                    "episode_id": event_episode, "scene_id": event_scene,
+                    "held_capable": False, "released_at_s": timestamp}
+                self._gameplay_activity_last_dispatch_s = max(
+                    timestamp, self._gameplay_activity_last_dispatch_s or timestamp)
+        # The held-state snapshot is authoritative for continuous controls.
+        if isinstance(held_state, dict):
+            for identity, record in self._gameplay_activity_dispatches.items():
+                if (record.get("held_capable") and record.get("released_at_s") is None and
+                        identity not in held_keys and identity not in held_buttons):
+                    record["released_at_s"] = feature_capture
+        # Bound recent dispatch evidence. Released inputs remain usable only
+        # for the original one-second discrete response window.
+        self._gameplay_activity_dispatches = {identity: record
+            for identity, record in self._gameplay_activity_dispatches.items()
+            if feature_capture is None or feature_capture - float(record["timestamp_s"]) <= 1.05}
+        confirmed_input_interval = bool(feature_valid and any(
+            record.get("episode_id") == feature_episode and record.get("scene_id") == feature_scene and
+            float(record["timestamp_s"]) <= float(feature_capture) and
+            (float(feature_capture) - float(record["timestamp_s"]) <= 1.0 or
+             (record.get("held_capable") and record.get("released_at_s") is None and
+              record.get("control") in (held_keys | held_buttons)))
+            for record in self._gameplay_activity_dispatches.values()))
+        held_control = bool(held_keys or held_buttons)
         duplicate_or_out_of_order = bool(feature_valid and (
             feature_identity == self._gameplay_activity_last_identity or
             (self._gameplay_activity_last_capture_s is not None and
@@ -1055,6 +1121,7 @@ class VisualLifecycleManager:
             text_state in {"title", "failure", "success", "loading", "overlay"})
         if explicit_non_gameplay:
             self._gameplay_activity_streak = 0
+            self._gameplay_activity_idle_baseline.clear()
         elif (feature_valid and not duplicate_or_out_of_order and confirmed_input_interval and
               screen_activity and exceeds_idle_baseline and not explicit_title and
               not visual_blocks_active):
@@ -1062,7 +1129,7 @@ class VisualLifecycleManager:
         elif feature_valid and not duplicate_or_out_of_order:
             self._gameplay_activity_streak = 0
         if (feature_valid and not duplicate_or_out_of_order and not confirmed_input_interval and
-                not held_control):
+                not held_control and not explicit_non_gameplay):
             self._gameplay_activity_idle_baseline.append((observed_difference,
                 observed_changed, motion_level))
         activity_confirmation = self._gameplay_activity_streak >= 2

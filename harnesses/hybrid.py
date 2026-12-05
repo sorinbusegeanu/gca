@@ -4251,6 +4251,25 @@ class HybridHarness:
             cpu = self.explorer.select_from_assessment(observation)
             selected_plan = cpu.decision.plan
 
+        # Unknown lifecycle classification needs a short, executor-owned idle
+        # interval to gather two animation-baseline frames. Explicit recovery,
+        # active controller ownership and newly proposed macros retain priority.
+        if (self.lifecycle_manager.requires_idle_baseline and not lifecycle_control and
+                not controller_owned_at_observation and macro_proposal is None):
+            selected_plan = ActionPlan.empty()
+            immediate_used = False
+            controller_release_inputs = True
+            self.metrics.setdefault("lifecycle_baseline_pauses", 0)
+            self.metrics["lifecycle_baseline_pauses"] += 1
+            if writer is not None:
+                writer.emit("lifecycle.baseline_pause", {
+                    "observation_id": observation.observation_id,
+                    "scene_id": current_scene_id,
+                    "baseline_observations": len(self.lifecycle_manager._gameplay_activity_idle_baseline),
+                    "reason": "bounded input-free visual baseline collection"},
+                    elapsed_s=observation.t,
+                    correlations={"observation_id": observation.observation_id})
+
         program = self.lifecycle_manager._recovery_program
         if program is not None and not program.macro and (
                 self._active_generated_runtime is None or
@@ -6020,64 +6039,34 @@ class HybridHarness:
         width, height = self.explorer.viewport
         # Entity worker results are published in viewport pixels (including
         # detector downscaling); legacy/source-size results are mapped here.
-        for entity in entities:
-            if entity.get("coordinate_space") != "viewport_pixels":
-                image_width = (observation.visual_frame.original_size[0] if observation.visual_frame else width)
-                image_height = (observation.visual_frame.original_size[1] if observation.visual_frame else height)
-                scale_x, scale_y = width / max(1, image_width), height / max(1, image_height)
-                entity["centroid"] = (entity["centroid"][0] * scale_x, entity["centroid"][1] * scale_y)
-                entity["velocity"] = (entity["velocity"][0] * scale_x, entity["velocity"][1] * scale_y)
-                entity["bbox"] = tuple(round(value * (scale_x if index % 2 == 0 else scale_y))
-                                       for index, value in enumerate(entity["bbox"]))
-                entity["coordinate_space"] = "viewport_pixels"
-        observation_capture = observation.captured_at_monotonic_s or observation.t
-        expected_revisions = getattr(self, "_entity_detector_revisions", {})
-        # Revalidate after all synchronous recognition and candidate preparation
-        # work, immediately before deriving any position-dependent action.
-        decision_time = time.monotonic()
-        entities = [item for item in entities
-            if HybridHarness._entity_row_is_fresh(item, decision_time) and
-               item.get("episode_id", observation.episode_id) == observation.episode_id and
-               item.get("scene_id") == scene_id and
-               item.get("captured_at_monotonic_s", item.get("timestamp_s", observation_capture)) <=
-                    observation_capture + .001 and
-               (str(item.get("entity_type")) not in expected_revisions or
-                item.get("detector_revision") == expected_revisions.get(str(item.get("entity_type"))))]
-        for entity in entities:
-            entity["freshness_s"] = max(0.0, decision_time - float(
-                entity.get("captured_at_monotonic_s", entity.get("track_timestamp_s", observation_capture))))
-        width, height = self.explorer.viewport
-        player_candidates = []
-        for entity in entities:
-            role = str(entity.get("semantic_role", "")).casefold()
-            center = entity.get("centroid")
-            if (role not in {"player", "avatar"} or
-                    float(entity.get("confidence", 0.0)) < .55 or
-                    int(entity.get("missed_observations", 0)) != 0 or
-                    not isinstance(center, (list, tuple)) or len(center) != 2):
+        transformed_entities = []
+        for raw_entity in entities:
+            if not isinstance(raw_entity, dict):
                 continue
+            entity = dict(raw_entity)
             try:
-                x, y = float(center[0]), float(center[1])
-            except (TypeError, ValueError):
+                if entity.get("coordinate_space") != "viewport_pixels":
+                    image_width = (observation.visual_frame.original_size[0]
+                        if observation.visual_frame else width)
+                    image_height = (observation.visual_frame.original_size[1]
+                        if observation.visual_frame else height)
+                    scale_x, scale_y = width / max(1, image_width), height / max(1, image_height)
+                    center = entity.get("centroid")
+                    if not isinstance(center, (tuple, list)) or len(center) != 2:
+                        continue
+                    entity["centroid"] = (float(center[0]) * scale_x, float(center[1]) * scale_y)
+                    velocity = entity.get("velocity")
+                    if isinstance(velocity, (tuple, list)) and len(velocity) == 2:
+                        entity["velocity"] = (float(velocity[0]) * scale_x,
+                                               float(velocity[1]) * scale_y)
+                    entity["bbox"] = tuple(round(float(value) *
+                        (scale_x if index % 2 == 0 else scale_y))
+                        for index, value in enumerate(entity.get("bbox", ())))
+                    entity["coordinate_space"] = "viewport_pixels"
+                transformed_entities.append(entity)
+            except (TypeError, ValueError, IndexError):
                 continue
-            if (not math.isfinite(x) or not math.isfinite(y) or
-                    not (0 <= x < width and 0 <= y < height)):
-                continue
-            player_candidates.append((float(entity["confidence"]),
-                float(entity.get("captured_at_monotonic_s", entity.get("timestamp_s", 0.0))), entity))
-        player_entity = (max(player_candidates, key=lambda item: (item[0], item[1]))[2]
-                         if player_candidates else None)
-        player = tuple(float(value) for value in player_entity["centroid"]) if player_entity else None
-        player_velocity = None
-        if player_entity:
-            raw_velocity = player_entity.get("velocity")
-            if isinstance(raw_velocity, (tuple, list)) and len(raw_velocity) == 2:
-                try:
-                    velocity = tuple(float(value) for value in raw_velocity)
-                    if all(math.isfinite(value) for value in velocity):
-                        player_velocity = velocity
-                except (TypeError, ValueError):
-                    pass
+        entities = transformed_entities
         health_measurement = next((measurement for measurement in self.objective_reward_engine.last_measurements
                        if self.objective_reward_engine.indicators.get(measurement.indicator_id) and
                        self.objective_reward_engine.indicators[measurement.indicator_id].category == "health" and
@@ -6121,6 +6110,66 @@ class HybridHarness:
         context_program = getattr(self, "_active_generated_runtime", None)
         execution_phase = ("generated_controller" if context_program is not None else
             "reusable_behavior" if getattr(self, "_active_reusable_behavior", None) else "cpu")
+        # Context and health preparation may consume time. This is the final
+        # freshness gate immediately before candidate generation, using wall
+        # time for age and source capture time only for causal ordering.
+        decision_time = time.monotonic()
+        observation_capture = (observation.captured_at_monotonic_s
+            if observation.captured_at_monotonic_s is not None else observation.t)
+        expected_revisions = getattr(self, "_entity_detector_revisions", {})
+        width, height = self.explorer.viewport
+        final_entities = []
+        player_candidates = []
+        for raw_entity in entities:
+            if not isinstance(raw_entity, dict):
+                continue
+            try:
+                capture = float(raw_entity.get("captured_at_monotonic_s",
+                    raw_entity.get("track_timestamp_s", raw_entity.get("timestamp_s"))))
+                confidence = float(raw_entity.get("confidence"))
+                missed_raw = raw_entity.get("missed_observations", 0)
+                if isinstance(missed_raw, bool) or not isinstance(missed_raw, int):
+                    continue
+                missed = missed_raw
+                center = raw_entity.get("centroid")
+                if not isinstance(center, (tuple, list)) or len(center) != 2:
+                    continue
+                x, y = float(center[0]), float(center[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            age = decision_time - capture
+            entity_type = str(raw_entity.get("entity_type", ""))
+            if (not math.isfinite(capture) or not math.isfinite(confidence) or
+                    not 0.0 <= confidence <= 1.0 or not math.isfinite(x) or
+                    not math.isfinite(y) or not (0 <= x < width and 0 <= y < height) or
+                    missed < 0 or age < -.001 or age > .6 or
+                    capture > float(observation_capture) + .001 or
+                    raw_entity.get("episode_id") != observation.episode_id or
+                    raw_entity.get("scene_id") != scene_id or
+                    (entity_type in expected_revisions and
+                     raw_entity.get("detector_revision") != expected_revisions[entity_type])):
+                continue
+            entity = dict(raw_entity)
+            entity.update({"confidence": confidence, "missed_observations": missed,
+                "centroid": (x, y), "captured_at_monotonic_s": capture,
+                "freshness_s": max(0.0, age)})
+            velocity = entity.get("velocity")
+            try:
+                parsed_velocity = tuple(float(value) for value in velocity)
+                if len(parsed_velocity) != 2 or not all(math.isfinite(value) for value in parsed_velocity):
+                    parsed_velocity = None
+            except (TypeError, ValueError):
+                parsed_velocity = None
+            entity["velocity"] = parsed_velocity
+            final_entities.append(entity)
+            if (str(entity.get("semantic_role", "")).casefold() in {"player", "avatar"} and
+                    confidence >= .55 and missed == 0):
+                player_candidates.append((confidence, capture, entity))
+        entities = final_entities
+        player_entity = (max(player_candidates, key=lambda row: (row[0], row[1]))[2]
+                         if player_candidates else None)
+        player = tuple(player_entity["centroid"]) if player_entity else None
+        player_velocity = (player_entity.get("velocity") if player_entity else None)
         self.explorer.update_visual_candidates(entities, player_position=player,
             player_velocity=player_velocity,
             lifecycle_state=self.lifecycle_manager.state,
@@ -6140,7 +6189,7 @@ class HybridHarness:
                 "recent_outcome": (self.explorer.last_reward_updates[-1].get("reward_scope")
                     if self.explorer.last_reward_updates else "unknown"),
             },
-            timestamp_s=observation.captured_at_monotonic_s or observation.t,
+            timestamp_s=decision_time,
             scene_id=scene_id,
             generate_candidates=self.capabilities.dynamic_cpu_candidates,
             semantic_learning=self.capabilities.semantic_learning,
@@ -6177,6 +6226,8 @@ class HybridHarness:
                 if (not item.applicable_scenes or scene_id in item.applicable_scenes) and
                    (not item.applicable_lifecycle_states or
                     lifecycle_state in item.applicable_lifecycle_states))
+            detector_budget_s = max(.001, float(getattr(self, "entity_detector_budget_s", .012)))
+            processing_deadline = time.perf_counter() + detector_budget_s
             detector_start = 0
             detector_budget = max(1, int(getattr(self, "entity_detector_budget", 8)))
             if descriptions:
@@ -6203,7 +6254,6 @@ class HybridHarness:
                     # Alternate pending-search service with ordinary rotation
                     # so a single-slot budget cannot starve either class.
                     turn = int(getattr(self, "_entity_detector_schedule_tick", 0))
-                    self._entity_detector_schedule_tick = turn + 1
                     if pending_rotated and turn % 2 == 0:
                         scheduled = pending_rotated[:1]
                         round_robin_types = set()
@@ -6223,14 +6273,19 @@ class HybridHarness:
                 scheduled = ()
                 round_robin_types = set()
             processed_detectors = 0
-            detector_deadline_s = max(.001, float(getattr(self, "entity_detector_budget_s", .012)))
+            detector_deadline_s = detector_budget_s
             detector_slice_s = detector_deadline_s / max(1, len(scheduled))
             scale_x = self.explorer.viewport[0] / max(1, image.width)
             scale_y = self.explorer.viewport[1] / max(1, image.height)
             for description in scheduled:
-                tracker = self.visual_entity_trackers.get(description.entity_type)
-                if tracker is None:
-                    continue
+                if time.perf_counter() >= processing_deadline:
+                    break
+                attempt_start = time.perf_counter()
+                detector_deadline = min(processing_deadline,
+                    attempt_start + detector_slice_s)
+                # Advance only for a detector whose update will actually be
+                # invoked. If the overall budget expires first, its scheduled
+                # position remains available on the next source frame.
                 if description.entity_type in round_robin_types:
                     for position, rotated_item in enumerate(rotated):
                         if rotated_item.entity_type == description.entity_type:
@@ -6241,6 +6296,17 @@ class HybridHarness:
                         if pending_item.entity_type == description.entity_type:
                             self._entity_pending_cursor = (pending_start + position + 1) % len(pending)
                             break
+                if detector_budget == 1 and len(descriptions) > 1:
+                    self._entity_detector_schedule_tick = int(
+                        getattr(self, "_entity_detector_schedule_tick", 0)) + 1
+                tracker = self.visual_entity_trackers.get(description.entity_type)
+                if tracker is None:
+                    # A missing tracker is a failed scheduled attempt. Advance
+                    # fairness state so a stale registration cannot pin the
+                    # detector budget forever.
+                    logger.warning("scheduled visual detector has no tracker: type=%s",
+                        description.entity_type)
+                    continue
                 scaled_description = description
                 if image.size != original_size:
                     area_scale = image.width * image.height / (original_size[0] * original_size[1])
@@ -6249,7 +6315,6 @@ class HybridHarness:
                         max_area=(max(1, round(description.max_area * area_scale))
                                   if description.max_area is not None else None))
                 try:
-                    detector_deadline = time.perf_counter() + detector_slice_s
                     tracks = tracker.update(image, scaled_description,
                         observation_id=f"frame:{frame.episode_id}:{frame.frame_id}",
                         timestamp_s=frame.captured_at_monotonic_s, scene_id=scene_id,
@@ -6329,11 +6394,16 @@ class HybridHarness:
     def enable_visual_workers(self) -> tuple[VisualAlgorithmWorker, ...]:
         if self.explorer.assessor.worker is None or not self.explorer.assessor.worker.is_alive:
             self.explorer.assessor.enable_async_worker()
-        if self.entity_worker is None or not self.entity_worker.is_alive:
-            self.entity_worker = VisualAlgorithmWorker("entity_recognition",
-                self._process_visual_entity_frame, frequency_hz=20.0, input_capacity=3)
-        self._entity_worker_enabled = True
-        return (self.explorer.assessor.worker, self.entity_worker)
+        workers = [self.explorer.assessor.worker]
+        if self.capabilities.entity_tracking:
+            if self.entity_worker is None or not self.entity_worker.is_alive:
+                self.entity_worker = VisualAlgorithmWorker("entity_recognition",
+                    self._process_visual_entity_frame, frequency_hz=20.0, input_capacity=3)
+            self._entity_worker_enabled = True
+            workers.append(self.entity_worker)
+        else:
+            self._entity_worker_enabled = False
+        return tuple(workers)
 
     def _current_entity_evidence(self) -> list[dict[str, Any]]:
         worker = self.entity_worker
@@ -6354,6 +6424,15 @@ class HybridHarness:
             try:
                 seen_at = float(row.get("captured_at_monotonic_s",
                     row.get("track_timestamp_s", row.get("timestamp_s"))))
+                confidence = float(row.get("confidence"))
+                missed_raw = row.get("missed_observations", 0)
+                if isinstance(missed_raw, bool) or not isinstance(missed_raw, int):
+                    continue
+                missed = missed_raw
+                center = row.get("centroid")
+                if not isinstance(center, (tuple, list)) or len(center) != 2:
+                    continue
+                x, y = float(center[0]), float(center[1])
             except (TypeError, ValueError):
                 continue
             description = descriptions.get(row.get("entity_type"))
@@ -6364,27 +6443,31 @@ class HybridHarness:
                 (not description.applicable_lifecycle_states or
                  lifecycle in description.applicable_lifecycle_states))
             role = str(row.get("semantic_role", "")).casefold()
-            center = row.get("centroid")
-            if role in {"player", "avatar"}:
-                try:
-                    px, py = float(center[0]), float(center[1])
-                except (TypeError, ValueError, IndexError):
-                    continue
-                if (float(row.get("confidence", 0.0)) < .55 or
-                        int(row.get("missed_observations", 0)) != 0 or
-                        len(viewport) != 2 or not math.isfinite(px) or not math.isfinite(py) or
-                        not (0 <= px < viewport[0] and 0 <= py < viewport[1])):
-                    continue
-            if (row.get("episode_id") != episode_id or row.get("scene_id") != self.scene_id or
+            if (not math.isfinite(seen_at) or not math.isfinite(confidence) or
+                    not 0.0 <= confidence <= 1.0 or missed < 0 or
+                    not math.isfinite(x) or not math.isfinite(y) or len(viewport) != 2 or
+                    not (0 <= x < viewport[0] and 0 <= y < viewport[1]) or
+                    (role in {"player", "avatar"} and (confidence < .55 or missed != 0)) or
+                    row.get("episode_id") != episode_id or row.get("scene_id") != self.scene_id or
                     (latest_observation_time is not None and
-                     float(row.get("captured_at_monotonic_s", seen_at)) > latest_observation_time + .001) or
+                     seen_at > latest_observation_time + .001) or
                     not self._entity_row_is_fresh(row, now) or
                     not lifecycle_applicable or
-                    float(row.get("confidence", 0.0)) < .5 or now-seen_at > .6):
+                    confidence < .5 or now-seen_at > .6):
                 continue
-            output.append({**row, "freshness_s": max(0.0, now-seen_at),
+            entity = {**row, "centroid": (x, y), "confidence": confidence,
+                "missed_observations": missed, "freshness_s": max(0.0, now-seen_at),
                 "observation_id": str(row.get("observation_id") or
-                    f"frame:{row.get('episode_id')}:{row.get('frame_id')}")})
+                    f"frame:{row.get('episode_id')}:{row.get('frame_id')}")}
+            velocity = row.get("velocity")
+            try:
+                parsed_velocity = tuple(float(value) for value in velocity)
+                if len(parsed_velocity) != 2 or not all(math.isfinite(value) for value in parsed_velocity):
+                    parsed_velocity = None
+            except (TypeError, ValueError):
+                parsed_velocity = None
+            entity["velocity"] = parsed_velocity
+            output.append(entity)
         return output
 
     def _schedule_mechanics_experiment(self, observation: HarnessObservation,
@@ -6460,6 +6543,28 @@ class HybridHarness:
         update = proposal.staged_strategic_update
         if not update:
             return
+        # A response can only activate capabilities enabled for this run.
+        # Specialized diagnostics and optional model fields are filtered before
+        # touching persistent strategy, reward or perception state.
+        update = copy.deepcopy(update)
+        if self.objective_reward_mode == "disabled":
+            update.pop("objective_model", None)
+            update.pop("progress_indicators", None)
+        if not self.capabilities.entity_discovery:
+            update.pop("visual_entity_descriptions", None)
+        if not self.capabilities.mechanics_experiments:
+            update.pop("mechanics_hypotheses", None)
+            update.pop("initial_mechanics_hypotheses", None)
+            update.pop("mechanic_updates", None)
+        if not self.capabilities.reusable_behaviors:
+            update.pop("reusable_behavior", None)
+            update.pop("program_definition", None)
+        if hasattr(proposal, "__dataclass_fields__"):
+            proposal = replace(proposal, staged_strategic_update=update)
+        else:
+            # Lightweight proposal adapters used by offline replay/tests may be
+            # mutable namespace objects rather than StrategicProposal records.
+            proposal.staged_strategic_update = update
         request_type = getattr(proposal.request, "request_type", "minimal_coaching")
         scoped_fields = {
             "objective_understanding": {"objective_model", "progress_indicators",
@@ -6515,7 +6620,8 @@ class HybridHarness:
                 "state": "activated" if self._active_reusable_behavior else "cleared",
                 "behavior": copy.deepcopy(self._active_reusable_behavior),
                 "source_observation_id": proposal.request.observation_id})
-        for item in update.get("mechanics_hypotheses", ()):
+        for item in (update.get("mechanics_hypotheses", ())
+                     if self.capabilities.mechanics_experiments else ()):
             if not isinstance(item, dict):
                 continue
             hypothesis = MechanicsHypothesis(
@@ -6653,7 +6759,7 @@ class HybridHarness:
                     "source_observation_id": source_observation,
                     "scene_id": proposal.request.source_scene_id or self.scene_id,
                     "updated_at_monotonic_s": time.monotonic()}
-        if update.get("initial_mechanics_hypotheses"):
+        if update.get("initial_mechanics_hypotheses") and self.capabilities.mechanics_experiments:
             self.strategic_state["initial_mechanics_hypotheses"] = [{
                 "claim": str(item)[:160], "status": "unconfirmed",
                 "source_request_id": proposal.request.request_id,
@@ -6714,7 +6820,7 @@ class HybridHarness:
                 "status": "validated", "source_request_id": proposal.request.request_id,
                 "source_observation_id": source_observation,
                 "validated_at_monotonic_s": time.monotonic()}
-        if update.get("progress_indicators"):
+        if update.get("progress_indicators") and self.objective_reward_mode != "disabled":
             parsed = []
             registration_errors = []
             for index, row in enumerate(update["progress_indicators"]):
@@ -6764,7 +6870,7 @@ class HybridHarness:
                         "capability": "objective_indicator_registration",
                         **registration}, correlations={"request_id": proposal.request.request_id,
                             "observation_id": source_observation})
-        if update.get("visual_entity_descriptions"):
+        if update.get("visual_entity_descriptions") and self.capabilities.entity_discovery:
             parsed_entities = []
             for item in update["visual_entity_descriptions"]:
                 try:
@@ -7011,6 +7117,11 @@ class HybridHarness:
 
     def _schedule(self, observation: HarnessObservation) -> None:
         context_started = time.monotonic()
+        if not self.capabilities.slow_llm:
+            self.metrics.setdefault("strategic_requests_suppressed", 0)
+            self.metrics["strategic_requests_suppressed"] += 1
+            self._last_capability_route_reason = "slow_llm_disabled_by_experiment_profile"
+            return
         if not observation.episode_id or not observation.observation_id or not observation.screenshot_path:
             self.metrics["inference_errors"].append("observation lacks episode, id, or screenshot provenance")
             return
@@ -7288,6 +7399,11 @@ class HybridHarness:
 
     def _schedule_minimal(self, observation: HarnessObservation,
                           candidates: tuple[dict[str, Any], ...], request_type: str) -> None:
+        if not self.capabilities.slow_llm:
+            self.metrics.setdefault("strategic_requests_suppressed", 0)
+            self.metrics["strategic_requests_suppressed"] += 1
+            self._last_capability_route_reason = "slow_llm_disabled_by_experiment_profile"
+            return
         source_time = observation.captured_at_monotonic_s or time.monotonic()
         constraints = self._macro_runtime_constraints()
         candidate_ids = {str(candidate["id"]) for candidate in candidates}

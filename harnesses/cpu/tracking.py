@@ -174,20 +174,32 @@ class ObjectTracker:
             description.max_area, description.region, description.shape,
             description.recognition_method, description.template_screenshot,
             description.template_region, description.template_threshold))
-        if self._detector_signature is not None and definition_signature != self._detector_signature:
-            self.reset()
-        self._detector_signature = definition_signature
         geometry = (image.size, description.region)
-        if (self._has_track_context and
-                (scene_id != self._track_scene_id or geometry != self._track_geometry)):
+        reset_required = bool(
+            (self._detector_signature is not None and
+             definition_signature != self._detector_signature) or
+            (self._has_track_context and
+             (scene_id != self._track_scene_id or geometry != self._track_geometry)))
+        if reset_required:
             self.reset()
+        # Assign the incoming context after reset: reset intentionally clears
+        # all detector identity and resumable work from the previous context.
+        self._detector_signature = definition_signature
         self._track_scene_id = scene_id
         self._track_geometry = geometry
         self._has_track_context = True
         detector_size = image.size
+        if description.recognition_method in {"edges", "color"} and not (
+                description.recognition_method == "color" and not description.color_ranges):
+            return self._update_components(image, description,
+                observation_id=observation_id, timestamp_s=timestamp_s,
+                scene_id=scene_id, deadline_s=deadline_s, frame_id=frame_id,
+                definition_signature=definition_signature, geometry=geometry)
         offset_x = offset_y = 0
         if description.region is not None:
             rx, ry, rw, rh = description.region
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return list(self.tracks.values())
             offset_x, offset_y = int(rx * image.width), int(ry * image.height)
             image = image.crop((offset_x, offset_y,
                 int((rx + rw) * image.width), int((ry + rh) * image.height)))
@@ -229,9 +241,16 @@ class ObjectTracker:
                 return list(self.tracks.values())
             return self._associate(components, description, source_observation_id,
                 source_timestamp_s, frame_id=progress.get("source_frame_id"))
-        if description.recognition_method not in {"edges", "color"} or (
-                description.recognition_method == "color" and not description.color_ranges):
-            return list(self.tracks.values())
+        return list(self.tracks.values())
+
+    def _update_components(self, source_image: Image.Image,
+                           description: VisualEntityDescription, *,
+                           observation_id: str, timestamp_s: float,
+                           scene_id: str | None, deadline_s: float | None,
+                           frame_id: str | int | None,
+                           definition_signature: str,
+                           geometry: tuple[Any, ...]) -> list[VisualTrack]:
+        """Resume bounded color/edge preparation and component extraction."""
         progress = self._component_progress.get(description.entity_type)
         if progress is not None:
             source_age = timestamp_s - float(progress["source_timestamp_s"])
@@ -242,33 +261,94 @@ class ObjectTracker:
                 self._component_progress.pop(description.entity_type, None)
                 progress = None
         if progress is None:
-            if description.recognition_method == "edges":
-                edges = image.convert("L").filter(ImageFilter.FIND_EDGES)
-                threshold = 32
-                mask = edges.point([255 if value >= threshold else 0 for value in range(256)])
-            else:
-                mask = color_mask(image, description.color_ranges,
-                    color_space=description.color_space)
-            progress = {"source_mask": mask.copy(), "source_timestamp_s": float(timestamp_s),
+            progress = {"phase": "source_frame", "source_image": source_image,
+                "source_timestamp_s": float(timestamp_s),
                 "source_observation_id": observation_id, "source_frame_id": frame_id,
                 "source_scene_id": scene_id, "source_geometry": geometry,
-                "detector_signature": definition_signature, "component_state": {}}
+                "detector_signature": definition_signature}
             self._component_progress[description.entity_type] = progress
-        components = connected_components(progress["source_mask"],
-            min_area=description.min_area, max_components=128,
-            deadline_s=deadline_s, progress=progress["component_state"])
-        if not progress["component_state"].get("complete", False):
+        expired = lambda: deadline_s is not None and time.perf_counter() >= deadline_s
+        if expired():
             return list(self.tracks.values())
-        self._component_progress.pop(description.entity_type, None)
-        components = [component for component in components
+        if progress["phase"] == "source_frame":
+            source = progress["source_image"]
+            offset_x = offset_y = 0
+            if description.region is not None:
+                if expired():
+                    return list(self.tracks.values())
+                rx, ry, rw, rh = description.region
+                offset_x, offset_y = int(rx * source.width), int(ry * source.height)
+                prepared = source.crop((offset_x, offset_y,
+                    int((rx + rw) * source.width), int((ry + rh) * source.height)))
+            else:
+                prepared = source
+            progress.update({"prepared_image": prepared, "offset_x": offset_x,
+                "offset_y": offset_y, "phase": "mask"})
+        if expired():
+            return list(self.tracks.values())
+        if progress["phase"] == "mask":
+            prepared = progress["prepared_image"]
+            if description.recognition_method == "color":
+                mask_state = progress.setdefault("color_mask_state", {})
+                mask = color_mask(prepared, description.color_ranges,
+                    color_space=description.color_space, deadline_s=deadline_s,
+                    progress=mask_state, rows_per_slice=8)
+                if not mask_state.get("complete", False):
+                    return list(self.tracks.values())
+            else:
+                edge_state = progress.get("edge_state")
+                if edge_state is None:
+                    if expired():
+                        return list(self.tracks.values())
+                    edge_state = {"row": 0, "mask": Image.new("L", prepared.size, 0),
+                        "complete": False}
+                    progress["edge_state"] = edge_state
+                height = prepared.height
+                while int(edge_state["row"]) < height:
+                    if expired():
+                        return list(self.tracks.values())
+                    y0 = int(edge_state["row"])
+                    y1 = min(height, y0 + 16)
+                    halo_top, halo_bottom = max(0, y0 - 1), min(height, y1 + 1)
+                    band = prepared.crop((0, halo_top, prepared.width, halo_bottom))
+                    edges = band.convert("L").filter(ImageFilter.FIND_EDGES)
+                    threshold = edges.point([255 if value >= 32 else 0
+                                             for value in range(256)])
+                    if expired():
+                        return list(self.tracks.values())
+                    core = threshold.crop((0, y0 - halo_top, prepared.width, y1 - halo_top))
+                    edge_state["mask"].paste(core, (0, y0))
+                    edge_state["row"] = y1
+                edge_state["complete"] = True
+                mask = edge_state["mask"]
+            progress["source_mask"] = mask
+            progress["phase"] = "components"
+            progress["component_state"] = {}
+        if expired():
+            return list(self.tracks.values())
+        if progress["phase"] == "components":
+            components = connected_components(progress["source_mask"],
+                min_area=description.min_area, max_components=128,
+                deadline_s=deadline_s, progress=progress["component_state"])
+            if not progress["component_state"].get("complete", False):
+                return list(self.tracks.values())
+            progress["components"] = components
+            progress["phase"] = "associate"
+        if expired():
+            return list(self.tracks.values())
+        components = [component for component in progress["components"]
             if (description.max_area is None or component.area <= description.max_area)
             and self._shape_matches(component, description.shape)]
         source_timestamp_s = float(progress["source_timestamp_s"])
+        source_observation_id = str(progress["source_observation_id"])
+        source_frame_id = progress.get("source_frame_id")
+        offset_x, offset_y = int(progress.get("offset_x", 0)), int(progress.get("offset_y", 0))
         if timestamp_s - source_timestamp_s > .6:
+            self._component_progress.pop(description.entity_type, None)
             return list(self.tracks.values())
-        return self._associate(components, description,
-            str(progress["source_observation_id"]), source_timestamp_s,
-            offset_x, offset_y, frame_id=progress.get("source_frame_id"))
+        self._component_progress.pop(description.entity_type, None)
+        return self._associate(components, description, source_observation_id,
+            source_timestamp_s, offset_x, offset_y, frame_id=source_frame_id)
 
     @staticmethod
     def _shape_matches(component: VisualComponent, shape: str) -> bool:

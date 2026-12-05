@@ -357,22 +357,34 @@ class AdaptiveExplorer:
         # relative candidates. Never trust a stale caller-supplied position if
         # the snapshot contains no eligible player track.
         player_tracks = []
+        validated_entities = []
         decision_capture = timestamp_s
         for entity in entities:
-            role = str(entity.get("semantic_role", "")).casefold()
-            if role not in {"player", "avatar"}:
+            if not isinstance(entity, dict):
                 continue
+            role = str(entity.get("semantic_role", "")).casefold()
             try:
-                confidence = float(entity.get("confidence", 0.0))
-                missed = int(entity.get("missed_observations", 0))
+                raw_confidence = entity.get("confidence", .5 if role not in {"player", "avatar"} else None)
+                if isinstance(raw_confidence, bool) or raw_confidence is None:
+                    continue
+                confidence = float(raw_confidence)
+                raw_missed = entity.get("missed_observations", 0)
+                if isinstance(raw_missed, bool) or not isinstance(raw_missed, int):
+                    continue
+                missed = raw_missed
                 center = entity.get("centroid")
-                captured = float(entity.get("captured_at_monotonic_s",
-                    entity.get("timestamp_s", decision_capture)))
+                raw_capture = entity.get("captured_at_monotonic_s", entity.get("timestamp_s"))
+                if raw_capture is None and role not in {"player", "avatar"}:
+                    raw_capture = decision_capture
+                if raw_capture is None:
+                    continue
+                captured = float(raw_capture)
                 comparison_time = float(decision_capture if decision_capture is not None else captured)
                 x, y = float(center[0]), float(center[1])
             except (TypeError, ValueError, IndexError):
                 continue
-            if (confidence < .55 or missed != 0 or not math.isfinite(captured) or
+            if (not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0 or
+                    missed < 0 or not math.isfinite(captured) or
                     not math.isfinite(comparison_time) or comparison_time < captured - .001 or
                     comparison_time - captured > .6 or not math.isfinite(x) or
                     not math.isfinite(y) or not (0 <= x < width and 0 <= y < height) or
@@ -381,7 +393,29 @@ class AdaptiveExplorer:
                     (entity.get("episode_id") is not None and self._episode_id is not None and
                      str(entity.get("episode_id")) != self._episode_id)):
                 continue
-            player_tracks.append((confidence, captured, entity))
+            if missed != 0:
+                continue
+            clean_entity = dict(entity)
+            clean_entity["confidence"] = confidence
+            clean_entity["captured_at_monotonic_s"] = captured
+            clean_entity["centroid"] = (x, y)
+            velocity = entity.get("velocity")
+            try:
+                if velocity is not None:
+                    parsed_velocity = tuple(float(value) for value in velocity)
+                    if len(parsed_velocity) != 2 or not all(math.isfinite(value) for value in parsed_velocity):
+                        parsed_velocity = None
+                else:
+                    parsed_velocity = None
+            except (TypeError, ValueError):
+                parsed_velocity = None
+            if parsed_velocity is None and role not in {"player", "avatar"}:
+                parsed_velocity = (0.0, 0.0)
+            clean_entity["velocity"] = parsed_velocity
+            validated_entities.append(clean_entity)
+            if role in {"player", "avatar"} and confidence >= .55:
+                player_tracks.append((confidence, captured, clean_entity))
+        entities = validated_entities
         if player_tracks:
             selected_player = max(player_tracks, key=lambda row: (row[0], row[1]))[2]
             player_position = tuple(float(value) for value in selected_player["centroid"])
@@ -393,8 +427,7 @@ class AdaptiveExplorer:
                     player_velocity = None
             except (TypeError, ValueError):
                 player_velocity = None
-        elif any(str(entity.get("semantic_role", "")).casefold() in {"player", "avatar"}
-                 for entity in entities):
+        else:
             player_position = None
             player_velocity = None
         try:
@@ -469,7 +502,7 @@ class AdaptiveExplorer:
                 roles.add(f"{role}-range-{min(3, int(distance // 100))}")
             if role in {"target", "resource", "interactable"} and self._allow_mouse:
                 predicted_x, predicted_y = x, y
-                velocity = entity.get("velocity", (0.0, 0.0))
+                velocity = entity.get("velocity") or (0.0, 0.0)
                 if len(velocity) == 2 and distance > 1:
                     lead_s = min(.6, distance / max(1.0, math.hypot(*velocity)))
                     predicted_x = min(width - 1, max(0.0, x + float(velocity[0]) * lead_s))

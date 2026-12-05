@@ -499,6 +499,23 @@ def test_indicator_inapplicability_timer_starts_when_existing_value_is_none(tmp_
     assert engine.extraction_health[definition.indicator_id]["last_inapplicable_at"] >= now
 
 
+def test_reward_reset_preserves_skip_reason_counter_shape(tmp_path):
+    path = tmp_path / "not-applicable-after-reset.png"
+    frame(path, 18)
+    definition = ProgressIndicator.from_mapping(indicator(applicability_conditions={
+        "lifecycle_states": ["active"]}), observation_id="discover", screenshot_path=str(path))
+    engine = ObjectiveRewardEngine(enabled=True)
+    engine.register([definition])
+    engine.reset()
+    engine.register([definition])
+    obs = HarnessObservation(0, 0, screenshot_path=path, episode_id="ep",
+        observation_id="title", captured_at_monotonic_s=time.monotonic())
+
+    engine.observe(obs, scene_id="s", objective_ids={"primary"}, lifecycle_state="title")
+
+    assert engine.metrics["skip_reasons"] == {"lifecycle_state_not_applicable:title": 1}
+
+
 def test_required_anchors_are_all_required_and_alternatives_use_token_matches(tmp_path):
     from harnesses.rewards import ObjectiveRewardEngine
     path = tmp_path / "anchors.png"; frame(path, 10)

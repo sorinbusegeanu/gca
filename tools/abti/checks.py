@@ -124,6 +124,19 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
         "mechanics_experiments", "continuous_capture"]
     if tactical_enabled_expected:
         capability_names.append("tactical_vlm")
+    experiment_profile = None
+    if version.startswith("V8.8.9-E"):
+        from gca.gga_benchmark import _version_execution_profile
+        experiment_profile = _version_execution_profile(version)
+        expected.update({"agent": "hybrid", "hybrid_config": "V8.1",
+            "hybrid_response_mode": "v8.1b-coaching",
+            "response_contract_version": "gca-v8.1b-minimal-v1",
+            "objective_reward_mode": experiment_profile.get("objective_reward_mode"),
+            "backend": "codex_cli", "reasoning_effort": "medium", "model_thinking": "medium",
+            "repeat_seed_policy": "same base seed for every repetition",
+            "artifact_profile": "lean", "capabilities": experiment_profile.get("capabilities", {})})
+        expected.update({"games": list(OFFICIAL_GAMES), "duration_s_per_game": 300.0,
+            "runs": 1, "seed": 67})
     if version in {"V8.7", "V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4", "V8.8.5", "V8.8.6", "V8.8.7", *v888_variants}:
         expected.update({"agent": "hybrid", "hybrid_config": "V8.1",
             "hybrid_response_mode": "v8.1b-coaching",
@@ -208,10 +221,23 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
                 expected_tactical["max_output_tokens"] = 128
             if is_baseline:
                 expected_tactical["enabled"] = False
-        for key, value in expected_tactical.items():
-            if tactical.get(key) != value:
-                mismatches.append({"field": f"tactical_vlm.{key}",
-                    "actual": tactical.get(key), "expected": value})
+    if experiment_profile is not None:
+        tactical = config.get("tactical_vlm") or {}
+        expected_tactical = {"enabled": bool(experiment_profile.get("capabilities", {}).get("tactical_vlm")),
+            "model": "Qwen/Qwen3.5-0.8B", "precision": "bfloat16", "thinking": "off",
+            "response_mode": experiment_profile.get("tactical_response_mode"),
+            "adaptive_visual_input": bool(experiment_profile.get("tactical_adaptive_visual_input")),
+            "max_image_size": [int(experiment_profile.get("tactical_max_image", 384))] * 2}
+        for name, expected_value in expected_tactical.items():
+            if tactical.get(name) != expected_value:
+                mismatches.append({"field": f"tactical_vlm.{name}",
+                    "actual": tactical.get(name), "expected": expected_value})
+        for name in ("max_visual_crops", "max_output_tokens"):
+            expected_value = experiment_profile.get(
+                "tactical_max_visual_crops" if name == "max_visual_crops" else "tactical_max_output_tokens")
+            if expected_value is not None and tactical.get(name) != expected_value:
+                mismatches.append({"field": f"tactical_vlm.{name}",
+                    "actual": tactical.get(name), "expected": expected_value})
     actual_duration = config.get("duration_s_per_game")
     duration_valid = (isinstance(actual_duration, (int, float)) and
         not isinstance(actual_duration, bool) and math.isfinite(float(actual_duration)) and

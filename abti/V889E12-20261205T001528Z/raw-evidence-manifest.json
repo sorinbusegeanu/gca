@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "run_id": "V889E12-20261205T001528Z",
+  "source_directory": "data/experiments/V8.8.9-E12/V889E12-20261205T001528Z",
+  "destination_directory": "abti/V889E12-20261205T001528Z",
+  "benchmark_status": "partial",
+  "benchmark_completeness": "partial",
+  "episode_ids": [
+    "V889E12-20261205T001528Z_r01_asteroid_capitalist",
+    "V889E12-20261205T001528Z_r01_blarglike",
+    "V889E12-20261205T001528Z_r01_cavebots",
+    "V889E12-20261205T001528Z_r01_off_line"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 7566,
+      "sha256": "8b2aafdd4906fd77a7b147995b404972e93391bc44bd82961dd247fe68d9a908",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 4766268,
+      "sha256": "5102a62b45fdcfbf70e5cb5d893f0d1078d72c58b907c657057efa8f8a3f7245",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/V889E12-20261205T001528Z_r01_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 15608858,
+      "sha256": "93b6c97956e3d6abb57fb10b9b66dfa63556bdcd3d879fd446a37542f8571aa5",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/V889E12-20261205T001528Z_r01_asteroid_capitalist/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/V889E12-20261205T001528Z_r01_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 585,
+      "sha256": "6da3fa152b32236f0af8b79983d1245b623d63e414373c8696b3966fc9be92c3",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/V889E12-20261205T001528Z_r01_asteroid_capitalist/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/V889E12-20261205T001528Z_r01_blarglike/trace.jsonl",
+      "size_bytes": 6503553,
+      "sha256": "b084852721d3a45aaf7f05015158aeb52ffff081bf3197a1a3ba0a4009f667fe",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/V889E12-20261205T001528Z_r01_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/V889E12-20261205T001528Z_r01_blarglike/trace_metrics.json",
+      "size_bytes": 586,
+      "sha256": "26e5edbd3b535da2a6c64e0e2c8a162e03ef5c2d6791cdc20366796341ee8eea",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/V889E12-20261205T001528Z_r01_blarglike/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/V889E12-20261205T001528Z_r01_cavebots/trace.jsonl",
+      "size_bytes": 4956613,
+      "sha256": "095ca2fc5dff75902134478595caf6347b034606bd5dae65f315976873b277d4",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/V889E12-20261205T001528Z_r01_cavebots/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/V889E12-20261205T001528Z_r01_cavebots/trace_metrics.json",
+      "size_bytes": 588,
+      "sha256": "314a1526380874a30bdee6464b8213f83310696a2bc4d708f069928a0aabc682",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/V889E12-20261205T001528Z_r01_cavebots/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/V889E12-20261205T001528Z_r01_off_line/trace.jsonl",
+      "size_bytes": 4876781,
+      "sha256": "172dc67be425bbb38ab56db708f353591420bfa9d0c94bf3d642a3239a7f2952",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/V889E12-20261205T001528Z_r01_off_line/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/V889E12-20261205T001528Z_r01_off_line/trace_metrics.json",
+      "size_bytes": 585,
+      "sha256": "fd53416fd556fb184d5ce2040e0a44e3aa1ea6143964d0f28cda0bb74c441d0a",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/V889E12-20261205T001528Z_r01_off_line/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

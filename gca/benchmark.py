@@ -488,9 +488,9 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--controllability-reward-weight", type=float, default=.25)
     for capability in ("entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
                        "semantic-learning", "reusable-behaviors", "productive-persistence",
-                       "mechanics-experiments", "continuous-capture", "tactical-vlm"):
+                       "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm"):
         result.add_argument(f"--{capability}", action=argparse.BooleanOptionalAction,
-                            default=None if capability == "tactical-vlm" else True,
+                            default=None,
                             help=f"enable or disable {capability.replace('-', ' ')} capability")
     result.add_argument("--tactical-model", default="qwen3.5-0.8b-tactical",
                         help="catalog profile for the fast tactical VLM")

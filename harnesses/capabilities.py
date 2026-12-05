@@ -14,6 +14,9 @@ class CapabilityConfig:
     productive_persistence: bool = True
     mechanics_experiments: bool = True
     continuous_capture: bool = True
+    # Strategic / slow-model requests are independent from the fast tactical
+    # model and can be disabled for CPU-only capability ablations.
+    slow_llm: bool = True
     tactical_vlm: bool = False
 
     def __post_init__(self):

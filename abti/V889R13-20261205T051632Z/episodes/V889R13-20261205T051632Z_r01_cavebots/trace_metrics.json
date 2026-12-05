@@ -1,0 +1,21 @@
+{
+  "events": 15534,
+  "written": 15534,
+  "dropped": 0,
+  "dropped_essential": 0,
+  "saturation": 0,
+  "write_errors": 0,
+  "queue_capacity": 4096,
+  "instrumentation_overhead_s": 0.831549656635616,
+  "producer_overhead_s": 0.03540252789389342,
+  "total_instrumentation_overhead_s": 0.8669521845295094,
+  "serialization_s": 0.5091641141334549,
+  "writer_busy_s": 1.8162621387746185,
+  "queue_occupancy": 0,
+  "queue_peak": 158,
+  "bytes_written": 31346056,
+  "trace_bytes": 31346056,
+  "writer_terminated": true,
+  "flush_complete": true,
+  "flush_duration_s": 8.606101619079709e-05
+}

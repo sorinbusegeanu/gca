@@ -500,6 +500,68 @@ _VERSION_EXECUTION_PROFILES["V8.8.8"] = _VERSION_EXECUTION_PROFILES["V8.8.8-C"]
 # restore action/lifecycle/reward observability; gameplay acceptance remains a
 # separate benchmark gate.
 _VERSION_EXECUTION_PROFILES["V8.8.9"] = dict(_VERSION_EXECUTION_PROFILES["V8.8.8"])
+_VERSION_EXECUTION_PROFILES["V8.8.9"]["capabilities"] = {
+    **_VERSION_EXECUTION_PROFILES["V8.8.9"]["capabilities"], "slow_llm": True}
+
+# Cumulative ablation profiles share one execution path and change only the
+# capability introduced at each stage. E14 matches the canonical V8.8.9 setup.
+_E889_CAPS = {name: False for name in (
+    "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
+    "semantic_learning", "reusable_behaviors", "productive_persistence",
+    "mechanics_experiments", "continuous_capture", "slow_llm", "tactical_vlm")}
+_E889_REWARD_MODE = "disabled"
+_E889_TACTICAL_MODE = "numeric"
+_E889_STAGES = [
+    ("V8.8.9-E01", "CPU-only primitive exploration", None, None, None),
+    ("V8.8.9-E02", "continuous capture", "continuous_capture", None, None),
+    ("V8.8.9-E03", "slow LLM", "slow_llm", None, None),
+    ("V8.8.9-E04", "entity discovery", "entity_discovery", None, None),
+    ("V8.8.9-E05", "entity tracking", "entity_tracking", None, None),
+    ("V8.8.9-E06", "dynamic CPU candidates", "dynamic_cpu_candidates", None, None),
+    ("V8.8.9-E07", "objective rewards and coaching", None, "coach", None),
+    ("V8.8.9-E08", "semantic learning", "semantic_learning", None, None),
+    ("V8.8.9-E09", "reusable behaviors", "reusable_behaviors", None, None),
+    ("V8.8.9-E10", "productive persistence", "productive_persistence", None, None),
+    ("V8.8.9-E11", "mechanics experiments", "mechanics_experiments", None, None),
+    ("V8.8.9-E12", "fast LLM numeric selection", "tactical_vlm", None, "numeric"),
+    ("V8.8.9-E13", "structured tactical proposals", None, None, "structured"),
+    ("V8.8.9-E14", "adaptive tactical visual input", None, None, "adaptive"),
+]
+for label, added, capability, reward_mode, tactical_mode in _E889_STAGES:
+    if capability:
+        _E889_CAPS[capability] = True
+    if reward_mode is not None:
+        _E889_REWARD_MODE = reward_mode
+    if tactical_mode in {"numeric", "structured"}:
+        _E889_TACTICAL_MODE = tactical_mode
+    profile = {
+        "hybrid_config": "V8.1", "model": "gpt-6-luna",
+        "reasoning_effort": "medium", "model_thinking": "medium",
+        "response_mode": "v8.1b-coaching", "objective_reward_mode": _E889_REWARD_MODE,
+        "duration_s_per_game": 300.0, "runs": 1, "repeat_same_seed": True,
+        "agent": "hybrid", "artifact_profile": "lean", "strict_protocol": True,
+        "profile_description": added, "capabilities": dict(_E889_CAPS),
+        "tactical_vlm": bool(_E889_CAPS["tactical_vlm"]),
+        "tactical_response_mode": _E889_TACTICAL_MODE,
+        "tactical_max_image": 384, "tactical_adaptive_visual_input": False,
+        "tactical_max_visual_crops": 4, "tactical_max_output_tokens": 16,
+    }
+    if label.endswith("E13"):
+        profile["tactical_response_mode"] = "structured"
+    if label.endswith("E14"):
+        canonical = _VERSION_EXECUTION_PROFILES["V8.8.9"]
+        profile.update({key: value for key, value in canonical.items()
+                        if key not in {"capabilities"}})
+        profile["capabilities"] = dict(canonical["capabilities"])
+        profile["capabilities"]["slow_llm"] = True
+        profile.update({"strict_protocol": True,
+            "profile_description": added,
+            "tactical_response_mode": "structured",
+            "tactical_max_image": 768,
+            "tactical_adaptive_visual_input": True,
+            "tactical_max_visual_crops": 4,
+            "tactical_max_output_tokens": 128})
+    _VERSION_EXECUTION_PROFILES[label] = profile
 
 
 def _version_execution_profile(version: Any) -> dict[str, Any]:
@@ -539,8 +601,11 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
         raise SystemExit(f"{version} requires hybrid_config={profile['hybrid_config']}; got {configured!r}")
     args.hybrid_config = profile["hybrid_config"]
     for name, enabled in profile.get("capabilities", {}).items():
-        if getattr(args, name, None) is None:
+        configured_value = getattr(args, name, None)
+        if configured_value is None:
             setattr(args, name, enabled)
+        elif profile.get("strict_protocol") and configured_value is not enabled:
+            raise SystemExit(f"{version} requires capability {name}={enabled}")
     for field, expected in (("model", profile["model"]),
                             ("reasoning_effort", profile["reasoning_effort"])):
         actual = getattr(args, field, None)
@@ -557,8 +622,8 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
     args.hybrid_response_mode = profile["response_mode"]
     configured_reward_mode = getattr(args, "objective_reward_mode", None)
     expected_reward_mode = profile.get("objective_reward_mode")
-    if (expected_reward_mode and version != DEFAULT_CURRENT_VERSION and
-            configured_reward_mode not in (None, expected_reward_mode)):
+    if (expected_reward_mode and configured_reward_mode not in (None, expected_reward_mode) and
+            (version != DEFAULT_CURRENT_VERSION or profile.get("strict_protocol"))):
         raise SystemExit(f"{version} requires objective_reward_mode={expected_reward_mode}; got {configured_reward_mode!r}")
     args.objective_reward_mode = configured_reward_mode or expected_reward_mode or "disabled"
     expected_runs = int(profile.get("runs", 1))
@@ -568,6 +633,23 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
     seed_valid = base_seed == int(v82_seed_label.group(2)) if v82_seed_label else base_seed == 67
     duration_valid = (isinstance(duration_s, (int, float)) and not isinstance(duration_s, bool)
         and math.isfinite(float(duration_s)) and duration_s > 0)
+    if profile.get("strict_protocol"):
+        strict_settings = {
+            "tactical_response_mode": profile.get("tactical_response_mode"),
+            "tactical_max_image": profile.get("tactical_max_image"),
+            "tactical_adaptive_visual_input": profile.get("tactical_adaptive_visual_input"),
+        }
+        for name, expected_value in strict_settings.items():
+            if expected_value is None:
+                continue
+            actual = getattr(args, name, None)
+            if actual is not None and actual != expected_value:
+                raise SystemExit(f"{version} requires {name}={expected_value}; got {actual!r}")
+            setattr(args, name, expected_value)
+        if (tuple(selected_ids) != tuple(OFFICIAL_GAME_ORDER) or
+                float(duration_s) != 300.0 or run_count != 1 or base_seed != 67 or
+                getattr(args, "artifact_profile", "lean") != "lean"):
+            raise SystemExit(f"{version} requires the four official games, 300 seconds, one run, seed 67, lean artifacts and headless execution")
     if (not duration_valid or not selected_ids
             or not set(selected_ids).issubset(OFFICIAL_GAME_ORDER)
             or not runs_valid or not seed_valid or getattr(args, "headless", True) is not True):
@@ -1678,6 +1760,7 @@ async def _run_game(
             dispatched = {"event_id": uuid.uuid4().hex,
                           **(execution_context if execution_context else {}), **dict(event),
                           "dispatch_context_key": dispatch_context,
+                          "episode_id": episode_id,
                           "input_dispatch_monotonic_s": time.monotonic()}
             if "client_x" in dispatched:
                 dispatched["coordinate_space"] = "pixels"
@@ -3266,7 +3349,11 @@ async def run_gga_benchmark(args) -> int:
         raise SystemExit(f"Unknown GGA practice games: {', '.join(sorted(unknown))}")
     selected_ids = tuple(game_id for game_id in OFFICIAL_GAME_ORDER if game_id in selected_ids)
     has_custom_execution = any(getattr(args, name, None) is not None for name in
-        ("hybrid_config", "games", "duration_s", "hybrid_response_mode", "model_endpoint"))
+        ("hybrid_config", "games", "duration_s", "hybrid_response_mode", "model_endpoint",
+         "objective_reward_mode", "entity_discovery", "entity_tracking",
+         "dynamic_cpu_candidates", "semantic_learning", "reusable_behaviors",
+         "productive_persistence", "mechanics_experiments", "continuous_capture",
+         "slow_llm", "tactical_vlm"))
     has_custom_model = getattr(args, "model", "gpt-6-luna") != "gpt-6-luna"
     benchmark_version = (getattr(args, "benchmark_version", None) or
         (DEFAULT_CURRENT_VERSION if not has_custom_execution and not has_custom_model else None))
@@ -3286,6 +3373,14 @@ async def run_gga_benchmark(args) -> int:
     for name, enabled in execution_profile.get("capabilities", {}).items():
         if getattr(args, name, None) is None:
             setattr(args, name, enabled)
+    capability_defaults = {name: True for name in (
+        "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
+        "semantic_learning", "reusable_behaviors", "productive_persistence",
+        "mechanics_experiments", "continuous_capture", "slow_llm")}
+    capability_defaults["tactical_vlm"] = False
+    for name, default_value in capability_defaults.items():
+        if getattr(args, name, None) is None:
+            setattr(args, name, execution_profile.get("capabilities", {}).get(name, default_value))
     hybrid_config = _resolve_version_execution_profile(args, selected_ids=selected_ids,
         duration_s=duration_s, run_count=run_count, base_seed=base_seed)
     if agent_kind == "hybrid" and hybrid_config:
@@ -3455,11 +3550,11 @@ async def run_gga_benchmark(args) -> int:
             "benchmark_version": benchmark_version,
             "headless": True,
             "artifact_profile": artifact_profile,
-            "capabilities": {name.replace("-", "_"): bool(getattr(args,
+                "capabilities": {name.replace("-", "_"): bool(getattr(args,
                 name.replace("-", "_"), False)) for name in (
                     "entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
                     "semantic-learning", "reusable-behaviors", "productive-persistence",
-                    "mechanics-experiments", "continuous-capture", "tactical-vlm")},
+                    "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm")},
             "output": str(output),
         }, indent=2))
         return 0
@@ -3499,7 +3594,7 @@ async def run_gga_benchmark(args) -> int:
         name.replace("-", "_"), False)) for name in (
             "entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
             "semantic-learning", "reusable-behaviors", "productive-persistence",
-            "mechanics-experiments", "continuous-capture", "tactical-vlm")}
+        "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm")}
     tactical_config_record = {
         "enabled": tactical_enabled,
         "profile": getattr(args, "tactical_model", "qwen3.5-0.8b-tactical"),

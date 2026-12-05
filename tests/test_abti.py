@@ -1011,6 +1011,38 @@ def test_incomplete_reference_is_not_classified_as_controlled_comparison(tmp_pat
     assert comparison["classification"] == "incomplete_reference"
 
 
+@pytest.mark.parametrize("index", [1, 7, 12, 13, 14])
+def test_v889_experiment_profile_is_validated_by_abti(index):
+    from gca.gga_benchmark import _version_execution_profile
+    from tools.abti.checks import _profile_mismatches
+
+    version = f"V8.8.9-E{index:02d}"
+    profile = _version_execution_profile(version)
+    config = {
+        "benchmark_version": version, "games": list(OFFICIAL_GAME_ORDER),
+        "duration_s_per_game": 300, "runs": 1, "seed": 67, "headless": True,
+        "agent": "hybrid", "model": "gpt-6-luna", "reasoning_effort": "medium",
+        "model_thinking": "medium", "backend": "codex_cli", "hybrid_config": "V8.1",
+        "hybrid_response_mode": "v8.1b-coaching",
+        "response_contract_version": "gca-v8.1b-minimal-v1",
+        "objective_reward_mode": profile["objective_reward_mode"],
+        "repeat_seed_policy": "same base seed for every repetition", "artifact_profile": "lean",
+        "capabilities": profile["capabilities"],
+        "tactical_vlm": {
+            "enabled": profile["capabilities"]["tactical_vlm"],
+            "model": "Qwen/Qwen3.5-0.8B", "precision": "bfloat16", "thinking": "off",
+            "response_mode": profile["tactical_response_mode"],
+            "adaptive_visual_input": profile["tactical_adaptive_visual_input"],
+            "max_image_size": [profile["tactical_max_image"]] * 2,
+            "max_visual_crops": profile["tactical_max_visual_crops"],
+            "max_output_tokens": profile["tactical_max_output_tokens"],
+        },
+    }
+    assert _profile_mismatches(config) == []
+    config["capabilities"] = dict(profile["capabilities"], slow_llm=not profile["capabilities"]["slow_llm"])
+    assert any(item["field"] == "capabilities" for item in _profile_mismatches(config))
+
+
 def test_benchmark_score_check_validates_every_repeated_run_independently():
     config = standard_config() | {"runs": 2}
     result = standard_results(config)

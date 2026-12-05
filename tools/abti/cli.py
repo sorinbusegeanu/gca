@@ -83,8 +83,14 @@ def _parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
     benchmark.add_argument("--output", type=Path, help="explicit artifact directory")
     benchmark.add_argument("--hybrid-config", help="execution profile override, if supported by the runner")
-    benchmark.add_argument("--tactical-vlm", action=argparse.BooleanOptionalAction, default=None,
-                           help="enable/disable V8.7 fast tactical inference")
+    benchmark.add_argument("--objective-reward-mode", choices=("disabled", "observe", "learn", "coach"),
+                           default=None, help="objective reward pipeline mode")
+    for capability in ("entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
+                       "semantic-learning", "reusable-behaviors", "productive-persistence",
+                       "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm"):
+        benchmark.add_argument(f"--{capability}", action=argparse.BooleanOptionalAction,
+                               default=None,
+                               help=f"enable/disable {capability.replace('-', ' ')}")
     benchmark.add_argument("--tactical-model", help="catalog tactical model profile")
     benchmark.add_argument("--tactical-endpoint", help="external OpenAI-compatible tactical endpoint")
     benchmark.add_argument("--tactical-server-interpreter", help="Python interpreter for managed SGLang")
@@ -167,8 +173,14 @@ def main(argv: list[str] | None = None) -> int:
             command.extend(["--games", ",".join(selected_games)])
         if args.hybrid_config:
             command.extend(["--hybrid-config", args.hybrid_config])
-        if args.tactical_vlm is not None:
-            command.append("--tactical-vlm" if args.tactical_vlm else "--no-tactical-vlm")
+        if args.objective_reward_mode is not None:
+            command.extend(["--objective-reward-mode", args.objective_reward_mode])
+        for capability in ("entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
+                           "semantic-learning", "reusable-behaviors", "productive-persistence",
+                           "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm"):
+            value = getattr(args, capability.replace("-", "_"))
+            if value is not None:
+                command.append(("--" if value else "--no-") + capability)
         for option, value in (("--tactical-model", args.tactical_model),
                               ("--tactical-endpoint", args.tactical_endpoint),
                               ("--tactical-server-interpreter", args.tactical_server_interpreter),

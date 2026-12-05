@@ -1,0 +1,421 @@
+{
+  "benchmark": "V889R05-20261205T021539Z",
+  "issues": [
+    {
+      "issue_id": "V81-05",
+      "title": "Lifecycle remains uncertain despite interactive gameplay; recovery can exhaust",
+      "category": "CAPABILITY_GAP",
+      "severity": "critical",
+      "affected_games": "All four games; current uncertainty in Asteroid Capitalist, Blarglike, and Cavebots; current recovery exhaustion in Off Line",
+      "evidence": "Current run: lifecycle uncertainty occupied 100% of Asteroid Capitalist and Cavebots and 99.53% of Blarglike; Off Line spent 69.56% in recovery_exhausted. Off Line had one successful transition, one recovery failure, and one exhaustion. These observations match the previously open issue; the run does not establish its cause.",
+      "source": "Read-only inspection of the E05 lifecycle metrics and selected trace events, the four retained screenshots, `harnesses/lifecycle.py` capture metadata, dispatch confirmation and retry logic, and the V8.8.9 roadmap entry. No files were changed and no gameplay was run.",
+      "root_cause": "Partially established. Lifecycle confirmation is unable to use capture-time ordering when observations reach it without capture provenance (`capture=None`). This explains why the trace cannot confirm active gameplay from timestamp-dependent evidence, but the retained frames do not show whether later gameplay frames also lacked usable evidence. Off Line exhaustion follows the bounded retry path while its startup screen persists; the trace provided here does not identify the precise later evidence that allowed the eventual successful transition, so it cannot establish whether exhaustion was premature or recovery merely succeeded much later.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "high",
+      "investigation_question": "Why does lifecycle evidence fail to confirm active gameplay in three games, and why does Off Line exhaust recovery despite a successful transition?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Current run: lifecycle uncertainty occupied 100% of Asteroid Capitalist and Cavebots and 99.53% of Blarglike; Off Line spent 69.56% in recovery_exhausted. Off Line had one successful transition, one recovery failure, and one exhaustion. These observations match the previously open issue; the run does not establish its cause.",
+      "classification_source": "Current E-01/E-02 checks and per-game lifecycle/recovery metrics; register history for V81-05.",
+      "classification_root_cause": "Not established. Lifecycle confirmation and bounded recovery remain unverified in gameplay.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.\n\n\nImplementation and regression coverage were added in `harnesses/hybrid.py` and\n`harnesses/lifecycle.py`; focused tests cover saved Off Line startup/restart\nscreenshots, the Asteroid Capitalist active response, canonical lifecycle labels,\nrecovery arbitration and post-dispatch verification. The complete suite passed\n(439 passed, 1 existing Starlette deprecation warning). The authorized V8.1b run\n`20261203_0704` is not valid acceptance evidence: each episode stopped after\n0.631–1.932 seconds with an execution error and zero active-gameplay seconds.\nThe common `TypeError` was reproduced from saved decision inputs, traced to the\nnew rejection-attribution dictionary being initialized as a list, corrected,\nand replayed offline successfully. No gameplay rerun was made. ABTI's artifact\nanalysis was limited (about 284 seconds of investigation); exact usage is\nrecorded in the run's staged-investigation artifacts. This issue remains open\nuntil a successful benchmark demonstrates positive active evidence, bounded\nrecovery, and CPU fallback under uncertainty.",
+      "confirmed_evidence": "In E05, all three episodes recorded lifecycle evidence with `capture=None`; lifecycle observations therefore lack the capture timestamp needed to verify a dispatched transition. The retained screenshots show Asteroid Capitalist and Blarglike on loading screens and Cavebots at its title menu, so these screenshots do not prove active gameplay at capture time. Off Line’s retained frame shows its title screen and explicit “press space to start” instruction. Its trace records a Space start action, then lifecycle retry exhaustion at about 4.4 seconds; lifecycle remained recovery_exhausted until later active evidence was eventually recorded. The summary reports one successful transition, one recovery failure, and one exhaustion. The relevant V8.8.9 lifecycle code requires fresh post-dispatch evidence and limits retries, but the available evidence does not establish why capture timestamps are absent or which subsequent Off Line transition ended exhaustion.",
+      "confidence": "Medium for missing capture provenance as a contributor; low for the specific cause of its loss and for the timing/cause of Off Line’s eventual recovery.",
+      "correction": "Trace capture provenance end-to-end from screenshot/frame creation through the observation object consumed by `VisualLifecycleManager`; preserve the authoritative frame capture timestamp and uncertainty flag. Add diagnostic evidence that distinguishes missing, stale, uncertain, pre-dispatch, and post-dispatch captures. For Off Line, keep retries bounded but allow fresh, agent-visible post-input gameplay evidence to clear `recovery_exhausted`; record the evidence and dispatch that caused the transition. Do not infer active gameplay from evaluator-only score data.",
+      "test": "No tests or gameplay were run, as requested. For a later authorized validation, replay saved observations through the lifecycle manager to verify capture metadata propagation and post-dispatch ordering, then run the prescribed benchmark to confirm real gameplay behavior.",
+      "acceptance": "A successful four-game benchmark records non-null, episode-bound capture provenance for lifecycle evidence; active state is confirmed only by fresh agent-visible evidence captured after a physical dispatch; uncertainty permits ordinary CPU decisions; and any recovery exhaustion can be cleared only by documented fresh transition evidence. In Off Line, report the dispatch-to-confirmation interval and ensure lifecycle state does not remain exhausted after that confirmation. Preserve the benchmark’s documented recovery and active-evidence thresholds.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "V8.8.9",
+        "blocks_progression": true,
+        "justification": "The current evidence supports a lifecycle evidence-provenance investigation and bounded-recovery concern. V8.8.9 explicitly covers fresh post-input active confirmation and lifecycle evidence accounting, so it is a supported association. The issue remains unresolved because this read-only evidence does not locate the timestamp loss or explain Off Line’s eventual recovery."
+      },
+      "uncertainties": "The source excerpt is empty, and the supplied trace excerpts do not include the later Off Line lifecycle transition details or the full observation/frame metadata. These are required to confirm where capture provenance is dropped and why Off Line recovered after exhaustion. The proposal is an investigation result only; it does not update the persistent register.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-02",
+      "title": "Lifecycle remains uncertain despite interactive gameplay",
+      "category": "CAPABILITY_GAP",
+      "severity": "critical",
+      "affected_games": "All four games; current uncertainty in Asteroid Capitalist, Blarglike, and Cavebots",
+      "evidence": "The current run still shows lifecycle uncertainty for nearly the entire duration in Asteroid Capitalist, Blarglike, and Cavebots, despite hundreds of completed actions per game. This is the latest observation of the same lifecycle-confirmation cause tracked by V81-05.",
+      "source": "Read-only inspection of the supplied E05 metrics and trace excerpts, the three retained E05 screenshots, `harnesses/lifecycle.py` capture metadata and activity-confirmation logic, the saved V81-05 investigation result, and the V8.8.9 roadmap entry. No files were changed and no gameplay was run.",
+      "root_cause": "Partially established: the lifecycle manager’s post-dispatch confirmation path requires valid capture ordering and, for generic activity, two changing agent-visible frames that exceed an input-free baseline. The current selected evidence is from loading/title screens, and the early lifecycle records lack capture timestamps. This explains why those observations cannot confirm active play. It does not establish whether suitable activity evidence appears later and is rejected, or is absent altogether; nor does it identify where capture provenance is lost.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "high",
+      "investigation_question": "Do fresh post-input visual frames contain activity evidence that should confirm active gameplay, and which lifecycle transition is missing?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.1"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The current run still shows lifecycle uncertainty for nearly the entire duration in Asteroid Capitalist, Blarglike, and Cavebots, despite hundreds of completed actions per game. This is the latest observation of the same lifecycle-confirmation cause tracked by V81-05.",
+      "classification_source": "Current E-01 and per-game lifecycle metrics; register entry V889-02.",
+      "classification_root_cause": "Generic post-input visual-activity confirmation has not been shown to produce live active-state confirmation in these games.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "E05 shows no confirmed active gameplay in Asteroid Capitalist, Blarglike, or Cavebots. The retained frames show loading screens in Asteroid Capitalist and Blarglike, and Cavebots’ title menu. Thus these selected frames do not contain visible active-play evidence. The early trace records lifecycle evidence with `capture=None`, so it cannot establish whether later fresh frames carried usable capture timestamps or whether they showed post-input activity. The E05 investigation record for V81-05 independently identifies missing capture provenance as a contributor, but says the point where provenance is lost remains unknown.",
+      "confidence": "High that the selected frames do not show active-play evidence and that capture provenance is missing in the cited early records; low on whether other fresh post-input frames contain qualifying activity or on the exact transition failure across the full episodes.",
+      "correction": "Trace authoritative capture timestamp and uncertainty from frame creation through the observation consumed by VisualLifecycleManager. For each dispatched input, record the linked source observation, dispatch time, subsequent frame capture time, activity feature values, baseline comparison, streak result, and state transition or rejection reason. This will distinguish absent activity from unusable provenance and from a classifier rejection without relying on evaluator-only scores.",
+      "test": "No tests or gameplay were run, as requested. A later authorized validation should replay saved observations through the lifecycle manager and verify provenance propagation and post-dispatch ordering; then a benchmark should measure whether qualifying activity frames confirm active state.",
+      "acceptance": "For each episode, lifecycle evidence records non-null, episode-bound capture time and uncertainty for every evaluated frame. Active state is confirmed only from eligible agent-visible evidence captured after actual input dispatch. For generic activity confirmation, record two distinct increasing capture times, both frames meeting the configured activity and baseline thresholds, and the resulting transition. ABTI should report per-game counts of eligible post-input frames, confirmed transitions, and frames rejected for missing, stale, uncertain, pre-dispatch, or insufficient-activity evidence; the cause must be attributable from those counts. Do not use evaluator-only score changes as gameplay evidence.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "V8.8.9",
+        "blocks_progression": true,
+        "justification": "V8.8.9 explicitly scopes fresh post-input visual confirmation of active gameplay and lifecycle evidence accounting, supporting this association. The investigation remains incomplete because the available selected frames and early trace excerpts cannot establish whether qualifying activity appears later or where capture provenance is lost. This is a proposed classification only; the persistent register was not changed."
+      },
+      "uncertainties": "The available evidence does not include later post-input frame metadata/features for all three games, so it cannot determine whether activity evidence should have confirmed active gameplay, or which exact transition failed in those intervals. The cause of `capture=None` is not localized. V8.1 is the historical lifecycle milestone, while V8.8.9 is the current roadmap scope directly addressing post-input confirmation; no persistent classification or register update was made.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Discovered objective indicators receive no measurements or rewards",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "The prior register records indicator discovery without measurements or rewards. In this run objective reward mode is disabled, so V82-01–10 are not applicable and this run supplies no new measurement or attribution evidence. E-05 reports provisional objectives but no objective request or validated-objective timing; actionable guidance arrived after 24.6–25.6 seconds in three games and after 8.4 seconds in Off Line.",
+      "source": "Read-only review of E05 and E04 config.json and episode traces, the supplied V8.1b config and traces, the cited E05 Asteroid Capitalist screenshot, harnesses/rewards.py, harnesses/hybrid.py, harnesses/cpu/adaptive_explorer.py, and docs/roadmap.md V8.2 acceptance criteria.",
+      "root_cause": "The investigation question cannot be resolved from these runs: the current and E04 configurations disable the pipeline, and the historical reference supplies no enabled-path reward evidence. Source inspection shows an implemented path from indicator measurements through reward assessment and physical-execution attribution to CPU learning updates, but that does not confirm that the path works end to end in gameplay.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "high",
+      "investigation_question": "With objective reward enabled, do fresh indicator anchors produce valid measurements, attributed rewards, and learning updates in gameplay?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The prior register records indicator discovery without measurements or rewards. In this run objective reward mode is disabled, so V82-01–10 are not applicable and this run supplies no new measurement or attribution evidence. E-05 reports provisional objectives but no objective request or validated-objective timing; actionable guidance arrived after 24.6–25.6 seconds in three games and after 8.4 seconds in Off Line.",
+      "classification_source": "Register entry V889-03; current objective_reward_mode and enabled capabilities; current E-05.",
+      "classification_root_cause": "End-to-end indicator measurement and reward attribution remain unverified; the current configuration disables the reward pipeline.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The supplied E05 run is explicitly configured with objective_reward_mode=\"disabled\". Its four episode traces contain no reward.indicators_discovered, reward.indicator_measurement, reward.objective_event, or learning.objective_reward events. E04 is also disabled and has no such events; the supplied V8.1b reference has no reward events either. The cited E05 screenshot is a loading screen, so it does not establish that a fresh indicator anchor was visible. No supplied gameplay evidence tests the enabled reward path.",
+      "confidence": "High that E05 cannot confirm the behavior because the feature is disabled and the expected trace events are absent. Low confidence about enabled-path gameplay behavior; it remains unverified.",
+      "correction": "Run a gameplay validation with objective_reward_mode enabled (coach or learn) and the relevant objective-reward capability configured. Capture a fresh, visually grounded indicator anchor; then verify registration, valid measurements, reward events tied to eligible physical dispatches, and exactly-once learning updates. Treat this as a proposed validation, not a confirmed code correction.",
+      "test": "No gameplay or tests were run. The read-only trace check found zero objective reward events in E05, E04, and the supplied V8.1b reference. Source inspection confirms that learning updates require the feature enabled, a candidate and context, sufficient confidence/relevance, trial IDs, and physical dispatch IDs.",
+      "acceptance": "In a reward-enabled gameplay run, each tested fresh anchor must have traceable objective association and source observation; produce valid, finite measurements; emit a reward event with valid semantics and eligible physical-dispatch attribution when the observed change supports attribution; and produce at most one learning update for each eligible reward event. Report event counts and per-event provenance. Repeat across the applicable games before claiming general gameplay validation.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F2",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "V8.8.9",
+        "blocks_progression": true,
+        "justification": "The investigation question remains unresolved because no supplied gameplay run enables objective reward. V8.2 is the authoritative roadmap milestone for indicator measurement, reward attribution, and learning influence; V8.8.9 is the issue’s stated target. Keep progression blocked until enabled-path gameplay evidence confirms the full chain."
+      },
+      "uncertainties": "The enabled pipeline’s end-to-end gameplay behavior is unknown. Source inspection cannot establish whether fresh anchors will be discovered and measured reliably, whether reward changes will be attributable in actual episodes, or whether learning updates will occur under the proposed enabled configuration.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective indicator discovery does not reach healthy measurement and reward learning",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "Previously observed and still open in the register. Current run disables objective reward, making the relevant V82 checks not applicable; it cannot confirm or clear the earlier measurement and learning gap.",
+      "source": "data/experiments/V8.8.9-E05/V889R05-20261205T021539Z/config.json; docs/experiments/V8.8.7.md; docs/roadmap.md (V8.2 and V8.8.7 entries); harnesses/hybrid.py (objective reward initialization and observation-to-learning handoff); harnesses/rewards.py.",
+      "root_cause": "The investigation question remains unconfirmed. Existing evidence identifies the concrete failure in the V8.8.7 benchmark: indicator extraction did not yield valid measurements, so reward attribution and CPU learning had no eligible signal. This explains the absence of downstream learning in that run, but the available artifacts do not establish why extraction was invalid or whether later corrections fixed it. E05 cannot resolve that because reward processing was disabled.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "V8.8.7",
+      "investigation_priority": "high",
+      "investigation_question": "Does an objective-reward-enabled benchmark produce valid indicator measurements and downstream reward learning?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Previously observed and still open in the register. Current run disables objective reward, making the relevant V82 checks not applicable; it cannot confirm or clear the earlier measurement and learning gap.",
+      "classification_source": "Register entry V887-01 and current V82-01–10 NOT_APPLICABLE results.",
+      "classification_root_cause": "Live registration, extraction, reward attribution, and CPU learning have not been demonstrated together.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The supplied V8.8.9-E05 configuration explicitly sets objective_reward_mode to \"disabled\", so its empty objective reward measurements cannot establish whether the enabled path works. The relevant V8.8.7 record reports coach mode and ten registered indicator definitions, but all 328 subsequent measurement/reward records were uncertain or invalid, with no physical-execution attribution and no CPU learning updates. The current code’s handoff is conditional on the mode being enabled: it records execution evidence, observes indicators, passes reward outcomes to the explorer, and emits measurements from harnesses/hybrid.py. The retained evidence does not show a successful end-to-end run of that path.",
+      "confidence": "High that E05 is non-evidence for enabled objective rewards, and high that V8.8.7 did not demonstrate valid measurement or downstream learning. Low confidence about the current enabled-path behavior because no applicable confirming run was found in the inspected evidence.",
+      "correction": "For the next authorized benchmark intended to answer this question, enable objective rewards in an observe/learn/coach profile and preserve the per-episode chain linking objective and indicator discovery, validated registration, valid measurements with extraction-health evidence, reward events, physical execution attribution, and CPU learning updates. Keep evaluator-only scores outside the agent-visible reward path. Investigate any invalid measurements from their recorded skip reasons and source screenshots.",
+      "test": "No tests or gameplay were run, per the read-only investigation scope. The applicable existing benchmark evidence is V8.8.7 in coach mode; it failed to demonstrate valid attributed learning. E05 had reward mode disabled and is not a valid test of the question.",
+      "acceptance": "A reward-enabled benchmark must record at least one registered objective-linked indicator with a valid measurement and confirmed extraction health, followed by a reward event attributable to physical execution and a corresponding CPU learning update. Each step must be correlated to its observation/request and use agent-visible evidence. Report per-game coverage and invalid/skipped measurements; no evaluator-only score may feed the chain.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F2",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "V8.8.7",
+        "blocks_progression": true,
+        "justification": "The question is unresolved: V8.8.7’s reward-enabled run did not demonstrate valid indicator measurement or downstream learning, while E05 disabled the feature. V8.2 is the roadmap milestone explicitly associated with objective-aligned reward extraction; retaining the issue as a high-priority investigation is warranted until an applicable run demonstrates the complete evidence chain. This proposal does not update the persistent register."
+      },
+      "uncertainties": "No applicable enabled benchmark after V8.8.7 was identified in the reviewed evidence. The supplied event excerpts and metrics do not include enough measurement skip details or source screenshots to diagnose the extraction failure itself. Roadmap association is to V8.2’s objective-aligned reward extraction, while V8.8.7 is the recorded failing benchmark version; this does not imply a roadmap scope change.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization is too slow",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots",
+      "evidence": "Current E-05 actionable guidance delays were 25.61s, 24.60s, and 25.20s, exceeding the 20s guidance target; Off Line guidance arrived in 8.40s. Provisional objectives preceded first decisions, but no validated-objective delay was recorded.",
+      "source": "Current E-05 and prior register entry V887-04.",
+      "root_cause": "Validated objective initialization and actionable guidance arrive late in three episodes; the cause is not established by supplied evidence.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "V8.8.7",
+      "investigation_priority": "medium",
+      "investigation_question": "Which strategic initialization stages account for the late guidance and absent validated-objective timing in three episodes?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Current E-05 actionable guidance delays were 25.61s, 24.60s, and 25.20s, exceeding the 20s guidance target; Off Line guidance arrived in 8.40s. Provisional objectives preceded first decisions, but no validated-objective delay was recorded.",
+      "classification_source": "Current E-05 and prior register entry V887-04.",
+      "classification_root_cause": "Validated objective initialization and actionable guidance arrive late in three episodes; the cause is not established by supplied evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-03",
+      "title": "Persistent strategic guidance has no observed beneficial progress association",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "Current E-06 reports 5,522 applicable guidance events and zero guidance-followed-by-attributed-progress associations. Its interpretation explicitly says temporal association only, not causal. Objective reward mode is disabled, limiting what this run can establish. The register also records prior uncertainty about diagnostic responses affecting persistent guidance.",
+      "source": "Current E-06 and current objective_reward_mode; register entry V887-03.",
+      "root_cause": "Unresolved. This evidence does not distinguish ineffective guidance from unavailable or unattributed progress signals.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "V8.8.7",
+      "investigation_priority": "medium",
+      "investigation_question": "When objective progress signals are available, does persistent guidance lead to attributable progress, and do diagnostic requests alter active guidance?",
+      "functions": [
+        "F5",
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.5"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Current E-06 reports 5,522 applicable guidance events and zero guidance-followed-by-attributed-progress associations. Its interpretation explicitly says temporal association only, not causal. Objective reward mode is disabled, limiting what this run can establish. The register also records prior uncertainty about diagnostic responses affecting persistent guidance.",
+      "classification_source": "Current E-06 and current objective_reward_mode; register entry V887-03.",
+      "classification_root_cause": "Unresolved. This evidence does not distinguish ineffective guidance from unavailable or unattributed progress signals.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-03",
+      "title": "Visual difference is not confirmed action-effect evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "The issue remains open in the register because no confirmed action/entity relationships were established in earlier live traces. Current F9-05 reports contextual retention and reuse, but does not establish causal action/entity effects; current action-cancellation accounting is not a causal-effect measure.",
+      "source": "Register entry V886-03 and current F9-05 results.",
+      "root_cause": "Visual-change observations alone do not establish that an action caused an entity or objective effect; confirmed relationships remain absent from the supplied evidence.",
+      "roadmap_milestone": "V8.8.6",
+      "target_version": "V8.8.6",
+      "investigation_priority": "medium",
+      "investigation_question": "Can repeated, uniquely dispatched trials distinguish action-caused entity changes from idle environmental motion?",
+      "functions": [
+        "F3",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The issue remains open in the register because no confirmed action/entity relationships were established in earlier live traces. Current F9-05 reports contextual retention and reuse, but does not establish causal action/entity effects; current action-cancellation accounting is not a causal-effect measure.",
+      "classification_source": "Register entry V886-03 and current F9-05 results.",
+      "classification_root_cause": "Visual-change observations alone do not establish that an action caused an entity or objective effect; confirmed relationships remain absent from the supplied evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-01",
+      "title": "Objective regression protection and reward influence remain unverified",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "Previously open with objective reward and learning influence unverified. Current objective reward mode is disabled, so no evidence here tests whether objective progress takes precedence over visual novelty or controllability.",
+      "source": "Register entry V886-01; current disabled objective reward configuration and V82 checks marked NOT_APPLICABLE.",
+      "root_cause": "Objective-aligned reward influence has not been validated in a gameplay run with the capability enabled.",
+      "roadmap_milestone": "V8.8.6",
+      "target_version": "V8.8.6",
+      "investigation_priority": "medium",
+      "investigation_question": "With reward enabled and valid indicators, does objective progress influence selection independently of visual novelty and controllability?",
+      "functions": [
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Previously open with objective reward and learning influence unverified. Current objective reward mode is disabled, so no evidence here tests whether objective progress takes precedence over visual novelty or controllability.",
+      "classification_source": "Register entry V886-01; current disabled objective reward configuration and V82 checks marked NOT_APPLICABLE.",
+      "classification_root_cause": "Objective-aligned reward influence has not been validated in a gameplay run with the capability enabled.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-02",
+      "title": "Rejection eligibility effect remains unverified in gameplay",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "Previously open pending live rejection attribution and selection evidence. Current run records zero action rejections, and F9-04 is not applicable because no qualifying failure opportunities occurred.",
+      "source": "Register entry V886-02; current per-game rejection counts and F9-04.",
+      "root_cause": "The run had no qualifying rejection opportunity, so it cannot establish whether rejection eligibility changes candidate selection.",
+      "roadmap_milestone": "V8.8.6",
+      "target_version": "V8.8.6",
+      "investigation_priority": "low",
+      "investigation_question": "On a fresh attributable rejection cue, does the rejected target receive the intended penalty and change the next eligible selection?",
+      "functions": [
+        "F4",
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Previously open pending live rejection attribution and selection evidence. Current run records zero action rejections, and F9-04 is not applicable because no qualifying failure opportunities occurred.",
+      "classification_source": "Register entry V886-02; current per-game rejection counts and F9-04.",
+      "classification_root_cause": "The run had no qualifying rejection opportunity, so it cannot establish whether rejection eligibility changes candidate selection.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "ABTI lifecycle reconciliation reports missing proposal terminal states",
+      "category": "DEFECT",
+      "severity": "medium",
+      "affected_games": "All four games",
+      "evidence": "R-07 reports 10 unmatched items / missing terminal states among 102 proposals, expecting acceptance, rejection, or expiry. The 12 response parsing failures occurred only after configured episode durations and were unavailable to affect gameplay. Trace persistence and sequence checks pass; there were no execution errors or decision timeouts.",
+      "source": "Current R-06, R-07, T-01–T-03, and R-05 checks; register entry V889-04.",
+      "root_cause": "Proposal lifecycle reconciliation is incomplete for 10 proposals at episode end; supplied evidence does not determine whether terminal events were omitted or proposals remained unresolved.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "medium",
+      "investigation_question": "For the 10 reported proposals, are acceptance, rejection, or expiry events absent from the trace, or does reconciliation fail to match existing terminal records?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "R-07 reports 10 unmatched items / missing terminal states among 102 proposals, expecting acceptance, rejection, or expiry. The 12 response parsing failures occurred only after configured episode durations and were unavailable to affect gameplay. Trace persistence and sequence checks pass; there were no execution errors or decision timeouts.",
+      "classification_source": "Current R-06, R-07, T-01–T-03, and R-05 checks; register entry V889-04.",
+      "classification_root_cause": "Proposal lifecycle reconciliation is incomplete for 10 proposals at episode end; supplied evidence does not determine whether terminal events were omitted or proposals remained unresolved.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendation outcomes remain unverified",
+      "category": "CAPABILITY_GAP",
+      "severity": "medium",
+      "affected_games": "All four games",
+      "evidence": "Previously open pending attributed outcomes. Tactical VLM is explicitly disabled in this run, so tactical checks are not applicable and no tactical outcome evidence is available.",
+      "source": "Register entry V889-05; current tactical_vlm.enabled=false and T-04/T-05 NOT_APPLICABLE.",
+      "root_cause": "Tactical recommendation effectiveness cannot be assessed when the tactical capability is disabled.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "low",
+      "investigation_question": "In a run with operational tactical inference, do fresh recommendations influence decisions and yield attributable outcomes?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.7"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Previously open pending attributed outcomes. Tactical VLM is explicitly disabled in this run, so tactical checks are not applicable and no tactical outcome evidence is available.",
+      "classification_source": "Register entry V889-05; current tactical_vlm.enabled=false and T-04/T-05 NOT_APPLICABLE.",
+      "classification_root_cause": "Tactical recommendation effectiveness cannot be assessed when the tactical capability is disabled.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V81-03",
+      "title": "Historical score regressions lack compatible causal comparison",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots, Off Line",
+      "evidence": "Current aggregate is 0.087982 with 4/4 coverage. Comparisons to V8.8.9-E04 and V8.1b are explicitly historical_context and incompatible. The supplied per-game deltas against those references therefore do not establish a version regression or its cause.",
+      "source": "Current reference classifications, per-game regression list, and register entry V81-03.",
+      "root_cause": "No compatible controlled reference or trace-level causal explanation is supplied for the observed score differences.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Do compatible repeated runs show a reproducible score regression, and if so which gameplay behavior explains it?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Current aggregate is 0.087982 with 4/4 coverage. Comparisons to V8.8.9-E04 and V8.1b are explicitly historical_context and incompatible. The supplied per-game deltas against those references therefore do not establish a version regression or its cause.",
+      "classification_source": "Current reference classifications, per-game regression list, and register entry V81-03.",
+      "classification_root_cause": "No compatible controlled reference or trace-level causal explanation is supplied for the observed score differences.",
+      "registered_issue_evidence": "## V81-03 · Score regressions\n\nAgainst V8.0-corrected, Asteroid Capitalist fell from 640 to 300 and Cavebots\nfrom 223 to 165. Acceptance requires matched trace intervals that explain the\nbehavioral differences and a regression test for any confirmed defect.",
+      "investigation_status": "deferred"
+    }
+  ]
+}

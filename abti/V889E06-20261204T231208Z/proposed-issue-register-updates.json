@@ -1,0 +1,278 @@
+{
+  "benchmark": "V889E06-20261204T231208Z",
+  "issues": [
+    {
+      "issue_id": "V889-02",
+      "title": "Lifecycle remains uncertain despite interactive gameplay",
+      "category": "CAPABILITY_GAP",
+      "severity": "critical",
+      "affected_games": "Asteroid Capitalist, Blarglike, Cavebots, and Off Line",
+      "evidence": "In this run, lifecycle state was uncertain for 100% of Asteroid Capitalist and Cavebots, and 99.53% of Blarglike. Off Line was recovery-exhausted for 98.6% of the episode after three start attempts. No active gameplay time was recorded in any game. The run reports 327–670 effective actions per game, so uncertainty persisted while actions were being completed.",
+      "source": "E06 episode traces: lifecycle evidence at startup and Off Line transition to recovery_exhausted; `harnesses/lifecycle.py` (`_capture_metadata`, dispatch confirmation, retry limit); `docs/roadmap.md` V8.8.9 scope; retained Cavebots frame_00000003.jpg.",
+      "root_cause": "The confirmed common cause is missing capture timestamps at the lifecycle manager boundary. `VisualLifecycleManager` relies on capture provenance to verify that active evidence is fresh and follows a dispatch; its logic also intentionally retains title state while a transition is unconfirmed. This left clear lifecycle evidence unresolved and made the state machine unable to confirm active play. Off Line exhausted because three dispatched start attempts did not yield a verified transition. The trace does not establish why the attempts failed to start that game; an ineffective Space key or a need to click PLAY is plausible but unconfirmed.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "high",
+      "investigation_question": "Why did lifecycle remain uncertain during sustained action execution, and why did Off Line recovery exhaust despite three confirmed lifecycle dispatches?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "In this run, lifecycle state was uncertain for 100% of Asteroid Capitalist and Cavebots, and 99.53% of Blarglike. Off Line was recovery-exhausted for 98.6% of the episode after three start attempts. No active gameplay time was recorded in any game. The run reports 327–670 effective actions per game, so uncertainty persisted while actions were being completed.",
+      "classification_source": "V889E06 ABTI checks E-01 and E-02; per-game lifecycle and recovery metrics",
+      "classification_root_cause": "The run does not establish why gameplay activity failed to produce confirmed active lifecycle evidence or why Off Line recovery remained exhausted.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In all four E06 episodes, lifecycle evidence records `capture=None` even while decisions carry `source_frame_id`; the manager therefore lacks capture-time provenance. The Cavebots retained screenshot shows a clear PLAY menu, while its lifecycle remained uncertain. In Off Line, lifecycle evidence repeatedly identifies an unchanged startup frame; three Space start attempts were confirmed as physically dispatched, then the manager entered `recovery_exhausted` at 4.401 s and stayed there. The run’s counters report 0 active seconds. No gameplay was run.",
+      "confidence": "High that missing capture provenance explains the persistent uncertainty; medium that unchanged startup evidence plus the three-attempt limit explains Off Line exhaustion; low on why Space failed to start it.",
+      "correction": "Preserve and pass each observation’s immutable visual-frame capture timestamp and uncertainty flag into lifecycle evaluation; emit those values in lifecycle evidence. Keep active confirmation bound to a fresh post-dispatch frame. For Off Line, inspect the retained startup image and permitted control instructions in a future read-only evidence pass to identify the correct start action before changing recovery behavior.",
+      "test": "In a future authorized benchmark, verify lifecycle evidence has a non-null source capture timestamp for every visual observation; each active transition must reference a fresh frame captured after an actual dispatch. Report per-game active time and time to first active state. For Off Line, record each start action, physical dispatch, subsequent frame identity and visible transition outcome; require recovery to avoid exhaustion when the supported start action succeeds.",
+      "acceptance": "Across the four standard games, lifecycle evidence has capture provenance on at least 99% of decisions with visual frames; active state is never inferred from a pre-dispatch frame; each episode records either confirmed active play or an explicit, evidence-backed unresolved reason. On Off Line, demonstrate a successful active transition from the supported start action or preserve the exact visible reason all three attempts fail. Reconcile active seconds and recovery-attempt counters against trace events.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "V8.8.9",
+        "blocks_progression": true,
+        "justification": "V8.8.9 explicitly covers lifecycle confirmation from fresh post-input visual change and identifies F2/F7. E06 shows the intended behavior remains unverified or ineffective; the capture-provenance defect is directly relevant. Off Line’s failed start mechanism still needs confirmation."
+      },
+      "uncertainties": "The authoritative trace does not explain why the three confirmed Off Line Space dispatches failed; the initial Off Line screenshot and exact public start instructions were not available in the issue’s selected evidence. This investigation is therefore incomplete. This is a proposed classification only; no persistent register was changed.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-05",
+      "title": "Missing positive lifecycle confirmation and exhausted recovery",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "All four games; especially Off Line",
+      "evidence": "The register records this issue as unresolved pending live confirmation of active evidence, bounded recovery, and CPU fallback under uncertainty. V889E06 again reports near-total lifecycle uncertainty in three games and 98.6% recovery exhaustion in Off Line. This overlaps the more recent V889-02 finding and should be consolidated under that cause while retaining V81-05 as the prior issue ID.",
+      "source": "E06 traces for all four episodes, particularly early lifecycle evidence and Off Line's transition at 4.401 s; retained Cavebots screenshot frame_00000003.jpg; harnesses/lifecycle.py:_capture_metadata, active-evidence freshness checks, and MAX_ATTEMPTS; docs/roadmap.md V8.8.9 scope.",
+      "root_cause": "The lifecycle manager receives observations without usable capture-time provenance, so it cannot establish that active evidence is fresh or follows a lifecycle dispatch. This explains persistent uncertainty and prevents verified active transitions. Off Line’s bounded retry logic then exhausts after three unverified start attempts. The specific reason the start attempts did not change the screen remains unknown.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "high",
+      "investigation_question": "Does the current lifecycle implementation confirm active play and bound recovery on fresh live evidence across the affected games?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register records this issue as unresolved pending live confirmation of active evidence, bounded recovery, and CPU fallback under uncertainty. V889E06 again reports near-total lifecycle uncertainty in three games and 98.6% recovery exhaustion in Off Line. This overlaps the more recent V889-02 finding and should be consolidated under that cause while retaining V81-05 as the prior issue ID.",
+      "classification_source": "ABTI issue register; V889E06 checks E-01 and E-02",
+      "classification_root_cause": "Lifecycle confirmation and recovery behavior have not been shown to work reliably in a completed live benchmark.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.\n\n\nImplementation and regression coverage were added in `harnesses/hybrid.py` and\n`harnesses/lifecycle.py`; focused tests cover saved Off Line startup/restart\nscreenshots, the Asteroid Capitalist active response, canonical lifecycle labels,\nrecovery arbitration and post-dispatch verification. The complete suite passed\n(439 passed, 1 existing Starlette deprecation warning). The authorized V8.1b run\n`20261203_0704` is not valid acceptance evidence: each episode stopped after\n0.631–1.932 seconds with an execution error and zero active-gameplay seconds.\nThe common `TypeError` was reproduced from saved decision inputs, traced to the\nnew rejection-attribution dictionary being initialized as a list, corrected,\nand replayed offline successfully. No gameplay rerun was made. ABTI's artifact\nanalysis was limited (about 284 seconds of investigation); exact usage is\nrecorded in the run's staged-investigation artifacts. This issue remains open\nuntil a successful benchmark demonstrates positive active evidence, bounded\nrecovery, and CPU fallback under uncertainty.",
+      "confirmed_evidence": "E06 is a completed 300-second-per-game live benchmark, but it does not confirm active play on any of the four games: active_gameplay_s is 0 throughout. Lifecycle evidence reports capture=None despite decisions carrying source_frame_id. The retained Cavebots screenshot visibly shows a PLAY menu while lifecycle stays uncertain. In Off Line, three start attempts were physically dispatched; the manager entered recovery_exhausted at 4.401 s and remained there. The trace does not establish why those attempts failed. No gameplay was run during this investigation.",
+      "confidence": "High that missing capture provenance explains lifecycle uncertainty across the run; medium that the retry limit explains Off Line exhaustion; low on why Off Line did not start.",
+      "correction": "Preserve each observation’s immutable frame capture timestamp and uncertainty flag through the observation-to-lifecycle boundary, and include both in lifecycle evidence. Continue requiring active evidence to come from a fresh post-dispatch frame. For Off Line, identify the supported start control from the retained startup image and public instructions before changing its recovery action.",
+      "test": "On an authorized future benchmark, verify non-null capture provenance for at least 99% of visual decisions; ensure every confirmed active transition refers to a frame captured after a physical dispatch. Record per-game active time and time to first active state. For Off Line, correlate every start action with its physical dispatch and subsequent frame, and establish whether the supported action produces a visible transition.",
+      "acceptance": "Across all four standard games, lifecycle evidence includes capture provenance for at least 99% of visual decisions; no active state is inferred from a pre-dispatch frame; and each episode either confirms active play or records an explicit evidence-backed unresolved reason. Off Line must show a successful active transition from its supported start action or preserve evidence identifying why all three attempts failed. Reconcile active seconds and recovery attempts against trace events.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "V8.8.9",
+        "blocks_progression": true,
+        "justification": "The authoritative roadmap assigns V8.8.9 lifecycle confirmation from fresh post-input visual change to F2/F7. E06 demonstrates that active confirmation and bounded recovery remain ineffective or unverified. This is a proposed classification only and does not update the persistent register."
+      },
+      "uncertainties": "The trace confirms three dispatched Off Line start attempts but does not explain why they failed. The initial Off Line screenshot and exact public start instructions were not verified in this investigation, so the specific recovery-action correction cannot be confirmed. The benchmark verifies the current failure state, not that the proposed code correction works.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-01",
+      "title": "Stagnation ends every CPU action trial and repeatedly cancels execution",
+      "category": "DEFECT",
+      "severity": "critical",
+      "affected_games": "All four games",
+      "evidence": "The register says the correction is implemented but live confirmation is pending. V889E06 reports 1,921 cancelled and 1,966 completed executions (49.4% cancelled), with 1.638 effective actions per second overall. The supplied findings do not attribute these cancellations to stagnation, so this run neither confirms recurrence nor closes the previously observed issue.",
+      "source": "V889E06 episode trace.jsonl files; harnesses/cpu/adaptive_explorer.py:_select_from_assessment and _end_active_trial; gca/gga_benchmark.py:_replace_program and proposal.release_inputs cancellation path; docs/roadmap.md V8.8.9 scope.",
+      "root_cause": "The live trace does not confirm that stagnation directly caused the cancelled executions. It does confirm the trial-level behavior remains: the CPU explorer still ends trials on sustained stagnation after an evidence window. Most cancellations are instead labeled controller handoff or replacement. In gga_benchmark.py, those reasons are passed to task cancellation when a proposal requests input release or a new program replaces a running one. The 12 unspecified cancellations lack enough trace detail to attribute them.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "medium",
+      "investigation_question": "Do current cancellations still result from stagnation-driven trial termination, or from other expected lifecycle events?",
+      "functions": [
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register says the correction is implemented but live confirmation is pending. V889E06 reports 1,921 cancelled and 1,966 completed executions (49.4% cancelled), with 1.638 effective actions per second overall. The supplied findings do not attribute these cancellations to stagnation, so this run neither confirms recurrence nor closes the previously observed issue.",
+      "classification_source": "ABTI issue register; V889E06 check R-13 and action accounting R-12",
+      "classification_root_cause": "Historically, stagnation ended CPU trials and cancelled action execution; the current run does not provide cause-specific evidence to validate the correction.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In V889E06, all 1,921 cancelled action executions have reasons recorded: 1,743 controller_handoff, 163 replaced_by_new_execution, 3 episode_end, and 12 unspecified_cancellation. None is explicitly attributed to stagnation. Separately, the traces record hundreds of CPU trial interruptions with interruption_reason=sustained_stagnation: 92 asteroid_capitalist, 0 blarglike, 111 cavebots, and 295 off_line. For example, off_line trial c15a1c61… ends at about 1.20s with sustained_stagnation and a replacement candidate. The artifact’s action cancellation reason does not establish whether these trial interruptions caused particular cancellations.",
+      "confidence": "High that stagnation-driven trial termination recurs; high that recorded execution cancellations are predominantly handoff/replacement; insufficient evidence to causally link individual cancellations to stagnation trial endings.",
+      "correction": "The V8.8.9 implementation says to defer stagnation-driven trial termination to unified action arbitration, but _select_from_assessment still sets interruption_reason to sustained_stagnation when recovering is true and ends the active trial. Correct that arbitration so a single stagnation assessment cannot terminate a CPU trial or release its inputs before the planned evidence window; retain interruption for corroborated sustained stagnation only through the unified arbiter. Separately ensure ordinary decision refreshes do not request release or replace an equivalent running CPU action. Preserve explicit cancellation reasons and correlate trial and execution IDs in traces.",
+      "test": "Read-only investigation only; no tests or gameplay were run, as requested. For future validation, use deterministic tests for one-frame and sustained stagnation, active execution replacement, and lifecycle/episode termination; then verify with a benchmark trace that reports cancellation reasons and trial/execution correlation.",
+      "acceptance": "Across a standard four-game run, no CPU trial ends or its input is released solely on a single stagnation assessment; every stagnation interruption has an explicit corroboration/arbiter reason. Every cancelled action has a non-empty cause and linked trial/execution identifiers. Report cancellation counts by cause and verify zero stagnation-attributed execution cancellations; lifecycle or episode-end cancellations remain separately attributable.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "critical",
+        "functions": [
+          "F7",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "V8.8.9",
+        "blocks_progression": true,
+        "justification": "V8.8.9 explicitly includes CPU execution continuity and cancellation-reason evidence. The trace confirms trial-level stagnation termination persists despite the stated correction, while event linkage is insufficient to confirm whether it caused the current cancellations. Keep the issue open pending a corrected arbitration path and cause-correlated validation."
+      },
+      "uncertainties": "The 12 unspecified cancellations cannot be classified from the available reason field. Trace linkage does not show whether a cancellation occurred because a stagnation-ended trial requested release or because a separate controller handoff/replacement occurred nearby. This prevents a complete causal answer about all cancellations.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Discovered objective indicators receive no measurements or rewards",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "The register records indicator-specific fresh visual anchors as implemented but end-to-end reward attribution as live-unverified. In V889E06, objective reward mode is disabled, making V82 checks not applicable; E-04 has insufficient evidence and no objective initialization measurements. This run cannot validate the correction or demonstrate objective reward learning.",
+      "source": "ABTI issue register; V889E06 configuration and checks E-04, V82-01–V82-10",
+      "root_cause": "The run disabled the objective reward pipeline, so it supplied no live evidence about indicator measurement or reward attribution.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "medium",
+      "investigation_question": "With objective reward enabled, do discovered indicators receive fresh valid measurements and produce attributable learning updates?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register records indicator-specific fresh visual anchors as implemented but end-to-end reward attribution as live-unverified. In V889E06, objective reward mode is disabled, making V82 checks not applicable; E-04 has insufficient evidence and no objective initialization measurements. This run cannot validate the correction or demonstrate objective reward learning.",
+      "classification_source": "ABTI issue register; V889E06 configuration and checks E-04, V82-01–V82-10",
+      "classification_root_cause": "The run disabled the objective reward pipeline, so it supplied no live evidence about indicator measurement or reward attribution.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization is too slow",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "The register reports this issue unresolved. In V889E06, actionable guidance arrived after 24.8 seconds in Asteroid Capitalist, 32.6 seconds in Blarglike, 25.0 seconds in Cavebots, and 18.4 seconds in Off Line. The stated guidance target is 20 seconds. Objective request and validated-objective delays were unavailable.",
+      "source": "Read-only review of the four V889E06 trace startup intervals, especially `model.request.created`, `model.request`, `model.response`, `strategy.lifecycle`, and `strategy.state_modified`; scheduler branch in `harnesses/hybrid.py` around lines 2329–2339; E-05 thresholds and V8.8.7 acceptance in `docs/roadmap.md` and `docs/experiments/V8.8.7.md`. No gameplay was run and no files were changed.",
+      "root_cause": "The initialization path fails to prioritize the requested objective/guidance work. The scheduler deliberately reserves gameplay coaching until after up to two focused investigations (`_strategic_requests_since_coaching >= 2`), while this run records only provisional objectives and no objective-understanding request. Once coaching is routed, response latency adds several more seconds, especially in Blarglike. Thus the late guidance is not caused by response validation: validation/state application is sub-second after response. The exact share attributable to local queueing versus backend inference remains unresolved because request submission/provider stage timestamps are absent or not matched in the inspected trace.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "V8.8.7",
+      "investigation_priority": "high",
+      "investigation_question": "Which request or processing stages cause late actionable guidance, and can initialization meet the stated timing targets?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register reports this issue unresolved. In V889E06, actionable guidance arrived after 24.8 seconds in Asteroid Capitalist, 32.6 seconds in Blarglike, 25.0 seconds in Cavebots, and 18.4 seconds in Off Line. The stated guidance target is 20 seconds. Objective request and validated-objective delays were unavailable.",
+      "classification_source": "ABTI issue register; V889E06 check E-05",
+      "classification_root_cause": "Actionable strategic guidance exceeded the 20-second target in three games; the supplied evidence does not identify the delay source, and objective timing is unavailable.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In V889E06, a provisional objective was recorded at 0.2s in all four episodes, but no objective-understanding request or validated-objective event was found in the reviewed startup intervals. First actionable guidance was recorded at 24.8s (Asteroid Capitalist), 32.6s (Blarglike), 25.0s (Cavebots), and 18.4s (Off Line), against a 20s target. In each case the first gameplay-coaching request was routed only after earlier focused diagnostic requests: at 20.4s, 20.4s, 20.2s, and 14.4s respectively. The coaching requests then took 4.4–12.8s from routing to model response; validated strategy state followed 0.1–0.2s after response. Blarglike had the longest additional delay: its coaching request was created at 20.4s and the model request/response was not recorded until 33.2s. The trace therefore identifies both delayed coaching admission and substantial request-to-response time, but does not expose enough scheduler/provider sub-stage timestamps to separate queue wait from backend preparation and inference.",
+      "confidence": "High that diagnostic-first scheduling and long strategic request turnaround are material contributors; medium on the complete causal split because per-stage queue and backend timings are missing.",
+      "correction": "Proposed: route primary objective understanding immediately after the first informative observation, ahead of non-urgent diagnostics, and request a minimal actionable coaching response concurrently or as the next eligible strategic request. Keep urgent lifecycle recovery first. Instrument routed, queued, submitted, provider-start, provider-complete, parsed, validated, and guidance-available timestamps under one request ID so queue and model latency can be separated. Consider a bounded startup deadline that allows CPU gameplay to continue while the strategic response is pending.",
+      "test": "On a subsequent authorized four-game run, record per-episode first-informative-observation, objective-request, provider submission/start/completion, objective-validation, and actionable-guidance timestamps. Verify objective request ≤2s, validated objective ≤15s, and guidance ≤20s in each episode; report queue and provider latency separately. This investigation did not run tests or gameplay.",
+      "acceptance": "All four episodes show a provisional objective before the first decision; objective reasoning starts within 2s, a validated objective is available within 15s, and actionable guidance is available within 20s of the first informative observation. Trace stage timestamps must account for the full elapsed time per request, with no unmeasured interval, and urgent lifecycle recovery remains eligible ahead of routine startup work.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F5"
+        ],
+        "roadmap_milestone": "V8.8.7",
+        "target_version": "V8.8.7",
+        "blocks_progression": true,
+        "justification": "The authoritative roadmap explicitly assigns provisional objective initialization, early validated objective understanding, fair strategic scheduling, and E-05 timing thresholds to V8.8.7. Current evidence confirms the timing failure and reveals diagnostic-first scheduling as a contributor. This is a proposed classification only; the persistent register was not changed."
+      },
+      "uncertainties": "Incomplete: the traces do not provide matched queue, backend submission/start, and provider execution timestamps for all initial requests, and the objective-request/validated-objective stages are absent in this run. Therefore the full per-stage delay breakdown and whether the 2s/15s objective targets can be met are not confirmed.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack initial outcome evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "low",
+      "affected_games": "All four games",
+      "evidence": "The register records this issue as awaiting live effectiveness evidence. Tactical inference was explicitly disabled in V889E06, so its tactical checks were not applicable and this run provides no validation of recommendation outcomes.",
+      "source": "ABTI issue register; V889E06 configuration and checks T-04/T-05",
+      "root_cause": "No tactical recommendations were produced because the tactical model was disabled.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "low",
+      "investigation_question": "When tactical inference is enabled and operational, do fresh recommendations receive attributable outcome evidence?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register records this issue as awaiting live effectiveness evidence. Tactical inference was explicitly disabled in V889E06, so its tactical checks were not applicable and this run provides no validation of recommendation outcomes.",
+      "classification_source": "ABTI issue register; V889E06 configuration and checks T-04/T-05",
+      "classification_root_cause": "No tactical recommendations were produced because the tactical model was disabled.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "ABTI opportunity, tactical influence and action cancellation accounting is incomplete",
+      "category": "DEFECT",
+      "severity": "medium",
+      "affected_games": "All four games",
+      "evidence": "The register says full-trace accounting sources were corrected and unit-tested, with live confirmation pending. V889E06 reports 14 unmatched requests/proposals and missing terminal states, all at or after episode duration; eight response parsing failures were also all post-duration. Because the evidence is post-episode, it does not show an in-game impact, but lifecycle reconciliation remains incomplete at episode boundaries.",
+      "source": "ABTI issue register; V889E06 checks R-06 and R-07",
+      "root_cause": "Episode termination leaves some requests or proposals without recorded terminal states, while post-duration responses can fail parsing.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Are post-duration unmatched requests and parsing failures expected shutdown behavior, and should terminal-state accounting explicitly classify them as episode-end cancellations?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The register says full-trace accounting sources were corrected and unit-tested, with live confirmation pending. V889E06 reports 14 unmatched requests/proposals and missing terminal states, all at or after episode duration; eight response parsing failures were also all post-duration. Because the evidence is post-episode, it does not show an in-game impact, but lifecycle reconciliation remains incomplete at episode boundaries.",
+      "classification_source": "ABTI issue register; V889E06 checks R-06 and R-07",
+      "classification_root_cause": "Episode termination leaves some requests or proposals without recorded terminal states, while post-duration responses can fail parsing.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

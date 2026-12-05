@@ -1,0 +1,635 @@
+{
+  "benchmark": "V889E02-20261204T213246Z",
+  "issues": [
+    {
+      "issue_id": "V81-02",
+      "title": "Decision boundary overruns and latency attribution",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Cavebots, Asteroid Capitalist",
+      "evidence": "Previously observed missed decision boundaries remain unresolved. This run records no missed boundaries (R-04 PASS), so it provides no new confirmation of the prior behavior or its cause.",
+      "source": "Issue register V81-02; current benchmark check R-04",
+      "root_cause": "Unresolved; prior evidence identified boundary overruns but did not establish a cause.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Do fresh timing traces reproduce boundary overruns, and which decision phases account for them?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Previously observed missed decision boundaries remain unresolved. This run records no missed boundaries (R-04 PASS), so it provides no new confirmation of the prior behavior or its cause.",
+      "classification_source": "Issue register V81-02; current benchmark check R-04",
+      "classification_root_cause": "Unresolved; prior evidence identified boundary overruns but did not establish a cause.",
+      "registered_issue_evidence": "## V81-02 · Decision boundary overruns\n\nThe Cavebots event `22ce91f4f6b24054804ac1df53825c72` records five missed\nboundaries after the initial 1.099712 s capture. Cavebots missed 64 boundaries\nand Asteroid Capitalist missed one. V81-04 is an alias for the startup evidence.\nAcceptance requires a timing record or an explicit unresolved attribution for\neach skipped boundary and a demonstrated reduction before claiming a speedup.",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V81-03",
+      "title": "Historical score regressions",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Asteroid Capitalist, Cavebots",
+      "evidence": "Current scores are below historical V8.1b scores for Asteroid Capitalist, Cavebots, and Off Line, but references are explicitly historical_context and incompatible. The run also scores below V8.8.9-E01 on Asteroid Capitalist and Off Line; that reference is also incompatible. These comparisons do not establish a regression cause.",
+      "source": "Issue register V81-03; current benchmark references and regressions",
+      "root_cause": "Unresolved; the available score comparisons are not compatible causal comparisons.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Do compatible matched runs reproduce the per-game score drops, and do traces identify behavioral causes?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9",
+        "V11"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Current scores are below historical V8.1b scores for Asteroid Capitalist, Cavebots, and Off Line, but references are explicitly historical_context and incompatible. The run also scores below V8.8.9-E01 on Asteroid Capitalist and Off Line; that reference is also incompatible. These comparisons do not establish a regression cause.",
+      "classification_source": "Issue register V81-03; current benchmark references and regressions",
+      "classification_root_cause": "Unresolved; the available score comparisons are not compatible causal comparisons.",
+      "registered_issue_evidence": "## V81-03 · Score regressions\n\nAgainst V8.0-corrected, Asteroid Capitalist fell from 640 to 300 and Cavebots\nfrom 223 to 165. Acceptance requires matched trace intervals that explain the\nbehavioral differences and a regression test for any confirmed defect.",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V81-05",
+      "title": "Lifecycle confirmation remains uncertain and recovery can exhaust",
+      "category": "CAPABILITY_GAP",
+      "severity": "critical",
+      "affected_games": "All four games; especially Off Line",
+      "evidence": "Current E-01 reports lifecycle uncertainty for essentially the full episode in Asteroid Capitalist, Blarglike, and Cavebots. E-02 reports Off Line recovery exhaustion for 98.6% of its episode. These observations persist despite the recorded V8.8.9 lifecycle changes. R-11 telemetry coverage passes but does not demonstrate confirmed active gameplay.",
+      "source": "Read-only review of the supplied E-02 metrics and trace excerpts, selected retained screenshots, `harnesses/lifecycle.py` lifecycle/activity and retry logic, `harnesses/hybrid.py` visual-evidence handoff, and the V8.8.9 entry in `docs/roadmap.md`.",
+      "root_cause": "The traces support a lifecycle evidence gap: no visual lifecycle signatures were recognized, and no OCR/inference lifecycle evidence was recorded. The active-state implementation requires either fresh positive gameplay evidence or two changing, agent-visible frames after dispatched input that exceed an input-free baseline. That confirmation path did not fire in the three uncertain episodes. Off Line demonstrates the consequence: lifecycle recovery counts three confirmed start inputs, but without active confirmation it reaches its retry limit and suppresses further lifecycle actions. The saved evidence does not contain the per-frame activity features, OCR results, or complete frame sequence needed to determine why the activity threshold failed or whether a particular input caused the failure.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "high",
+      "investigation_question": "Why do current visual activity and lifecycle observations fail to confirm active play in three games, and why does Off Line recovery exhaust?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Current E-01 reports lifecycle uncertainty for essentially the full episode in Asteroid Capitalist, Blarglike, and Cavebots. E-02 reports Off Line recovery exhaustion for 98.6% of its episode. These observations persist despite the recorded V8.8.9 lifecycle changes. R-11 telemetry coverage passes but does not demonstrate confirmed active gameplay.",
+      "classification_source": "Issue register V81-05 and V889-02; current checks E-01, E-02, R-11",
+      "classification_root_cause": "Positive visual evidence is not reliably producing confirmed active state; Off Line also exhausts recovery. The supplied evidence does not isolate the remaining runtime cause.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.\n\n\nImplementation and regression coverage were added in `harnesses/hybrid.py` and\n`harnesses/lifecycle.py`; focused tests cover saved Off Line startup/restart\nscreenshots, the Asteroid Capitalist active response, canonical lifecycle labels,\nrecovery arbitration and post-dispatch verification. The complete suite passed\n(439 passed, 1 existing Starlette deprecation warning). The authorized V8.1b run\n`20261203_0704` is not valid acceptance evidence: each episode stopped after\n0.631–1.932 seconds with an execution error and zero active-gameplay seconds.\nThe common `TypeError` was reproduced from saved decision inputs, traced to the\nnew rejection-attribution dictionary being initialized as a list, corrected,\nand replayed offline successfully. No gameplay rerun was made. ABTI's artifact\nanalysis was limited (about 284 seconds of investigation); exact usage is\nrecorded in the run's staged-investigation artifacts. This issue remains open\nuntil a successful benchmark demonstrates positive active evidence, bounded\nrecovery, and CPU fallback under uncertainty.",
+      "confirmed_evidence": "In E-02, Asteroid Capitalist and Cavebots each accumulated evaluator score while lifecycle remained uncertain for essentially the full episode. Blarglike had a title state briefly, then was uncertain for 99.5% of the episode. Off Line recorded three confirmed start dispatches, zero successful lifecycle transitions, then recovery_exhausted for 98.6% of the episode; its score rose from 0 to 25 in the first five seconds, consistent with play having started. The selected retained screenshots show Asteroid Capitalist and Blarglike loading screens, Cavebots’ title screen, and Off Line’s “press space to start” screen. These are isolated retained frames, not a timeline proving what was visible when recovery exhausted.",
+      "confidence": "Medium for the evidence-gap and retry-exhaustion mechanism; low for the underlying per-game visual cause. The evidence shows the paths that failed, but not the missing per-frame classifier inputs needed to isolate why.",
+      "correction": "Add traceable per-observation activity-feature values, OCR freshness/results, and signature-match rejection reasons so the missed active classification can be localized. Improve agent-visible active-play evidence for these screens, then ensure a failed start confirmation cannot leave recovery permanently exhausted while normal gameplay decisions remain available. Do not use evaluator score as gameplay-agent evidence.",
+      "test": "No tests or gameplay were run, as requested. Existing E-02 trace evidence establishes the failure mechanism but cannot validate a correction.",
+      "acceptance": "On a new authorized benchmark, require positive active lifecycle time in all four games, uncertain/unknown time below the configured 50% ceiling in each episode, and zero Off Line recovery-exhaustion time. For Off Line, record the visible start cue, confirmed dispatch, post-input observations and the evidence that either confirms active play or returns control to ordinary decisions. Preserve per-frame classifier inputs and decisions so each transition is auditable.",
+      "updated_classification": {
+        "category": "CAPABILITY_GAP",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "V8.8.9",
+        "blocks_progression": true,
+        "justification": "V8.8.9 explicitly covers active-play confirmation and lifecycle evidence. The saved run still shows full-episode uncertainty in three games and prolonged recovery exhaustion in Off Line, so lifecycle validation remains incomplete. This is an investigation proposal only; it does not update the persistent register."
+      },
+      "uncertainties": "The retained screenshots do not establish the visual state at the later score changes or at the point Off Line exhausted recovery. The traces omit the frame-level feature values and OCR/signature diagnostics needed to identify the precise cause of missed activity confirmation. Roadmap association is supported by V8.8.9’s lifecycle scope, but correction effectiveness awaits a subsequent authorized validation run.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-06",
+      "title": "Rejection cues do not yet demonstrate target-specific penalties",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "Cavebots",
+      "evidence": "The issue remains open in the register pending a fresh, attributable rejection onset and a changed next CPU selection. This run has zero recorded action rejections; E-03 has zero cues and insufficient attribution evidence.",
+      "source": "Cavebots trace: data/experiments/V8.8.9-E02/V889E02-20261204T213246Z/episodes/V889E02-20261204T213246Z_r01_cavebots/trace.jsonl. Inspected rejection onset, attribution and penalty handling in harnesses/hybrid.py, plus roadmap sections V8.8.6 and V8.8.9. No files changed and no gameplay run.",
+      "root_cause": "Unresolved. The requested behavior cannot be confirmed or falsified without an attributable rejection cue. The run establishes absence of observed evidence, not a failure in attribution or penalty logic.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Does a fresh, uniquely attributable rejection cue apply one target-specific penalty and change the next eligible CPU selection?",
+      "functions": [
+        "F2",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.3",
+        "V8.8.6"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The issue remains open in the register pending a fresh, attributable rejection onset and a changed next CPU selection. This run has zero recorded action rejections; E-03 has zero cues and insufficient attribution evidence.",
+      "classification_source": "Issue register V81-06; current per-game rejection counts and check E-03",
+      "classification_root_cause": "Unresolved; this run contains no qualifying rejection onset with which to validate attribution or penalty behavior.",
+      "registered_issue_evidence": "## V81-06 · Rejection attribution\n\nCavebots learned three invalid-dig signatures (including event\n`2fb153f41f2f4f55b5e818dff2ede419`), and 538 decision-level rejection matches\nwere logged. No penalties were recorded. Recorded action hints used `click`\nwhile the runtime adapts Cavebots clicks to `click_hold`. Those actions\nnow share an identity for attribution and penalties. Acceptance requires\nreplay of a fresh cue onset with a uniquely supported dispatch and suppression\nof that target without penalizing unrelated actions. The historical absence of\npenalties has additional possible causes and remains under investigation.\n\n\nThe implementation now collects all eligible preceding physical dispatches\nacross applicable hints and only attributes a cue when their union is unique.\nTrace records carry cue observation, physical dispatch, execution, action/target\nand penalty references. Focused regressions cover Cavebots observations\n1035–1037 and the competing-hints case (one ambiguous hint plus one singleton\nhint must remain unattributed); the full suite passed as recorded under V81-05.\nIn the partial V8.1b run `20261203_0704`, no rejection onset occurred, so the\nnormal runtime chain from cue through penalty to the next CPU selection was not\nobserved. The historical replay is offline evidence only. V81-06 remains open\nuntil a fresh runtime onset confirms one target-specific 0.8 penalty, no penalty\nfor unrelated candidates, no duplicate on a persistent cue, and changed next\neligible CPU selection.",
+      "confirmed_evidence": "The Cavebots episode has 1,499 decisions and 1,298 physical input dispatches, but zero decision records with recognized visual signatures and zero rejection-related trace events (cue onset, attribution/unattributed, penalty application, or rejection selection). Its event inventory contains 1,050 action-trial events but no rejection events. The only screenshot named in the supplied issue evidence is the initial-state frame; no cue screenshot is referenced. Therefore this run has no fresh cue onset to follow through the causal chain.",
+      "confidence": "High that this artifact cannot answer the question; low on the underlying runtime behavior/root cause.",
+      "correction": "No code correction is supported by this evidence. Obtain a fresh runtime rejection onset with a uniquely supported physical dispatch, then trace that cue through a single candidate penalty and the next eligible CPU selection. Preserve the cue observation/screenshot, dispatch and action/target identity, penalty record, and selected candidate so the result can be attributed. The inspected implementation already records these stages when the relevant paths execute.",
+      "test": "Not performed, as requested. The supplied run is the available read-only evidence and contains no qualifying rejection onset.",
+      "acceptance": "One fresh cue onset is uniquely attributed to its physical dispatch and action/target; exactly one 0.8 penalty is applied to that target; unrelated candidates receive no penalty; a persistent cue does not apply a duplicate; and the next eligible CPU selection changes away from the penalized candidate when an eligible alternative exists. Record linked cue, dispatch, penalty, and selection events. If the fresh run produces no cue, report the question as still unanswered.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F2",
+          "F4",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.8.6",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The unresolved question is runtime validation of rejection attribution and target-specific CPU selection penalties. V8.8.6 explicitly covers rejection eligibility and CPU action selection, so it is the supported roadmap association; V8.8.9 is the current artifact/version, not the capability milestone."
+      },
+      "uncertainties": "No qualifying cue or cue-specific screenshot was available in this artifact. Thus neither the 0.8 penalty behavior nor its effect on the next eligible CPU selection can be confirmed. This finding is an investigation proposal only; it does not update the persistent register.\n\n",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V883-01",
+      "title": "Objective and indicator discovery does not reach validated reward learning",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "The register records benchmark verification pending. Objective reward mode is disabled in this run, so V82 checks are not applicable and this run cannot verify indicator registration, measurement, attribution, or learning.",
+      "source": "`data/experiments/V8.8.9-E02/V889E02-20261204T213246Z/config.json`; episode traces and retained screenshot; `harnesses/rewards.py` registration, execution attribution, measurement and eligibility paths; `harnesses/hybrid.py` objective/indicator request routing and reward processing; `harnesses/cpu/adaptive_explorer.py` reward application; `tools/abti/checks.py` V82-01–V82-10; `docs/roadmap.md` V8.2 scope and acceptance.",
+      "root_cause": "Confirmed for this run: the relevant capability was disabled, making the V8.2 checks inapplicable. This explains the absence of evidence but does not establish a defect in enabled objective or indicator processing. The code has registration, measurement, dispatch-attribution, learning-eligibility, and CPU reward-update paths, but their runtime behavior is unconfirmed here.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "In a run with objective reward enabled, do objectives and indicators register, produce valid measurements, receive attributed rewards, and affect CPU selection?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register records benchmark verification pending. Objective reward mode is disabled in this run, so V82 checks are not applicable and this run cannot verify indicator registration, measurement, attribution, or learning.",
+      "classification_source": "Issue register V883-01; current objective_reward_mode and V82-01–V82-10 checks",
+      "classification_root_cause": "Prior evidence identified objective response validation and indicator-path defects; end-to-end gameplay validation remains outstanding.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The saved V8.8.9-E02 config sets `objective_reward_mode` to `disabled` and disables entity discovery, tracking, dynamic CPU candidates, and semantic learning. In all four traces, no indicator discovery, measurement, reward, or objective-learning records are present. The sampled Asteroid Capitalist screenshot shows a loading screen, so it cannot establish indicator visibility. The run therefore cannot answer whether enabled objective rewards work end to end.",
+      "confidence": "High that this run is non-diagnostic because the feature is disabled; low on whether the enabled pipeline succeeds or fails.",
+      "correction": "Use an authorized validation run configured with objective reward mode `learn` or `coach` and a matching profile that permits objective reasoning and indicator discovery. Confirm the resolved run config has the mode enabled, then inspect objective and indicator registration, valid measurements, physically attributed reward events, applied CPU updates, and candidate-score/selection changes. Do not infer success from evaluator score changes.",
+      "test": "No gameplay was run, as requested. The saved run is insufficient for the requested enabled-mode investigation; its V82 checks cannot verify the pipeline.",
+      "acceptance": "In an enabled run, V82-01 through V82-09 pass with valid indicator discovery, finite source-grounded measurements, semantically valid nonduplicate rewards, attribution to recorded physical dispatches, at least one eligible reward applied once to an identified CPU candidate, and extraction p95 within the configured 0.020 s threshold. V82-10 requires at least 3 reward/progress pairs and at least 0.50 directional agreement. Trace evidence must show the applied reward changes that candidate’s estimate and affects CPU selection in a comparable decision. Evaluator data remains offline-only.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The unresolved question is whether V8.2 objective-aligned reward extraction and learning work in enabled gameplay. V8.2 is the roadmap-supported association; V8.8.9 describes corrective gameplay/evidence work but this disabled run cannot validate that capability. Keep progression blocked pending enabled-mode evidence."
+      },
+      "uncertainties": "No enabled objective-reward run or indicator-specific measurement evidence was available in the supplied artifact. The implementation paths inspected do not substitute for runtime confirmation; classification remains a proposal and does not update the persistent register.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V883-02",
+      "title": "Lifecycle evidence may remain stale or insufficient across episodes",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "Off Line; cross-game runtime",
+      "evidence": "The issue remains open pending live verification. Current E-01 and E-02 show uncertainty and recovery exhaustion, but supplied evidence does not identify stale cross-episode OCR as their cause.",
+      "source": "Issue register V883-02; current checks E-01 and E-02",
+      "root_cause": "Unresolved; the current symptoms overlap with lifecycle confirmation issues, but stale cross-episode evidence is not established by this run.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Are lifecycle observations fresh and episode-scoped when the current uncertain and exhausted states occur?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.3",
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The issue remains open pending live verification. Current E-01 and E-02 show uncertainty and recovery exhaustion, but supplied evidence does not identify stale cross-episode OCR as their cause.",
+      "classification_source": "Issue register V883-02; current checks E-01 and E-02",
+      "classification_root_cause": "Unresolved; the current symptoms overlap with lifecycle confirmation issues, but stale cross-episode evidence is not established by this run.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V883-04",
+      "title": "Cavebots decision-boundary latency cause remains unmeasured",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Cavebots",
+      "evidence": "The register records prior missed-boundary attribution as unresolved. This run reports no missed boundaries (R-04 PASS), and supplies no phase spans showing a current latency cause.",
+      "source": "Issue register V883-04; current benchmark check R-04",
+      "root_cause": "Unresolved; prior timing evidence lacked phase spans, and the current run has no missed boundaries to attribute.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "If Cavebots boundary misses recur, which recorded decision phase dominates their latency?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register records prior missed-boundary attribution as unresolved. This run reports no missed boundaries (R-04 PASS), and supplies no phase spans showing a current latency cause.",
+      "classification_source": "Issue register V883-04; current benchmark check R-04",
+      "classification_root_cause": "Unresolved; prior timing evidence lacked phase spans, and the current run has no missed boundaries to attribute.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V883-05",
+      "title": "Persistent rejection cues may be credited more than once",
+      "category": "DEFECT",
+      "severity": "medium",
+      "affected_games": "Cavebots",
+      "evidence": "The register says benchmark verification is pending. This run records zero action rejections and E-03 has no cue opportunities, so duplicate-credit behavior is untested.",
+      "source": "Issue register V883-05; current per-game rejection counts and check E-03",
+      "root_cause": "Unresolved; no persistent rejection cue occurred in the supplied run.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Does one persistent cue and dispatch pair produce at most one rejection credit during live gameplay?",
+      "functions": [
+        "F4",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.3"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The register says benchmark verification is pending. This run records zero action rejections and E-03 has no cue opportunities, so duplicate-credit behavior is untested.",
+      "classification_source": "Issue register V883-05; current per-game rejection counts and check E-03",
+      "classification_root_cause": "Unresolved; no persistent rejection cue occurred in the supplied run.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-01",
+      "title": "Objective reward may be masked by visual novelty or controllability",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "All games",
+      "evidence": "The register leaves live objective reward influence unverified. Objective reward is disabled for this run; no objective-reward conclusion can be drawn from its scores or actions.",
+      "source": "Issue register V886-01; current objective_reward_mode and V82 checks",
+      "root_cause": "Unresolved; the run did not enable the objective reward path needed to assess ranking influence.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "With objective reward enabled and valid measurements available, does objective progress rank independently of visual novelty and controllability?",
+      "functions": [
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V8.8.6"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register leaves live objective reward influence unverified. Objective reward is disabled for this run; no objective-reward conclusion can be drawn from its scores or actions.",
+      "classification_source": "Issue register V886-01; current objective_reward_mode and V82 checks",
+      "classification_root_cause": "Unresolved; the run did not enable the objective reward path needed to assess ranking influence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-02",
+      "title": "Rejection eligibility effect on candidate selection remains unverified",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "All games",
+      "evidence": "The register leaves live rejection impact unverified. Current rejection counts and E-03 provide no eligible cue opportunity.",
+      "source": "Issue register V886-02; current per-game rejection counts and check E-03",
+      "root_cause": "Unresolved; no qualifying rejection occurred to test candidate eligibility or selection impact.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "When an attributable rejection occurs, are ineligible candidates excluded from every CPU selection path?",
+      "functions": [
+        "F4",
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.3",
+        "V8.8.6"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register leaves live rejection impact unverified. Current rejection counts and E-03 provide no eligible cue opportunity.",
+      "classification_source": "Issue register V886-02; current per-game rejection counts and check E-03",
+      "classification_root_cause": "Unresolved; no qualifying rejection occurred to test candidate eligibility or selection impact.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-03",
+      "title": "Visual change does not establish causal action effects",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "All games",
+      "evidence": "The register records no confirmed action/entity relationships in live traces. Current F9-05 shows context retention and trial events but zero compatible context reuses; it does not provide confirmed action-effect evidence.",
+      "source": "Issue register V886-03; current check F9-05",
+      "root_cause": "Generic visual changes can coincide with environmental motion; confirmed causal action/entity relationships have not been demonstrated.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Do repeated uniquely dispatched trials distinguish action-caused entity changes from idle environmental motion?",
+      "functions": [
+        "F3",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3",
+        "V9",
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register records no confirmed action/entity relationships in live traces. Current F9-05 shows context retention and trial events but zero compatible context reuses; it does not provide confirmed action-effect evidence.",
+      "classification_source": "Issue register V886-03; current check F9-05",
+      "classification_root_cause": "Generic visual changes can coincide with environmental motion; confirmed causal action/entity relationships have not been demonstrated.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective indicator discovery has not demonstrated healthy measurement and reward learning",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "All games",
+      "evidence": "Prior evidence recorded zero valid measurements, attributed rewards, or CPU updates, with later corrections awaiting live verification. Objective reward is disabled here, so the current run does not test those corrections.",
+      "source": "Issue register V887-01; current objective_reward_mode",
+      "root_cause": "End-to-end indicator measurement and reward learning remain unverified after implementation corrections.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "With the capability enabled, do fresh indicator anchors yield valid measurements, attributed rewards, and CPU updates?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Prior evidence recorded zero valid measurements, attributed rewards, or CPU updates, with later corrections awaiting live verification. Objective reward is disabled here, so the current run does not test those corrections.",
+      "classification_source": "Issue register V887-01; current objective_reward_mode",
+      "classification_root_cause": "End-to-end indicator measurement and reward learning remain unverified after implementation corrections.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-02",
+      "title": "Focused strategic requests may crowd out routine coaching",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "All games",
+      "evidence": "Prior request counts showed routine coaching was low despite fairness slots. In the current run, strategic inference is not evidenced: model_calls is zero, strategic timing is null, and E-05 has no objective or actionable-guidance delay values.",
+      "source": "Issue register V887-02; current metrics and check E-05",
+      "root_cause": "Unresolved; the current CPU-only run provides no request-scheduling observations.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "In a run with strategic requests, do routine coaching opportunities receive fair service alongside focused requests?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Prior request counts showed routine coaching was low despite fairness slots. In the current run, strategic inference is not evidenced: model_calls is zero, strategic timing is null, and E-05 has no objective or actionable-guidance delay values.",
+      "classification_source": "Issue register V887-02; current metrics and check E-05",
+      "classification_root_cause": "Unresolved; the current CPU-only run provides no request-scheduling observations.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-03",
+      "title": "Diagnostic responses may replace or expire persistent gameplay guidance",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "All games",
+      "evidence": "Prior candidate-score and selection changes were recorded, but objective-progress effectiveness was unverified. This run has no model calls or applicable guidance events (E-06), so guidance retention and influence are not tested.",
+      "source": "Issue register V887-03; current model call metrics and check E-06",
+      "root_cause": "Unresolved; no strategic guidance lifecycle occurred in this run.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Do diagnostic responses leave persistent guidance intact, and does that guidance remain actionable until validly superseded or expired?",
+      "functions": [
+        "F5",
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Prior candidate-score and selection changes were recorded, but objective-progress effectiveness was unverified. This run has no model calls or applicable guidance events (E-06), so guidance retention and influence are not tested.",
+      "classification_source": "Issue register V887-03; current model call metrics and check E-06",
+      "classification_root_cause": "Unresolved; no strategic guidance lifecycle occurred in this run.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization timing is unverified",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "All games",
+      "evidence": "Current E-05 warns that strategic initialization targets cannot be evaluated: provisional goals precede first decisions, but request, validated-objective, and actionable-guidance delays are null in all episodes.",
+      "source": "Issue register V887-04; current check E-05",
+      "root_cause": "Initialization latency cannot be measured from this run because strategic request and guidance timing evidence is absent.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "In an operational strategic run, are objective requests, validated objectives, and actionable guidance initialized within their recorded targets?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Current E-05 warns that strategic initialization targets cannot be evaluated: provisional goals precede first decisions, but request, validated-objective, and actionable-guidance delays are null in all episodes.",
+      "classification_source": "Issue register V887-04; current check E-05",
+      "classification_root_cause": "Initialization latency cannot be measured from this run because strategic request and guidance timing evidence is absent.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-01",
+      "title": "CPU action trials may still be cancelled before meaningful execution",
+      "category": "DEFECT",
+      "severity": "critical",
+      "affected_games": "All four games",
+      "evidence": "Historical stagnation-driven cancellations remain unresolved pending live confirmation. Current R-13 reports 1,962 cancelled and 1,880 completed executions (51.1% cancelled), while action accounting shows fewer completed than dispatched actions in Asteroid Capitalist and Cavebots. The supplied evidence does not attribute current cancellations to stagnation or show whether trials were prematurely ended.",
+      "source": "V8.8.9-E02 traces under `data/experiments/V8.8.9-E02/V889E02-20261204T213246Z/episodes/` (action.execution and learning.action_trial events); retained Asteroid Capitalist frame_00000004.jpg; `harnesses/cpu/adaptive_explorer.py` trial arbitration and `_end_active_trial`; `docs/roadmap.md` V8.8.9 scope and validation status.",
+      "root_cause": "The current cancellation volume is chiefly caused by CPU action executions yielding to another controller or being replaced by a newer execution, rather than by stagnation directly cancelling actions. Separately, stagnation still ends some CPU trials: the implementation allows `sustained_stagnation` to interrupt selection after a minimum 0.8-second evidence window, and the traces contain hundreds of such trial endings. The retained Asteroid Capitalist frame and trace show loading/scene-transition activity, but the supplied records do not link the bulk of execution cancellations to those stagnation endings or establish that trials were cut short of their configured action duration.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "high",
+      "investigation_question": "What causes the current cancellations, and do CPU trials still terminate on visual stagnation before their configured action duration?",
+      "functions": [
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Historical stagnation-driven cancellations remain unresolved pending live confirmation. Current R-13 reports 1,962 cancelled and 1,880 completed executions (51.1% cancelled), while action accounting shows fewer completed than dispatched actions in Asteroid Capitalist and Cavebots. The supplied evidence does not attribute current cancellations to stagnation or show whether trials were prematurely ended.",
+      "classification_source": "Issue register V889-01; current checks R-12 and R-13",
+      "classification_root_cause": "The historical cause was stagnation-triggered trial termination. Current cancellation causes are not supplied, so persistence of that specific defect is unconfirmed.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Read-only inspection of the V8.8.9-E02 episode traces shows that current action cancellations are overwhelmingly attributed to controller handoff: 1,784 of 1,962 cancellations across Asteroid Capitalist, Blarglike, and Cavebots. Another 176 are attributed to replacement by a new execution; two are episode-end cancellations. Off-Line has no cancelled actions. Trial interruption records separately show sustained-stagnation endings: 74 in Asteroid Capitalist, 127 in Cavebots, and 307 in Off-Line. In the directly inspected Asteroid Capitalist interval, the retained frame is a black “Loading...” screen; a trial ends with reason `confirmed_scene_transition`, while a later click-hold execution is cancelled as `replaced_by_new_execution` after about 0.204 seconds for a configured 0.2-second action. A Blarglike cancellation is attributed to `controller_handoff` after about 0.00045 seconds. These records distinguish action-execution cancellations from trial interruptions.",
+      "confidence": "High for the recorded cancellation causes and existence of stagnation-based trial interruption; medium for the end-to-end causal interpretation. The sampled trace intervals and implementation agree on separate cancellation and trial-ending paths. Evidence does not establish whether every short CPU trial interruption was premature relative to its intended visual evidence window.",
+      "correction": "For the cancellation mechanism, preserve the active CPU execution across routine controller handoffs and prevent replacement from terminating an in-progress action before its requested duration, except for explicit lifecycle, safety, or episode-end ownership changes. For stagnation-driven trial endings, retain the existing minimum evidence window and require a traceable interruption reason plus elapsed-versus-configured duration accounting before treating the trial as ended. The current evidence does not justify a broader change to the stagnation policy alone as the fix for the cancellation majority.",
+      "test": "In a subsequent authorized validation, run deterministic executor tests where CPU actions overlap controller handoff and replacement, asserting that routine handoff does not cancel an action before its requested duration and that explicit lifecycle/end cancellation remains attributable. Run a trace-level regression for sustained stagnation confirming each trial’s planned duration, elapsed evidence window, interruption reason, and resulting execution terminal state are correlated. Then inspect a gameplay trace without rerunning gameplay during this investigation.",
+      "acceptance": "Across deterministic handoff/replacement cases, zero routine handoff cancellations occur before the requested action duration; all permitted early cancellations carry an explicit reason and execution/trial correlation. In a four-game validation trace, every trial interruption reports planned and actual durations and a reason, and any stagnation interruption occurs only after the configured minimum evidence window. Cancellation counts by reason must reconcile exactly to terminal action records.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F7",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "V8.8.9",
+        "blocks_progression": true,
+        "justification": "The issue is supported by current cancellation-reason records and persistent stagnation-based trial endings. V8.8.9 explicitly covers CPU trial duration, cancellation attribution, and action execution accounting. Severity is high because most cancelled executions in this run were handed off or replaced, while the evidence does not confirm that stagnation causes the cancellation majority."
+      },
+      "uncertainties": "The inspected screenshot and trace interval do not provide a representative sample of all cancellations, and the current ABTI evidence supplied does not correlate every action cancellation to its trial interruption. Thus the investigation confirms current handoff/replacement cancellations and continuing stagnation-based trial endings, but cannot prove the exact proportion of trials ending before their configured action duration or identify the upstream source of every handoff.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Discovered objective indicators still lack live measurement and reward evidence",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "The register leaves end-to-end reward attribution live-unverified. Objective reward is disabled in this run, and all V82 checks are not applicable.",
+      "source": "Issue register V889-03; current objective_reward_mode and V82 checks",
+      "root_cause": "The current configuration disables the measurement and reward path; live correction behavior is therefore untested.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "When objective reward is enabled, do fresh indicator-specific anchors produce measured, attributed rewards end to end?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register leaves end-to-end reward attribution live-unverified. Objective reward is disabled in this run, and all V82 checks are not applicable.",
+      "classification_source": "Issue register V889-03; current objective_reward_mode and V82 checks",
+      "classification_root_cause": "The current configuration disables the measurement and reward path; live correction behavior is therefore untested.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "ABTI opportunity, tactical influence, and cancellation accounting remain incompletely validated",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "This run has zero model calls, tactical inference disabled, and no inference lifecycle evidence (R-06). R-12 and R-13 provide action accounting, but do not establish tactical influence or explain cancellation causes. Historical Cavebots result-side errors remain unreconciled per register.",
+      "source": "Issue register V889-04; current checks R-06, R-12, R-13 and run configuration",
+      "root_cause": "Relevant model/tactical lifecycle data is unavailable in this CPU-only run; prior Cavebots execution-error reconciliation remains unresolved.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Do full-trace opportunity and influence records reconcile with model lifecycle and result-side errors when those paths are operational, and do action cancellation records include causes?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "This run has zero model calls, tactical inference disabled, and no inference lifecycle evidence (R-06). R-12 and R-13 provide action accounting, but do not establish tactical influence or explain cancellation causes. Historical Cavebots result-side errors remain unreconciled per register.",
+      "classification_source": "Issue register V889-04; current checks R-06, R-12, R-13 and run configuration",
+      "classification_root_cause": "Relevant model/tactical lifecycle data is unavailable in this CPU-only run; prior Cavebots execution-error reconciliation remains unresolved.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack initial outcome evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "The register records no attributed outcomes in historical traces and live effectiveness pending. Tactical inference is explicitly disabled in this run, so no recommendation outcome can be assessed.",
+      "source": "Issue register V889-05; current tactical_vlm.enabled and checks T-04/T-05",
+      "root_cause": "No operational tactical recommendations or attributable outcomes are available in the supplied evidence.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "With tactical inference enabled, do fresh recommendations receive attributable outcomes and bounded exploration opportunities?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7",
+        "V8.8.8",
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register records no attributed outcomes in historical traces and live effectiveness pending. Tactical inference is explicitly disabled in this run, so no recommendation outcome can be assessed.",
+      "classification_source": "Issue register V889-05; current tactical_vlm.enabled and checks T-04/T-05",
+      "classification_root_cause": "No operational tactical recommendations or attributable outcomes are available in the supplied evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

@@ -152,15 +152,19 @@ OBSERVATION_IMAGE_CACHE = ObservationImageCache()
 
 
 def color_mask(image: Image.Image, ranges: Iterable[dict], *,
-               color_space: Literal["RGB", "HSV"] = "RGB", tolerance: int = 0) -> Image.Image:
+               color_space: Literal["RGB", "HSV"] = "RGB", tolerance: int = 0,
+               deadline_s: float | None = None, progress: dict | None = None,
+               rows_per_slice: int = 8) -> Image.Image | None:
     """Return a binary L mask for one or more inclusive foreground color ranges.
 
     Each range contains ``lower`` and ``upper`` 3-tuples in 0..255 channel
     space. HSV uses Pillow's H=0..255 representation for consistent portability.
     """
+    import time
     if isinstance(tolerance, bool) or not isinstance(tolerance, int) or not 0 <= tolerance <= 255:
         raise ValueError("tolerance must be an integer in [0,255]")
-    source = image.convert(color_space)
+    if rows_per_slice < 1:
+        raise ValueError("rows_per_slice must be positive")
     parsed = []
     for item in ranges:
         lower, upper = tuple(item["lower"]), tuple(item["upper"])
@@ -171,27 +175,62 @@ def color_mask(image: Image.Image, ranges: Iterable[dict], *,
         parsed.append((tuple(map(int, lower)), tuple(map(int, upper))))
     if not parsed:
         raise ValueError("at least one foreground color range is required")
-    channels = source.split()
-    result = Image.new("L", source.size, 0)
-    for low, high in parsed:
-        if any(low[i] > high[i] for i in range(3)):
-            if color_space != "HSV" or low[0] <= high[0] or any(low[i] > high[i] for i in (1, 2)):
-                raise ValueError("color range lower bounds must not exceed upper bounds (except wrapped HSV hue)")
-        masks = []
-        for channel_index in range(3):
-            channel = channels[channel_index]
-            lo, hi = max(0, low[channel_index] - tolerance), min(255, high[channel_index] + tolerance)
-            def at_least(value: int) -> Image.Image:
-                return channel.point([255 if i >= value else 0 for i in range(256)])
-            def at_most(value: int) -> Image.Image:
-                return channel.point([255 if i <= value else 0 for i in range(256)])
-            if color_space == "HSV" and channel_index == 0 and lo > hi:
-                masks.append(ImageChops.lighter(at_least(lo), at_most(hi)))
-            else:
-                masks.append(ImageChops.darker(at_least(lo), at_most(hi)))
-        range_mask = ImageChops.darker(ImageChops.darker(masks[0], masks[1]), masks[2])
-        result = ImageChops.lighter(result, range_mask)
-    return result
+    signature = (image.size, color_space, tuple(parsed), tolerance, rows_per_slice)
+    state = progress if progress is not None else {}
+    if state.get("signature") != signature:
+        state.clear()
+        state.update({"signature": signature, "row": 0, "complete": False})
+    if "mask_image" not in state:
+        if deadline_s is not None and time.perf_counter() >= deadline_s:
+            return None
+        state["mask_image"] = Image.new("L", image.size, 0)
+
+    def make_band(source_band: Image.Image) -> Image.Image:
+        source = source_band.convert(color_space)
+        channels = source.split()
+        result = Image.new("L", source.size, 0)
+        for low, high in parsed:
+            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                return result
+            if any(low[i] > high[i] for i in range(3)):
+                if color_space != "HSV" or low[0] <= high[0] or any(low[i] > high[i] for i in (1, 2)):
+                    raise ValueError("color range lower bounds must not exceed upper bounds (except wrapped HSV hue)")
+            masks = []
+            for channel_index in range(3):
+                if deadline_s is not None and time.perf_counter() >= deadline_s:
+                    return result
+                channel = channels[channel_index]
+                lo, hi = max(0, low[channel_index] - tolerance), min(255, high[channel_index] + tolerance)
+                at_least_lut = [255 if value >= lo else 0 for value in range(256)]
+                at_most_lut = [255 if value <= hi else 0 for value in range(256)]
+                at_least = channel.point(at_least_lut)
+                at_most = channel.point(at_most_lut)
+                if color_space == "HSV" and channel_index == 0 and lo > hi:
+                    masks.append(ImageChops.lighter(at_least, at_most))
+                else:
+                    masks.append(ImageChops.darker(at_least, at_most))
+            range_mask = ImageChops.darker(ImageChops.darker(masks[0], masks[1]), masks[2])
+            result = ImageChops.lighter(result, range_mask)
+        return result
+
+    width, height = image.size
+    while int(state["row"]) < height:
+        if deadline_s is not None and time.perf_counter() >= deadline_s:
+            return None
+        y0 = int(state["row"])
+        y1 = min(height, y0 + rows_per_slice)
+        if deadline_s is not None and time.perf_counter() >= deadline_s:
+            return None
+        band = make_band(image.crop((0, y0, width, y1)))
+        # If a range operation exhausted the slice, retry this unfinished band
+        # next time instead of publishing a partially combined range mask.
+        if deadline_s is not None and time.perf_counter() >= deadline_s:
+            return None
+        row_bytes = band.tobytes()
+        state["mask_image"].paste(Image.frombytes("L", (width, y1-y0), row_bytes), (0, y0))
+        state["row"] = y1
+    state["complete"] = int(state["row"]) >= height
+    return state["mask_image"] if state["complete"] else None
 
 
 def subtract_background(mask: Image.Image, background_ranges: Iterable[dict], *,
@@ -223,19 +262,43 @@ def connected_components(mask: Image.Image, *, min_area: int = 1,
         raise ValueError("max_components must be positive")
     width, height = mask.size
     signature = (width, height, min_area, max_components)
+    deadline_reached = lambda: deadline_s is not None and time.perf_counter() >= deadline_s
     state = progress if progress is not None else {}
-    if state.get("signature") != signature or "source_mask" not in state:
+    if state.get("signature") != signature:
         state.clear()
-        binary_mask = mask.convert("L").point([0] + [255] * 255)
-        state.update({"signature": signature, "source_mask": bytes(binary_mask.tobytes()),
-            "scan_position": 0, "visited": bytearray(width * height),
+        state.update({"signature": signature, "source_mask_image": mask,
+            "initialization_phase": "convert", "scan_position": 0,
             "flood_queue": [], "flood_cursor": 0, "neighbor_cursor": 0,
             "current_accumulated": False, "components": [],
             "component": None, "complete": False})
+    if not state.get("complete") and ("source_mask" not in state or "visited" not in state):
+        if deadline_reached():
+            return list(state["components"])
+        if state.get("initialization_phase") == "convert":
+            source = state["source_mask_image"]
+            state["source_mask_l"] = source if source.mode == "L" else source.convert("L")
+            state["initialization_phase"] = "binarize"
+        if deadline_s is not None and time.perf_counter() >= deadline_s:
+            return list(state["components"])
+        if state.get("initialization_phase") == "binarize":
+            source = state["source_mask_l"]
+            state["source_mask_binary"] = source.point([0] + [255] * 255)
+            state["initialization_phase"] = "bytes"
+        if deadline_s is not None and time.perf_counter() >= deadline_s:
+            return list(state["components"])
+        if state.get("initialization_phase") == "bytes":
+            state["source_mask"] = bytes(state["source_mask_binary"].tobytes())
+            state.pop("source_mask_l", None)
+            state.pop("source_mask_binary", None)
+            state["initialization_phase"] = "visited"
+        if deadline_reached():
+            return list(state["components"])
+        if state.get("initialization_phase") == "visited":
+            state["visited"] = bytearray(width * height)
+            state["initialization_phase"] = "scan"
     pixels = state["source_mask"]
     seen = state["visited"]
     components = state["components"]
-    deadline_reached = lambda: deadline_s is not None and time.perf_counter() >= deadline_s
     while not state["complete"]:
         if deadline_reached():
             break

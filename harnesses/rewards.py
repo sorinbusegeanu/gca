@@ -801,7 +801,14 @@ class ObjectiveRewardEngine:
         self._last_lifecycle_state = None
         self._lifecycle_epoch = 0
         for key in self.metrics:
-            self.metrics[key] = [] if key == "processing_latency_s" else 0
+            if key == "processing_latency_s":
+                self.metrics[key] = []
+            elif key == "skip_reasons":
+                # Keep the metric's shape stable across episode resets.  This
+                # is updated as a reason -> count mapping in observe().
+                self.metrics[key] = {}
+            else:
+                self.metrics[key] = 0
 
     def register(self, definitions: list[ProgressIndicator]) -> list[str]:
         self.retire_obsolete()
