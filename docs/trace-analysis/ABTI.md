@@ -10,6 +10,7 @@ From the repository root:
 .venv/bin/python -m tools.abti.cli benchmark --version V8.6
 .venv/bin/python -m tools.abti.cli benchmark --duration 600
 .venv/bin/python -m tools.abti.cli benchmark --games off_line
+.venv/bin/python -m tools.abti.cli benchmark --extended --threads 2 --duration 15
 .venv/bin/python -m tools.abti.cli benchmark --list-games
 .venv/bin/python -m tools.abti.cli analyse data/experiments/V8/<run-id> --reference data/experiments/V7-300s/<run-id>
 ```
@@ -27,6 +28,19 @@ comma-separated subset, for example `--games asteroid_capitalist,off_line`.
 Subset runs keep the selected version's execution profile but are marked
 `custom_game_subset`; they are excluded from the cumulative four-game benchmark
 table and only compare compatibly against the same game subset.
+
+`--extended` selects the four official games plus all ten `validated` entries in
+`datasets/browser_games_v1/manifest.json`; it cannot be combined with `--games`.
+The DS-01 task ID comes from each manifest entry's `validation.task_id` and is
+checked against the task catalog. Each DS-01 episode uses the registered task
+evaluator, which keeps evaluator state outside agent observations. `--threads`
+is a positive integer (default 1) and controls concurrent DS-01 `SessionRunner`
+workers; each worker has separate ports and episode artifacts. The official four
+remain a single official-runner session. Extended outputs are written under
+`official/` and `ds01/`, with a combined `results.json` at the run root. The
+combined configuration records task normalization endpoints, group coverage,
+and the runtime used for each group. Since the official runtime accepts only
+official GGA games, the two runtime groups execute in separate stages.
 
 The run writes `benchmark-report.md`, `trace-analysis.md`, and `improvements.md` in both `data/experiments/<version>/<run-id>/abti/` and `abti/<run-id>/`. `analysis.json` beside the run reports stores compact comparisons, per-game summaries, check results, and investigation duration/token usage. Historical report files are archived once under each report directory's `legacy/` subfolder when a report set is regenerated.
 

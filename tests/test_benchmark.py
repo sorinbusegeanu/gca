@@ -11,6 +11,7 @@ import pytest
 from catalog import list_tasks
 from catalog.games import load_game
 from catalog.tasks import load_task
+from tools.session_runner.automated import _archive_model_screenshot_references
 from gca.benchmark import (
     _inference_mode_for_suite, build_results, parser, read_decision_metrics, select_cases,
     select_validated_ds01_cases,
@@ -29,6 +30,16 @@ def test_observation_events_defer_input_during_capture_and_consume_once():
     observed_inputs, observed_executions = _observation_events(inputs, executions, 10.2)
     assert len(observed_inputs) == len(observed_executions) == 1
     assert _observation_events(inputs, executions, 10.3) == ((), [])
+
+
+def test_model_screenshot_archival_skips_missing_paths_and_archives_existing(tmp_path):
+    source = tmp_path / "request.png"
+    source.touch()
+    archived = _archive_model_screenshot_references(
+        [{"path": str(source), "role": "current"},
+         {"path": str(tmp_path / "missing.png"), "role": "history"}],
+        lambda path: f"archive/{Path(path).name}")
+    assert archived == [{"path": "archive/request.png", "role": "current"}]
 
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])

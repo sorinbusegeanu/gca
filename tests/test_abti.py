@@ -1378,6 +1378,17 @@ def test_extended_results_keep_ds01_scores_and_group_coverage():
     assert merged["config"]["threads"] == 2
 
 
+def test_abti_profile_accepts_exact_extended_game_set():
+    from gca.benchmark import select_validated_ds01_cases
+    from tools.abti.checks import _profile_mismatches
+    config = standard_config() | {
+        "benchmark_scope": "extended_14_game",
+        "games": list(OFFICIAL_GAME_ORDER) + [game for game, _ in select_validated_ds01_cases()],
+    }
+    mismatches = _profile_mismatches(config)
+    assert not any(item["field"] in {"games", "benchmark_scope"} for item in mismatches)
+
+
 @pytest.mark.parametrize("command", ["benchmark", "analyse"])
 @pytest.mark.parametrize("override", [False, True])
 def test_abti_cli_passes_investigation_model_and_reasoning(tmp_path, monkeypatch, command, override):

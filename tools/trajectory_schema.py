@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 
 EPISODE_FILES = {"summary.json", "video.webm", "inputs.jsonl", "states.jsonl"}
+OPTIONAL_EPISODE_ENTRIES = {
+    "trace.jsonl", "model_requests.jsonl", "model_responses.jsonl", "screenshots",
+}
 
 
 def _validate_jsonl(path: Path, *, states: bool = False) -> None:
@@ -37,10 +40,22 @@ def _validate_jsonl(path: Path, *, states: bool = False) -> None:
 
 def validate_episode(path: Path) -> None:
     entries = {item.name for item in path.iterdir()}
-    if entries != EPISODE_FILES:
+    missing = EPISODE_FILES - entries
+    unexpected = entries - EPISODE_FILES - OPTIONAL_EPISODE_ENTRIES
+    if missing or unexpected:
         raise ValueError(
-            f"episode must contain exactly {sorted(EPISODE_FILES)}; found {sorted(entries)}"
+            f"episode must contain {sorted(EPISODE_FILES)} and only known optional artifacts; "
+            f"missing {sorted(missing)}, unexpected {sorted(unexpected)}"
         )
+    for name in OPTIONAL_EPISODE_ENTRIES & entries:
+        artifact = path / name
+        if name == "screenshots":
+            if not artifact.is_dir():
+                raise ValueError("screenshots artifact must be a directory")
+        elif not artifact.is_file():
+            raise ValueError(f"optional episode artifact {name} must be a file")
+        else:
+            _validate_jsonl(artifact)
     summary = json.loads((path / "summary.json").read_text(encoding="utf-8"))
     if not isinstance(summary, dict) or summary.get("schema_version") != 2:
         raise ValueError("summary.json does not declare schema_version 2")
@@ -50,4 +65,4 @@ def validate_episode(path: Path) -> None:
     _validate_jsonl(path / "states.jsonl", states=True)
 
 
-__all__ = ["EPISODE_FILES", "validate_episode"]
+__all__ = ["EPISODE_FILES", "OPTIONAL_EPISODE_ENTRIES", "validate_episode"]

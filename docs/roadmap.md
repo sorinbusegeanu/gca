@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.21
+# GCA Development Roadmap — Revision 2.22
 
 **Revision date:** 2026-12-06
 **Status:** Authoritative development roadmap  
@@ -31,6 +31,7 @@
 | 2.19 | 2026-12-04 | Adds V8.8.9 corrective work for repeated CPU action cancellation, lifecycle confirmation, objective indicator measurement, tactical outcome exploration and full-trace ABTI reconciliation. Unit validation is complete; gameplay validation was deliberately not rerun. |
 | 2.20 | 2026-12-06 | Reassigns V9 to official Kaggle GGA runtime integration and a shared Kaggle/local agent adapter; moves spatial/world modelling to V10, persistent skills to V11 and policy optimization to V12. Keeps prior benchmark/version identities immutable. |
 | 2.21 | 2026-12-06 | Extends V9 to Kaggle `GGAInferenceServer` integration and offline model deployment; specifies cross-game spatial estimation, predictive control, replay-validated skills and adaptive real-time policy acceptance for V10–V12, using the available GGA notebook solvers as references. |
+| 2.22 | 2026-12-06 | Records the V10 spatial model, profile serialization correction and corrected four-game benchmark. Marks gameplay-effectiveness and held-out transfer criteria incomplete because the run produced no tracked entities or player identities and scored below V9 and canonical V8.8.9. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -101,7 +102,7 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.8.8 | Tactical proposals, adaptive visual evidence and outcome-calibrated authority | Implemented and evaluated in matched 4/4 runs. A scored 0.053836, B 0.052586 and C 0.034339. B/C produced few confirmed dispatches and no attributed outcome events; C warmup failed before endpoint recovery and reported unexplained Cavebots execution errors. Tactical benefit is not demonstrated; see `experiments/V8.8.8.md`. |
 | V8.8.9 | Restore gameplay execution and correct evidence accounting | Implemented; 740 unit tests pass. Benchmark validation intentionally pending. Historical V8.8.8 traces confirmed 5,984 stagnation-driven trial ends in A, near-total cancellation of action executions, zero active lifecycle time and zero objective measurements. See `experiments/V8.8.9.md`. |
 | V9 | Official Kaggle GGA runtime integration | Local adapter and runner implemented. Run `20261206_1136` completed all four episodes, but evaluator scores were unavailable (0/4 coverage); Kaggle `GGAInferenceServer` deployment and offline model packaging remain unvalidated. |
-| V10 | Spatial understanding and world modelling | Planned; F2/F3. Extends tracking with input-grounded player identity, camera compensation, trajectories, prediction, navigation and temporal reasoning. |
+| V10 | Spatial understanding and world modelling | Spatial model and V10 profile implemented; corrected run `20261206_1618` completed 4/4 with aggregate 0.057780, below V9 (0.061983) and canonical V8.8.9 (0.068684). No player tracks or navigation paths were produced (S-02 insufficient evidence); held-out transfer remains unavailable. Gameplay-effectiveness acceptance is open; see `experiments/V10.md`. |
 | V11 | Persistent skills and cross-game reuse | Planned; F4/F6/F9. Adds validated reusable skills, controller replay dry-runs and runtime effectiveness monitoring. |
 | V12 | Performance and policy optimization | Planned; F5/F7/F8/F9. Adds gameplay-tempo classification, adaptive reasoning budgets and progress/stagnation-triggered reassessment. |
 
@@ -456,7 +457,7 @@ For planned capabilities, each initiative must additionally:
 - **Reference implementations:** The available notebook `docs/gga-starter.ipynb` contains a CPU adaptive explorer, an `ArcadeTracker` using simple motion priors, an Off Line visual horizon planner, a Blarglike grid/battery pathfinder, and a Cavebots visual builder. Use these as algorithm and fixture references; generalize their image evidence, motion estimation and cost models across games. Do not carry their game-ID-specific policies into the shared perception/world-model interfaces.
 - **Dependencies:** V8.1 visual signatures, V8.2 indicators, V8.3 action context and V8.4 tracking/control primitives; V6.5 trace artifacts; validated V9 observation timestamps, viewport transforms and action semantics.
 - **Acceptance:** Annotated multi-game fixtures establish player-identification accuracy from action/motion correlation, camera-motion error, entity detection/tracking precision and recall, ID stability, velocity/trajectory error, prediction horizon quality, grid/navigation reconstruction and path cost. Tests cover moving cameras, uncertain associations, occlusion, scene changes and missing motion evidence. Image processing stays within the measured real-time budget and temporal context remains bounded. Demonstrate transfer on games not used for tuning; evaluator fields remain isolated.
-- **Prototype overlap:** Shared segmentation, connected components, bounded screenshot caching, resolution transforms, centroid tracking, reactive path helpers and notebook specialist prototypes exist. Input-grounded identity, camera compensation, calibrated trajectories, reusable navigation costs and cross-game validation remain open.
+- **Current evidence and remaining gate:** The episode-local phase-correlation, motion, identity, prediction, interception, collision/evasion, grid and A* interfaces are implemented and covered by annotated deterministic tests. The corrected four-game run emitted spatial updates below 12 ms P95, but the existing entity-discovery path produced no entity definitions, player identities or navigation outputs, so gameplay effectiveness was not exercised. V10 must not be treated as performance-validated until source-grounded tracks are produced, score regressions are investigated, and held-out transfer is measured. See `experiments/V10.md`.
 
 ### V11 — Persistent skills and cross-game reuse (F4/F6/F9)
 

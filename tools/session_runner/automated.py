@@ -8,9 +8,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import Callable
 from collections import deque
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from playwright.async_api import Error as PlaywrightError
@@ -26,6 +28,18 @@ from tools.trace.render import render_episode
 
 
 InferenceMode = Literal["realtime", "paused"]
+
+
+def _archive_model_screenshot_references(
+    source_refs: list[dict[str, Any]], archive: Callable[[Path], str],
+) -> list[dict[str, Any]]:
+    """Archive existing screenshot sources referenced by a model request."""
+    result = []
+    for ref in source_refs:
+        path = Path(str(ref.get("path", "")))
+        if path.is_file():
+            result.append({**ref, "path": archive(path)})
+    return result
 
 
 class AutomatedTrajectoryRecorder(TrajectoryRecorder):
@@ -381,15 +395,11 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                         correlations={"observation_id": observation.observation_id}, critical=True)
                     if decision.model_request:
                         request_payload, image_parts = redact_multimodal_request(decision.model_request)
-                        screenshot_refs = []
                         source_refs = decision.model_screenshot_references or ([{
                             "path": str(observation.screenshot_path), "role": "current"}]
                             if observation.screenshot_path else [])
-                        for ref in source_refs:
-                            path = Path(str(ref.get("path", "")))
-                            if path.is_file():
-                                screenshot_refs.append({**ref,
-                                    "path": self._trace_writer.archive_screenshot(path)})
+                        screenshot_refs = _archive_model_screenshot_references(
+                            source_refs, self._trace_writer.archive_screenshot)
                         request_id = observation.observation_id or f"step-{self._step_index}"
                         self._append_trace_jsonl("model_requests.jsonl", {
                             "request_id": request_id, "observation_id": observation.observation_id,

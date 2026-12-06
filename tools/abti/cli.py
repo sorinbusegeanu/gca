@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -157,19 +158,18 @@ def _merge_extended_results(official: dict, ds01: dict, ds_cases: list[tuple[str
 
     official_runs = official.get("runs", [])
     ds_rows = ds01.get("tasks", [])
-    expected_ds = {(game_id, task_id) for game_id, task_id in ds_cases}
     ds_by_seed: dict[int, dict[tuple[str, str], dict]] = {}
     for row in ds_rows:
         ds_by_seed.setdefault(int(row.get("seed", 67)), {})[(row["game_id"], row["task_id"])] = row
     merged_runs = []
+    game_count = len(OFFICIAL_GAME_ORDER) + len(ds_cases)
     for index, official_run in enumerate(official_runs):
         seed = int(official_run.get("seed", 67 + index))
+        ds_seed = 67 + index
         game_rows = [dict(row) for row in official_run.get("games", [])]
         for game_id, task_id in ds_cases:
-            source = ds_by_seed.get(seed, {}).get((game_id, task_id))
-            if source is None:
-                source = next((rows.get((game_id, task_id)) for rows in ds_by_seed.values()
-                               if rows.get((game_id, task_id)) is not None), None)
+            source = (ds_by_seed.get(ds_seed, {}).get((game_id, task_id)) or
+                      ds_by_seed.get(seed, {}).get((game_id, task_id)))
             source = source or {}
             task = load_task(game_id, task_id)
             normalized = source.get("normalized_score")
@@ -189,7 +189,12 @@ def _merge_extended_results(official: dict, ds01: dict, ds_cases: list[tuple[str
                                   "target": task.task_target_score_field},
                 "recording": source.get("recording", {}), "error": source.get("error"),
             })
-        merged_runs.append({**official_run, "games": game_rows})
+        run_aggregate = (sum(float(row["normalized_score"])
+                             for row in game_rows
+                             if isinstance(row.get("normalized_score"), (int, float))
+                             and math.isfinite(row["normalized_score"])) / game_count
+                         if game_count else None)
+        merged_runs.append({**official_run, "games": game_rows, "aggregate_score": run_aggregate})
     games = list(OFFICIAL_GAME_ORDER) + [game_id for game_id, _ in ds_cases]
     group_rows = {"official_four": [], "ds01_ten": [], "all_selected": []}
     for run in merged_runs:
@@ -199,11 +204,17 @@ def _merge_extended_results(official: dict, ds01: dict, ds_cases: list[tuple[str
         group_rows["all_selected"].append([by_id[g] for g in games if g in by_id])
     def group_summary(rows_by_run):
         rows = [row for run in rows_by_run for row in run]
-        scored = [row for row in rows if isinstance(row.get("normalized_score"), (int, float))]
+        scored = [row for row in rows if isinstance(row.get("raw_score"), (int, float))
+                  and math.isfinite(row["raw_score"])
+                  and isinstance(row.get("normalized_score"), (int, float))
+                  and math.isfinite(row["normalized_score"])]
         return {"attempted": len(rows), "scored": len(scored),
                 "coverage": len(scored) / len(rows) if rows else 0.0,
-                "mean_normalized_score": (sum(row["normalized_score"] for row in scored) / len(scored)
-                                          if scored else None)}
+                "mean_normalized_score": (sum(float(row["normalized_score"])
+                    if isinstance(row.get("normalized_score"), (int, float)) and math.isfinite(row["normalized_score"])
+                    else 0.0 for row in rows) / len(rows) if rows else None),
+                "mean_scored_normalized_score": (sum(row["normalized_score"] for row in scored) / len(scored)
+                                                 if scored else None)}
     base_config = dict(official.get("config") or {})
     base_config.update({"benchmark_scope": "extended_14_game", "games": games,
         "threads": threads, "ds01_task_ids": {game: task for game, task in ds_cases},
@@ -214,13 +225,16 @@ def _merge_extended_results(official: dict, ds01: dict, ds_cases: list[tuple[str
         "duration_s_per_game": duration_s, "runs": len(merged_runs),
         "runtime_by_group": {"official_four": "official_gga_runner", "ds01_ten": "registered_task_evaluator"}})
     total_rows = [row for run in merged_runs for row in run["games"]]
-    scored_rows = [row for row in total_rows if isinstance(row.get("normalized_score"), (int, float))]
+    scored_rows = [row for row in total_rows if isinstance(row.get("raw_score"), (int, float))
+                   and math.isfinite(row["raw_score"])
+                   and isinstance(row.get("normalized_score"), (int, float))
+                   and math.isfinite(row["normalized_score"])]
     return {"schema_version": 2, "status": "complete" if all(
             len(run["games"]) == len(games) and all(row.get("status") == "complete" for row in run["games"])
             for run in merged_runs) else "partial",
         "config": base_config, "runs": merged_runs,
-        "aggregate_score": sum(row["normalized_score"] for row in scored_rows) / len(games)
-            if scored_rows else None,
+        "aggregate_score": (sum(run["aggregate_score"] for run in merged_runs) / len(merged_runs)
+                            if merged_runs else None),
         "scoring_coverage": {"scored": len(scored_rows), "total": len(total_rows)},
         "group_aggregates": base_config["benchmark_groups"],
         "metrics": {"model_calls": sum(int(row.get("model_calls", 0) or 0) for row in total_rows),
@@ -374,6 +388,11 @@ def main(argv: list[str] | None = None) -> int:
             merged = _merge_extended_results(official_results, ds_results, ds_cases,
                                              args.threads, args.duration)
             output.mkdir(parents=True, exist_ok=True)
+            (output / "abti").mkdir(parents=True, exist_ok=True)
+            archived_profile = official_output / "abti" / "model_profile.yaml"
+            if archived_profile.is_file():
+                shutil.copy2(archived_profile, output / "abti" / "model_profile.yaml")
+                merged["config"]["model_profile_artifact"] = "abti/model_profile.yaml"
             (output / "config.json").write_text(json.dumps(merged["config"], indent=2) + "\n", encoding="utf-8")
             (output / "results.json").write_text(json.dumps(merged, indent=2, allow_nan=False) + "\n", encoding="utf-8")
             (output / "results.md").write_text(_extended_markdown(merged), encoding="utf-8")
