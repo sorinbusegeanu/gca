@@ -583,7 +583,6 @@ def test_generic_activity_does_not_override_established_title_or_credits_menu():
         allowed_keys=("Enter",))
     assert decision.state != "active"
     assert "two changing agent-visible playfield frames followed actual input" in decision.evidence
-    assert decision.state != "active"
 
 
 def test_full_frame_menu_evidence_overrules_fast_hud_text():

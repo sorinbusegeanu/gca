@@ -763,7 +763,7 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         submitted = int(tactical_metrics.get("submitted", 0) or 0)
         successful = int(tactical_metrics.get("valid", 0) or 0)
         timing_present = bool(stage_rows and isinstance(age_p95, (int, float)))
-        freshness_status = ("FAIL" if isinstance(age_p95, (int, float)) and age_p95 >= .2 else
+        freshness_status = ("FAIL" if isinstance(age_p95, (int, float)) and age_p95 >= 1.0 else
             "PASS" if timing_present and successful else
             "WARNING" if submitted and not successful else "INSUFFICIENT_EVIDENCE")
         checks.append(_result(CHECK_BY_ID["T-04"], freshness_status,

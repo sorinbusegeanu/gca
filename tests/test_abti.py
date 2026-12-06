@@ -84,10 +84,28 @@ def test_tactical_abti_checks_distinguish_age_decision_influence_and_attributed_
         "visual_view_counts": {"overview": 3, "crop": 2}}}}
     found = {row["check_id"]: row for row in run_checks([], config=config,
         results=results, references=[])}
-    assert found["T-04"]["status"] == "FAIL"
+    assert found["T-04"]["status"] == "PASS"
     assert found["T-05"]["status"] == "PASS"
     assert found["T-05"]["observed"]["changed_cpu_decision"] == 1
     assert found["T-05"]["observed"]["cpu_agreement"] == 1
+
+
+@pytest.mark.parametrize(("capture_to_arbitration_p95", "expected_status"), [
+    (.999, "PASS"),
+    (1.0, "FAIL"),
+])
+def test_tactical_age_check_uses_one_second_capture_to_arbitration_limit(
+        capture_to_arbitration_p95, expected_status):
+    from tools.abti.checks import run_checks
+    config = standard_config() | {"tactical_vlm": {"enabled": True}}
+    results = standard_results(config) | {"hybrid_metrics": {"tactical_vlm": {
+        "submitted": 1, "valid": 1, "recommendation_age_s": {
+            "p95": capture_to_arbitration_p95, "count": 1},
+        "stage_latency_s": {"capture_to_arbitration_s": {
+            "p95": capture_to_arbitration_p95, "count": 1}}}}}
+    found = {row["check_id"]: row for row in run_checks([], config=config,
+        results=results, references=[])}
+    assert found["T-04"]["status"] == expected_status
 
 
 def test_abti_uses_full_trace_for_opportunities_tactical_influence_and_cancellations():
