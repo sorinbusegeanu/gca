@@ -33,6 +33,7 @@
 | 2.21 | 2026-12-06 | Extends V9 to Kaggle `GGAInferenceServer` integration and offline model deployment; specifies cross-game spatial estimation, predictive control, replay-validated skills and adaptive real-time policy acceptance for V10–V12, using the available GGA notebook solvers as references. |
 | 2.22 | 2026-12-06 | Records the V10 spatial model, profile serialization correction and corrected four-game benchmark. Marks gameplay-effectiveness and held-out transfer criteria incomplete because the run produced no tracked entities or player identities and scored below V9 and canonical V8.8.9. |
 | 2.23 | 2026-12-06 | Moves reusable spatial control primitives and generated-controller replay validation/effectiveness monitoring into V10.2 as requested; retains V11 for persistent retrieval, adaptation and cross-game skill transfer. |
+| 2.24 | 2026-12-06 | Activates V10.2 as the default benchmark profile and records capability resolution as derived from `CapabilityConfig` for the runner, agent and ABTI. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -502,7 +503,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. V9 is registered as an explicit official-runtime migration profile; the existing unversioned benchmark label remains V8.8.9 until V9 receives gameplay validation. ABTI's default version follows the central benchmark profile constant.
+Completed run labels and experiment identities remain immutable. V9 and later milestones are explicit profiles with their own benchmark histories. The unversioned ABTI benchmark command follows the central default profile, currently V10.2; historical V8.8.9 artifacts and comparisons remain unchanged.
 
 ## Roadmap-aware ABTI and progression
 

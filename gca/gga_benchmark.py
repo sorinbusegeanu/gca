@@ -42,6 +42,7 @@ from harnesses.base import (
     ObservationFrame,
     PublicTaskInstructions,
 )
+from harnesses.capabilities import CAPABILITY_FIELDS, CapabilityConfig
 from harnesses.actions import validate_competition_actions
 from harnesses.vlm import VLMConfig, VLMHarness
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
@@ -74,8 +75,30 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V8.8.9"
+DEFAULT_CURRENT_VERSION = "V10.2"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
+
+
+def _capability_mapping(args: Any, profile: Mapping[str, Any] | None = None) -> dict[str, bool]:
+    """Resolve every capability from the typed defaults, profile and CLI overrides."""
+    defaults = dataclasses.asdict(CapabilityConfig())
+    profile_values = (profile or {}).get("capabilities", {})
+    if not isinstance(profile_values, Mapping) or set(profile_values) - set(CAPABILITY_FIELDS):
+        raise ValueError("execution profile contains unknown capability fields")
+    defaults.update(profile_values)
+    resolved: dict[str, bool] = {}
+    strict = bool((profile or {}).get("strict_protocol"))
+    for name, default in defaults.items():
+        supplied = getattr(args, name, None)
+        if supplied is not None and not isinstance(supplied, bool):
+            raise SystemExit(f"capability {name} must be boolean")
+        if strict and supplied is not None and supplied is not default:
+            label = getattr(args, "benchmark_version", None) or "profile"
+            raise SystemExit(f"{label} requires capability {name}={default}")
+        value = default if supplied is None else supplied
+        setattr(args, name, value)
+        resolved[name] = value
+    return dataclasses.asdict(CapabilityConfig.from_mapping(resolved))
 
 
 def _tactical_server_interpreter(args: Any, *, project_root: Path = PROJECT_ROOT) -> str:
@@ -685,6 +708,7 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
                            if key.lower() == v82_seed_label.group(1).lower()), None)
         profile = _VERSION_EXECUTION_PROFILES.get(base_label) if base_label else None
     if profile is None:
+        _capability_mapping(args)
         return getattr(args, "hybrid_config", None)
     actual_agent = getattr(args, "agent", None) or "hybrid"
     if actual_agent != profile["agent"]:
@@ -694,12 +718,7 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
     if configured not in (None, profile["hybrid_config"]):
         raise SystemExit(f"{version} requires hybrid_config={profile['hybrid_config']}; got {configured!r}")
     args.hybrid_config = profile["hybrid_config"]
-    for name, enabled in profile.get("capabilities", {}).items():
-        configured_value = getattr(args, name, None)
-        if configured_value is None:
-            setattr(args, name, enabled)
-        elif profile.get("strict_protocol") and configured_value is not enabled:
-            raise SystemExit(f"{version} requires capability {name}={enabled}")
+    _capability_mapping(args, profile)
     for field, expected in (("model", profile["model"]),
                             ("reasoning_effort", profile["reasoning_effort"])):
         actual = getattr(args, field, None)
@@ -4191,10 +4210,8 @@ async def run_gga_benchmark(args) -> int:
         raise SystemExit(f"Unknown GGA practice games: {', '.join(sorted(unknown))}")
     has_custom_execution = any(getattr(args, name, None) is not None for name in
         ("hybrid_config", "games", "duration_s", "hybrid_response_mode", "model_endpoint",
-         "objective_reward_mode", "entity_discovery", "entity_tracking",
-         "dynamic_cpu_candidates", "semantic_learning", "reusable_behaviors",
-         "productive_persistence", "mechanics_experiments", "continuous_capture",
-         "slow_llm", "tactical_vlm"))
+         "objective_reward_mode")) or any(
+            getattr(args, name, None) is not None for name in CAPABILITY_FIELDS)
     has_custom_model = getattr(args, "model", "gpt-6-luna") != "gpt-6-luna"
     benchmark_version = (getattr(args, "benchmark_version", None) or
         (DEFAULT_CURRENT_VERSION if not has_custom_execution and not has_custom_model else None))
@@ -4211,20 +4228,9 @@ async def run_gga_benchmark(args) -> int:
     agent_kind = getattr(args, "agent", None) or "hybrid"
     if getattr(args, "objective_reward_mode", None) is None and execution_profile.get("objective_reward_mode"):
         args.objective_reward_mode = execution_profile["objective_reward_mode"]
-    for name, enabled in execution_profile.get("capabilities", {}).items():
-        if getattr(args, name, None) is None:
-            setattr(args, name, enabled)
-    capability_defaults = {name: True for name in (
-        "entity_discovery", "entity_tracking", "dynamic_cpu_candidates",
-        "semantic_learning", "reusable_behaviors", "productive_persistence",
-        "mechanics_experiments", "continuous_capture", "slow_llm")}
-    capability_defaults["tactical_vlm"] = False
-    capability_defaults["spatial_world_model"] = False
-    for name, default_value in capability_defaults.items():
-        if getattr(args, name, None) is None:
-            setattr(args, name, execution_profile.get("capabilities", {}).get(name, default_value))
     hybrid_config = _resolve_version_execution_profile(args, selected_ids=selected_ids,
         duration_s=duration_s, run_count=run_count, base_seed=base_seed)
+    enabled_capabilities = _capability_mapping(args, execution_profile)
     if agent_kind == "hybrid" and hybrid_config:
         preset = {
             "V3-A": ("gpt-6-luna", "medium"),
@@ -4392,12 +4398,7 @@ async def run_gga_benchmark(args) -> int:
             "benchmark_version": benchmark_version,
             "headless": True,
             "artifact_profile": artifact_profile,
-                "capabilities": {name.replace("-", "_"): bool(getattr(args,
-                name.replace("-", "_"), False)) for name in (
-                    "entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
-                    "semantic-learning", "reusable-behaviors", "productive-persistence",
-                    "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm",
-                    "spatial-world-model")},
+            "capabilities": enabled_capabilities,
             "output": str(output),
         }, indent=2))
         return 0
@@ -4433,12 +4434,6 @@ async def run_gga_benchmark(args) -> int:
         capture_output=True, check=False).stdout
     selected_thinking = (getattr(args, "model_thinking", None) or resolved_profile.resolve_thinking(None)
                          if resolved_profile else None)
-    enabled_capabilities = {name.replace("-", "_"): bool(getattr(args,
-        name.replace("-", "_"), False)) for name in (
-            "entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
-            "semantic-learning", "reusable-behaviors", "productive-persistence",
-        "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm",
-        "spatial-world-model")}
     tactical_config_record = {
         "enabled": tactical_enabled,
         "profile": getattr(args, "tactical_model", "qwen3.5-0.8b-tactical"),

@@ -117,6 +117,37 @@ def test_v10_ab_profiles_pass_configuration_check_with_explicit_debug_duration(v
     assert _profile_mismatches(config) == []
 
 
+def test_abti_v102_profile_validation_uses_complete_resolved_capabilities():
+    from gca.gga_benchmark import _version_execution_profile
+    from tools.abti.checks import _profile_mismatches
+    from tools.abti.capability_health import build_capability_health
+
+    profile = _version_execution_profile("V10.2")
+    config = standard_config() | {
+        "benchmark_version": "V10.2", "hybrid_config": profile["hybrid_config"],
+        "hybrid_response_mode": profile["response_mode"],
+        "objective_reward_mode": profile["objective_reward_mode"],
+        "model_thinking": profile["model_thinking"],
+        "artifact_profile": profile["artifact_profile"],
+        "runtime": {"name": profile["runtime"]},
+        "capabilities": dict(profile["capabilities"]),
+        "repeat_seed_policy": "same base seed for every repetition",
+        "duration_s_per_game": 300.0,
+    }
+    assert _profile_mismatches(config) == []
+    health = build_capability_health({}, config, {})
+    enabled = {row["capability_id"]: row["enabled"] for row in health["aggregate"]}
+    for name in (
+        "player_identification_input_movement", "autonomous_cpu_object_discovery",
+        "adaptive_spatial_motion_model", "visual_navigation_reconstruction",
+        "short_horizon_spatial_control", "generated_controller_replay_validation",
+        "controller_effectiveness_monitoring",
+    ):
+        assert enabled[name] is True
+    config["capabilities"]["controller_effectiveness_monitoring"] = False
+    assert any(item["field"] == "capabilities" for item in _profile_mismatches(config))
+
+
 def test_tactical_abti_checks_distinguish_age_decision_influence_and_attributed_outcomes():
     from tools.abti.checks import run_checks
     from gca.gga import OFFICIAL_GAME_ORDER
@@ -1217,7 +1248,7 @@ def test_benchmark_cli_streams_game_progress_and_captures_logs(tmp_path, monkeyp
     assert (run/"abti/investigation.log").read_text().count("Codex progress line")==5
 
 
-def test_abti_default_and_explicit_v889_forward_same_single_run_profile(tmp_path, monkeypatch):
+def test_abti_default_and_explicit_v102_forward_same_single_run_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
     commands = []
     class FakeProcess:
@@ -1229,7 +1260,7 @@ def test_abti_default_and_explicit_v889_forward_same_single_run_profile(tmp_path
     monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
     # Exit at the mocked gameplay failure; this test only verifies invocation.
     assert abti_cli.main(["benchmark", "--run-id", "default"]) == 1
-    assert abti_cli.main(["benchmark", "--version", "V8.8.9", "--runs", "1",
+    assert abti_cli.main(["benchmark", "--version", "V10.2", "--runs", "1",
                           "--run-id", "explicit"]) == 1
     def semantic_args(command):
         result = []
@@ -1245,7 +1276,7 @@ def test_abti_default_and_explicit_v889_forward_same_single_run_profile(tmp_path
         return result
     assert semantic_args(commands[0]) == semantic_args(commands[1])
     for command in commands:
-        assert command[command.index("--benchmark-version") + 1] == "V8.8.9"
+        assert command[command.index("--benchmark-version") + 1] == "V10.2"
         assert command[command.index("--runs") + 1] == "1"
         assert command[command.index("--duration-s") + 1] == "300"
         assert command[command.index("--artifact-profile") + 1] == "lean"
@@ -1317,7 +1348,7 @@ def test_abti_forwards_explicit_600_second_duration(tmp_path, monkeypatch):
     assert abti_cli.main(["benchmark", "--duration", "600", "--run-id", "long"]
         ) == 1
     assert commands[0][commands[0].index("--duration-s") + 1] == "600"
-    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V8.8.9"
+    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V10.2"
 
 
 def test_abti_forwards_selected_game_and_lists_official_games(tmp_path, monkeypatch, capsys):

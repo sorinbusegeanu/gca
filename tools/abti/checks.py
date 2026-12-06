@@ -142,7 +142,7 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             "artifact_profile": "lean", "capabilities": experiment_profile.get("capabilities", {})})
         expected.update({"games": list(OFFICIAL_GAMES), "duration_s_per_game": 300.0,
             "runs": 1, "seed": 67})
-    elif version in {"V10", "V10-A", "V10-B"}:
+    elif version in {"V10", "V10-A", "V10-B", "V10.1", "V10.2", "V10.3"}:
         from gca.gga_benchmark import _version_execution_profile
         profile = _version_execution_profile(version)
         expected.update({"agent": "hybrid", "hybrid_config": profile.get("hybrid_config"),

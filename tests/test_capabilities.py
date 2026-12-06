@@ -35,7 +35,7 @@ def test_benchmark_cli_enables_capabilities_by_default_and_accepts_ablation():
 def test_v883_profile_enables_tactical_vlm_and_lean_artifacts_by_default():
     from gca.benchmark import parser
     from gca.gga_benchmark import DEFAULT_CURRENT_VERSION, _version_execution_profile
-    assert DEFAULT_CURRENT_VERSION == "V8.8.9"
+    assert DEFAULT_CURRENT_VERSION == "V10.2"
     profile = _version_execution_profile("V8.8.4")
     assert profile["model"] == "gpt-6-luna"
     assert profile["reasoning_effort"] == "medium"
@@ -45,6 +45,50 @@ def test_v883_profile_enables_tactical_vlm_and_lean_artifacts_by_default():
     assert all(profile["capabilities"].values())
     assert parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V8.7"]).tactical_vlm is None
     assert parser().parse_args(["--suite", "gga-practice", "--no-tactical-vlm"]).tactical_vlm is False
+
+
+def test_default_version_is_v102_with_every_declared_spatial_capability_enabled():
+    from dataclasses import fields
+    from gca.benchmark import parser
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_benchmark import (DEFAULT_CURRENT_VERSION,
+        _resolve_version_execution_profile, _version_execution_profile)
+    from tools.abti.cli import _parser as abti_parser
+
+    assert DEFAULT_CURRENT_VERSION == "V10.2"
+    assert abti_parser().parse_args(["benchmark"]).version == "V10.2"
+    profile = _version_execution_profile("V10.2")
+    expected = {
+        "spatial_world_model", "autonomous_object_discovery",
+        "robust_spatial_correlation", "visual_navigation_reconstruction",
+        "spatial_control_primitives", "controller_replay_validation",
+        "controller_effectiveness_monitoring",
+    }
+    assert expected <= set(profile["capabilities"])
+    assert all(profile["capabilities"][name] is True for name in expected)
+
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2"])
+    assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=1, base_seed=67) == profile["hybrid_config"]
+    assert set(profile["capabilities"]) == {item.name for item in fields(CapabilityConfig)}
+    assert all(getattr(args, name) is value for name, value in profile["capabilities"].items())
+
+
+def test_new_capability_fields_are_automatically_parsed_and_serializable():
+    from dataclasses import fields
+    from gca.benchmark import parser
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_benchmark import _capability_mapping, _resolve_version_execution_profile
+
+    names = {item.name for item in fields(CapabilityConfig)}
+    parsed = parser().parse_args(["--suite", "gga-practice", "--no-controller-effectiveness-monitoring"])
+    assert set(names) <= vars(parsed).keys()
+    assert parsed.controller_effectiveness_monitoring is False
+    _resolve_version_execution_profile(parsed, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=1, base_seed=67)
+    resolved = _capability_mapping(parsed)
+    assert set(resolved) == names
+    assert resolved["controller_effectiveness_monitoring"] is False
 
 
 def test_v889_cumulative_profiles_resolve_capabilities_and_protocol():

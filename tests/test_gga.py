@@ -240,15 +240,17 @@ def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
-def test_unversioned_standard_gga_dry_run_resolves_canonical_v889(tmp_path, capsys):
+def test_unversioned_standard_gga_dry_run_resolves_v102_and_spatial_capabilities(tmp_path, capsys):
     import asyncio
     import json
+    from dataclasses import fields
     from gca.gga_benchmark import run_gga_benchmark
+    from harnesses.capabilities import CapabilityConfig
     args = parser().parse_args(["--suite", "gga-practice", "--dry-run",
-        "--output", str(tmp_path / "default-v889")])
+        "--output", str(tmp_path / "default-v102")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V8.8.9"
+    assert config["benchmark_version"] == "V10.2"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300
@@ -256,6 +258,12 @@ def test_unversioned_standard_gga_dry_run_resolves_canonical_v889(tmp_path, caps
     assert config["agent"] == "hybrid" and config["hybrid_config"] == "V8.1"
     assert config["model"] == "gpt-6-luna" and config["reasoning_effort"] == "medium"
     assert config["hybrid_response_mode"] == "v8.1b-coaching"
+    assert set(config["capabilities"]) == {field.name for field in fields(CapabilityConfig)}
+    for name in ("spatial_world_model", "autonomous_object_discovery",
+        "robust_spatial_correlation", "visual_navigation_reconstruction",
+        "spatial_control_primitives", "controller_replay_validation",
+        "controller_effectiveness_monitoring"):
+        assert config["capabilities"][name] is True
 
 
 def test_v10_dry_run_records_spatial_world_model_capability(tmp_path, capsys):

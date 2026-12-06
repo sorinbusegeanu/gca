@@ -1,7 +1,7 @@
 """Independent switches for implemented gameplay capabilities."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,3 +41,6 @@ class CapabilityConfig:
             raise ValueError("capability switches must be booleans")
         config = cls(**value)
         return config
+
+
+CAPABILITY_FIELDS = tuple(field.name for field in fields(CapabilityConfig))

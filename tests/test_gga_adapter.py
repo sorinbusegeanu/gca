@@ -383,3 +383,32 @@ def test_v10x_profiles_add_each_spatial_capability_incrementally():
         assert v10[key] == v101[key] == v102[key] == v103[key]
     assert v101["capabilities"].get("robust_spatial_correlation", False) is False
     assert v101["capabilities"].get("visual_navigation_reconstruction", False) is False
+
+
+def test_v102_resolved_capabilities_reach_the_instantiated_hybrid_harness(monkeypatch):
+    from dataclasses import fields
+    import harnesses.hybrid as hybrid_module
+    from agents.gga_adapter import _default_harness_factory
+    from gca.benchmark import parser
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_benchmark import _capability_mapping, _resolve_version_execution_profile
+    from harnesses.capabilities import CapabilityConfig
+
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2"])
+    _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
+        duration_s=300, run_count=1, base_seed=67)
+    resolved = _capability_mapping(args)
+    assert set(resolved) == {item.name for item in fields(CapabilityConfig)}
+
+    class HarnessCapture:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    monkeypatch.setattr(hybrid_module, "HybridHarness", HarnessCapture)
+    harness = _default_harness_factory({"agent_kind": "hybrid", "capabilities": resolved})
+    assert harness.kwargs["capabilities"] == resolved
+    assert all(resolved[name] for name in (
+        "spatial_world_model", "autonomous_object_discovery",
+        "robust_spatial_correlation", "visual_navigation_reconstruction",
+        "spatial_control_primitives", "controller_replay_validation",
+        "controller_effectiveness_monitoring"))

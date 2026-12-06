@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .analysis import (DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_REASONING,
                        _artifact_exists, _read_json, analyse_artifacts)
+from harnesses.capabilities import CAPABILITY_FIELDS
 from gca.gga_benchmark import DEFAULT_CURRENT_VERSION
 from gca.gga import OFFICIAL_GAME_ORDER, load_practice_games, load_ds01_games
 
@@ -103,9 +104,8 @@ def _parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--hybrid-config", help="execution profile override, if supported by the runner")
     benchmark.add_argument("--objective-reward-mode", choices=("disabled", "observe", "learn", "coach"),
                            default=None, help="objective reward pipeline mode")
-    for capability in ("entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
-                       "semantic-learning", "reusable-behaviors", "productive-persistence",
-                       "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm"):
+    for field in CAPABILITY_FIELDS:
+        capability = field.replace("_", "-")
         benchmark.add_argument(f"--{capability}", action=argparse.BooleanOptionalAction,
                                default=None,
                                help=f"enable/disable {capability.replace('-', ' ')}")
@@ -309,10 +309,9 @@ def main(argv: list[str] | None = None) -> int:
             command.extend(["--hybrid-config", args.hybrid_config])
         if args.objective_reward_mode is not None:
             command.extend(["--objective-reward-mode", args.objective_reward_mode])
-        for capability in ("entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
-                           "semantic-learning", "reusable-behaviors", "productive-persistence",
-                           "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm"):
-            value = getattr(args, capability.replace("-", "_"))
+        for field in CAPABILITY_FIELDS:
+            capability = field.replace("_", "-")
+            value = getattr(args, field)
             if value is not None:
                 command.append(("--" if value else "--no-") + capability)
         for option, value in (("--tactical-model", args.tactical_model),

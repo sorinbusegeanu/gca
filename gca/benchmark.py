@@ -16,6 +16,7 @@ from typing import Any, Iterable
 import yaml
 
 from catalog import list_tasks
+from harnesses.capabilities import CAPABILITY_FIELDS
 from tools.session_runner import SessionConfig, SessionRunner
 
 
@@ -515,9 +516,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--objective-reward-weight", type=float, default=.35)
     result.add_argument("--exploration-reward-weight", type=float, default=.40)
     result.add_argument("--controllability-reward-weight", type=float, default=.25)
-    for capability in ("entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
-                       "semantic-learning", "reusable-behaviors", "productive-persistence",
-                       "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm"):
+    for field in CAPABILITY_FIELDS:
+        capability = field.replace("_", "-")
         result.add_argument(f"--{capability}", action=argparse.BooleanOptionalAction,
                             default=None,
                             help=f"enable or disable {capability.replace('-', ' ')} capability")
