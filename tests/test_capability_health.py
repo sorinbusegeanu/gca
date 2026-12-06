@@ -37,6 +37,7 @@ def test_health_distinguishes_disabled_not_exercised_pass_and_failed_capabilitie
     traces = {
         "a": [
             _event("episode.started", "asteroid_capitalist", {}, 1),
+            _event("observation.available", "asteroid_capitalist", {}, 9),
             _event("agent.decision", "asteroid_capitalist", {}, 2),
             _event("learning.action_trial", "asteroid_capitalist",
                    {"event": "started", "trial_id": "t1"}, 3),
@@ -143,10 +144,84 @@ def test_spatial_runtime_evidence_reports_only_measured_outputs():
 
 def test_runtime_errors_are_not_broadcast_to_unrelated_capabilities():
     health = build_capability_health({"episode": [
-        _event("runtime.execution_error", "cavebots", {"reason": "input failed"}, 1),
+        _event("runtime.execution_error", "cavebots", {"reason": "input failed", "error": "dispatch error"}, 1),
         _event("visual.detector_error", "cavebots", {"reason": "detector failed"}, 2),
     ]}, {"games": ["cavebots"], "capabilities": {"entity_tracking": True}}, {})
     rows = {row["capability_id"]: row for row in health["aggregate"]}
     assert rows["cpu_exploration_action_execution"]["runtime_errors"] == 1
     assert rows["entity_tracking"]["runtime_errors"] == 1
     assert rows["strategic_llm_scheduling_guidance"]["runtime_errors"] == 0
+
+
+def test_episode_prefixed_game_identity_is_included_once_in_per_game_and_aggregate_rows():
+    trace = {"run_r01_asteroid_capitalist": [
+        {"event_type": "episode.started", "game_id": "gga-1:asteroid_capitalist",
+         "event_id": "start", "payload": {}},
+    ]}
+    health = build_capability_health(trace,
+        {"games": ["asteroid_capitalist"], "capabilities": {}}, {})
+    assert health["trace_events"] == 1
+    assert next(row for row in health["games"]["asteroid_capitalist"]
+                if row["capability_id"] == "runtime_initialization")["activations"] == 1
+
+
+def test_semantic_learning_requires_a_dispatched_trial_with_semantic_context():
+    events = [
+        _event("learning.action_trial", "blarglike", {"event": "action_trial_started",
+            "context_key": "ctx|roles=player,resource", "dispatch_confirmed": False}, 1),
+        _event("learning.action_trial", "blarglike", {"event": "completed",
+            "context_key": "ctx|roles=player,resource", "dispatch_confirmed": True}, 2),
+    ]
+    row = next(item for item in build_capability_health({"ep": events},
+        {"games": ["blarglike"], "capabilities": {"semantic_learning": True}}, {})[
+        "aggregate"] if item["capability_id"] == "semantic_learning")
+    assert row["activations"] == 1
+    assert row["successful_outputs"] == 1
+    assert row["status"] == "PASS"
+
+
+def test_local_evaluator_only_score_source_enables_local_scoring_assessment():
+    row = next(item for item in build_capability_health({"ep": [
+        _event("evaluator.score", "cavebots", {"score": 0.0}, 1),
+    ]}, {"games": ["cavebots"],
+        "score_source": "local evaluator-only state readers; official game readers withheld"}, {})[
+        "aggregate"] if item["capability_id"] == "local_evaluator_scoring")
+    assert row["enabled"] is True
+    assert row["status"] == "PASS"
+
+
+def test_visual_processing_requires_a_distinct_source_bound_assessment():
+    config = {"games": ["off_line"], "capabilities": {}}
+    events = [
+        _event("observation.available", "off_line", {"observation_id": "o1"}, 1),
+        _event("cpu.visual_assessment", "off_line", {"state": "unavailable",
+            "new_evidence": False, "source_observation_id": "o1"}, 2),
+        _event("cpu.visual_assessment", "off_line", {"state": "assessed",
+            "new_evidence": True, "source_frame_id": 3,
+            "source_observation_id": "o2"}, 3),
+    ]
+    row = next(item for item in build_capability_health({"ep": events}, config)["aggregate"]
+               if item["capability_id"] == "visual_capture_processing")
+    assert row["activation_opportunities"] == 1
+    assert row["successful_outputs"] == 1
+    assert row["status"] == "PASS"
+
+
+def test_aggregate_indicator_opportunities_do_not_leak_between_games():
+    trace = {
+        "ep-asteroid": [
+            _event("reward.indicators_discovered", "asteroid_capitalist", {
+                "registration": {"registered_count": 1, "indicator_ids": ["score"]}}, 1),
+            _event("observation.available", "asteroid_capitalist", {}, 2),
+        ],
+        "ep-blarglike": [_event("observation.available", "blarglike", {}, 3)],
+    }
+    health = build_capability_health(trace, {
+        "games": ["asteroid_capitalist", "blarglike"], "objective_reward_mode": "coach",
+    })
+    row = next(item for item in health["aggregate"]
+               if item["capability_id"] == "objective_reward_learning")
+    assert row["activation_opportunities"] == 1
+    assert row["activation_opportunities"] == sum(
+        next(item for item in rows if item["capability_id"] == "objective_reward_learning")[
+            "activation_opportunities"] for rows in health["games"].values())

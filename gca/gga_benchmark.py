@@ -4180,6 +4180,7 @@ async def run_gga_benchmark(args) -> int:
         "semantic_learning", "reusable_behaviors", "productive_persistence",
         "mechanics_experiments", "continuous_capture", "slow_llm")}
     capability_defaults["tactical_vlm"] = False
+    capability_defaults["spatial_world_model"] = False
     for name, default_value in capability_defaults.items():
         if getattr(args, name, None) is None:
             setattr(args, name, execution_profile.get("capabilities", {}).get(name, default_value))
@@ -4356,7 +4357,8 @@ async def run_gga_benchmark(args) -> int:
                 name.replace("-", "_"), False)) for name in (
                     "entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
                     "semantic-learning", "reusable-behaviors", "productive-persistence",
-                    "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm")},
+                    "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm",
+                    "spatial-world-model")},
             "output": str(output),
         }, indent=2))
         return 0
@@ -4396,7 +4398,8 @@ async def run_gga_benchmark(args) -> int:
         name.replace("-", "_"), False)) for name in (
             "entity-discovery", "entity-tracking", "dynamic-cpu-candidates",
             "semantic-learning", "reusable-behaviors", "productive-persistence",
-        "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm")}
+        "mechanics-experiments", "continuous-capture", "slow-llm", "tactical-vlm",
+        "spatial-world-model")}
     tactical_config_record = {
         "enabled": tactical_enabled,
         "profile": getattr(args, "tactical_model", "qwen3.5-0.8b-tactical"),

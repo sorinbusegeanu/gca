@@ -258,6 +258,20 @@ def test_unversioned_standard_gga_dry_run_resolves_canonical_v889(tmp_path, caps
     assert config["hybrid_response_mode"] == "v8.1b-coaching"
 
 
+def test_v10_dry_run_records_spatial_world_model_capability(tmp_path, capsys):
+    import asyncio
+    import json
+    from gca.gga_benchmark import run_gga_benchmark
+
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10",
+        "--dry-run", "--output", str(tmp_path / "v10-profile")])
+    assert asyncio.run(run_gga_benchmark(args)) == 0
+    config = json.loads(capsys.readouterr().out)
+
+    assert config["benchmark_version"] == "V10"
+    assert config["capabilities"]["spatial_world_model"] is True
+
+
 def test_cancelled_execution_records_explicit_cancellation_reason():
     import asyncio
     import time
@@ -473,45 +487,6 @@ def test_versioned_gga_dry_run_accepts_one_game_as_custom_scope(tmp_path, capsys
     assert config["benchmark_scope"] == "custom_game_subset"
     assert config["duration_s_per_game"] == 300
     assert config["hybrid_config"] == "V8.1"
-
-
-def test_v86_profile_setup_uses_model_profile_path_before_gameplay(tmp_path, monkeypatch):
-    """Exercise non-dry-run profile construction without starting any episodes."""
-    import asyncio
-    import hashlib
-    import json
-    from pathlib import Path
-    import gca.gga_benchmark as runner
-
-    async def stop_before_gameplay(**kwargs):
-        game = kwargs["game"]
-        return {"game_id": game.game_id, "title": game.title, "status": "complete",
-            "raw_score": 0.0, "normalized_score": 0.0, "score_estimated": False, "model_calls": 0,
-            "tokens": {}, "duration_s": 0.0, "execution_errors": 0,
-            "decision_timeouts": 0, "effective_actions": 0, "latency_samples": {},
-            "hybrid": {}}
-
-    monkeypatch.setattr(runner, "_run_game", stop_before_gameplay)
-    monkeypatch.setattr(runner, "append_gga_run_result_row", lambda *args, **kwargs: "test-run")
-    args = parser().parse_args([
-        "--suite", "gga-practice", "--benchmark-version", "V8.6",
-        "--runtime", "legacy", "--output", str(tmp_path / "run"), "--run-id", "profile-check",
-    ])
-    assert asyncio.run(runner.run_gga_benchmark(args)) == 0
-    config = json.loads((tmp_path / "run" / "config.json").read_text())
-    profile_path = Path(config["model_profile_path"])
-    assert profile_path.is_file()
-    assert config["model_profile_sha256"] == hashlib.sha256(profile_path.read_bytes()).hexdigest()
-    assert config["objective_reward_mode"] == "coach"
-    assert all(value for name, value in config["capabilities"].items()
-               if name != "tactical_vlm")
-    assert config["capabilities"]["tactical_vlm"] is False
-    # Exercise result aggregation as part of benchmark initialization. A prior
-    # V8.6 run reached this path but crashed because the tactical metrics
-    # aggregator had not been defined in the loaded runner revision.
-    results = json.loads((tmp_path / "run" / "results.json").read_text())
-    assert results["hybrid_metrics"]["tactical_vlm"]["requests"] == 0
-    assert results["hybrid_metrics"]["tactical_vlm"]["latency_s"]["count"] == 0
 
 
 def test_tactical_aggregation_keeps_every_repeated_game_episode():

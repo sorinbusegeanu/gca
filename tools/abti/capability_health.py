@@ -69,6 +69,14 @@ def _state(event: Mapping[str, Any]) -> str:
                payload.get("outcome") or payload.get("status") or "").casefold()
 
 
+def _has_semantic_context(payload: Mapping[str, Any]) -> bool:
+    context = str(payload.get("context_key") or "")
+    if "roles=" not in context:
+        return False
+    roles = context.rsplit("roles=", 1)[-1].split("|", 1)[0]
+    return bool(roles and roles.casefold() not in {"unknown", "none"})
+
+
 def _event_identity(event: Mapping[str, Any], index: int) -> str:
     return str(event.get("event_id") or f"{event.get('event_type')}:{event.get('sequence', index)}:{index}")
 
@@ -99,8 +107,10 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         return bool(flags.get("tactical_vlm", False) and isinstance(tactical, Mapping)
                     and tactical.get("enabled", True) and tactical.get("adaptive_visual_input", False))
     if key == "local_evaluator":
-        return str(config.get("score_source", "local_evaluator")).casefold() in {
-            "local", "local_evaluator", "evaluator", "official_local_evaluator"}
+        score_source = str(config.get("score_source", "local_evaluator")).casefold()
+        return bool(config.get("local_evaluator_enabled", False) or
+                    score_source in {"local", "local_evaluator", "evaluator", "official_local_evaluator"} or
+                    "local evaluator" in score_source or "local_gga_reader" in score_source)
     if key == "temporal_memory":
         return bool(features.get("temporal_memory", config.get("history_images", 0) > 1))
     if key == "slow_llm":
@@ -118,11 +128,13 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     payload = _payload(event)
     state = _state(event)
     if capability_id == "runtime_initialization":
-        return kind in {"agent.decision", "observation.available"}
+        return kind == "observation.available"
     if capability_id == "cpu_exploration_action_execution":
         return kind == "input.dispatched" or (kind == "action.execution" and state == "completed")
     if capability_id == "visual_capture_processing":
-        return kind in {"cpu.visual_assessment", "visual.assessment", "cpu.dynamic_candidate_evaluation"}
+        return (kind == "cpu.visual_assessment" and state == "assessed" and
+                bool(payload.get("new_evidence")) and
+                bool(payload.get("source_observation_id") or payload.get("source_frame_id") is not None))
     if capability_id == "lifecycle_recognition_recovery":
         return kind == "lifecycle.source_recognition" and state not in {"", "unknown", "uncertain"}
     if capability_id == "strategic_llm_scheduling_guidance":
@@ -154,6 +166,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "objective_reward_learning":
         return kind in {"learning.objective_reward", "reward.objective_event"} and bool(payload.get("learning_eligible", True))
     if capability_id == "semantic_learning":
+        if kind == "learning.action_trial":
+            return state in {"completed", "trial_completed"} and bool(payload.get("dispatch_confirmed")) and _has_semantic_context(payload)
         return kind in {"learning.semantic_update", "learning.context_update", "learning.action_effect"} and state not in {"", "failed", "error"}
     if capability_id == "reusable_behaviors":
         return (kind == "strategy.state_modified" and payload.get("component") == "reusable_behavior" or
@@ -205,7 +219,7 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "runtime_initialization":
         return kind == "episode.started"
     if capability_id == "visual_capture_processing":
-        return kind in {"observation.available", "cpu.dynamic_candidate_evaluation", "cpu.visual_assessment"}
+        return kind == "cpu.visual_assessment"
     if capability_id == "lifecycle_recognition_recovery":
         return kind in {"lifecycle.source_recognition", "lifecycle.evidence", "lifecycle.transition"}
     if capability_id == "strategic_llm_scheduling_guidance":
@@ -215,7 +229,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "entity_tracking":
         return kind in {"visual.detector_search", "visual.entity_track"}
     if capability_id == "dynamic_cpu_candidate_generation":
-        return kind == "cpu.dynamic_candidate_evaluation" and _integer(payload.get("candidate_count")) > 0
+        return (kind == "cpu.dynamic_candidate_evaluation" and bool(payload.get("dynamic_enabled")) and
+                (_integer(payload.get("entity_count")) > 0 or _integer(payload.get("candidate_count")) > 0))
     if capability_id == "objective_understanding":
         return kind == "model.request" and "objective" in _request_type(event)
     if capability_id == "objective_indicator_extraction":
@@ -225,7 +240,9 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "objective_reward_learning":
         return kind in {"reward.indicator_measurement", "reward.measurement_skipped", "learning.objective_reward", "reward.objective_event"}
     if capability_id == "semantic_learning":
-        return kind in {"learning.semantic_update", "learning.context_update", "learning.action_effect"}
+        return ((kind == "learning.action_trial" and state in {"started", "action_trial_started"} and
+                 _has_semantic_context(payload)) or
+                kind in {"learning.semantic_update", "learning.context_update", "learning.action_effect"})
     if capability_id == "reusable_behaviors":
         return (kind == "strategy.state_modified" and payload.get("component") == "reusable_behavior" or
                 kind.startswith("behavior."))
@@ -234,7 +251,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "mechanics_discovery_experimentation":
         return kind == "learning.mechanics_experiment"
     if capability_id == "tactical_inference":
-        return kind.startswith("tactical.")
+        return kind in {"tactical.request", "tactical.request_failed"} or kind == "tactical.response" and state in {
+            "completed", "failed"}
     if capability_id == "adaptive_tactical_visual_input":
         return kind == "tactical.request" and bool(payload.get("adaptive_visual_input"))
     if capability_id == "player_identification_input_movement":
@@ -316,23 +334,29 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "runtime_initialization":
         return kind in {"runtime.initialization_error", "runtime.startup_failed", "episode.initialization_failed"}
     if capability_id == "visual_capture_processing":
-        return explicit_error or kind.startswith(("visual.error", "frame.error", "observation.capture_failed"))
+        return (kind.startswith(("visual.error", "visual.frame_error", "frame.error", "observation.capture_failed")) or
+                kind == "cpu.visual_assessment" and state in {"error", "failed"})
     if capability_id == "lifecycle_recognition_recovery":
-        return explicit_error or kind.startswith(("lifecycle.error", "lifecycle.recognition_failed"))
+        return kind.startswith(("lifecycle.error", "lifecycle.recognition_failed"))
     if capability_id == "strategic_llm_scheduling_guidance":
-        return kind in {"model.request_failed", "model.inference_error", "strategic.request_failed",
-                        "capability.validation_failed"} or (kind == "capability.request_outcome" and state == "failed")
+        return (kind in {"model.request_failed", "model.inference_error", "strategic.request_failed"} or
+                kind == "capability.validation_failed" and "strategic" in str(payload.get("component", "")) or
+                kind == "capability.request_outcome" and state == "failed")
     if capability_id == "entity_discovery":
-        return (kind in {"capability.entity_discovery_error", "capability.validation_failed",
-                         "visual.detector_definition_error"} or
+        return (kind in {"capability.entity_discovery_error", "visual.detector_definition_error"} or
+                kind == "capability.validation_failed" and
+                    "entity" in str(payload.get("capability", "")).casefold() or
                 kind == "capability.request_outcome" and "entity" in _request_type(event) and state == "failed")
     if capability_id == "entity_tracking":
-        return kind in {"visual.detector_error", "visual.tracking_error", "visual.entity_track_error"}
+        return kind in {"visual.detector_error", "visual.tracking_error", "visual.entity_track_error",
+                        "runtime.entity_tracking_error"}
     if capability_id == "objective_understanding":
-        return (kind in {"capability.objective_understanding_error", "capability.validation_failed"} or
+        return (kind == "capability.objective_understanding_error" or
+                kind == "capability.validation_failed" and "objective" in _request_type(event) or
                 kind == "capability.request_outcome" and "objective" in _request_type(event) and state == "failed")
     if capability_id == "objective_indicator_extraction":
-        return kind in {"reward.extraction_failed", "reward.processing_error", "capability.indicator_extraction_error"}
+        return (kind in {"reward.extraction_failed", "reward.processing_error", "capability.indicator_extraction_error"} or
+                kind == "capability.validation_failed" and "indicator" in str(payload.get("capability", "")).casefold())
     if capability_id == "objective_reward_learning":
         return kind in {"reward.extraction_failed", "reward.processing_error", "learning.objective_reward_error"}
     if capability_id == "semantic_learning":
@@ -342,27 +366,39 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "productive_persistence":
         return kind in {"execution.persistence_error", "learning.persistence_error"}
     if capability_id == "tactical_inference":
-        return explicit_error or kind in {"tactical.error", "tactical.request_failed"}
+        return (kind in {"tactical.error", "tactical.request_failed"} or
+                kind == "tactical.response" and state == "failed")
     if capability_id == "local_evaluator_scoring":
-        return explicit_error or kind in {"evaluator.error", "evaluator.score_failed"}
+        return kind in {"evaluator.error", "evaluator.score_failed"}
     if capability_id == "mechanics_discovery_experimentation":
-        return explicit_error or kind == "learning.mechanics_experiment" and state == "error"
+        return kind == "learning.mechanics_experiment" and state == "error"
     if capability_id.startswith("spatial_") or capability_id in {
             "player_identification_input_movement", "camera_movement_estimation_compensation",
             "entity_velocity_trajectory_prediction", "predictive_interception_collision_avoidance"}:
-        return explicit_error or kind in {"spatial.error", "spatial.processing_failed"}
+        return kind in {"spatial.error", "spatial.processing_failed"}
     return identified_for_capability and (explicit_error or kind.endswith(".error") or kind.endswith(".failed"))
 
 
 def _events_for_game(events_by_episode: Mapping[str, list[dict[str, Any]]], game: str,
                      configured_games: Iterable[str]) -> list[dict[str, Any]]:
     selected: list[dict[str, Any]] = []
+    normalized_game = game.casefold().replace("-", "_")
+    normalized_configured = tuple(str(item).casefold().replace("-", "_")
+                                  for item in configured_games)
     for episode, events in events_by_episode.items():
         for event in events:
-            event_game = str(event.get("game_id") or "")
-            if not event_game:
-                event_game = next((item for item in configured_games if episode.endswith(str(item))), "")
-            if event_game == game:
+            event_game = str(event.get("game_id") or "").casefold().replace("-", "_")
+            episode_game = next((str(item).casefold().replace("-", "_")
+                for item in normalized_configured
+                if episode.casefold().replace("-", "_").endswith(str(item).casefold().replace("-", "_"))), "")
+            event_matches = (event_game == normalized_game or
+                event_game.endswith("_" + normalized_game) or
+                event_game.endswith(":" + normalized_game))
+            event_names_known_game = any(event_game == item or event_game.endswith("_" + item) or
+                                         event_game.endswith(":" + item)
+                                         for item in normalized_configured)
+            matches = event_matches or (not event_names_known_game and episode_game == normalized_game)
+            if matches:
                 selected.append(event)
     return selected
 
@@ -402,7 +438,7 @@ def _assess_rows(events: list[dict[str, Any]], config: Mapping[str, Any]) -> lis
         if not enabled:
             status = "DISABLED"
             reason = "Configuration disables this capability."
-        elif activations == 0:
+        elif activations == 0 and successes == 0 and errors == 0:
             status = "NOT_EXERCISED"
             reason = (f"Enabled with {opportunities} activation opportunities, but no matching activation "
                       "was recorded in the authoritative trace.")
@@ -424,6 +460,51 @@ def _assess_rows(events: list[dict[str, Any]], config: Mapping[str, Any]) -> lis
             "activations": activations,
             "successful_outputs": successes,
             "runtime_errors": errors,
+            "evidence_event_types": sorted(evidence_types),
+            "status": status,
+            "explanation": reason,
+        })
+    return output
+
+
+def _aggregate_rows(game_rows: Mapping[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Sum already-scoped game results so context cannot leak across episodes."""
+    output = []
+    for definition in CAPABILITY_CATALOGUE:
+        rows = [next(row for row in game_rows[game]
+                     if row["capability_id"] == definition.capability_id)
+                for game in game_rows]
+        enabled = any(row["enabled"] for row in rows)
+        opportunities = sum(row["activation_opportunities"] for row in rows)
+        activations = sum(row["activations"] for row in rows)
+        successes = sum(row["successful_outputs"] for row in rows)
+        errors = sum(row["runtime_errors"] for row in rows)
+        evidence_types = sorted({kind for row in rows for kind in row.get("evidence_event_types", ())})
+        if not enabled:
+            status, reason = "DISABLED", "Configuration disables this capability."
+        elif activations == 0 and successes == 0 and errors == 0:
+            status = "NOT_EXERCISED"
+            reason = (f"Enabled with {opportunities} activation opportunities across configured games, "
+                      "but no matching activation was recorded in the authoritative trace.")
+        elif successes == 0:
+            status = "FAIL"
+            reason = (f"Activated {activations} times but produced no successful outputs; "
+                      f"{errors} runtime errors were recorded.")
+        else:
+            status = "PASS"
+            reason = (f"Produced {successes} successful outputs across {activations} activations; "
+                      f"{errors} runtime errors were recorded.")
+        if evidence_types:
+            reason += " Evidence: " + ", ".join(evidence_types[:5]) + "."
+        output.append({
+            "capability_id": definition.capability_id,
+            "capability": definition.name,
+            "enabled": enabled,
+            "activation_opportunities": opportunities,
+            "activations": activations,
+            "successful_outputs": successes,
+            "runtime_errors": errors,
+            "evidence_event_types": evidence_types,
             "status": status,
             "explanation": reason,
         })
@@ -437,13 +518,14 @@ def build_capability_health(events_by_episode: Mapping[str, list[dict[str, Any]]
     del results  # Trace evidence is authoritative; result snapshots can be bounded.
     games = [str(item) for item in (config.get("games") or ())]
     grouped = {game: _events_for_game(events_by_episode, game, games) for game in games}
-    all_events = [event for rows in grouped.values() for event in rows]
+    all_events = [event for rows in events_by_episode.values() for event in rows]
+    game_health = {game: _assess_rows(rows, config) for game, rows in grouped.items()}
     return {
         "catalogue_version": 1,
         "episodes": len(events_by_episode),
         "trace_events": len(all_events),
-        "games": {game: _assess_rows(rows, config) for game, rows in grouped.items()},
-        "aggregate": _assess_rows(all_events, config),
+        "games": game_health,
+        "aggregate": _aggregate_rows(game_health),
     }
 
 
@@ -465,7 +547,9 @@ def render_capability_health(health: Mapping[str, Any]) -> str:
         f"Catalogue v{health.get('catalogue_version', 'unknown')}; "
         f"{health.get('episodes', 0)} episodes and {health.get('trace_events', 0)} trace events assessed.", "",
         "PASS requires at least one trace-backed successful output. Enabled capabilities with no recorded "
-        "activation are NOT_EXERCISED; they are not treated as successful.", "",
+        "activation are NOT_EXERCISED; they are not treated as successful. Opportunity and activation "
+        "counts use the capability-specific trace events listed in each explanation; errors are counted "
+        "only when attributable to that capability.", "",
         "### Entire benchmark", ""]
     lines.extend(table(list(health.get("aggregate", []))))
     for game, rows in health.get("games", {}).items():

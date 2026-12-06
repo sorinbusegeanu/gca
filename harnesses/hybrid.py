@@ -3788,6 +3788,42 @@ class HybridHarness:
             before_action_selection=refresh_entity_candidates,
             select_action=not controller_owned_at_observation)
         writer = getattr(self, "trace_writer", None)
+        assessment_signal = getattr(self.explorer, "_last_signal", None)
+        if writer is not None and assessment_signal is not None:
+            assessed_features = self.explorer.assessor.last_features
+            feature_source_matches = bool(assessed_features is not None and
+                assessment_signal.new_evidence and
+                assessed_features.source_episode_id in (None, observation.episode_id) and
+                assessed_features.source_frame_id == assessment_signal.source_frame_id and
+                assessed_features.source_capture_monotonic_s is not None and
+                abs(assessed_features.source_capture_monotonic_s -
+                    assessment_signal.measured_at_monotonic_s) <= 1e-6)
+            writer.emit("cpu.visual_assessment", {
+                "state": "assessed" if feature_source_matches else "unavailable",
+                "observation_id": assessment_signal.observation_id,
+                "source_observation_id": observation.observation_id,
+                "source_frame_id": assessment_signal.source_frame_id,
+                "source_capture_timestamp_monotonic_s": assessment_signal.measured_at_monotonic_s,
+                "episode_id": observation.episode_id,
+                "new_evidence": bool(assessment_signal.new_evidence),
+                "confidence": assessment_signal.confidence,
+                "stagnated": assessment_signal.stagnated,
+                "visual_change": assessment_signal.visual_change,
+                "evidence": list(assessment_signal.evidence[:8]),
+                "features": ({
+                    "difference": assessed_features.difference,
+                    "changed_fraction": assessed_features.changed_fraction,
+                    "motion_x": assessed_features.motion_x,
+                    "motion_y": assessed_features.motion_y,
+                    "novelty": assessed_features.novelty,
+                    "scene_change": assessed_features.scene_change,
+                    "static": assessed_features.static,
+                    "repetitive": assessed_features.repetitive,
+                } if feature_source_matches else None),
+            }, elapsed_s=observation.t,
+                correlations={"observation_id": observation.observation_id,
+                    "frame_id": assessment_signal.source_frame_id,
+                    "episode_id": observation.episode_id})
         if writer is not None:
             for record in self.explorer._knowledge_events[-16:]:
                 event_id = str(record.get("event_id") or "")
@@ -7343,6 +7379,13 @@ class HybridHarness:
                     "action": {name: value for name, value in row.items()
                                if not str(name).startswith("_")},
                 })
+            predicted_track_ids = ({track_id for track_id, state in spatial_snapshot.entities.items()
+                if state.previous_position is not None and state.predicted_positions and
+                   (abs(state.velocity[0]) + abs(state.velocity[1]) > 1e-6)}
+                if spatial_snapshot is not None else set())
+            prediction_action_count = sum(
+                str(row.get("candidate_key", "")).startswith(("approach:", "avoid:")) and
+                str(row.get("track_id")) in predicted_track_ids for row in records)
             target_entities = [row for row in entities if str(row.get("semantic_role", "")).casefold()
                 in {"target", "resource", "interactable", "threat", "enemy", "hazard"}]
             if dynamic_candidates:
@@ -7385,14 +7428,7 @@ class HybridHarness:
                                                   for row in records),
                 "navigation_candidate_count": sum(str(row.get("candidate_key", "")).startswith("navigate:")
                                                    for row in records),
-                "prediction_action_count": sum(
-                    str(row.get("candidate_key", "")).startswith(("approach:", "avoid:")) and
-                    str(row.get("track_id")) in {
-                        track_id for track_id, state in (spatial_snapshot.entities.items()
-                            if spatial_snapshot is not None else ())
-                        if state.previous_position is not None and state.predicted_positions and
-                           (abs(state.velocity[0]) + abs(state.velocity[1]) > 1e-6)}
-                    for row in records),
+                "prediction_action_count": prediction_action_count,
                 "candidates": records,
                 "explorer_candidate_diagnostics": explorer_diagnostics,
                 "added_candidate_keys": sorted(dynamic_keys - candidate_keys_before),

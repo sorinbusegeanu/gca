@@ -391,6 +391,25 @@ def test_worker_recommendation_is_fresh_contextual_and_consumed_once():
     asyncio.run(scenario())
 
 
+def test_worker_trace_reports_adaptive_view_usage_for_capability_health():
+    async def scenario():
+        worker = TacticalWorker(TacticalConfig(enabled=True, adaptive_visual_input=True,
+            max_image_size=(768, 768)), _FakeClient())
+        events = []
+        worker.event_sink = lambda kind, payload: events.append((kind, payload))
+        worker.submit(_observation(), objective="reach the target", candidates=(),
+            entities=({"track_id": "target-1", "semantic_role": "target",
+                       "confidence": .9, "bbox": [200, 100, 240, 140]},))
+        await worker._task
+        request = next(payload for kind, payload in events if kind == "tactical.request")
+        assert request["adaptive_visual_input"] is True
+        assert request["visual_view_count"] == 2
+        assert request["crop_count"] == 1
+        assert request["visual_view_labels"][0] == "overview"
+        await worker.close()
+    asyncio.run(scenario())
+
+
 def test_structured_worker_resolves_candidate_alias_and_preserves_proposal_and_abstention_reason():
     async def scenario():
         client = _FakeClient(response='{"kind":"candidate","id":"2"}')
