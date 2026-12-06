@@ -13,6 +13,7 @@ from catalog.games import load_game
 from catalog.tasks import load_task
 from gca.benchmark import (
     _inference_mode_for_suite, build_results, parser, read_decision_metrics, select_cases,
+    select_validated_ds01_cases,
 )
 from gca.gga_benchmark import (_latest_observation, _macro_completion_status, _observation_events,
                                _execute_program, _release_inputs,
@@ -151,6 +152,19 @@ def test_task_selection_supports_exact_ids_and_suffixes() -> None:
     assert select_cases((GAMES[1],), ("03",)) == [(GAMES[1], "107_03")]
     with pytest.raises(ValueError, match="Unknown tasks"):
         select_cases((GAMES[0],), ("107_01",))
+
+
+def test_ds01_selection_uses_validated_task_ids_from_manifest(tmp_path):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"games": [
+        {"candidate_id": GAMES[0], "status": "validated",
+         "validation": {"task_id": "105_02"}},
+        {"candidate_id": GAMES[1], "status": "candidate",
+         "validation": {"task_id": "107_01"}},
+    ]}), encoding="utf-8")
+    assert select_validated_ds01_cases(manifest, [GAMES[0]]) == [(GAMES[0], "105_02")]
+    with pytest.raises(ValueError, match="Unknown validated DS-01 games"):
+        select_validated_ds01_cases(manifest, [GAMES[1]])
 
 
 def test_vlm_context_contains_only_public_game_and_task_fields() -> None:

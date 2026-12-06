@@ -75,6 +75,32 @@ def select_cases(games: Iterable[str], task_filter: Iterable[str] = ()) -> list[
     return cases
 
 
+def select_validated_ds01_cases(manifest_path: Path | None = None,
+                                games: Iterable[str] | None = None) -> list[tuple[str, str]]:
+    """Resolve registered DS-01 games to the task IDs in their validation records."""
+    path = manifest_path or ROOT / "datasets" / "browser_games_v1" / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    records = [row for row in manifest.get("games", [])
+               if row.get("status") == "validated"]
+    by_id = {str(row.get("candidate_id")): row for row in records}
+    requested = tuple(games) if games is not None else tuple(by_id)
+    if not requested:
+        raise ValueError("The validated DS-01 manifest contains no games.")
+    unknown = set(requested) - by_id.keys()
+    if unknown:
+        raise ValueError(f"Unknown validated DS-01 games: {', '.join(sorted(unknown))}")
+    cases: list[tuple[str, str]] = []
+    for game_id in requested:
+        validation = by_id[game_id].get("validation")
+        task_id = validation.get("task_id") if isinstance(validation, dict) else None
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ValueError(f"Validated DS-01 game {game_id!r} has no validation task_id.")
+        if task_id not in list_tasks(game_id):
+            raise ValueError(f"Validated DS-01 task {game_id}/{task_id} is missing from the task catalog.")
+        cases.append((game_id, task_id))
+    return cases
+
+
 def _numbers(value: Any) -> dict[str, float]:
     values: dict[str, float] = defaultdict(float)
 
@@ -322,24 +348,11 @@ async def _run(args: argparse.Namespace) -> int:
     baseline = load_baseline_config()
     dataset_suite = args.suite == "browser-dataset"
     if dataset_suite:
-        from tools.dataset.pipeline import DATASET, _read_json
-
-        prepared = [r for r in _read_json(DATASET / "candidates.json", [])
-                    if r.get("status") in {"prepared", "validated"}]
-        available = {r["candidate_id"] for r in prepared}
-        if not available:
-            raise ValueError("No prepared games are registered in the browser dataset")
-        games = tuple(value.strip() for value in (args.games or ",".join(sorted(available))).split(",") if value.strip())
-        missing = set(games) - available
-        if missing:
-            raise ValueError(f"Browser-dataset games are not prepared: {', '.join(sorted(missing))}")
-        cases = []
-        for game_id in games:
-            known = list_tasks(game_id)
-            if not known:
-                raise ValueError(f"No catalog tasks found for prepared game {game_id!r}.")
-            task_id = sorted(known)[0]
-            cases.extend((game_id, task_id, run_index) for run_index in range(args.runs))
+        games = tuple(value.strip() for value in (args.games or "").split(",") if value.strip())
+        selected_cases = select_validated_ds01_cases(games=games or None)
+        games = tuple(game_id for game_id, _task_id in selected_cases)
+        cases = [(game_id, task_id, run_index)
+                 for game_id, task_id in selected_cases for run_index in range(args.runs)]
     else:
         configured_games = tuple(
             game for members in baseline.get("games", {}).values() for game in members

@@ -28,6 +28,16 @@ def _positive_int(value: str) -> int:
     return parsed
 
 
+def _thread_count(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("threads must be a positive integer") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("threads must be a positive integer")
+    return parsed
+
+
 def _default_run_id(now: datetime | None = None) -> str:
     return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y%m%d_%H%M")
 
@@ -76,6 +86,10 @@ def _parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--duration", type=_positive_int, default=300,
                            help="episode duration in seconds (positive integer; default: 300)")
     benchmark.add_argument("--games", help="comma-separated official GGA game IDs; defaults to all four")
+    benchmark.add_argument("--extended", action="store_true",
+                           help="include the four official games and ten validated DS-01 games")
+    benchmark.add_argument("--threads", type=_thread_count, default=1,
+                           help="maximum concurrent game episodes (default: 1)")
     benchmark.add_argument("--list-games", action="store_true",
                            help="list official GGA game IDs and names, then exit")
     benchmark.add_argument("--artifact-profile", choices=("lean", "diagnostic"), default="lean",
@@ -135,6 +149,99 @@ def _analyse_with_log(artifacts: Path, *, references: list[Path], model: str,
             reasoning=reasoning, timeout_s=timeout_s, **options)
 
 
+def _merge_extended_results(official: dict, ds01: dict, ds_cases: list[tuple[str, str]],
+                            threads: int, duration_s: int) -> dict:
+    """Combine official and DS-01 episode rows while retaining their group identities."""
+    from catalog.tasks import load_task
+    from gca.gga import OFFICIAL_GAME_ORDER
+
+    official_runs = official.get("runs", [])
+    ds_rows = ds01.get("tasks", [])
+    expected_ds = {(game_id, task_id) for game_id, task_id in ds_cases}
+    ds_by_seed: dict[int, dict[tuple[str, str], dict]] = {}
+    for row in ds_rows:
+        ds_by_seed.setdefault(int(row.get("seed", 67)), {})[(row["game_id"], row["task_id"])] = row
+    merged_runs = []
+    for index, official_run in enumerate(official_runs):
+        seed = int(official_run.get("seed", 67 + index))
+        game_rows = [dict(row) for row in official_run.get("games", [])]
+        for game_id, task_id in ds_cases:
+            source = ds_by_seed.get(seed, {}).get((game_id, task_id))
+            if source is None:
+                source = next((rows.get((game_id, task_id)) for rows in ds_by_seed.values()
+                               if rows.get((game_id, task_id)) is not None), None)
+            source = source or {}
+            task = load_task(game_id, task_id)
+            normalized = source.get("normalized_score")
+            game_rows.append({
+                "game_id": game_id, "task_id": task_id, "title": game_id,
+                "status": "complete" if source.get("execution_status") == "complete" else "error",
+                "raw_score": source.get("score"),
+                "normalized_score": (float(normalized) / 100.0 if isinstance(normalized, (int, float)) else None),
+                "score_estimated": False, "score_source": "registered_task_evaluator",
+                "task_completed": source.get("task_completed"), "outcome": source.get("outcome"),
+                "duration_s": source.get("duration_s"),
+                "model_calls": (source.get("model_metrics") or {}).get("calls", 0),
+                "tokens": (source.get("model_metrics") or {}).get("tokens", {}),
+                "execution_errors": int(source.get("execution_status") != "complete"),
+                "decision_timeouts": 0,
+                "normalization": {"start": task.task_start_score_field,
+                                  "target": task.task_target_score_field},
+                "recording": source.get("recording", {}), "error": source.get("error"),
+            })
+        merged_runs.append({**official_run, "games": game_rows})
+    games = list(OFFICIAL_GAME_ORDER) + [game_id for game_id, _ in ds_cases]
+    group_rows = {"official_four": [], "ds01_ten": [], "all_selected": []}
+    for run in merged_runs:
+        by_id = {row["game_id"]: row for row in run["games"]}
+        group_rows["official_four"].append([by_id[g] for g in OFFICIAL_GAME_ORDER if g in by_id])
+        group_rows["ds01_ten"].append([by_id[g] for g, _ in ds_cases if g in by_id])
+        group_rows["all_selected"].append([by_id[g] for g in games if g in by_id])
+    def group_summary(rows_by_run):
+        rows = [row for run in rows_by_run for row in run]
+        scored = [row for row in rows if isinstance(row.get("normalized_score"), (int, float))]
+        return {"attempted": len(rows), "scored": len(scored),
+                "coverage": len(scored) / len(rows) if rows else 0.0,
+                "mean_normalized_score": (sum(row["normalized_score"] for row in scored) / len(scored)
+                                          if scored else None)}
+    base_config = dict(official.get("config") or {})
+    base_config.update({"benchmark_scope": "extended_14_game", "games": games,
+        "threads": threads, "ds01_task_ids": {game: task for game, task in ds_cases},
+        "benchmark_groups": {key: group_summary(value) for key, value in group_rows.items()},
+        "ds01_normalization": {game: {"task_id": task,
+            "start": load_task(game, task).task_start_score_field,
+            "target": load_task(game, task).task_target_score_field} for game, task in ds_cases},
+        "duration_s_per_game": duration_s, "runs": len(merged_runs),
+        "runtime_by_group": {"official_four": "official_gga_runner", "ds01_ten": "registered_task_evaluator"}})
+    total_rows = [row for run in merged_runs for row in run["games"]]
+    scored_rows = [row for row in total_rows if isinstance(row.get("normalized_score"), (int, float))]
+    return {"schema_version": 2, "status": "complete" if all(
+            len(run["games"]) == len(games) and all(row.get("status") == "complete" for row in run["games"])
+            for run in merged_runs) else "partial",
+        "config": base_config, "runs": merged_runs,
+        "aggregate_score": sum(row["normalized_score"] for row in scored_rows) / len(games)
+            if scored_rows else None,
+        "scoring_coverage": {"scored": len(scored_rows), "total": len(total_rows)},
+        "group_aggregates": base_config["benchmark_groups"],
+        "metrics": {"model_calls": sum(int(row.get("model_calls", 0) or 0) for row in total_rows),
+                    "execution_errors": sum(int(row.get("execution_errors", 0) or 0) for row in total_rows),
+                    "decision_timeouts": sum(int(row.get("decision_timeouts", 0) or 0) for row in total_rows)}}
+
+
+def _extended_markdown(results: dict) -> str:
+    lines = ["# Extended 14-game ABTI Benchmark", "",
+        f"- Status: `{results['status']}`", f"- Threads: `{results['config']['threads']}`",
+        f"- Aggregate score: `{results['aggregate_score']}`", "", "## Group coverage", "",
+        "| Group | Scored | Attempted | Coverage | Mean normalized score |", "|---|---:|---:|---:|---:|"]
+    for group, values in results["group_aggregates"].items():
+        lines.append(f"| {group} | {values['scored']} | {values['attempted']} | {values['coverage']:.3f} | {values['mean_normalized_score']} |")
+    lines.extend(["", "## Game scores", "", "| Game | Task | Raw | Normalized | Status |", "|---|---|---:|---:|---|"])
+    for run in results["runs"]:
+        for row in run["games"]:
+            lines.append(f"| {row['game_id']} | {row.get('task_id', '—')} | {row.get('raw_score')} | {row.get('normalized_score')} | {row.get('status')} |")
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "benchmark" and args.list_games:
@@ -154,14 +261,17 @@ def main(argv: list[str] | None = None) -> int:
                    refresh_classification=args.refresh_classification, rerun_issues=tuple(args.rerun_issue),
                    report_label=args.report_label)
     if args.command == "benchmark":
+        if args.extended and args.games:
+            raise SystemExit("--games cannot be combined with --extended")
         if args.runs <= 0:
             raise ValueError("--runs must be positive")
         run_id = args.run_id or _default_run_id()
         output = (args.output or ROOT / "data" / "experiments" / args.version / run_id).resolve()
+        official_output = output / "official" if args.extended else output
         reasoning_effort = "low" if args.version == "V8.1e" else "medium"
         command = [sys.executable, "-m", "gca.benchmark", "--suite", "gga-practice", "--agent", "hybrid",
             "--model", "gpt-6-luna", "--reasoning-effort", reasoning_effort, "--seed", "67", "--runs", str(args.runs),
-            "--duration-s", str(args.duration), "--benchmark-version", args.version, "--output", str(output),
+            "--duration-s", str(args.duration), "--benchmark-version", args.version, "--output", str(official_output),
             "--run-id", run_id, "--artifact-profile", args.artifact_profile,
             "--runtime", args.runtime]
         if args.games:
@@ -174,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
             if unknown_games:
                 raise SystemExit(f"Unknown GGA practice games: {', '.join(sorted(unknown_games))}")
             command.extend(["--games", ",".join(selected_games)])
+        command.extend(["--workers", str(args.threads)])
         if args.hybrid_config:
             command.extend(["--hybrid-config", args.hybrid_config])
         if args.objective_reward_mode is not None:
@@ -225,16 +336,48 @@ def main(argv: list[str] | None = None) -> int:
             failure_log.write_text(benchmark_output, encoding="utf-8")
             print(f"ABTI benchmark failed (exit {done.returncode}); details: {failure_log}", file=sys.stderr)
             return done.returncode
-        config_path = output / "config.json"
+        config_path = official_output / "config.json"
         if config_path.is_file():
             config = json.loads(config_path.read_text(encoding="utf-8"))
             profile = Path(config.get("model_profile_path") or "")
             if profile.is_file():
-                archived = output / "abti" / "model_profile.yaml"
+                archived = official_output / "abti" / "model_profile.yaml"
                 archived.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(profile, archived)
-                config["model_profile_artifact"] = str(archived.relative_to(output))
+                config["model_profile_artifact"] = str(archived.relative_to(official_output))
                 config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        if args.extended:
+            from gca.benchmark import select_validated_ds01_cases
+            ds_cases = select_validated_ds01_cases()
+            ds_output = output / "ds01"
+            ds_command = [sys.executable, "-m", "gca.benchmark", "--suite", "browser-dataset",
+                "--model", "gpt-6-luna", "--reasoning-effort", "medium", "--seed", "67",
+                "--runs", str(args.runs), "--duration-s", str(args.duration),
+                "--workers", str(args.threads), "--games", ",".join(game for game, _ in ds_cases),
+                "--output", str(ds_output), "--run-id", f"{run_id}-ds01"]
+            ds_log = output / "ds01.benchmark.log"
+            with ds_log.open("w", encoding="utf-8") as process_log:
+                process = subprocess.Popen(ds_command, cwd=ROOT, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
+                assert process.stdout is not None
+                for line in process.stdout:
+                    process_log.write(line)
+                    process_log.flush()
+                    if line.startswith("[") and "] " in line:
+                        print(line, end="", flush=True)
+                ds_returncode = process.wait()
+            if ds_returncode:
+                print(f"DS-01 benchmark failed (exit {ds_returncode}); details: {ds_log}", file=sys.stderr)
+                return ds_returncode
+            official_results = json.loads((official_output / "results.json").read_text(encoding="utf-8"))
+            ds_results = json.loads((ds_output / "results.json").read_text(encoding="utf-8"))
+            merged = _merge_extended_results(official_results, ds_results, ds_cases,
+                                             args.threads, args.duration)
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "config.json").write_text(json.dumps(merged["config"], indent=2) + "\n", encoding="utf-8")
+            (output / "results.json").write_text(json.dumps(merged, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            (output / "results.md").write_text(_extended_markdown(merged), encoding="utf-8")
+            benchmark_output += "\n" + ds_log.read_text(encoding="utf-8")
         refs = args.reference or _references(args.version, duration_s=args.duration)
         (output / "abti").mkdir(parents=True, exist_ok=True)
         (output / "abti" / "benchmark.log").write_text(benchmark_output, encoding="utf-8")

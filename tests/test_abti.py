@@ -1345,6 +1345,39 @@ def test_abti_cli_duration_requires_positive_integer():
     assert abti_cli._parser().parse_args(["benchmark", "--duration", "600"]).duration == 600
 
 
+def test_abti_cli_extended_scope_and_thread_defaults():
+    defaults = abti_cli._parser().parse_args(["benchmark"])
+    assert defaults.extended is False
+    assert defaults.threads == 1
+    selected = abti_cli._parser().parse_args(["benchmark", "--extended", "--threads", "3"])
+    assert selected.extended is True
+    assert selected.threads == 3
+    with pytest.raises(SystemExit):
+        abti_cli._parser().parse_args(["benchmark", "--threads", "0"])
+    with pytest.raises(SystemExit):
+        abti_cli.main(["benchmark", "--extended", "--games", "off_line"])
+
+
+def test_extended_results_keep_ds01_scores_and_group_coverage():
+    from gca.gga import OFFICIAL_GAME_ORDER
+    official = {"config": {"model": "gpt-6-luna"}, "runs": [{"run_id": "r1", "seed": 67,
+        "games": [{"game_id": game, "status": "complete", "raw_score": 1,
+                   "normalized_score": .5, "score_estimated": False}
+                  for game in OFFICIAL_GAME_ORDER]}]}
+    ds01 = {"tasks": [{"game_id": "5899365_earth-defender_58cbe54c",
+        "task_id": "5899365_01", "seed": 67, "execution_status": "complete",
+        "score": 250, "normalized_score": 50.0, "task_completed": False,
+        "model_metrics": {"calls": 2}, "recording": {}}]}
+    merged = abti_cli._merge_extended_results(official, ds01,
+        [("5899365_earth-defender_58cbe54c", "5899365_01")], 2, 30)
+    row = merged["runs"][0]["games"][-1]
+    assert row["raw_score"] == 250
+    assert row["normalized_score"] == .5
+    assert row["normalization"] == {"start": 0.0, "target": 500.0}
+    assert merged["group_aggregates"]["ds01_ten"]["scored"] == 1
+    assert merged["config"]["threads"] == 2
+
+
 @pytest.mark.parametrize("command", ["benchmark", "analyse"])
 @pytest.mark.parametrize("override", [False, True])
 def test_abti_cli_passes_investigation_model_and_reasoning(tmp_path, monkeypatch, command, override):
