@@ -962,8 +962,13 @@ def _benchmark_report(data: dict[str, Any]) -> str:
             value = row.get(key)
             lines.append(f"- {key}: `{json.dumps(value, sort_keys=True) if value is not None else 'N/A'}`")
         lines.append("")
-    aggregate_label = ("Selected-game mean (custom subset)" if
-        config.get("benchmark_scope") == "custom_game_subset" else "Official aggregate")
+    aggregate_label = ("Extended 14-game aggregate" if config.get("benchmark_scope") == "extended_14_game" else
+        "Selected-game mean (custom subset)" if config.get("benchmark_scope") == "custom_game_subset" else "Official aggregate")
+    if config.get("benchmark_scope") == "extended_14_game":
+        lines += ["", "## Extended scope coverage", "",
+            "| Group | Scored | Attempted | Coverage | Mean normalized score |", "|---|---:|---:|---:|---:|"]
+        for group, values in (config.get("benchmark_groups") or {}).items():
+            lines.append(f"| {group} | {values.get('scored')} | {values.get('attempted')} | {values.get('coverage')} | {values.get('mean_normalized_score')} |")
     lines += ["", f"{aggregate_label}: **{benchmark.get('aggregate_score','N/A')}**; scoring coverage `{benchmark.get('scoring_coverage','N/A')}`.", "",
         "## Performance and inference", "", "| Metric | Value |", "|---|---|"]
     for key in ("latency_s","effective_actions","effective_actions_per_s","model_calls","tokens","execution_errors","decision_timeouts","episodes","duration_s"):
