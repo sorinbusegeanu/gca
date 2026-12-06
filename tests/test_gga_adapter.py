@@ -3,12 +3,15 @@ from __future__ import annotations
 import io
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from harnesses.cpu.adaptive_explorer import AdaptiveExplorer, ExplorerConfig
 from tools.gga_runtime import discover_official_gga_runtime
 from agents.gga_adapter import (GGAAgentAdapter, canonical_actions_to_gga,
                                 observation_to_harness)
+from gca.benchmark import parser as benchmark_parser
+from gca.gga_benchmark import _version_execution_profile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +43,13 @@ def test_official_observation_converts_with_history_timestamps_and_no_evaluator_
     )
 
     mapped = observation_to_harness(obs, runtime=runtime, episode_id="episode-a",
-                                   screenshot_root=tmp_path)
+                                   screenshot_root=tmp_path,
+                                   last_execution={
+                                       "tool": "sequence", "execution_id": "exec-7",
+                                       "controller_id": "cpu", "candidate_id": "candidate-1",
+                                       "observation_id": "episode-a:20",
+                                       "canonical_actions": [{"action": "set_keys", "keys": ["w"]}],
+                                   })
 
     assert mapped.observation_id == "episode-a:24"
     assert mapped.episode_id == "episode-a"
@@ -54,9 +63,13 @@ def test_official_observation_converts_with_history_timestamps_and_no_evaluator_
     assert "score" not in mapped.public_info
     assert "evaluator_state" not in mapped.public_info
     assert mapped.public_info["description"] == "Move with WASD."
+    assert mapped.action_outcome.actions == ({"action": "set_keys", "keys": ["w"]},)
+    assert mapped.action_outcome.input_events[0]["execution_id"] == "exec-7"
 
 
-def test_adapter_returns_real_official_action_and_supports_multiple_games():
+def test_adapter_returns_real_official_action_and_supports_multiple_games(tmp_path, monkeypatch):
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "adapter-test")
     runtime = discover_official_gga_runtime(project_root=ROOT).activate()
     protocol = runtime.protocol
     explorer = AdaptiveExplorer(ExplorerConfig(seed=7))
@@ -81,6 +94,10 @@ def test_adapter_returns_real_official_action_and_supports_multiple_games():
     assert adapter.episode_id != first_episode_id
     assert adapter.current_game_id == "second-game"
     adapter.close()
+    assert (tmp_path / "traces" / "episodes" / "adapter-test_first-game" /
+            "trace_metrics.json").is_file()
+    assert (tmp_path / "traces" / "episodes" / "adapter-test_second-game" /
+            "trace_metrics.json").is_file()
 
 
 def test_official_protocol_rejects_invalid_adapter_action():
@@ -116,6 +133,36 @@ def test_canonical_action_sequences_are_validated_by_official_runtime():
     protocol.validate(held.tool, held.params, 320, 200)
 
 
+def test_typed_text_is_compiled_to_official_key_sequence():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+
+    typed = canonical_actions_to_gga(
+        [{"action": "type", "text": "A! 2\n"}],
+        runtime=runtime, width=320, height=200)
+
+    assert typed.tool == "sequence"
+    runtime.protocol.validate(typed.tool, typed.params, 320, 200)
+    steps = typed.params["steps"]
+    assert steps[:4] == [
+        {"keys": ["a", "Shift"], "buttons": [], "duration_ms": 50},
+        {"keys": ["1", "Shift"], "buttons": [], "duration_ms": 50},
+        {"keys": ["Space"], "buttons": [], "duration_ms": 50},
+        {"keys": ["2"], "buttons": [], "duration_ms": 50},
+    ]
+    assert steps[4]["keys"] == ["Enter"]
+    assert steps[-1]["keys"] == []
+
+
+def test_scroll_inside_program_is_rejected_instead_of_silently_dropped():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+
+    with pytest.raises(ValueError, match="scroll.*cannot be represented"):
+        canonical_actions_to_gga(
+            [{"action": "press_key", "key": "ArrowDown", "duration": 0.1},
+             {"action": "scroll", "x": 100, "y": 80, "delta_y": 100}],
+            runtime=runtime, width=320, height=200)
+
+
 def test_submission_routing_uses_official_starter_solver_source():
     runtime = discover_official_gga_runtime(project_root=ROOT).activate()
     from agents.gga_starter_specialists import factory
@@ -131,3 +178,36 @@ def test_submission_routing_uses_official_starter_solver_source():
     action = solver.step(obs, runtime.protocol.tools(512, 512))
     assert isinstance(action, runtime.protocol.Action)
     runtime.protocol.validate(action.tool, action.params, 512, 512)
+
+
+def test_official_agent_loader_imports_and_invokes_shared_adapter(tmp_path, monkeypatch):
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    config_path = tmp_path / "agent.json"
+    config_path.write_text('{"agent_kind":"cpu-explorer","seed":67}', encoding="utf-8")
+    monkeypatch.setenv("GCA_GGA_AGENT_CONFIG", str(config_path))
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+
+    worker = runtime.import_module("gga.agent_worker")
+    agent = worker.load_agent(str(ROOT / "agents" / "gga_adapter.py"))
+    try:
+        observation = runtime.protocol.Observation(
+            image=_jpeg(), elapsed_s=0.0,
+            info={"game_id": "unfamiliar", "description": "Move with arrow keys.",
+                  "controls": "Use arrow keys.", "width": 320, "height": 200,
+                  "remaining_s": 10.0, "fps": 20, "grid_frames": 4}, frame=0)
+        action = agent.step(observation, runtime.protocol.tools(320, 200))
+        assert isinstance(action, runtime.protocol.Action)
+        runtime.protocol.validate(action.tool, action.params, 320, 200)
+    finally:
+        agent.close()
+
+
+def test_v9_profile_and_benchmark_default_select_the_pinned_official_runtime():
+    profile = _version_execution_profile("V9")
+    args = benchmark_parser().parse_args([
+        "--suite", "gga-practice", "--benchmark-version", "V9", "--dry-run",
+    ])
+
+    assert profile["runtime"] == "official-kaggle-gga"
+    assert profile["model"] == "gpt-6-luna"
+    assert args.runtime == "official"

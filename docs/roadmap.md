@@ -1,6 +1,6 @@
-# GCA Development Roadmap — Revision 2.19
+# GCA Development Roadmap — Revision 2.20
 
-**Revision date:** 2026-12-04
+**Revision date:** 2026-12-06
 **Status:** Authoritative development roadmap  
 **Supersedes:** Revision 2.0 and revision 1.0; prior revisions are preserved in `roadmap-revision-1.0.md` and Git history.
 
@@ -29,6 +29,7 @@
 | 2.17 | 2026-12-04 | Records the V8.8.7 four-game benchmark and ABTI evidence, including tactical-server fallback, objective timing failures, indicator measurement gaps, and the post-run response-provenance correction. |
 | 2.18 | 2026-12-04 | Adds V8.8.8 structured tactical proposals, adaptive multi-view input, contextual authority and outcome learning; adds ABTI checks for tactical stage latency and actual decision influence. |
 | 2.19 | 2026-12-04 | Adds V8.8.9 corrective work for repeated CPU action cancellation, lifecycle confirmation, objective indicator measurement, tactical outcome exploration and full-trace ABTI reconciliation. Unit validation is complete; gameplay validation was deliberately not rerun. |
+| 2.20 | 2026-12-06 | Reassigns V9 to official Kaggle GGA runtime integration and a shared Kaggle/local agent adapter; moves spatial/world modelling to V10, persistent skills to V11 and policy optimization to V12. Keeps prior benchmark/version identities immutable. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 
@@ -98,9 +99,10 @@ Historical scores below are official normalized aggregates unless marked otherwi
 | V8.8.7 | Strategic objective initialization and guidance management | Four-game benchmark and ABTI completed; provisional goals and guidance influence were observed, but objective indicators produced no valid attributed learning. Tactical server was unavailable, so comparison with operational V8.8.5 is historical only. Post-run alias/partial-validation correction is unit-tested (`experiments/V8.8.7.md`). |
 | V8.8.8 | Tactical proposals, adaptive visual evidence and outcome-calibrated authority | Implemented and evaluated in matched 4/4 runs. A scored 0.053836, B 0.052586 and C 0.034339. B/C produced few confirmed dispatches and no attributed outcome events; C warmup failed before endpoint recovery and reported unexplained Cavebots execution errors. Tactical benefit is not demonstrated; see `experiments/V8.8.8.md`. |
 | V8.8.9 | Restore gameplay execution and correct evidence accounting | Implemented; 740 unit tests pass. Benchmark validation intentionally pending. Historical V8.8.8 traces confirmed 5,984 stagnation-driven trial ends in A, near-total cancellation of action executions, zero active lifecycle time and zero objective measurements. See `experiments/V8.8.9.md`. |
-| V9 | Spatial understanding and world modelling | Planned; F2/F3, extends reusable perception foundations. |
-| V10 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3–V9. |
-| V11 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V10 capabilities. |
+| V9 | Official Kaggle GGA runtime integration | Adapter and ABTI path implemented and protocol-tested against the pinned runtime; gameplay validation pending owner authorization. |
+| V10 | Spatial understanding and world modelling | Planned; F2/F3, builds on validated observation and execution semantics. |
+| V11 | Persistent skills and cross-game reuse | Planned; F4/F6/F9, builds on V8.3 and V10. |
+| V12 | Performance and policy optimization | Planned; F5/F8/F9, builds on measured V8–V11 capabilities. |
 
 ## Development and validation gates
 
@@ -438,43 +440,33 @@ For planned capabilities, each initiative must additionally:
 - **Implementation evidence:** V8.8.8 trace reconstruction found 5,984 `sustained_stagnation` trial ends in A; 5,955 of 5,971 terminal action executions were canceled, with 16 completed. All four games recorded zero confirmed active gameplay and no indicator measurements/rewards. ABTI read `hybrid.cpu_action` although the actual selected action was at the decision payload's top level, and bounded tactical metrics hid decisions present in the trace.
 - **Validation status:** Focused deterministic regressions and the complete unit suite validate code paths. Per owner instruction, no benchmark was rerun. Therefore restored gameplay control, lifecycle time, objective reward attribution, tactical effectiveness, score impact and runtime latency remain unverified. The historical Cavebots error/result mismatch cannot be reconstructed from missing trace events; new cancellation reasons improve future evidence.
 
-### V9 — Spatial understanding and world modelling (F2/F3)
+### V9 — Official Kaggle GGA runtime integration (F1–F9 execution foundation)
+
+- **Hypothesis:** Running the same GCA `Agent.step(obs, tools)` adapter under the official GGA local runner and Kaggle inference server will remove gameplay-semantic drift from local ABTI and make benchmark results representative of the future submission path.
+- **Scope:** Pin the official runtime source/API, use its observation/action types, browser, lockstep clock, action-program lifecycle and scoring. Provide a shared adapter that dynamically builds GCA context from public game descriptions, controls, viewport and tools; keeps asynchronous GCA workers alive behind the synchronous agent API; and exposes `gca-only` and starter-specialist `submission` routing. Make the official local runner the default ABTI path and keep the prior GCA browser runner selectable for migration comparison.
+- **Runtime pin:** Kaggle starter notebook `docs/gga-starter.ipynb`; public harness revision `5069720c6bd5b522081fedc2257be4952b14ae92`, described as `v0.1.3-266-g5069720`; protocol API `1.3`. The 1.1 GB local checkout is provided as `official_kaggle_gga/` or `GCA_GGA_RUNTIME_PATH` and excluded from Git; `catalog/gga_runtime.json` records the pin.
+- **Routing:** `gca-only` is the default across all games. `submission` routes the four published IDs to the original starter solvers and other IDs to GCA. Solver source is retained from the starter notebook with its credits; it is imported lazily.
+- **Acceptance:** Automated tests use the pinned runtime's real Observation, Action, tool schemas, validator and starter solver. The local official runner completes all four public games with a single Agent per standard run; action and observation semantics agree with API 1.3; evaluator-only score state never enters the adapter; run artifacts record runtime identity. Compare with the legacy path using shared game/model settings and report non-comparable metrics. Gameplay acceptance requires an explicitly authorized run.
+- **Current status:** Adapter, official runtime discovery/pinning and default ABTI selection are implemented. Protocol and adapter regressions pass. No gameplay episode or live inference was run in this migration, so score, browser startup, measured latency, SGLang/controller operation and Kaggle packaging remain unvalidated. Kaggle's Python/runtime environment may differ from this repository's Python >=3.15 environment; cross-interpreter packaging is an open compatibility gap.
+
+### V10 — Spatial understanding and world modelling (F2/F3)
 
 - **Scope:** Build game-independent image algorithms for interface/object detection, position, movement, appearance and state; track multiple entities; model spatial relationships, obstacles and navigable regions; maintain confidence/provenance-aware episode-local world state; update from screenshots and actual action effects; discover and reuse visual algorithms across games.
-- **Dependencies:** V8.1 visual signatures, V8.2 indicators, V8.3 action context and V8.4 tracking/control primitives; V6.5 trace artifacts.
+- **Dependencies:** V8.1 visual signatures, V8.2 indicators, V8.3 action context and V8.4 tracking/control primitives; V6.5 trace artifacts; validated V9 observation semantics.
 - **Acceptance:** Annotated multi-game fixtures establish detection/tracking precision, recall, ID stability, state consistency, coordinate transforms and p95 processing time within the decision budget. Demonstrate transfer to games not used for tuning; evaluator fields remain isolated.
-- **Prototype overlap:** Shared segmentation, connected components, bounded screenshot caching, resolution transforms, centroid tracking and reactive path helpers already exist. General discovery/configuration and cross-game validation remain open.
+- **Prototype overlap:** Shared segmentation, connected components, bounded screenshot caching, resolution transforms, centroid tracking and reactive path helpers exist; general discovery/configuration and cross-game validation remain open.
 
-### V10 — Persistent skills and cross-game reuse (F4/F6/F9)
+### V11 — Persistent skills and cross-game reuse (F4/F6/F9)
 
 - **Scope:** Persist validated mechanics, action sequences, macros, controllers and visual skills with provenance, applicability, controls, expected outcomes, confidence and performance. Retrieve, adapt and compose relevant skills for unfamiliar games; maintain versioning, expiry and correction paths; prevent unsupported knowledge transfer.
-- **Dependencies:** V8.3 validated mechanics and contextual learning, V8.4 execution programs, V8.5 controller assessment and V9 world models.
+- **Dependencies:** V8.3 validated mechanics and contextual learning, V8.4 execution programs, V8.5 controller assessment and V10 world models.
 - **Acceptance:** Held-out evaluation reports retrieval precision, adaptation success/cost, execution reliability, objective progress, score and negative transfer against a no-library baseline. Entries remain testable, bounded and removable without affecting unrelated skills.
 
-### V11 — Performance and policy optimization (F5/F8/F9)
+### V12 — Performance and policy optimization (F5/F8/F9)
 
 - **Scope:** Optimize controller parameters, action policies, strategic intervention and exploration/exploitation using accumulated objective evidence. Transfer only demonstrated applicable skills, evaluate positive and negative transfer, refine the skill library, and measure learning efficiency and competition readiness. Model training remains outside this roadmap.
-- **Dependencies:** Validated V8.2–V10 rewards, contextual learning, strategy/controller selection, spatial models and persistent skills.
+- **Dependencies:** Validated V8.2–V11 rewards, contextual learning, strategy/controller selection, spatial models and persistent skills.
 - **Acceptance:** Paired held-out comparisons report score distributions, objective progress, transfer frequency, learning efficiency, coverage, reliability and runtime cost. Demonstrate repeatable aggregate benefit without material per-game regressions and preserve offline competition execution.
-
-### V9 — Reusable visual algorithms and structured world modelling (F2/F3)
-
-- **Scope:** Build reusable screenshot algorithms; detect interface elements/entities; extract position, movement, appearance and state; track them over time; represent spatial relations, obstacles and navigable regions; maintain confidence/provenance-aware world state; update from screenshots and actual effects; use strategic reasoning/runtime development to discover reusable algorithms; integrate them into CPU and strategy.
-- **Dependencies:** V8.1 bounded visual signatures; V8.0 objective/resource representation; V8.2 progress indicators; V8.6 observed mechanics; V6.5 trace and screenshot artifacts.
-- **Acceptance:** A shared, game-independent visual component passes annotated multi-game fixture tests for detection/tracking/state updates and uncertainty/provenance. Report per-task precision/recall, ID switches/state consistency and p95 processing latency within the allocated 200 ms decision budget. Demonstrate reuse on games not used to develop the component; no evaluator fields enter the model.
-- **Prototype overlap:** Shared color segmentation, connected components, bounded screenshot caching, observation resolution transforms, a confidence-bearing centroid tracker, and a pure reactive path-step primitive now exist under `harnesses/cpu/`. They are foundations only: visual descriptions are not generally discovered/configured from saved game labels, dynamic entities do not yet feed the CPU candidate set, and acceptance evidence remains open.
-
-### V10 — Reusable mechanics and controller library (F4/F6)
-
-- **Scope:** Consolidate validated mechanics, macros and closed-loop controllers into versioned entries with applicability, observation/control requirements and expected outcomes; retrieve, adapt and compose for unfamiliar games; record reliability/performance; refine from benchmark evidence.
-- **Dependencies:** V8.4 macro/controller contracts, V8.6 validated mechanics, V8.8 controller selection, V9 world/entity representations.
-- **Acceptance:** Library entries include provenance, tests and bounded applicability. On held-out games, report retrieval precision, adaptation success/cost, execution reliability and score/objective progress against no-library baselines. Invalid or unsupported entries are rejected and removable without affecting unrelated skills.
-
-### V11 — Controller optimization and cross-game skill transfer (F9)
-
-- **Scope:** Tune controller policies using observed outcomes; retain successful strategy/skills; transfer only applicable knowledge across related games; adapt through current observations/rewards; assess transfer; balance exploration/exploitation; refine library; evaluate on development, validation and held-out sets. Model training stays outside this roadmap.
-- **Dependencies:** V8.2 reward signal, V8.3 learning, V8.8 selection, V9 world model and V10 validated library.
-- **Acceptance:** Predefined held-out evaluation compares transfer-enabled and no-transfer baselines with paired game/seed controls. Report positive/negative transfer frequency, learning efficiency, score and objective progress, coverage and reliability. Demonstrate repeatable aggregate benefit without a material held-out regression; preserve offline competition compatibility.
 
 ## Milestone migration from revision 1.0 to revision 2.0
 
@@ -506,7 +498,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. New canonical development uses V8.8.7; ABTI's default version follows the central benchmark profile constant.
+Completed run labels and experiment identities remain immutable. V9 is registered as an explicit official-runtime migration profile; the existing unversioned benchmark label remains V8.8.9 until V9 receives gameplay validation. ABTI's default version follows the central benchmark profile constant.
 
 ## Roadmap-aware ABTI and progression
 
@@ -514,7 +506,7 @@ ABTI distinguishes **DEFECT** (incorrect existing behavior), **CAPABILITY_GAP** 
 
 Current V8.1 evidence remains in [`abti-issues.md`](abti-issues.md): V81-01 is implemented pending benchmark verification; V81-02 and V81-03 remain under investigation; V81-05 lifecycle progression and V81-06 rejection effectiveness remain progression blockers until their documented acceptance criteria are demonstrated. Their stable IDs and original evidence are preserved. ABTI may propose associations and target versions but does not edit this roadmap, change blocker status or approve scope. Project-owner review is required for roadmap changes.
 
-New ABTI classifications should associate evidence with the narrowest applicable milestone: V8.2 objective reward extraction; V8.3 contextual action learning and mechanics experiments; V8.4 sustained/reactive execution; V8.5 strategy and controller selection; V9 spatial/world modelling; V10 persistent cross-game skills; V11 performance/policy optimization. If a finding is a current defect, retain the current-version correction target and record a later milestone only as a dependency or follow-on capability.
+New ABTI classifications should associate evidence with the narrowest applicable milestone: V8.2 objective reward extraction; V8.3 contextual action learning and mechanics experiments; V8.4 sustained/reactive execution; V8.5 strategy and controller selection; V9 official runtime compatibility; V10 spatial/world modelling; V11 persistent cross-game skills; V12 performance/policy optimization. If a finding is a current defect, retain the current-version correction target and record a later milestone only as a dependency or follow-on capability.
 
 ## Independent workstreams
 

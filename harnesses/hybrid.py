@@ -16,6 +16,8 @@ import json
 import logging
 import math
 import re
+import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -2340,6 +2342,122 @@ class HybridHarness:
         if len(eligible) < 2:
             return None
         previous, latest = eligible[-2:]
+        source_id = str(getattr(observation, "observation_id", "") or "")
+
+        # OCR can label the pre-input title frame as `title` after the start
+        # key has already been dispatched. If the current image differs
+        # materially from the most recent certain title source, and lifecycle
+        # verification is waiting for that dispatch, let discovery inspect the
+        # new screen while ordinary lifecycle verification continues.
+        manager = getattr(self, "lifecycle_manager", None)
+        try:
+            dispatch_s = float(getattr(manager, "_last_dispatch_monotonic_s", None))
+        except (TypeError, ValueError, OverflowError):
+            dispatch_s = float("nan")
+        dispatch_age = current_capture - dispatch_s
+        if (manager is not None and getattr(manager, "_awaiting_transition", False) and
+                math.isfinite(dispatch_s) and -.001 <= dispatch_age <= 3.0):
+            title_sources = []
+            for row in source_rows:
+                if not isinstance(row, dict) or row.get("state") != "title":
+                    continue
+                if (row.get("source_episode_id") != observation.episode_id or
+                        row.get("source_scene_id") != self.scene_id or
+                        row.get("source_capture_timestamp_uncertain", True)):
+                    continue
+                try:
+                    title_capture = float(row.get("source_capture_monotonic_s"))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(title_capture) and title_capture <= dispatch_s:
+                    title_sources.append((title_capture, row))
+            current_path = (getattr(observation, "screenshot_archive_path", None) or
+                            getattr(observation, "screenshot_path", None))
+            current_frame = getattr(observation, "visual_frame", None)
+            if title_sources and (current_path or current_frame is not None):
+                title_capture, title_row = max(title_sources, key=lambda item: item[0])
+                title_path = title_row.get("source_screenshot")
+                try:
+                    with Image.open(title_path) as title_image:
+                        title_image = title_image.convert("L").resize((48, 48))
+                    visual_frame = getattr(observation, "visual_frame", None)
+                    if visual_frame is not None and callable(getattr(visual_frame, "rgb_image", None)):
+                        current_image = visual_frame.rgb_image()
+                    else:
+                        if not current_path:
+                            raise OSError("current source frame is unavailable")
+                        with Image.open(current_path) as opened:
+                            current_image = opened.convert("RGB")
+                    current_image = current_image.convert("L").resize((48, 48))
+                    delta = ImageChops.difference(title_image, current_image)
+                    changed_fraction = sum(value > 12 for value in delta.get_flattened_data()) / 2304.0
+                except (OSError, ValueError, TypeError):
+                    changed_fraction = 0.0
+                if changed_fraction >= .10 and current_capture > title_capture:
+                    override = {"decision_observation_id": source_id,
+                        "active_evidence_observation_id": title_row.get("source_observation_id"),
+                        "active_evidence_frame_id": title_row.get("source_frame_id"),
+                        "source_age_s": max(0.0, current_capture - title_capture),
+                        "conflicting_ocr_state": latest[1],
+                        "reason": "post_dispatch_visual_transition_after_title"}
+                    self.metrics.setdefault("entity_discovery_lifecycle_conflict_overrides", []).append(override)
+                    writer = getattr(self, "trace_writer", None)
+                    if writer is not None:
+                        writer.emit("capability.entity_discovery_lifecycle_override", {
+                            **override, "physical_dispatch_age_s": dispatch_age,
+                            "title_to_current_changed_fraction": round(changed_fraction, 4),
+                        }, correlations={"observation_id": source_id,
+                            "episode_id": str(observation.episode_id or "")})
+                    return None
+        active_evidence = []
+        for event in getattr(self, "metrics", {}).get("lifecycle_evidence_chain", ()):
+            if not isinstance(event, dict) or event.get("state") != "active":
+                continue
+            if (event.get("source_episode_id") != observation.episode_id or
+                    event.get("scene_id") != self.scene_id or
+                    event.get("source_timestamp_uncertain", True) or
+                    event.get("source_frame_id") is None):
+                continue
+            try:
+                event_capture = float(event.get("source_capture_monotonic_s"))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            age = current_capture - event_capture
+            # Off Line's playable intervals are brief, but the retained source
+            # frame and confirmed lifecycle state can remain trustworthy for a
+            # few decision seconds. Keep this bounded so a later title frame
+            # does not inherit old active evidence.
+            if not math.isfinite(event_capture) or age < -.001 or age > 3.0:
+                continue
+            evidence = " ".join(str(item) for item in event.get("evidence", ())).casefold()
+            if (event.get("positive_gameplay_evidence") or
+                    any(term in evidence for term in (
+                        "numeric_indicator", "player_movement", "gameplay_activity",
+                        "active_gameplay", "input_response"))):
+                active_evidence.append((event_capture, event))
+        if active_evidence:
+            active_evidence.sort(key=lambda row: row[0])
+            captured, event = active_evidence[-1]
+            self.metrics.setdefault("entity_discovery_lifecycle_conflict_overrides", []).append({
+                "decision_observation_id": source_id,
+                "active_evidence_observation_id": event.get("observation_id"),
+                "active_evidence_frame_id": event.get("source_frame_id"),
+                "source_age_s": max(0.0, current_capture - captured),
+                "conflicting_ocr_state": latest[1],
+                "reason": "fresh_recent_active_gameplay_evidence",
+            })
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("capability.entity_discovery_lifecycle_override", {
+                    "decision_observation_id": source_id,
+                    "active_evidence_observation_id": event.get("observation_id"),
+                    "active_evidence_frame_id": event.get("source_frame_id"),
+                    "active_evidence_age_s": max(0.0, current_capture - captured),
+                    "conflicting_ocr_state": latest[1],
+                    "reason": "fresh_same_episode_scene_source_grounded_active_evidence",
+                }, correlations={"observation_id": source_id,
+                    "episode_id": str(observation.episode_id or "")})
+            return None
         if (previous[2] == latest[2] or previous[1] != latest[1] or
                 latest[1] == "active" or latest[0] - previous[0] > 1.6):
             return None
@@ -2422,6 +2540,12 @@ class HybridHarness:
              bool(getattr(observation, "screenshot_path", None))))
         entity_source_block = (self._entity_discovery_source_block(observation)
             if observation is not None else None)
+        entity_lifecycle_override = any(
+            isinstance(row, dict) and
+            row.get("decision_observation_id") == getattr(observation, "observation_id", None) and
+            row.get("reason") in {"fresh_recent_active_gameplay_evidence",
+                "post_dispatch_visual_transition_after_title"}
+            for row in self.metrics.get("entity_discovery_lifecycle_conflict_overrides", ()))
         if entity_source_block is not None:
             skips = self.metrics.setdefault("entity_discovery_source_skips", [])
             source_pair = tuple(entity_source_block["source_observation_ids"])
@@ -2448,7 +2572,8 @@ class HybridHarness:
             min(45.0, 8.0 * (2 ** low_yield_streak("entity_discovery"))))
         periodic_entity_inventory_due = bool(self.visual_entity_descriptions) and (
             now - self._entity_discovery_last_request_s >= 30.0)
-        entity_due = (self.capabilities.entity_discovery and self.lifecycle_manager.state == "active" and
+        entity_due = (self.capabilities.entity_discovery and
+            (self.lifecycle_manager.state == "active" or entity_lifecycle_override) and
             entity_source_block is None and
             self._entity_discovery_attempts < 8 and
             now - self._entity_discovery_last_request_s >= entity_retry_delay and
@@ -3848,6 +3973,12 @@ class HybridHarness:
         if lifecycle_decision.transition or positive_gameplay or visual_matches:
             lifecycle_event = {"phase": "lifecycle_evaluated",
                 "observation_id": observation.observation_id,
+                "source_episode_id": observation.episode_id,
+                "source_frame_id": source_frame_id,
+                "source_capture_monotonic_s": source_capture_s,
+                "source_timestamp_uncertain": bool(
+                    getattr(observation.visual_frame, "capture_timestamp_uncertain",
+                            observation.capture_timestamp_uncertain)),
                 "scene_id": current_scene_id, "previous_state": lifecycle_state_before,
                 "state": lifecycle_decision.state, "transition": lifecycle_decision.transition,
                 "positive_gameplay_evidence": positive_gameplay,
@@ -6313,10 +6444,135 @@ class HybridHarness:
                 raise
             raise ValueError("player template source screenshot is unavailable") from exc
 
+    @staticmethod
+    def _source_template_ui_text(source_screenshot: str,
+                                 template_region: tuple[float, float, float, float],
+                                 executable: str | None = None) -> str | None:
+        """Detect UI labels/messages overlapping the proposed source template.
+
+        This is a narrow, response-time check: OCR sees only the template crop
+        and its immediate neighborhood. It supplies exclusion evidence, never
+        gameplay or entity discovery facts.
+        """
+        from io import BytesIO
+        executable = executable or shutil.which("tesseract")
+        if not executable:
+            return None
+        try:
+            with Image.open(source_screenshot) as opened:
+                image = opened.convert("RGB")
+            x, y, width, height = template_region
+            left, top = round(x * image.width), round(y * image.height)
+            right, bottom = round((x + width) * image.width), round((y + height) * image.height)
+            pad_x, pad_y = max(12, (right-left)//2), max(12, (bottom-top)//2)
+            crop = image.crop((max(0, left-pad_x), max(0, top-pad_y),
+                min(image.width, right+pad_x), min(image.height, bottom+pad_y)))
+            crop = crop.resize((crop.width * 2, crop.height * 2), Image.Resampling.BILINEAR)
+            stream = BytesIO()
+            crop.save(stream, format="PNG")
+            result = subprocess.run([executable, "stdin", "stdout", "--psm", "6"],
+                input=stream.getvalue(), capture_output=True, timeout=.8, check=False)
+            text = result.stdout.decode("utf-8", errors="replace").casefold()
+            text = text.replace("’", "'").replace("‘", "'")
+            patterns = (
+                (r"\berror\b", "error"),
+                (r"\bunreach(?:able|ab\w*)\b", "unreachable"),
+                (r"\bcan[' ]?t\b", "can't"),
+                (r"\bcannot\b", "cannot"),
+                (r"\bnot\s+(?:reachable|accessible|available)\b", "not_actionable"),
+                (r"\b(?:click|press|rmb|lmb)\b", "interaction_prompt"),
+                (r"\bto\s+move\s+here\b", "movement_tooltip"),
+                (r"\b(?:tooltip|score|energy|health|inventory)\b", "ui_label"),
+            )
+            return next((category for pattern, category in patterns
+                         if re.search(pattern, text)), None)
+        except (OSError, ValueError, subprocess.SubprocessError, TimeoutError):
+            return None
+
+    @staticmethod
+    def _template_evidence_color_mismatch(source_screenshot: str,
+            template_region: tuple[float, float, float, float], evidence: str) -> str | None:
+        """Check explicitly named appearance colors against the exact source crop."""
+        color_rules = {
+            "red": lambda r, g, b: r > 80 and r > 1.25 * g and r > 1.18 * b,
+            "orange": lambda r, g, b: r > 100 and r > 1.2 * g and g > 1.08 * b,
+            "yellow": lambda r, g, b: r > 100 and g > 90 and r > 1.25 * b and g > 1.18 * b,
+            "green": lambda r, g, b: g > 60 and g > 1.15 * r and g > 1.08 * b,
+            # Permit cyan/silver-blue objects whose green channel is close to blue.
+            "blue": lambda r, g, b: b > 60 and b > 1.08 * r and b > .94 * g,
+            "purple": lambda r, g, b: r > 35 and b > 35 and r > 1.1 * g and b > 1.1 * g,
+            "brown": lambda r, g, b: r > 40 and r > 1.08 * g and g > 1.08 * b,
+            "white": lambda r, g, b: min(r, g, b) > 165 and max(r, g, b) - min(r, g, b) < 75,
+            "black": lambda r, g, b: max(r, g, b) < 65,
+            "gray": lambda r, g, b: 45 < (r + g + b) / 3 < 205 and max(r, g, b) - min(r, g, b) < 22,
+            "grey": lambda r, g, b: 45 < (r + g + b) / 3 < 205 and max(r, g, b) - min(r, g, b) < 22,
+        }
+        described = [name for name in color_rules if re.search(rf"\b{name}\b", evidence.casefold())]
+        if not described:
+            return None
+        try:
+            with Image.open(source_screenshot) as opened:
+                image = opened.convert("RGB")
+            x, y, width, height = template_region
+            box = (round(x * image.width), round(y * image.height),
+                   round((x + width) * image.width), round((y + height) * image.height))
+            pixels = list(image.crop(box).get_flattened_data())
+            if not pixels:
+                return described[0]
+            if not any(sum(bool(color_rules[color](*pixel)) for pixel in pixels) /
+                       len(pixels) >= .03 for color in described):
+                return "/".join(described)
+        except (OSError, ValueError, TypeError):
+            return described[0]
+        return None
+
+    @staticmethod
+    def _actionability_evidence_valid(role: str, evidence: str,
+                                      public_instructions: str) -> bool:
+        """Require source description and public instructions to support an action."""
+        role_verbs = {
+            "target": ("dig", "mine", "attack", "shoot", "destroy", "interact", "use", "click"),
+            "resource": ("collect", "gather", "mine", "harvest", "dig", "interact", "use", "click", "pickup"),
+            "interactable": ("interact", "use", "open", "click", "select", "build"),
+            "objective": ("collect", "reach", "activate", "complete", "build", "interact", "use"),
+            "threat": ("avoid", "attack", "shoot", "fight", "escape", "move"),
+        }
+        verbs = role_verbs.get(role, ())
+        evidence_text = evidence.casefold()
+        instruction_text = public_instructions.casefold()
+        irregular = {
+            "dig": r"dig(?:s|ging)?|dug",
+            "collect": r"collect(?:s|ed|ing)?",
+            "gather": r"gather(?:s|ed|ing)?",
+            "mine": r"mine|mines|mined|mining",
+            "attack": r"attack(?:s|ed|ing)?",
+            "shoot": r"shoot|shoots|shot|shooting",
+            "build": r"build|builds|built|building",
+            "destroy": r"destroy(?:s|ed|ing)?",
+            "harvest": r"harvest(?:s|ed|ing)?",
+            "interact": r"interact(?:s|ed|ing)?",
+            "use": r"use|uses|used|using",
+            "click": r"click(?:s|ed|ing)?",
+            "open": r"open(?:s|ed|ing)?",
+            "select": r"select(?:s|ed|ing)?",
+            "reach": r"reach(?:es|ed|ing)?",
+            "activate": r"activat(?:e|es|ed|ing)",
+            "complete": r"complet(?:e|es|ed|ing)",
+            "avoid": r"avoid(?:s|ed|ing)?",
+            "fight": r"fight|fights|fought|fighting",
+            "escape": r"escap(?:e|es|ed|ing)",
+            "move": r"mov(?:e|es|ed|ing)",
+            "pickup": r"pick\s*up|pickups?",
+        }
+        return any(re.search(rf"\b(?:{irregular.get(verb, re.escape(verb))})\b", evidence_text) and
+                   re.search(rf"\b(?:{irregular.get(verb, re.escape(verb))})\b", instruction_text)
+                   for verb in verbs)
+
     def _validate_visual_entity_discovery(self, raw_entities: Any, *,
             observation_id: str, source_screenshot: str,
             request_id: str | None = None,
-            source_pointer_normalized: tuple[float, float] | None = None) -> list[VisualEntityDescription]:
+            source_pointer_normalized: tuple[float, float] | None = None,
+            public_instructions: str | None = None) -> list[VisualEntityDescription]:
         """Validate a focused VLM discovery response against its source frame."""
         if not isinstance(raw_entities, list):
             self.metrics.setdefault("visual_entity_validation_errors", []).append({
@@ -6367,6 +6623,18 @@ class HybridHarness:
                             template_screenshot=source_screenshot)
                 template_box = None
                 if description.recognition_method == "template" and description.template_region:
+                    if description.region is not None:
+                        sx, sy, sw, sh = description.region
+                        tx, ty, tw, th = description.template_region
+                        with Image.open(source_screenshot) as source_image:
+                            tolerance_x = 1 / max(1, source_image.width)
+                            tolerance_y = 1 / max(1, source_image.height)
+                            template_area = (round(tw * source_image.width) *
+                                             round(th * source_image.height))
+                        if (tx < sx - tolerance_x or ty < sy - tolerance_y or
+                                tx + tw > sx + sw + tolerance_x or
+                                ty + th > sy + sh + tolerance_y):
+                            raise ValueError("template_source_region_not_contained_in_search_region")
                     if description.semantic_role == "player":
                         template_box = HybridHarness._validate_player_template_source(
                             description, source_screenshot)
@@ -6392,6 +6660,27 @@ class HybridHarness:
                         })
                         description = replace(description, min_area=normalized_min,
                                               max_area=normalized_max)
+                    actionable_roles = {"target", "resource", "threat", "interactable", "objective"}
+                    if description.semantic_role in actionable_roles:
+                        if re.search(r"\b(?:unreachable|inaccessible|unavailable|not\s+actionable|"
+                                r"cannot\s+(?:reach|dig|collect|attack|use|interact)|"
+                                r"can[' ]?t\s+(?:reach|dig|collect|attack|use|interact)|error\s*:)",
+                                evidence):
+                            raise ValueError("source_evidence_describes_non_actionable_entity")
+                        if description.recognition_method == "template" and description.template_region:
+                            ui_category = HybridHarness._source_template_ui_text(source_screenshot,
+                                description.template_region,
+                                getattr(getattr(self, "lifecycle_manager", None), "ocr_executable", None))
+                            if ui_category:
+                                raise ValueError(f"template_matches_ui_text:{ui_category}")
+                        if public_instructions and not HybridHarness._actionability_evidence_valid(
+                                description.semantic_role, evidence, public_instructions):
+                            raise ValueError("actionability_not_supported_by_source_and_public_instructions")
+                    if description.recognition_method == "template" and description.template_region:
+                        mismatch = HybridHarness._template_evidence_color_mismatch(
+                            source_screenshot, description.template_region, evidence)
+                        if mismatch:
+                            raise ValueError(f"template_evidence_color_mismatch:{mismatch}")
                 if (description.semantic_role == "player" and
                         source_pointer_normalized is not None and template_box is not None):
                     px, py = source_pointer_normalized
@@ -9078,7 +9367,8 @@ class HybridHarness:
                                 raw_entities, observation_id=request.observation_id,
                                 source_screenshot=request.source_screenshot_path or "",
                                 request_id=request.request_id,
-                                source_pointer_normalized=request.source_pointer_normalized)
+                                source_pointer_normalized=request.source_pointer_normalized,
+                                public_instructions=str(getattr(self.explorer, "public_brief", "")))
                             visual_entity_descriptions = self._preserve_satisfied_entity_definitions(
                                 visual_entity_descriptions)
                             validation_errors = list(self.metrics.get(

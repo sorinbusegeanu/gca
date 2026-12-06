@@ -551,6 +551,11 @@ _VERSION_EXECUTION_PROFILES["V8.8.8"] = _VERSION_EXECUTION_PROFILES["V8.8.8-C"]
 _VERSION_EXECUTION_PROFILES["V8.8.9"] = dict(_VERSION_EXECUTION_PROFILES["V8.8.8"])
 _VERSION_EXECUTION_PROFILES["V8.8.9"]["capabilities"] = {
     **_VERSION_EXECUTION_PROFILES["V8.8.9"]["capabilities"], "slow_llm": True}
+_VERSION_EXECUTION_PROFILES["V9"] = {
+    **_VERSION_EXECUTION_PROFILES["V8.8.9"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V8.8.9"]["capabilities"]),
+    "runtime": "official-kaggle-gga",
+}
 
 # Cumulative ablation profiles share one execution path and change only the
 # capability introduced at each stage. E14 matches the canonical V8.8.9 setup.
@@ -4584,6 +4589,77 @@ async def run_gga_benchmark(args) -> int:
                   f"command={list(tactical_server_manager.command)!r}; "
                   f"log={output / 'tactical_server.log'}", flush=True)
         (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    if getattr(args, "runtime", "official") == "official":
+        from .gga_official_benchmark import run_official_gga_benchmark
+        features = config["v51_features"]
+        v81_features = config["v81_features"]
+        agent_config = {
+            "agent_kind": agent_kind,
+            "seed": base_seed,
+            "model_id": str(model_profile_path),
+            "thinking": selected_thinking,
+            "history_steps": args.history_steps,
+            "history_images": args.history_images,
+            "response_mode": config["hybrid_response_mode"],
+            "capabilities": config["capabilities"],
+            "tactical_config": {
+                "enabled": tactical_enabled,
+                "model": tactical_profile.model,
+                "endpoint": tactical_endpoint,
+                "timeout_s": float(getattr(args, "tactical_timeout_s", 2.5)),
+                "recommendation_ttl_s": float(getattr(args, "tactical_ttl_s", 2.0)),
+                "max_image_size": (tactical_max_image, tactical_max_image),
+                "response_mode": tactical_response_mode,
+                "adaptive_visual_input": tactical_adaptive_visual,
+                "max_visual_crops": tactical_max_crops,
+                "max_candidates": int(getattr(args, "tactical_max_candidates", 12)),
+                "max_recent_actions": int(getattr(args, "tactical_max_recent_actions", 5)),
+                "max_mechanics": int(getattr(args, "tactical_max_mechanics", 3)),
+                "max_output_tokens": tactical_output_tokens,
+                "constrained_decoding": bool(getattr(args, "tactical_constrained_decoding", True)),
+            },
+            "hybrid_options": {
+                "guidance_max_age_s": args.hybrid_guidance_max_age_s,
+                "immediate_max_age_s": args.hybrid_immediate_max_age_s,
+                "macro_horizon_s": getattr(args, "macro_horizon_s", 5.0),
+                "discrete_key_interval_ms": getattr(args, "discrete_key_interval_ms", 200),
+                "temporal_memory_enabled": features["temporal_memory"],
+                "strategic_context_enabled": features["strategic_context"],
+                "action_effect_adaptation_enabled": features["action_effect_adaptation"],
+                "strategic_guidance_enabled": features["strategic_guidance"],
+                "macro_execution_enabled": features["macro_execution"],
+                "controller_decision_budget_s": float(getattr(args, "controller_decision_budget_ms", 150.0)) / 1000,
+                "controller_max_lifetime_s": float(getattr(args, "controller_max_lifetime_s", 120.0)),
+                "controller_cpu_limit": float(getattr(args, "controller_cpu_limit", 2.0)),
+                "controller_memory_limit_mb": int(getattr(args, "controller_memory_limit_mb", 1024)),
+                "controller_generation_probe": bool(getattr(args, "v6_controller_generation_probe", False)),
+                "strategic_event_cooldown_s": float(getattr(args, "strategic_event_cooldown_s", 10.0)),
+                "strategic_periodic_s": float(getattr(args, "strategic_periodic_s", 60.0)),
+                "strategic_context_token_budget": int(getattr(args, "strategic_context_token_budget", 32768)),
+                "lifecycle_enabled": bool(v81_features["visual_lifecycle"]),
+                "action_rejection_enabled": bool(v81_features["action_rejection_feedback"]),
+                "objective_reward_mode": config["objective_reward_mode"],
+                "objective_reward_weight": getattr(args, "objective_reward_weight", .35),
+                "exploration_reward_weight": getattr(args, "exploration_reward_weight", .40),
+                "controllability_reward_weight": getattr(args, "controllability_reward_weight", .25),
+                "capabilities": config["capabilities"],
+            },
+        }
+        try:
+            return await asyncio.to_thread(
+                run_official_gga_benchmark,
+                args=args, config=config, agent_config=agent_config, output=output,
+                run_id=run_id, run_count=run_count, base_seed=base_seed,
+                duration_s=duration_s, selected_ids=selected_ids,
+                repeat_same_seed=bool(_version_execution_profile(benchmark_version).get(
+                    "repeat_same_seed")))
+        finally:
+            if gpu_sampler is not None:
+                gpu_stop.set()
+                await gpu_sampler
+            if tactical_server_manager is not None:
+                with contextlib.suppress(Exception):
+                    await tactical_server_manager.close()
     all_runs: list[dict[str, Any]] = []
     for run_index in range(run_count):
         repeat_same_seed = bool(_version_execution_profile(benchmark_version).get("repeat_same_seed"))

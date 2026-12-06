@@ -1045,6 +1045,127 @@ def test_template_discovery_normalizes_area_bounds_to_include_the_template_crop(
     assert len(accepted) == 1
 
 
+def test_discovery_rejects_actionable_template_grounded_in_unreachable_ui_message():
+    from pathlib import Path
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    source = Path(__file__).parent / "fixtures/f07/cavebots_unreachable_target_source.jpg"
+    raw = {"entity_type": "stone_block", "semantic_role": "target",
+        "source_observation_id": "cavebots:92",
+        "visual_evidence": "A stone block that can be dug near the cursor.",
+        "search_region": [.42, .48, .16, .12], "recognition_method": "template",
+        "template_region": [.45, .51, .06, .06], "template_threshold": .8,
+        "min_area": 20, "max_area": 2000,
+        "applicability": {"lifecycle_states": ["active"]}}
+    harness = SimpleNamespace(metrics={})
+
+    accepted = HybridHarness._validate_visual_entity_discovery(harness, [raw],
+        observation_id="cavebots:92", source_screenshot=str(source),
+        public_instructions="Dig out from your Core's tunnel and build generators.")
+
+    assert accepted == []
+    assert "ui_text" in harness.metrics["visual_entity_validation_errors"][-1]["reason"]
+
+
+def test_discovery_rejects_template_whose_source_pixels_conflict_with_description():
+    from pathlib import Path
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    source = Path(__file__).parent / "fixtures/f07/cavebots_player_template_source.jpg"
+    raw = {"entity_type": "red_crystal", "semantic_role": "resource",
+        "source_observation_id": "cavebots:150",
+        "visual_evidence": "A bright red crystal that can be collected.",
+        "search_region": [.58, .38, .18, .18], "recognition_method": "template",
+        "template_region": [.62, .43, .04, .04], "template_threshold": .8,
+        "min_area": 4, "max_area": 2000,
+        "applicability": {"lifecycle_states": ["active"]}}
+    harness = SimpleNamespace(metrics={})
+
+    accepted = HybridHarness._validate_visual_entity_discovery(harness, [raw],
+        observation_id="cavebots:150", source_screenshot=str(source),
+        public_instructions="Collect red crystals to increase the score.")
+
+    assert accepted == []
+    assert "template_evidence_color_mismatch" in harness.metrics[
+        "visual_entity_validation_errors"][-1]["reason"]
+
+
+def test_off_line_player_template_can_include_described_entity_and_context_colors():
+    from pathlib import Path
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    source = Path(__file__).parent / "fixtures/f07/off_line_active_source.jpg"
+    raw = {"entity_type": "line_rider", "semantic_role": "player",
+        "source_observation_id": "off_line:active:146",
+        "visual_evidence": "Small stacked black and blue rectangular entity centered over the vertical green line.",
+        "search_region": [.46, .81, .10, .10], "recognition_method": "template",
+        "template_region": [.472, .822, .055, .056], "template_threshold": .8,
+        "min_area": 500, "max_area": 900,
+        "applicability": {"lifecycle_states": ["active"]}}
+    harness = SimpleNamespace(metrics={})
+
+    accepted = HybridHarness._validate_visual_entity_discovery(harness, [raw],
+        observation_id="off_line:active:146", source_screenshot=str(source),
+        public_instructions="Use the arrow controls to steer. Collect blue healing pickups and avoid orange hazards.")
+
+    assert len(accepted) == 1
+    assert accepted[0].semantic_role == "player"
+
+
+def test_resource_actionability_requires_matching_public_instruction_and_source_evidence(tmp_path):
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    path = tmp_path / "blue_pickup.png"
+    image = Image.new("RGB", (64, 64), "black")
+    ImageDraw.Draw(image).rectangle((24, 24, 40, 40), fill=(30, 130, 240))
+    image.save(path)
+    raw = {"entity_type": "blue_pickup", "semantic_role": "resource",
+        "source_observation_id": "obs:blue",
+        "visual_evidence": "A bright blue square is visible in the playfield.",
+        "search_region": [.35, .35, .3, .3], "recognition_method": "template",
+        "template_region": [.375, .375, .25, .25], "template_threshold": .8,
+        "min_area": 4, "max_area": 1000,
+        "applicability": {"lifecycle_states": ["active"]}}
+    harness = SimpleNamespace(metrics={})
+
+    accepted = HybridHarness._validate_visual_entity_discovery(harness, [raw],
+        observation_id="obs:blue", source_screenshot=str(path),
+        public_instructions="Use the arrow keys to move around the arena.")
+
+    assert accepted == []
+    assert "actionability_not_supported_by_source_and_public_instructions" in harness.metrics[
+        "visual_entity_validation_errors"][-1]["reason"]
+
+
+def test_template_tracker_rejects_luminance_only_false_player_match_from_retained_frames():
+    from pathlib import Path
+    from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+
+    fixtures = Path(__file__).parent / "fixtures/f07"
+    description = VisualEntityDescription("core", "player", min_area=300,
+        max_area=8000, region=(.861, .181, .055, .068),
+        recognition_method="template",
+        template_screenshot=str(fixtures / "cavebots_player_template_source.jpg"),
+        template_region=(.864, .186, .039, .057), template_threshold=.8,
+        source_observation_id="cavebots:150",
+        evidence="Purple armored rectangular unit with dark lower tracks near upper-right")
+    tracker = ObjectTracker()
+    tracker._template_global_search.add("core")
+    false_source = Image.open(fixtures / "cavebots_false_player_match.jpg").convert("RGB")
+    processing_frame = false_source.resize((683, 384), Image.Resampling.BILINEAR)
+
+    detections = ObjectTracker._template_matches(processing_frame, description,
+        0, 0, progress={"global_search": True},
+        source_processing_size=(683, 384),
+        template_source_cache=tracker._template_source_cache)
+
+    assert detections == []
+
+
 def test_player_discovery_rejects_not_visible_and_cursor_grounding(tmp_path):
     from types import SimpleNamespace
     from harnesses.hybrid import HybridHarness

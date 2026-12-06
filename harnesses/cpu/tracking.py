@@ -141,7 +141,7 @@ class ObjectTracker:
         # from which its template was discovered. Keep a small immutable crop
         # cache for the lifetime of the detector rather than reopening that
         # evictable path for every frame.
-        self._template_source_cache: dict[str, tuple[Image.Image, str, tuple[int, int]]] = {}
+        self._template_source_cache: dict[str, tuple[Image.Image, Image.Image, str, tuple[int, int]]] = {}
         self.last_search_diagnostics: dict[str, Any] = {}
         # Discovery search regions describe where an entity was initially
         # grounded. Once a template has been found, continue searching the
@@ -606,7 +606,7 @@ class ObjectTracker:
                           deadline_s: float | None = None,
                           progress: dict[str, Any] | None = None,
                           source_processing_size: tuple[int, int] | None = None,
-                          template_source_cache: dict[str, tuple[Image.Image, str, tuple[int, int]]] | None = None
+                          template_source_cache: dict[str, tuple[Image.Image, Image.Image, str, tuple[int, int]]] | None = None
                           ) -> list[VisualComponent]:
         if not description.template_screenshot or not description.template_region:
             if progress is not None:
@@ -646,13 +646,15 @@ class ObjectTracker:
             if deadline_s is not None and time.perf_counter() >= deadline_s:
                 return []
             if cached_source is not None:
-                template, template_digest, source_template_size = cached_source
+                template, template_rgb, template_digest, source_template_size = cached_source
                 if template_source_cache is not None:
                     template_source_cache.move_to_end(source_key) if hasattr(
                         template_source_cache, "move_to_end") else None
             else:
                 try:
                     template_image = OBSERVATION_IMAGE_CACHE.load_grayscale(
+                        description.template_screenshot)
+                    template_image_rgb = OBSERVATION_IMAGE_CACHE.load(
                         description.template_screenshot)
                 except (OSError, ValueError):
                     state["complete"] = True
@@ -665,12 +667,16 @@ class ObjectTracker:
                 tx, ty, tw, th = description.template_region
                 template = template_image.crop((int(tx*template_image.width), int(ty*template_image.height),
                     int((tx+tw)*template_image.width), int((ty+th)*template_image.height)))
+                template_rgb = template_image_rgb.crop((int(tx*template_image_rgb.width),
+                    int(ty*template_image_rgb.height),
+                    int((tx+tw)*template_image_rgb.width),
+                    int((ty+th)*template_image_rgb.height)))
                 source_template_size = template_image.size
                 template_digest = hashlib.sha256(template.tobytes()).hexdigest()
                 if template_source_cache is not None:
                     # Bound the per-tracker cache; entity definitions are
                     # themselves bounded and the retained crop is small.
-                    template_source_cache[source_key] = (template, template_digest,
+                    template_source_cache[source_key] = (template, template_rgb, template_digest,
                         source_template_size)
                     while len(template_source_cache) > 32:
                         template_source_cache.pop(next(iter(template_source_cache)))
@@ -684,7 +690,10 @@ class ObjectTracker:
                 expected_h = max(1, round(template.height * processing_height / max(1, source_template_size[1])))
                 if (expected_w, expected_h) != template.size:
                     template = template.resize((expected_w, expected_h), Image.Resampling.BILINEAR)
+                    template_rgb = template_rgb.resize((expected_w, expected_h),
+                        Image.Resampling.BILINEAR)
             prepared["template"] = template
+            prepared["template_rgb"] = template_rgb
             prepared["source_template_size"] = template.size
             state.setdefault("diagnostics", {}).update({
                 "template_source_available": True,
@@ -697,6 +706,7 @@ class ObjectTracker:
         template = prepared["template"]
         if "roi" not in prepared:
             prepared["roi"] = image.convert("L")
+            prepared["roi_rgb"] = image.convert("RGB")
         roi = prepared["roi"]
         width, height = roi.size
         if width < 8 or height < 8:
@@ -705,7 +715,8 @@ class ObjectTracker:
             return []
         if cv2 is not None and np is not None:
             return ObjectTracker._template_matches_native(
-                roi, template, description, offset_x, offset_y, deadline_s, state, prepared)
+                roi, template, description, offset_x, offset_y, deadline_s, state, prepared,
+                roi_rgb=prepared["roi_rgb"], template_rgb=prepared["template_rgb"])
         # Larger templates can be searched at quarter resolution with a full
         # coarse-template stride. Keep half resolution and the denser stride
         # for small templates, where further reduction loses too much shape
@@ -1061,7 +1072,9 @@ class ObjectTracker:
                                  description: VisualEntityDescription,
                                  offset_x: int, offset_y: int,
                                  deadline_s: float | None, state: dict[str, Any],
-                                 prepared: dict[str, Any]) -> list[VisualComponent]:
+                                 prepared: dict[str, Any], *,
+                                 roi_rgb: Image.Image | None = None,
+                                 template_rgb: Image.Image | None = None) -> list[VisualComponent]:
         """Full-region OpenCV correlation with resumable scale-level work."""
         scales = (.8, 1.0, 1.25)
         if "native_roi" not in prepared:
@@ -1070,6 +1083,16 @@ class ObjectTracker:
             prepared["native_roi"] = np.asarray(roi, dtype=np.uint8)
         source = prepared["native_roi"]
         template_base = np.asarray(template, dtype=np.uint8)
+        source_rgb = (np.asarray(roi_rgb, dtype=np.uint8) if roi_rgb is not None else None)
+        template_rgb_base = (np.asarray(template_rgb, dtype=np.uint8)
+                             if template_rgb is not None else None)
+        # The retained F07 miss reproduced on the global reacquisition pass:
+        # grayscale correlation treated a similarly bright floor tile as the
+        # player. Keep seeded and track-local matching semantics unchanged.
+        chromatic_template = bool(state.get("global_search", False) and
+            template_rgb_base is not None and
+            float(np.mean(np.max(template_rgb_base, axis=2).astype(np.int16) -
+                          np.min(template_rgb_base, axis=2).astype(np.int16))) >= 10.0)
         scale_data = prepared.setdefault("native_scales", {})
         detections = state.setdefault("native_detections", [])
         index = int(state.setdefault("native_scale_index", 0))
@@ -1086,7 +1109,10 @@ class ObjectTracker:
                     continue
                 interpolation = cv2.INTER_AREA if factor < 1 else cv2.INTER_LINEAR
                 resized = cv2.resize(template_base, (tw, th), interpolation=interpolation)
-                scale_data[scale_index] = {"template": resized, "size": (tw, th)}
+                resized_rgb = (cv2.resize(template_rgb_base, (tw, th), interpolation=interpolation)
+                               if template_rgb_base is not None else None)
+                scale_data[scale_index] = {"template": resized, "template_rgb": resized_rgb,
+                    "size": (tw, th)}
                 cached = scale_data[scale_index]
             if cached.get("skipped"):
                 state["native_scale_index"] = scale_index + 1
@@ -1119,12 +1145,13 @@ class ObjectTracker:
                 threshold = max(.55, threshold - .15)
             _, maximum, _, maximum_location = cv2.minMaxLoc(response)
             diagnostics = state.setdefault("diagnostics", {})
-            diagnostics.update({"maximum_match_score": round(float(maximum), 6),
-                "match_threshold": round(float(threshold), 6),
-                "best_match_processing_xy": [int(maximum_location[0] + offset_x),
-                    int(maximum_location[1] + offset_y)],
-                "search_mode": "local" if state.get("local_track_search") else
-                    "global" if state.get("global_search") else "seed_region"})
+            if float(maximum) >= float(diagnostics.get("maximum_match_score", -1.0)):
+                diagnostics["maximum_match_score"] = round(float(maximum), 6)
+                diagnostics["best_match_processing_xy"] = [
+                    int(maximum_location[0] + offset_x), int(maximum_location[1] + offset_y)]
+            diagnostics["match_threshold"] = round(float(threshold), 6)
+            diagnostics["search_mode"] = ("local" if state.get("local_track_search") else
+                "global" if state.get("global_search") else "seed_region")
             # Local maxima preserve multiple instances while suppressing broad
             # response plateaus before bounded Python-side NMS.
             if deadline_s is not None and time.perf_counter() >= deadline_s:
@@ -1138,6 +1165,39 @@ class ObjectTracker:
             ys, xs = np.where((response >= threshold) & (response >= peaks - 1e-6))
             if len(xs):
                 scores = response[ys, xs]
+                if chromatic_template and source_rgb is not None:
+                    color_response = cached.get("color_response")
+                    if color_response is None:
+                        if deadline_s is not None and time.perf_counter() >= deadline_s:
+                            state["native_scale_index"] = scale_index
+                            return []
+                        color_method = cv2.TM_CCOEFF_NORMED
+                        color_template = cached.get("template_rgb")
+                        if color_template is not None and float(np.std(color_template)) < 1.0:
+                            color_method = cv2.TM_SQDIFF_NORMED
+                        color_response = cv2.matchTemplate(source_rgb,
+                            color_template, color_method)
+                        if color_method == cv2.TM_SQDIFF_NORMED:
+                            color_response = 1.0 - color_response
+                        color_response = np.nan_to_num(color_response, nan=-1.0,
+                            posinf=-1.0, neginf=-1.0)
+                        cached["color_response"] = color_response
+                    color_scores = color_response[ys, xs]
+                    diagnostics = state.setdefault("diagnostics", {})
+                    if len(color_scores):
+                        diagnostics["best_color_match_score"] = round(float(
+                            max(float(diagnostics.get("best_color_match_score", -1.0)),
+                                float(np.max(color_scores)))), 6)
+                    keep = color_scores >= threshold
+                    diagnostics["color_matches_rejected"] = int(
+                        diagnostics.get("color_matches_rejected", 0)) + int(np.count_nonzero(~keep))
+                    ys, xs, scores, color_scores = (ys[keep], xs[keep], scores[keep],
+                                                     color_scores[keep])
+                if not len(xs):
+                    state["native_scale_index"] = scale_index + 1
+                    if deadline_s is not None and time.perf_counter() >= deadline_s:
+                        return []
+                    continue
                 order = np.argsort(scores)[::-1][:256]
                 area = tw * th
                 # Template region dimensions, not connected-component area

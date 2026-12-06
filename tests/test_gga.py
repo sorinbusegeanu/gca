@@ -495,7 +495,7 @@ def test_v86_profile_setup_uses_model_profile_path_before_gameplay(tmp_path, mon
     monkeypatch.setattr(runner, "append_gga_run_result_row", lambda *args, **kwargs: "test-run")
     args = parser().parse_args([
         "--suite", "gga-practice", "--benchmark-version", "V8.6",
-        "--output", str(tmp_path / "run"), "--run-id", "profile-check",
+        "--runtime", "legacy", "--output", str(tmp_path / "run"), "--run-id", "profile-check",
     ])
     assert asyncio.run(runner.run_gga_benchmark(args)) == 0
     config = json.loads((tmp_path / "run" / "config.json").read_text())
@@ -969,3 +969,25 @@ def test_released_held_input_retains_original_physical_dispatch_provenance():
         "dispatch_monotonic_s": 10.0,
     }
     assert origins == {}
+
+
+def test_v9_dispatches_benchmark_to_official_runner_without_blocking_event_loop(tmp_path, monkeypatch):
+    import asyncio
+    import gca.gga_official_benchmark as official
+    import gca.gga_benchmark as benchmark
+
+    captured = {}
+
+    def complete(**kwargs):
+        captured.update(kwargs)
+        return 17
+
+    monkeypatch.setattr(official, "run_official_gga_benchmark", complete)
+    args = parser().parse_args([
+        "--suite", "gga-practice", "--benchmark-version", "V9",
+        "--no-tactical-vlm", "--output", str(tmp_path / "V9"),
+    ])
+
+    assert asyncio.run(benchmark.run_gga_benchmark(args)) == 17
+    assert captured["selected_ids"] == OFFICIAL_GAME_ORDER
+    assert captured["duration_s"] == 300

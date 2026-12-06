@@ -125,7 +125,9 @@ def observation_to_harness(
         frame_t = float(frame_t)
         number = round(frame_t * float(info.get("fps") or 20))
         distinct[number] = (frame_t, bytes(frame_bytes))
-    distinct.setdefault(frame_number, (elapsed_s, image))
+    # The protocol guarantees `image` is the current decision frame. Make it
+    # authoritative if a rounded history timestamp collides with its frame.
+    distinct[frame_number] = (elapsed_s, image)
     frames: list[ObservationFrame] = []
     for number, (frame_t, frame_bytes) in sorted(distinct.items())[-8:]:
         path = frame_path if number == frame_number else _write_frame(
@@ -144,7 +146,8 @@ def observation_to_harness(
     held_state = dict(getattr(observation, "held", {}) or {})
     program_left_s = float(getattr(observation, "program_left_s", 0.0) or 0.0)
     raw_last_action = dict(getattr(observation, "last_action", {}) or {})
-    outcome = _action_outcome(raw_last_action, last_execution, received_at)
+    outcome = _action_outcome(raw_last_action, last_execution, received_at,
+                              program_left_s=program_left_s)
     return HarnessObservation(
         step_index=frame_number,
         t=elapsed_s,
@@ -172,32 +175,40 @@ def observation_to_harness(
 
 
 def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | None,
-                    observed_at: float) -> ActionOutcome | None:
+                    observed_at: float, *, program_left_s: float = 0.0) -> ActionOutcome | None:
     if not execution:
         return None
     accepted = bool(last_action.get("ok")) and not last_action.get("notice")
     tool = str(execution.get("tool") or "skip")
     canonical = execution.get("canonical_action")
-    actions = (dict(canonical),) if isinstance(canonical, Mapping) else ()
+    raw_actions = execution.get("canonical_actions")
+    if isinstance(raw_actions, (tuple, list)):
+        actions = tuple(dict(item) for item in raw_actions if isinstance(item, Mapping))
+    else:
+        actions = (dict(canonical),) if isinstance(canonical, Mapping) else ()
     errors = () if accepted else (str(last_action.get("error") or last_action.get("notice") or
                                       "official GGA runtime declined or skipped the action"),)
     execution_id = str(execution.get("execution_id") or "")
     dispatch = []
     if accepted and tool in _PHYSICAL_TOOLS:
-        dispatch.append({
-            "event": "input_dispatched", "execution_id": execution_id,
-            "controller_id": execution.get("controller_id"),
-            "candidate_id": execution.get("candidate_id"),
-            "input_dispatch_monotonic_s": observed_at,
-            "source_observation_id": execution.get("observation_id"),
-            "action": dict(canonical or {}),
-        })
+        for index, action in enumerate(actions or ({},)):
+            dispatch.append({
+                "event": "input_dispatched", "execution_id": execution_id,
+                "controller_id": execution.get("controller_id"),
+                "candidate_id": execution.get("candidate_id"),
+                "input_dispatch_monotonic_s": observed_at,
+                "source_observation_id": execution.get("observation_id"),
+                "action_index": index, "action": dict(action),
+            })
     execution_events = []
+    program_state = ("interrupted" if last_action.get("replaced") or last_action.get("dropped") else
+                     "failed" if not accepted else
+                     "completed" if program_left_s <= 0 else "running")
     if execution.get("program_owner"):
         execution_events.append({
             "execution_id": execution_id,
             "controller_id": execution.get("controller_id"),
-            "state": "running" if accepted else "failed",
+            "state": program_state,
             "started_at_monotonic_s": execution.get("submitted_at_monotonic_s"),
             "observed_at_monotonic_s": observed_at,
             "error": None if accepted else (errors[0] if errors else None),
@@ -206,7 +217,7 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
         actions=actions,
         completed=accepted,
         errors=errors,
-        program_status="running" if accepted and execution.get("program_owner") else
+        program_status=program_state if execution.get("program_owner") else
             "completed" if accepted else "failed",
         input_events=tuple(dispatch),
         execution_events=tuple(execution_events),
@@ -309,7 +320,7 @@ def _sequence_step(action: Mapping[str, Any], width: int, height: int) -> dict[s
         if "x1" in coords:
             coords["x"], coords["y"] = coords.pop("x1"), coords.pop("y1")
     elif kind == "scroll":
-        buttons = []
+        raise ValueError("scroll cannot be represented inside an official GGA sequence")
     elif kind in {"wait", "mouse_move"}:
         pass
     else:
@@ -320,6 +331,39 @@ def _sequence_step(action: Mapping[str, Any], width: int, height: int) -> dict[s
         step["x"], step["y"] = coords.get("x", 0), coords.get("y", 0)
         step["x2"], step["y2"] = coords["x2"], coords["y2"]
     return step
+
+
+_SHIFTED_TEXT_KEYS = {
+    "!": "1", "@": "2", "#": "3", "$": "4", "%": "5",
+    "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+    "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\",
+    ":": ";", '"': "'", "<": ",", ">": ".", "?": "/", "~": "`",
+}
+
+
+def _typed_text_steps(text: str, duration_ms: int, protocol: Any) -> list[dict[str, Any]]:
+    """Compile printable text to complete key states supported by GGA sequences."""
+    steps: list[dict[str, Any]] = []
+    for char in text:
+        if char in {"\n", "\r"}:
+            key, shift = "Enter", False
+        elif char == "\t":
+            key, shift = "Tab", False
+        elif char == " ":
+            key, shift = "Space", False
+        elif char.isascii() and char.isalpha():
+            key, shift = char.lower(), char.isupper()
+        elif char in _SHIFTED_TEXT_KEYS:
+            key, shift = _SHIFTED_TEXT_KEYS[char], True
+        elif char.isascii() and char.isprintable():
+            key, shift = char, False
+        else:
+            raise ValueError(f"official GGA cannot type non-ASCII character {char!r}")
+        keys = [key, "Shift"] if shift else [key]
+        if any(not protocol.valid_key(item) for item in keys):
+            raise ValueError(f"official GGA does not accept typed key {char!r}")
+        steps.append({"keys": keys, "buttons": [], "duration_ms": duration_ms})
+    return steps
 
 
 def canonical_actions_to_gga(
@@ -335,7 +379,15 @@ def canonical_actions_to_gga(
     actions = [dict(action) for action in actions]
     expanded: list[dict[str, Any]] = []
     for action in actions:
-        if action.get("action") == "key_chunk":
+        if action.get("action") == "type":
+            text = action.get("text")
+            if not isinstance(text, str):
+                raise ValueError("canonical type action requires string text")
+            expanded.extend({"action": "set_keys", "keys": step["keys"],
+                             "duration_ms": step["duration_ms"]}
+                            for step in _typed_text_steps(text, _duration_ms(action, default=50),
+                                                          protocol))
+        elif action.get("action") == "key_chunk":
             for step in action.get("steps", ()):
                 expanded.append({"action": "set_keys", "keys": step.get("keys", ()),
                                  "duration": step.get("duration", 0.2)})
@@ -344,7 +396,7 @@ def canonical_actions_to_gga(
     actions = expanded
     if not actions:
         tool, params = "skip", {}
-    elif len(actions) > 1 or actions[0].get("action") in {"set_keys", "key_chunk"}:
+    elif len(actions) > 1 or actions[0].get("action") in {"set_keys", "key_chunk", "type"}:
         steps = [_sequence_step(action, width, height) for action in actions]
         if not steps or len(steps) > int(getattr(protocol, "MAX_STEPS", 200)):
             raise ValueError("GCA action program exceeds official GGA sequence limits")
@@ -396,6 +448,13 @@ def _default_harness_factory(config: Mapping[str, Any]) -> Any:
     seed = int(config.get("seed", 67))
     if kind == "cpu-explorer":
         return AdaptiveExplorer(ExplorerConfig(seed=seed))
+    if kind == "vlm":
+        from harnesses.vlm import VLMConfig, VLMHarness
+        return VLMHarness(model_id=str(config.get("model_id")),
+                          config=VLMConfig(
+                              history_steps=int(config.get("history_steps", 50)),
+                              images_max=int(config.get("history_images", 6)),
+                              thinking=config.get("thinking")))
     if kind != "hybrid":
         raise ValueError(f"unsupported GGA GCA agent kind: {kind!r}")
     from harnesses.hybrid import HybridHarness
@@ -408,6 +467,8 @@ def _default_harness_factory(config: Mapping[str, Any]) -> Any:
         thinking=config.get("thinking"),
     )
     options = dict(config.get("hybrid_options") or {})
+    if config.get("tactical_config") is not None:
+        options.setdefault("tactical_config", config["tactical_config"])
     options.setdefault("response_mode", str(config.get("response_mode", "strategic")))
     options.setdefault("lifecycle_enabled", bool(config.get("lifecycle_enabled", True)))
     options.setdefault("action_rejection_enabled", bool(config.get("action_rejection_enabled", True)))
@@ -469,29 +530,66 @@ class GGAAgentAdapter:
         return self.runtime.protocol.Action("skip", {}, meta)
 
     def _new_episode(self, obs: Any, game_id: str) -> None:
-        if self._gca_activated:
-            self._wait_future(self.loop.submit(self._finish_episode()), "finish_episode")
-            self._gca_activated = False
-        if self._trace is not None:
-            self._trace.close()
-            self._trace = None
+        previous_future, previous_kind = self._pending_future, self._pending_kind
+        had_prior_episode = self.episode_id is not None
+        was_activated = self._gca_activated
         self._episode_counter += 1
         self.current_game_id = game_id
         self.episode_id = f"gga-{self._episode_counter}:{game_id}"
         self._scene_generation = 0
-        self._active_program = None
         self._previous_execution = None
         self._active_specialist = None
         if self.routing_mode == "submission" and game_id in self.specialist_factories:
             self._active_specialist = self.specialist_factories[game_id]()
-        self._open_trace(game_id)
+        context = None
         if self._active_specialist is None:
             context = _build_context(obs, episode_id=self.episode_id, runtime=self.runtime,
                                      tools=self.runtime.protocol.tools(
                                          int(obs.info.get("width") or _frame_image(bytes(obs.image))[0]),
                                          int(obs.info.get("height") or _frame_image(bytes(obs.image))[1])))
+
+        # Episode cleanup can take longer than the 200 ms gameplay interval. Do
+        # it asynchronously and return official skip actions while the new
+        # episode is being activated, rather than letting a timeout escape
+        # Agent.step and corrupt the official runner's persistent Agent session.
+        if had_prior_episode and (was_activated or previous_future is not None):
+            self._pending_future = self.loop.submit(self._finish_and_start_episode(
+                game_id, context, previous_future, previous_kind))
+            self._pending_kind = "episode_transition"
+            return
+
+        if self._trace is not None:
+            self._emit_program_terminal("interrupted", "episode ended before program completion")
+            self._active_program = None
+            self._close_trace()
+        self._open_trace(game_id)
+        if context is not None:
             self._pending_future = self.loop.submit(self._activate_episode(context))
             self._pending_kind = "activate"
+
+    async def _finish_and_start_episode(self, game_id: str, context: HarnessContext | None,
+                                        previous_future: Future | None,
+                                        previous_kind: str | None) -> None:
+        if previous_future is not None:
+            try:
+                await asyncio.wrap_future(previous_future)
+                if previous_kind == "activate":
+                    self._gca_activated = True
+            except Exception:
+                # A failed stale decision/activation must not block cleanup and
+                # activation for the next official episode.
+                pass
+        if self._gca_activated:
+            await self._finish_episode()
+            self._gca_activated = False
+        self._emit_program_terminal("interrupted", "episode ended before program completion")
+        self._active_program = None
+        if self._trace is not None:
+            self._close_trace()
+        self._open_trace(game_id)
+        if context is not None:
+            await self._activate_episode(context)
+            self._gca_activated = True
 
     async def _activate_episode(self, context: HarnessContext) -> None:
         prepare = getattr(self.harness, "prepare_runtime", None)
@@ -526,6 +624,7 @@ class GGAAgentAdapter:
                 episode_id=str(self.episode_id),
                 artifact_profile=self._artifact_profile,
             )
+            setattr(self.harness, "trace_writer", self._trace)
             self._trace.emit("episode.started", {"routing_mode": self.routing_mode,
                 "runtime": self.runtime.identity}, critical=True)
         except Exception:
@@ -543,6 +642,17 @@ class GGAAgentAdapter:
             return str(target.relative_to(self._trace_root))
         except OSError:
             return None
+
+    def _close_trace(self) -> None:
+        writer, self._trace = self._trace, None
+        if writer is None:
+            return
+        metrics = writer.close()
+        try:
+            (writer.episode_dir / "trace_metrics.json").write_text(
+                json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        except (OSError, TypeError, ValueError):
+            pass
 
     def _confirm_previous(self, obs: Any) -> None:
         execution = self._previous_execution
@@ -566,6 +676,9 @@ class GGAAgentAdapter:
                 self._emit_program_terminal("interrupted", str(replaced or dropped[0].get("code") or "replaced"))
             elif float(getattr(obs, "program_left_s", 0.0) or 0.0) <= 0 and accepted:
                 self._emit_program_terminal("completed", "official program horizon completed")
+            elif not accepted:
+                self._emit_program_terminal("failed", str(last.get("error") or last.get("notice") or
+                                                            "official runtime rejected the program"))
         self._previous_execution = None
 
     def _emit_program_terminal(self, state: str, reason: str) -> None:
@@ -671,6 +784,7 @@ class GGAAgentAdapter:
         candidate_trial_id = getattr(proposal, "candidate_trial_id", None)
         record = {"tool": tool_action.tool,
                   "canonical_action": actions[0] if len(actions) == 1 else None,
+                  "canonical_actions": actions,
                   "execution_id": execution_id,
                   "controller_id": getattr(proposal, "controller_id", None) or
                       getattr(self.harness, "controller_id", mode),
@@ -693,26 +807,6 @@ class GGAAgentAdapter:
         last_execution = self._previous_execution
         self._confirm_previous(obs)
         self._previous_observation, self._previous_game_id = obs, game_id
-        if self._active_specialist is not None:
-            try:
-                action = self._active_specialist.step(obs, tools)
-                self.runtime.protocol.validate(action.tool, action.params,
-                    int(info.get("width") or _frame_image(bytes(obs.image))[0]),
-                    int(info.get("height") or _frame_image(bytes(obs.image))[1]))
-                self._previous_execution = {"tool": action.tool,
-                    "canonical_action": {"action": action.tool, **dict(action.params)},
-                    "execution_id": uuid.uuid4().hex, "controller_id": "starter-specialist",
-                    "submitted_at_monotonic_s": time.monotonic()}
-                return action
-            except Exception as exc:
-                print(f"starter specialist failed for {game_id}: {type(exc).__name__}: {exc}")
-                self._active_specialist = None
-                context = _build_context(obs, episode_id=str(self.episode_id),
-                                         runtime=self.runtime, tools=tools)
-                self._pending_future = self.loop.submit(self._activate_episode(context))
-                self._pending_kind = "activate"
-                return self._skip("specialist_failed; GCA activation pending")
-
         if self._pending_future is not None:
             if not self._pending_future.done():
                 return self._skip(f"{self._pending_kind}_pending")
@@ -726,6 +820,39 @@ class GGAAgentAdapter:
                 self._gca_activated = True
             self._pending_future = None
             self._pending_kind = None
+
+        if self._active_specialist is not None:
+            try:
+                action = self._active_specialist.step(obs, tools)
+                self.runtime.protocol.validate(action.tool, action.params,
+                    int(info.get("width") or _frame_image(bytes(obs.image))[0]),
+                    int(info.get("height") or _frame_image(bytes(obs.image))[1]))
+                execution_id = uuid.uuid4().hex
+                action.meta.update({"source": "starter-specialist", "owner": "starter-specialist",
+                                    "observation_id": f"{self.episode_id}:{getattr(obs, 'frame', 0)}"})
+                self._previous_execution = {"tool": action.tool,
+                    "canonical_action": {"action": action.tool, **dict(action.params)},
+                    "canonical_actions": [{"action": action.tool, **dict(action.params)}],
+                    "execution_id": execution_id, "controller_id": "starter-specialist",
+                    "observation_id": f"{self.episode_id}:{getattr(obs, 'frame', 0)}",
+                    "submitted_at_monotonic_s": time.monotonic()}
+                if self._trace is not None:
+                    self._trace.emit("agent.decision", {
+                        "observation_id": self._previous_execution["observation_id"],
+                        "selected_execution_mode": "starter-specialist",
+                        "action": {"tool": action.tool, "params": action.params},
+                        "controller_id": "starter-specialist",
+                    }, elapsed_s=float(getattr(obs, "elapsed_s", 0.0)),
+                        correlations={"observation_id": self._previous_execution["observation_id"]})
+                return action
+            except Exception as exc:
+                print(f"starter specialist failed for {game_id}: {type(exc).__name__}: {exc}")
+                self._active_specialist = None
+                context = _build_context(obs, episode_id=str(self.episode_id),
+                                         runtime=self.runtime, tools=tools)
+                self._pending_future = self.loop.submit(self._activate_episode(context))
+                self._pending_kind = "activate"
+                return self._skip("specialist_failed; GCA activation pending")
 
         screenshot_root = self.screenshot_root / "observations"
         observation = observation_to_harness(obs, runtime=self.runtime,
@@ -796,13 +923,16 @@ class GGAAgentAdapter:
         if self._closed:
             return
         self._closed = True
+        if self._pending_future is not None:
+            with contextlib.suppress(Exception):
+                self._pending_future.result(timeout=1.0)
+            self._pending_future = None
+            self._pending_kind = None
         if self._gca_activated:
             future = self.loop.submit(self._close_harness())
             with contextlib.suppress(Exception):
                 future.result(timeout=max(1.0, self.decision_timeout_s))
-        if self._trace is not None:
-            self._trace.close()
-            self._trace = None
+        self._close_trace()
         self.loop.close()
         self._screenshot_temp.cleanup()
 

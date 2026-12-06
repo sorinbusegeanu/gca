@@ -20,3 +20,6 @@ dist/
 /games/benchmark/[0-9][0-9][0-9][0-9][0-9][0-9]*_*
 /datasets/
 /assets/
+
+# Official Kaggle GGA checkout: source and competition assets are local inputs.
+/official_kaggle_gga/

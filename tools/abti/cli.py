@@ -80,6 +80,8 @@ def _parser() -> argparse.ArgumentParser:
                            help="list official GGA game IDs and names, then exit")
     benchmark.add_argument("--artifact-profile", choices=("lean", "diagnostic"), default="lean",
                            help="artifact volume and screenshot retention policy (default: lean)")
+    benchmark.add_argument("--runtime", choices=("official", "legacy"), default="official",
+                           help="game execution runtime (official Kaggle runtime is the default)")
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
     benchmark.add_argument("--output", type=Path, help="explicit artifact directory")
     benchmark.add_argument("--hybrid-config", help="execution profile override, if supported by the runner")
@@ -160,7 +162,8 @@ def main(argv: list[str] | None = None) -> int:
         command = [sys.executable, "-m", "gca.benchmark", "--suite", "gga-practice", "--agent", "hybrid",
             "--model", "gpt-6-luna", "--reasoning-effort", reasoning_effort, "--seed", "67", "--runs", str(args.runs),
             "--duration-s", str(args.duration), "--benchmark-version", args.version, "--output", str(output),
-            "--run-id", run_id, "--artifact-profile", args.artifact_profile]
+            "--run-id", run_id, "--artifact-profile", args.artifact_profile,
+            "--runtime", args.runtime]
         if args.games:
             selected_games = tuple(dict.fromkeys(
                 value.strip() for value in args.games.split(",") if value.strip()))
@@ -209,7 +212,8 @@ def main(argv: list[str] | None = None) -> int:
             for line in process.stdout:
                 process_log.write(line)
                 process_log.flush()
-                if line.startswith("[") and "] " in line and ":" in line:
+                if ((line.startswith("[") and "] " in line and ":" in line) or
+                        (line.startswith("  ") and "steps=" in line and "score=" in line)):
                     progress_lines.append(line)
                     print(line, end="", flush=True)
             returncode = process.wait()

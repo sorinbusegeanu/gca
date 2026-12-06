@@ -453,3 +453,34 @@ conservatively excludes quote, backslash and control-character key strings. Thes
 remain valid only through pre-existing non-typed paths. See
 [`docs/experiments/V7.1.md`](experiments/V7.1.md) for backend validation, historical
 failure replay and standard benchmark status.
+
+## V9 official GGA runtime and shared agent adapter
+
+V9 makes the pinned Kaggle GGA runtime the default execution authority for local
+ABTI runs and the future Kaggle path. `tools.gga_runtime` resolves the official
+checkout at `official_kaggle_gga/` or `GCA_GGA_RUNTIME_PATH`, verifies the clean
+harness revision/API against `catalog/gga_runtime.json`, and imports the actual
+`gga.protocol` types and validator. The large competition checkout and bundled
+game assets remain local and are ignored by Git.
+
+`agents.gga_adapter.Agent.step(obs, tools)` is the shared synchronous entry point.
+It maps official API 1.3 observations into GCA `HarnessObservation`, constructs a
+game context from the public description, controls, viewport and tools, and runs
+the asynchronous harness on a persistent event loop. It validates translated
+keyboard/mouse actions with the official protocol and returns official GGA
+`Action` objects. The official runner owns browser lifecycle, screenshot timing,
+lockstep scheduling, input state, action-program execution and scoring. The
+adapter excludes evaluator-only fields from GCA context and stores GCA trace events
+under the official episode artifact tree.
+
+Routing defaults to `gca-only`. Optional `submission` routing lazily loads the
+four specialist solvers retained from `docs/gga-starter.ipynb` for their published
+game IDs and uses GCA for other games. Local ABTI uses `python -m gga.runner`
+from the pinned checkout. `--runtime legacy` temporarily selects the previous
+GCA-owned browser runner for migration comparisons. The official runtime's game
+clock and action programs differ from historical V1–V8.8.9 measurements; runtime
+identity is recorded for new runs, and cross-runtime comparisons are contextual.
+
+Protocol and adapter tests use the checked-out official implementation. Gameplay
+scores, browser startup, model/backend behavior, runtime latency and Kaggle Python
+packaging remain unvalidated until an authorized official-runtime game run.

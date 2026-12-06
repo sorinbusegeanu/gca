@@ -222,13 +222,13 @@ Preserve held-out games for independent generalization assessment.
 
 ## 11. Incremental development roadmap
 
-Follow the version history, revised V8.0–V11 sequence, implementation status,
+Follow the version history, revised V8.0–V12 sequence, implementation status,
 dependencies and measurable acceptance criteria in [`docs/roadmap.md`](docs/roadmap.md).
-Revision 2.0 restores V8.2–V8.5, adds V8.6–V8.8, assigns reusable visual/world modelling
-to V9 and the mechanics/controller library to V10, and preserves controller optimization
-and cross-game transfer as V11. Keep dataset acquisition and local VLM benchmarking
-independent; model training is outside the current roadmap. ABTI findings inform
-corrective work and proposed refinements but do not authorize roadmap scope changes.
+Revision 2.20 assigns V9 to the official Kaggle GGA runtime and shared agent adapter;
+spatial/world modelling is V10, persistent skills V11 and policy optimization V12.
+Keep dataset acquisition and local VLM benchmarking independent; model training is
+outside the current roadmap. ABTI findings inform corrective work and proposed
+refinements but do not authorize roadmap scope changes.
 
 ## 12. Working instructions
 

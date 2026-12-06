@@ -1387,6 +1387,22 @@ def test_lifecycle_starvation_excludes_waiting_and_held_inputs():
     assert not episode_runtime(events)["starvation_intervals"]
 
 
+def test_episode_runtime_accepts_official_decision_payload_without_hybrid_block():
+    from tools.abti.runtime_evidence import episode_runtime
+
+    events = [{"event_type": "agent.decision", "elapsed_gameplay_s": step * .2,
+        "game_id": "asteroid_capitalist", "episode_id": "official-episode",
+        "payload": {"observation_id": f"o{step}", "selected_execution_mode": "cpu",
+                    "action": {"tool": "press_key", "params": {"key": "Space"}}}}
+        for step in range(65)]
+
+    evidence = episode_runtime(events)
+
+    assert evidence["decision_count"] == 65
+    assert evidence["starvation_intervals"]
+    assert evidence["starvation_intervals"][0]["lifecycle_owned"] is False
+
+
 @pytest.mark.parametrize("invalid", [False, True])
 def test_restored_check_evidence(invalid):
     def event(kind, **payload):

@@ -56,9 +56,10 @@ measured results from the previous baseline.
 | V8.8.5 | Lifecycle correctness and ABTI evidence reliability | Capture-time lifecycle verification, unified evidence arbitration, streaming gzip/multipart readers and credential-value scanning. The Git-tracked ABTI mirror contains Markdown reports only. See [`docs/experiments/V8.8.5.md`](docs/experiments/V8.8.5.md). |
 | V8.8.6 | Objective-first CPU learning and causal action effects | Independent objective/novelty/control evidence, finite shared UCB and rejection filtering, repeated entity-effect relationships. See [`docs/experiments/V8.8.6.md`](docs/experiments/V8.8.6.md). |
 | V8.8.7 | Strategic objective initialization, fair request scheduling and persistent guidance | Provisional objectives, early objective understanding, indicator-health-aware retries, diagnostic/gameplay state separation, and strategic startup/effectiveness ABTI checks. See [`docs/experiments/V8.8.7.md`](docs/experiments/V8.8.7.md). |
-| V9 | Spatial understanding and world modelling (F2, F3) | Planned |
-| V10 | Persistent skills and cross-game reuse (F4, F6, F9) | Planned |
-| V11 | Performance and policy optimization (F5, F8, F9) | Planned |
+| V9 | Official Kaggle GGA runtime and shared agent adapter (F1–F9 execution foundation) | Implemented and protocol-tested; gameplay validation pending |
+| V10 | Spatial understanding and world modelling (F2, F3) | Planned |
+| V11 | Persistent skills and cross-game reuse (F4, F6, F9) | Planned |
+| V12 | Performance and policy optimization (F5, F8, F9) | Planned |
 
 The V1.1 F1–F9 implementation map and design decisions are in
 [`docs/design/functional-mapping.md`](docs/design/functional-mapping.md) and
@@ -358,6 +359,30 @@ or more with comma-separated `--games`. For example:
 This runs and analyses only Off Line using the current version's execution profile. Such runs are marked
 `custom_game_subset` and are excluded from the cumulative four-game benchmark
 table; ABTI comparisons are compatible only with the same selected game set.
+
+## V9 official GGA runtime
+
+New GGA benchmarks use the official Kaggle runtime (harness commit
+`5069720c6bd5b522081fedc2257be4952b14ae92`, protocol API `1.3`) and the shared
+[`agents/gga_adapter.py`](agents/gga_adapter.py). The source checkout is expected
+at `official_kaggle_gga/` or the path in `GCA_GGA_RUNTIME_PATH`; the checkout,
+game assets and browser binaries are local inputs and are not tracked by Git.
+The reference notebook is [`docs/gga-starter.ipynb`](docs/gga-starter.ipynb).
+
+Run the V9 standard benchmark with the usual ABTI command:
+
+```bash
+.venv/bin/python -m tools.abti.cli benchmark --version V9
+```
+
+The local official runner owns browser/game lifecycle, observations, action
+execution and official scoring. `gca-only` is the default route. Set
+`GCA_GGA_ROUTING=submission` to use the four starter notebook specialists on
+their published games and GCA elsewhere. For a temporary historical comparison,
+pass `--runtime legacy` to the ABTI command. Historical legacy-runtime scores
+remain recorded but are contextual rather than controlled runtime comparisons.
+The adapter is protocol-tested; a gameplay benchmark is still required before
+claiming local runtime or Kaggle performance validation.
 
 ## Project layout
 

@@ -534,6 +534,143 @@ def test_entity_discovery_waits_for_current_gameplay_frame_after_repeated_title_
     assert harness._select_v81c_request_type(observation) == "entity_discovery"
 
 
+def test_fresh_active_lifecycle_event_overrides_conflicting_offline_title_ocr():
+    """Discovery should use fresh active evidence even when OCR lags on title text."""
+    import time
+    from pathlib import Path
+    from harnesses.base import HarnessObservation
+    from harnesses.hybrid import HybridHarness
+
+    fixture = Path(__file__).parent / "fixtures/f07/off_line_active_source.jpg"
+    captured = time.monotonic()
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1c-coaching", objective_reward_mode="disabled",
+        capabilities={"slow_llm": True, "entity_discovery": True,
+            "entity_tracking": False})
+    harness.lifecycle_manager.state = "title"
+    harness._objective_init_attempts = 5
+    harness._strategic_requests_since_coaching = 0
+    harness.scene_id = "scene:offline"
+    harness.strategic_state["objective_model"] = {"current_id": "primary"}
+    harness.metrics["lifecycle_source_recognitions"] = [
+        {"state": "title", "source_observation_id": "offline:title:1",
+         "source_capture_monotonic_s": captured - .6,
+         "source_capture_timestamp_uncertain": False,
+         "source_episode_id": "episode", "source_scene_id": "scene:offline"},
+        {"state": "title", "source_observation_id": "offline:title:2",
+         "source_capture_monotonic_s": captured - .3,
+         "source_capture_timestamp_uncertain": False,
+         "source_episode_id": "episode", "source_scene_id": "scene:offline"},
+    ]
+    harness.metrics["lifecycle_evidence_chain"] = [{
+        "phase": "lifecycle_evaluated", "state": "active",
+        "observation_id": "offline:active:26", "scene_id": "scene:offline",
+        "source_episode_id": "episode", "source_frame_id": 26,
+        "source_capture_monotonic_s": captured - 2.24,
+        "source_timestamp_uncertain": False,
+        "positive_gameplay_evidence": True,
+        "evidence": ["numeric_indicator:changed_after_input"],
+    }]
+    observation = HarnessObservation(0, 0.0, episode_id="episode",
+        observation_id="offline:active:27", captured_at_monotonic_s=captured,
+        screenshot_path=str(fixture))
+
+    assert harness._entity_discovery_source_block(observation) is None
+    assert harness._select_v81c_request_type(observation) == "entity_discovery"
+    assert harness.metrics["entity_discovery_lifecycle_conflict_overrides"][-1][
+        "conflicting_ocr_state"] == "title"
+
+
+def test_post_dispatch_active_frame_reopens_offline_entity_discovery():
+    """Fresh gameplay pixels after a lifecycle input outrank repeated title OCR."""
+    import time
+    from pathlib import Path
+    from types import SimpleNamespace
+    from PIL import Image
+    from harnesses.hybrid import HybridHarness
+
+    fixtures = Path(__file__).parent / "fixtures/f07"
+    captured = time.monotonic()
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1c-coaching", objective_reward_mode="disabled",
+        capabilities={"slow_llm": True, "entity_discovery": True,
+            "entity_tracking": False})
+    harness.lifecycle_manager.state = "title"
+    harness.lifecycle_manager._awaiting_transition = True
+    harness.lifecycle_manager._last_dispatch_monotonic_s = captured - .3
+    harness._objective_init_attempts = 5
+    harness._strategic_requests_since_coaching = 0
+    harness.scene_id = "scene:offline"
+    harness.strategic_state["objective_model"] = {"current_id": "primary"}
+    title = str(fixtures / "off_line_title_source.jpg")
+    harness.metrics["lifecycle_source_recognitions"] = [
+        {"state": "title", "source_observation_id": "offline:title:1",
+         "source_capture_monotonic_s": captured - .6,
+         "source_capture_timestamp_uncertain": False,
+         "source_episode_id": "episode", "source_scene_id": "scene:offline",
+         "source_screenshot": title},
+        {"state": "title", "source_observation_id": "offline:title:2",
+         "source_capture_monotonic_s": captured - .3,
+         "source_capture_timestamp_uncertain": False,
+         "source_episode_id": "episode", "source_scene_id": "scene:offline",
+         "source_screenshot": title},
+    ]
+    active_image = Image.open(fixtures / "off_line_active_source.jpg").convert("RGB")
+    observation = SimpleNamespace(episode_id="episode", observation_id="offline:active:3",
+        captured_at_monotonic_s=captured, capture_timestamp_uncertain=False,
+        screenshot_path=None, screenshot_archive_path=None,
+        visual_frame=SimpleNamespace(captured_at_monotonic_s=captured,
+            rgb_image=lambda: active_image))
+
+    assert harness._entity_discovery_source_block(observation) is None
+    assert harness._select_v81c_request_type(observation) == "entity_discovery"
+    override = harness.metrics["entity_discovery_lifecycle_conflict_overrides"][-1]
+    assert override["reason"] == "post_dispatch_visual_transition_after_title"
+    assert override["decision_observation_id"] == observation.observation_id
+
+
+def test_post_dispatch_title_frame_does_not_reopen_entity_discovery():
+    import time
+    from pathlib import Path
+    from types import SimpleNamespace
+    from PIL import Image
+    from harnesses.hybrid import HybridHarness
+
+    fixtures = Path(__file__).parent / "fixtures/f07"
+    captured = time.monotonic()
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1c-coaching", objective_reward_mode="disabled",
+        capabilities={"slow_llm": True, "entity_discovery": True,
+            "entity_tracking": False})
+    harness.lifecycle_manager.state = "title"
+    harness.lifecycle_manager._awaiting_transition = True
+    harness.lifecycle_manager._last_dispatch_monotonic_s = captured - .3
+    harness._objective_init_attempts = 5
+    harness.scene_id = "scene:offline"
+    title = str(fixtures / "off_line_title_source.jpg")
+    harness.metrics["lifecycle_source_recognitions"] = [
+        {"state": "title", "source_observation_id": "offline:title:1",
+         "source_capture_monotonic_s": captured - .6,
+         "source_capture_timestamp_uncertain": False,
+         "source_episode_id": "episode", "source_scene_id": "scene:offline",
+         "source_screenshot": title},
+        {"state": "title", "source_observation_id": "offline:title:2",
+         "source_capture_monotonic_s": captured - .3,
+         "source_capture_timestamp_uncertain": False,
+         "source_episode_id": "episode", "source_scene_id": "scene:offline",
+         "source_screenshot": title},
+    ]
+    title_image = Image.open(fixtures / "off_line_title_after_active_source.jpg").convert("RGB")
+    observation = SimpleNamespace(episode_id="episode", observation_id="offline:title:3",
+        captured_at_monotonic_s=captured, capture_timestamp_uncertain=False,
+        screenshot_path=None, screenshot_archive_path=None,
+        visual_frame=SimpleNamespace(captured_at_monotonic_s=captured,
+            rgb_image=lambda: title_image))
+
+    assert harness._entity_discovery_source_block(observation) is not None
+    assert not harness.metrics.get("entity_discovery_lifecycle_conflict_overrides")
+
+
 def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
     from catalog.games._base import GameDefinition, PlayerRole, RoleContext, RoleControls
     from harnesses.actions import ActionContract

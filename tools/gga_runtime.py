@@ -90,6 +90,11 @@ def _candidate_roots(project_root: Path) -> list[Path]:
 def discover_official_gga_runtime(*, project_root: Path | None = None) -> OfficialGGARuntime:
     """Find the official runtime and fail closed on API/revision drift."""
     project_root = (project_root or Path(__file__).resolve().parents[1]).resolve()
+    manifest_path = project_root / "catalog" / "gga_runtime.json"
+    manifest = (json.loads(manifest_path.read_text(encoding="utf-8"))
+                if manifest_path.is_file() else {})
+    expected_commit = str(manifest.get("harness_commit") or PINNED_HARNESS_COMMIT)
+    expected_api = str(manifest.get("protocol_api_version") or PINNED_PROTOCOL_API_VERSION)
     candidates = _candidate_roots(project_root)
     root = next((path for path in candidates
                  if (path / "gga" / "protocol.py").is_file()
@@ -106,10 +111,10 @@ def discover_official_gga_runtime(*, project_root: Path | None = None) -> Offici
         raise FileNotFoundError(f"Official GGA provenance file is missing: {provenance_path}")
     provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
     actual_commit = str(provenance.get("harness_commit") or "")
-    if actual_commit != PINNED_HARNESS_COMMIT or provenance.get("harness_dirty") is not False:
+    if actual_commit != expected_commit or provenance.get("harness_dirty") is not False:
         raise ValueError(
             "Official GGA runtime revision mismatch: expected clean commit "
-            f"{PINNED_HARNESS_COMMIT}, found {actual_commit or 'unknown'} "
+            f"{expected_commit}, found {actual_commit or 'unknown'} "
             f"(dirty={provenance.get('harness_dirty')!r})"
         )
 
@@ -123,9 +128,9 @@ def discover_official_gga_runtime(*, project_root: Path | None = None) -> Offici
     start = offset + len(marker)
     end = source.find('"', start)
     actual_api = source[start:end] if end >= 0 else ""
-    if actual_api != PINNED_PROTOCOL_API_VERSION:
+    if actual_api != expected_api:
         raise ValueError(
-            f"Official GGA protocol API mismatch: expected {PINNED_PROTOCOL_API_VERSION}, "
+            f"Official GGA protocol API mismatch: expected {expected_api}, "
             f"found {actual_api or 'unknown'}"
         )
 

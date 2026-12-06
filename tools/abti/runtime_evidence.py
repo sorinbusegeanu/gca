@@ -50,6 +50,7 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
     def finish():
         if start is not None and end[0] - start[0] >= minimum_gap_s:
             first, last = start[2], end[2]
+            first_hybrid = first["payload"].get("hybrid") or {}
             gaps.append({
                 "game_id": first.get("game_id"), "start_s": start[0], "end_s": end[0],
                 "duration_s": round(end[0] - start[0], 3),
@@ -58,7 +59,7 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
                 "last_observation_id": last["payload"].get("observation_id") or
                     f"{last.get('episode_id')}:{last['payload'].get('step')}",
                 "preceding_execution_id": neighbor,
-                "event": first, "lifecycle_owned": bool(start[1]["hybrid"].get("execution_lifecycle_owner")),
+                "event": first, "lifecycle_owned": bool(first_hybrid.get("execution_lifecycle_owner")),
             })
 
     previous_input = None
@@ -100,7 +101,8 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
         owned_gap = owned_gap + dt if owner and not dispatch and not intentional else 0
         longest_owned_gap = max(longest_owned_gap, owned_gap)
         if opportunity and not intentional and not dispatch and dt <= 1.0:
-            if start is None or bool(start[1]["hybrid"].get("execution_lifecycle_owner")) != owner:
+            start_hybrid = (start[1].get("hybrid") or {}) if start is not None else {}
+            if start is None or bool(start_hybrid.get("execution_lifecycle_owner")) != owner:
                 finish()
                 start, neighbor = (t, payload, event), previous_input
             end = (t + dt, payload, event)
