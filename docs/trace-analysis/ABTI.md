@@ -31,16 +31,15 @@ table and only compare compatibly against the same game subset.
 
 `--extended` selects the four official games plus all ten `validated` entries in
 `datasets/browser_games_v1/manifest.json`; it cannot be combined with `--games`.
-The DS-01 task ID comes from each manifest entry's `validation.task_id` and is
-checked against the task catalog. Each DS-01 episode uses the registered task
-evaluator, which keeps evaluator state outside agent observations. `--threads`
-is a positive integer (default 1) and controls concurrent DS-01 `SessionRunner`
-workers; each worker has separate ports and episode artifacts. The official four
-remain a single official-runner session. Extended outputs are written under
-`official/` and `ds01/`, with a combined `results.json` at the run root. The
-combined configuration records task normalization endpoints, group coverage,
-and the runtime used for each group. Since the official runtime accepts only
-official GGA games, the two runtime groups execute in separate stages.
+Each selected game runs through the same official GGA runner and GCA adapter.
+The local runtime overlay registers DS-01 bundles and their manifest-selected
+task URL and score fields. SHA-pinned `gameAPI` readers obtain evaluator state
+inside the gateway, outside agent observations. `--threads` is a positive
+integer (default 1) and controls one worker pool across the selected games. Each
+worker owns a runner, browser, gateway, agent process and episode artifacts;
+all workers receive the same serialized agent configuration and inference
+endpoints. `--threads 1` keeps execution sequential. The run root contains the
+combined results, per-game runner logs and a common progress stream.
 
 The run writes `benchmark-report.md`, `trace-analysis.md`, and `improvements.md` in both `data/experiments/<version>/<run-id>/abti/` and `abti/<run-id>/`. `analysis.json` beside the run reports stores compact comparisons, per-game summaries, check results, and investigation duration/token usage. Historical report files are archived once under each report directory's `legacy/` subfolder when a report set is regenerated.
 

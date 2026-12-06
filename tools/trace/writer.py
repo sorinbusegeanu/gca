@@ -241,14 +241,14 @@ class TraceWriter:
         return {"complete": complete, "duration_s": time.monotonic() - started,
                 "remaining_queue": len(self._queue)}
 
-    def close(self) -> dict[str, Any]:
+    def close(self, *, timeout_s: float = 10.0) -> dict[str, Any]:
         flush_result = {"complete": not self._queue, "duration_s": 0.0}
         if not self._closed:
-            flush_result = self.flush()
+            flush_result = self.flush(timeout_s=max(0.0, timeout_s))
             with self._condition:
                 self._closed = True
                 self._condition.notify_all()
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=min(2.0, max(0.0, timeout_s)))
         metrics = {**self._counts, "queue_capacity": self.capacity,
                    "instrumentation_overhead_s": self._overhead_s,
                    "producer_overhead_s": self._producer_overhead_s,

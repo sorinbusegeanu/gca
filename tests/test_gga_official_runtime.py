@@ -89,3 +89,51 @@ def test_official_episode_completion_does_not_require_evaluator_score():
     run["games"][2]["status"] = "error"
     assert _execution_status([run], 1, game_ids) == "partial"
     assert _execution_status([], 1, game_ids) == "partial"
+
+
+def test_ds01_overlay_registers_all_validated_games_and_pinned_score_readers(tmp_path):
+    import json
+    from gca.gga import load_ds01_games
+    from gca.gga_official_benchmark import _runtime_overlay
+
+    overlay = _runtime_overlay(discover_official_gga_runtime(), tmp_path)
+    ds_games = load_ds01_games()
+    registry = json.loads((overlay / "games.json").read_text())
+    readers = json.loads((overlay / "ds01-readers.json").read_text())
+    assert len(ds_games) == 10
+    assert set(ds_games) <= registry["games"].keys()
+    assert set(readers) == set(ds_games)
+    for game_id in ds_games:
+        assert len(readers[game_id]["sha256"]) == 64
+        assert (overlay / "assets" / readers[game_id]["hook"]).is_file()
+    os_game = "7308302_you-re-the-os_6e4b8ed6"
+    assert registry["games"][os_game]["entry"].endswith("?difficulty=easy")
+    assert '"best_score"' in readers[os_game]["code"]
+    assert "self.entry.split('?', 1)[0]" in (overlay / "gga" / "spec.py").read_text()
+    assert "safe='/?:=&'" in (overlay / "gga" / "browser.py").read_text()
+
+
+def test_progress_reporter_emits_worker_lifecycle(capsys):
+    from gca.gga_official_benchmark import _Progress
+
+    reporter = _Progress(14, {"one": "Asteroid Capitalist", "two": "Blarglike"})
+    reporter.started(1, 1, "one")
+    reporter.started(2, 2, "two")
+    reporter.finished(1, 1, "one", {"steps": 149, "raw_score": 0, "normalized_score": 0.0})
+    output = capsys.readouterr().out
+    assert "01/14 | W1 | START | Asteroid Capitalist" in output
+    assert "02/14 | W2 | START | Blarglike" in output
+    assert "01/14 | W1 | DONE  | Asteroid Capitalist | steps=149 | raw=0 | norm=0.0000" in output
+
+
+def test_standard_result_publication_requires_complete_full_public_protocol():
+    from gca.gga import OFFICIAL_GAME_ORDER
+    from gca.gga_official_benchmark import _should_publish_standard_result
+
+    config = {"benchmark_version": "V10-A"}
+    results = {"status": "complete"}
+    assert _should_publish_standard_result(config, results, OFFICIAL_GAME_ORDER, 300)
+    assert _should_publish_standard_result(config, results, OFFICIAL_GAME_ORDER, 600)
+    assert not _should_publish_standard_result(config, results, OFFICIAL_GAME_ORDER, 30)
+    assert not _should_publish_standard_result(config, results, OFFICIAL_GAME_ORDER[:-1], 300)
+    assert not _should_publish_standard_result(config, {"status": "partial"}, OFFICIAL_GAME_ORDER, 300)

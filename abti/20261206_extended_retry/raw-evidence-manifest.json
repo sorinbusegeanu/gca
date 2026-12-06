@@ -1,0 +1,458 @@
+{
+  "schema_version": 1,
+  "run_id": "20261206_extended_retry",
+  "source_directory": "data/experiments/V8.8.9/20261206_extended_retry",
+  "destination_directory": "abti/20261206_extended_retry",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "20261206_extended_retry_r01_01_asteroid_capitalist_asteroid_capitalist",
+    "20261206_extended_retry_r01_02_blarglike_blarglike",
+    "20261206_extended_retry_r01_03_cavebots_cavebots",
+    "20261206_extended_retry_r01_04_off_line_off_line",
+    "20261206_extended_retry_r01_05_5899365_earth-defender_58cbe54c_5899365_earth-defender_58cbe54c",
+    "20261206_extended_retry_r01_05_5899365_earth-defender_58cbe54c_unknown-game",
+    "20261206_extended_retry_r01_06_7308302_you-re-the-os_6e4b8ed6_7308302_you-re-the-os_6e4b8ed6",
+    "20261206_extended_retry_r01_06_7308302_you-re-the-os_6e4b8ed6_unknown-game",
+    "20261206_extended_retry_r01_07_16718374_screechy-rally_fde1a6fb_16718374_screechy-rally_fde1a6fb",
+    "20261206_extended_retry_r01_07_16718374_screechy-rally_fde1a6fb_unknown-game",
+    "20261206_extended_retry_r01_08_13825660_lonely-paddle_d1bdfc3a_13825660_lonely-paddle_d1bdfc3a",
+    "20261206_extended_retry_r01_08_13825660_lonely-paddle_d1bdfc3a_unknown-game",
+    "20261206_extended_retry_r01_09_11196000_frantically-generated_a99de0f8_11196000_frantically-generated_a99de0f8",
+    "20261206_extended_retry_r01_09_11196000_frantically-generated_a99de0f8_unknown-game",
+    "20261206_extended_retry_r01_10_575989_shadowsault_079175b0_575989_shadowsault_079175b0",
+    "20261206_extended_retry_r01_10_575989_shadowsault_079175b0_unknown-game",
+    "20261206_extended_retry_r01_11_710414_the-register-a-paper-campaign_099e8ef4_710414_the-register-a-paper-campaign_099e8ef4",
+    "20261206_extended_retry_r01_11_710414_the-register-a-paper-campaign_099e8ef4_unknown-game",
+    "20261206_extended_retry_r01_12_2054598_wyrdloom_1e2146e3_2054598_wyrdloom_1e2146e3",
+    "20261206_extended_retry_r01_12_2054598_wyrdloom_1e2146e3_unknown-game",
+    "20261206_extended_retry_r01_13_15076798_puzzlepuzzle_e4d53e36_15076798_puzzlepuzzle_e4d53e36",
+    "20261206_extended_retry_r01_13_15076798_puzzlepuzzle_e4d53e36_unknown-game",
+    "20261206_extended_retry_r01_14_15058706_beauty-and-the-beast_e48e924e_15058706_beauty-and-the-beast_e48e924e",
+    "20261206_extended_retry_r01_14_15058706_beauty-and-the-beast_e48e924e_unknown-game"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 7962,
+      "sha256": "0bcbbc2bd836b2667d3df34861e86217abc077b1f9d5a89fea7f0fcd886e4e1b",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 209587,
+      "sha256": "da1877cece786b48a45cc0d32b2eafdda1d40f1a15ea6b89277e79fa0151b6fb",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 2386933,
+      "sha256": "cf503c7f2a2d5085252af44ba43d1df951330a5e682a8cd62d3e8774334fc705",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 676013,
+      "sha256": "f88a075b8348ee90b667efe9541572f397e9c1af23f8275efde04685d81cf5b9",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_02_blarglike_blarglike/trace.jsonl",
+      "size_bytes": 1859830,
+      "sha256": "ba3a77c8332f768e213faf1c98fdacdff177877a7f4e10428f6fd1eacda4a699",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_02_blarglike_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_03_cavebots_cavebots/trace.jsonl",
+      "size_bytes": 2393764,
+      "sha256": "576ff1cb26b9842f5d2cbe4e4d8e1e8e27bcd2291ce006d151e33ab86e835a7e",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_03_cavebots_cavebots/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_04_off_line_off_line/trace.jsonl",
+      "size_bytes": 1729258,
+      "sha256": "b3091f7d88162e115856aeebd7bcd65731ecd19ea1c595fdac3109751580b394",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_04_off_line_off_line/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_05_5899365_earth-defender_58cbe54c_5899365_earth-defender_58cbe54c/trace.jsonl",
+      "size_bytes": 21149,
+      "sha256": "bae18812c8f2cdc57df6c9b5d5da138971cbbeab1d4b0774f49267be3260ac2c",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_05_5899365_earth-defender_58cbe54c_5899365_earth-defender_58cbe54c/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_05_5899365_earth-defender_58cbe54c_unknown-game/trace.jsonl",
+      "size_bytes": 2309595,
+      "sha256": "e57ef09ff31e1f34667eb03a8ed9b07d94912748bcf675294e334e2de5eda78c",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_05_5899365_earth-defender_58cbe54c_unknown-game/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_05_5899365_earth-defender_58cbe54c_unknown-game/trace_metrics.json",
+      "size_bytes": 671256,
+      "sha256": "f5730173706684c04da5d7d9a033f7c9a711f2ffd37c7ece76f9024d0e1701e1",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_05_5899365_earth-defender_58cbe54c_unknown-game/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_06_7308302_you-re-the-os_6e4b8ed6_7308302_you-re-the-os_6e4b8ed6/trace.jsonl",
+      "size_bytes": 20174,
+      "sha256": "288816884e44066ccc0b9bcfddb9b69e7ec21bf588d60be9e6d90fefa5688476",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_06_7308302_you-re-the-os_6e4b8ed6_7308302_you-re-the-os_6e4b8ed6/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_06_7308302_you-re-the-os_6e4b8ed6_unknown-game/trace.jsonl",
+      "size_bytes": 1986944,
+      "sha256": "1e6ce1a9113e7aa862b7e8bbc2ddfd13de10a952a7e705dbf8468f77f1baed64",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_06_7308302_you-re-the-os_6e4b8ed6_unknown-game/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_06_7308302_you-re-the-os_6e4b8ed6_unknown-game/trace_metrics.json",
+      "size_bytes": 684276,
+      "sha256": "25544124463268d53621ee617d9ead58f5d301966331e377ae02aafeb0b7f082",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_06_7308302_you-re-the-os_6e4b8ed6_unknown-game/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_07_16718374_screechy-rally_fde1a6fb_16718374_screechy-rally_fde1a6fb/trace.jsonl",
+      "size_bytes": 20415,
+      "sha256": "ca161526137ced8abbc5ee6bf32c7bb4212ae6dad167e449a8eed96323bdabe9",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_07_16718374_screechy-rally_fde1a6fb_16718374_screechy-rally_fde1a6fb/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_07_16718374_screechy-rally_fde1a6fb_unknown-game/trace.jsonl",
+      "size_bytes": 2054091,
+      "sha256": "64e624c1958ba7f9634ce450555d23e3bf3377eb70ee2b50172f1f4a721ef9cf",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_07_16718374_screechy-rally_fde1a6fb_unknown-game/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_08_13825660_lonely-paddle_d1bdfc3a_13825660_lonely-paddle_d1bdfc3a/trace.jsonl",
+      "size_bytes": 21222,
+      "sha256": "d6698480a3d30a42551d87de67fea41d6d8712a7b6d34a22595c6edad12559f0",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_08_13825660_lonely-paddle_d1bdfc3a_13825660_lonely-paddle_d1bdfc3a/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_08_13825660_lonely-paddle_d1bdfc3a_unknown-game/trace.jsonl",
+      "size_bytes": 1857582,
+      "sha256": "48a4b72b75859f5e22de1a088ada85fe888edd75b3b9746a1368c3410e323694",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_08_13825660_lonely-paddle_d1bdfc3a_unknown-game/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_09_11196000_frantically-generated_a99de0f8_11196000_frantically-generated_a99de0f8/trace.jsonl",
+      "size_bytes": 21166,
+      "sha256": "b69209ea7c1dc2e8368a3cbbc59dc04703b65732fee7d7d7857e944281a69da4",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_09_11196000_frantically-generated_a99de0f8_11196000_frantically-generated_a99de0f8/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_09_11196000_frantically-generated_a99de0f8_unknown-game/trace.jsonl",
+      "size_bytes": 2230370,
+      "sha256": "0547f977a48ee91e7a636cad47fa4bf94ef1c10f1cbb11af11bf081b2c6193ef",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_09_11196000_frantically-generated_a99de0f8_unknown-game/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_09_11196000_frantically-generated_a99de0f8_unknown-game/trace_metrics.json",
+      "size_bytes": 778737,
+      "sha256": "e989d9086dc6b0a13b0efe5fe44b0cbe6d776cc1524166a09168fed8b5c35323",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_09_11196000_frantically-generated_a99de0f8_unknown-game/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_10_575989_shadowsault_079175b0_575989_shadowsault_079175b0/trace.jsonl",
+      "size_bytes": 20705,
+      "sha256": "53a556a2016886032999e6dc9419f4d9c39bba37a5213697aeb62395b1a55b03",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_10_575989_shadowsault_079175b0_575989_shadowsault_079175b0/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_10_575989_shadowsault_079175b0_unknown-game/trace.jsonl",
+      "size_bytes": 1852413,
+      "sha256": "b6560dd9dd651b4d7aa4ad6ef44a14ec8ef991dc4a53565d58848be91cf1a812",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_10_575989_shadowsault_079175b0_unknown-game/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_11_710414_the-register-a-paper-campaign_099e8ef4_710414_the-register-a-paper-campaign_099e8ef4/trace.jsonl",
+      "size_bytes": 21978,
+      "sha256": "862e32946eb9de943b76b7898141ccd25e53f23610fce543b00b1488bf16e1b9",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_11_710414_the-register-a-paper-campaign_099e8ef4_710414_the-register-a-paper-campaign_099e8ef4/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_11_710414_the-register-a-paper-campaign_099e8ef4_unknown-game/trace.jsonl",
+      "size_bytes": 2585860,
+      "sha256": "6c841cf18cba6a9cb3b8abe743ee5a47208927995ff1410d8da28d499b0f10ed",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_11_710414_the-register-a-paper-campaign_099e8ef4_unknown-game/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_11_710414_the-register-a-paper-campaign_099e8ef4_unknown-game/trace_metrics.json",
+      "size_bytes": 943122,
+      "sha256": "4c9cd1b751faad34c1e7f8c1655aa831b5cfc0b770716494cbe5d8d9a49de0bb",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_11_710414_the-register-a-paper-campaign_099e8ef4_unknown-game/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_12_2054598_wyrdloom_1e2146e3_unknown-game/trace.jsonl",
+      "size_bytes": 1961784,
+      "sha256": "a8858a002933740347a46e6db558c638d2db38793d2586472b94c25e58a841ce",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_12_2054598_wyrdloom_1e2146e3_unknown-game/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_13_15076798_puzzlepuzzle_e4d53e36_unknown-game/trace.jsonl",
+      "size_bytes": 2075033,
+      "sha256": "0e550294dca7555de64f7395fd456bffe08209ab1d3273fda684e297c2905275",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_13_15076798_puzzlepuzzle_e4d53e36_unknown-game/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_13_15076798_puzzlepuzzle_e4d53e36_unknown-game/trace_metrics.json",
+      "size_bytes": 520312,
+      "sha256": "8b31b035eb70bee1b1b4e94840273d7db0601971db9f027a5bc5c9735b8a6e5b",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_13_15076798_puzzlepuzzle_e4d53e36_unknown-game/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_14_15058706_beauty-and-the-beast_e48e924e_15058706_beauty-and-the-beast_e48e924e/trace.jsonl",
+      "size_bytes": 22552,
+      "sha256": "8cc43d39602852643f8889a0f90a5400d8adcc1ec09955280a6a9e22862c366c",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_14_15058706_beauty-and-the-beast_e48e924e_15058706_beauty-and-the-beast_e48e924e/trace.jsonl"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_14_15058706_beauty-and-the-beast_e48e924e_unknown-game/trace.jsonl",
+      "size_bytes": 2377803,
+      "sha256": "587a13da93d9e53a8908bad0bb2e71f3cf5224c7e8e1d2f4d2c161ead06e6d18",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_14_15058706_beauty-and-the-beast_e48e924e_unknown-game/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_14_15058706_beauty-and-the-beast_e48e924e_unknown-game/trace_metrics.json",
+      "size_bytes": 864965,
+      "sha256": "522f55e92f814f5882bc43b5c1989fecc33faa9ae4d24948def3f192405c73a2",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_extended_retry_r01_14_15058706_beauty-and-the-beast_e48e924e_unknown-game/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [
+    {
+      "source": "episodes/20261206_extended_retry_r01_02_blarglike_blarglike/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_03_cavebots_cavebots/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_04_off_line_off_line/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_05_5899365_earth-defender_58cbe54c_5899365_earth-defender_58cbe54c/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_06_7308302_you-re-the-os_6e4b8ed6_7308302_you-re-the-os_6e4b8ed6/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_07_16718374_screechy-rally_fde1a6fb_16718374_screechy-rally_fde1a6fb/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_07_16718374_screechy-rally_fde1a6fb_unknown-game/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_08_13825660_lonely-paddle_d1bdfc3a_13825660_lonely-paddle_d1bdfc3a/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_08_13825660_lonely-paddle_d1bdfc3a_unknown-game/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_09_11196000_frantically-generated_a99de0f8_11196000_frantically-generated_a99de0f8/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_10_575989_shadowsault_079175b0_575989_shadowsault_079175b0/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_10_575989_shadowsault_079175b0_unknown-game/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_11_710414_the-register-a-paper-campaign_099e8ef4_710414_the-register-a-paper-campaign_099e8ef4/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_12_2054598_wyrdloom_1e2146e3_2054598_wyrdloom_1e2146e3/trace.jsonl",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_12_2054598_wyrdloom_1e2146e3_2054598_wyrdloom_1e2146e3/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_12_2054598_wyrdloom_1e2146e3_unknown-game/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_13_15076798_puzzlepuzzle_e4d53e36_15076798_puzzlepuzzle_e4d53e36/trace.jsonl",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_13_15076798_puzzlepuzzle_e4d53e36_15076798_puzzlepuzzle_e4d53e36/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_extended_retry_r01_14_15058706_beauty-and-the-beast_e48e924e_15058706_beauty-and-the-beast_e48e924e/trace_metrics.json",
+      "reason": "source file is missing"
+    }
+  ],
+  "status": "incomplete"
+}

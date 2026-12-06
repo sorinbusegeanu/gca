@@ -60,7 +60,8 @@ from harnesses.cpu.programs import (ActionSequenceMemory, ExecutionProgressTrack
 from harnesses.cpu.behaviors import validate_reusable_behavior
 from harnesses.capabilities import CapabilityConfig
 from harnesses.tactical import TacticalConfig, TacticalWorker
-from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+from harnesses.cpu.tracking import (AutonomousObjectTracker, ObjectTracker,
+                                    VisualEntityDescription)
 from harnesses.cpu.spatial import SpatialWorldModel, capability_evidence as spatial_capability_evidence
 from harnesses.lifecycle import (VisualLifecycleManager, RejectionFeedback,
     VisualKnowledgeMemory, causal_dispatched_actions, collect_eligible_dispatches,
@@ -1888,6 +1889,8 @@ class HybridHarness:
         elif tactical_config.enabled != self.capabilities.tactical_vlm:
             tactical_config = replace(tactical_config, enabled=self.capabilities.tactical_vlm)
         self.tactical_worker = TacticalWorker(tactical_config, client=tactical_client)
+        self.tactical_worker.event_sink = self._emit_tactical_trace_event
+        self._tactical_event_game_time_s: float | None = None
         self._tactical_candidate_id: str | None = None
         self._tactical_recommendation_id: str | None = None
         # A selected recommendation remains the provenance for its CPU action
@@ -1902,7 +1905,10 @@ class HybridHarness:
         self._tactical_current_kind = "candidate"
         self._tactical_recommendations_seen = 0
         self.visual_entity_tracking_enabled = self.capabilities.entity_tracking
-        self.spatial_world_model = (SpatialWorldModel()
+        self.spatial_world_model = (SpatialWorldModel(
+            minimum_identity_observations=3 if self.capabilities.robust_spatial_correlation else 2,
+            camera_static_masking=self.capabilities.robust_spatial_correlation,
+            reconstruct_visual_grid=self.capabilities.visual_navigation_reconstruction)
             if self.capabilities.spatial_world_model else None)
         self._spatial_input_history: list[dict[str, Any]] = []
         self._spatial_entities_current: list[dict[str, Any]] = []
@@ -1961,6 +1967,7 @@ class HybridHarness:
         self.visual_knowledge = VisualKnowledgeMemory()
         self.visual_entity_descriptions: list[VisualEntityDescription] = []
         self.visual_entity_trackers: dict[str, ObjectTracker] = {}
+        self.autonomous_object_tracker = AutonomousObjectTracker()
         self._entity_detection_results: dict[str, list[dict[str, Any]]] = {}
         self._entity_detector_health: dict[str, dict[str, Any]] = {}
         self._entity_detector_revisions: dict[str, str] = {}
@@ -3085,6 +3092,7 @@ class HybridHarness:
                     old_store.release(owner)
             self._entity_template_source_owners = {}
             self.visual_entity_descriptions.clear()
+            self.autonomous_object_tracker.reset(episode_id=context.episode_id)
             for tracker in self.visual_entity_trackers.values():
                 tracker.reset()
             self.visual_entity_trackers.clear()
@@ -3235,6 +3243,7 @@ class HybridHarness:
 
     async def decide(self, observation: HarnessObservation) -> ControllerProposal:
         decision_started = time.monotonic()
+        self._tactical_event_game_time_s = observation.t
         if self._closed:
             raise RuntimeError("hybrid harness is closed")
         if self._episode_id is None:
@@ -5034,6 +5043,17 @@ class HybridHarness:
         if strategy.get("objective_id") not in (None, objective_id):
             return None
         return strategy
+
+    def _emit_tactical_trace_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        """Persist tactical worker lifecycle events to the episode's current trace."""
+        writer = getattr(self, "trace_writer", None)
+        if writer is None:
+            return
+        writer.emit(event_type, payload,
+            elapsed_s=getattr(self, "_tactical_event_game_time_s", None),
+            correlations={key: payload[key] for key in
+                ("request_id", "observation_id", "episode_id") if payload.get(key)},
+            critical=event_type in {"tactical.request", "tactical.response"})
 
     def _submit_tactical_request(self, observation: HarnessObservation,
                                   cpu: ControllerProposal, scene_id: str,
@@ -7241,7 +7261,8 @@ class HybridHarness:
                     observation_id=observation.observation_id,
                     episode_id=observation.episode_id, scene_id=scene_id,
                     timestamp_s=float(observation.captured_at_monotonic_s or observation.t),
-                    entities=entities, input_events=physical_inputs)
+                    entities=entities, input_events=physical_inputs,
+                    held_state=observation.held_state or {})
                 self.metrics.setdefault("spatial_updates_ms", []).append(
                     spatial_snapshot.processing_ms)
                 self.metrics.setdefault("spatial_player_identity", []).append({
@@ -7657,6 +7678,52 @@ class HybridHarness:
                     age = max(0.0, now - float(row.get("track_timestamp_s", now)))
                     if row.get("episode_id") == frame.episode_id and age <= .6:
                         combined.append({**row, "freshness_s": age})
+            capabilities = getattr(self, "capabilities", None)
+            if (getattr(capabilities, "autonomous_object_discovery", False) and
+                    getattr(capabilities, "entity_tracking", False)):
+                # CPU proposals remain available before the asynchronous VLM
+                # has supplied semantic definitions. Accepted definitions can
+                # enrich a nearby provisional visual identity on later frames.
+                provisional = self.autonomous_object_tracker.update(image,
+                    observation_id=f"frame:{frame.episode_id}:{frame.frame_id}",
+                    episode_id=frame.episode_id, scene_id=scene_id,
+                    timestamp_s=frame.captured_at_monotonic_s)
+                provisional_rows = []
+                for track in provisional:
+                    if track.missed_observations != 0:
+                        continue
+                    semantic = min(combined, key=lambda row: math.dist(
+                        tuple(row.get("centroid", (float("inf"), float("inf")))),
+                        track.centroid), default=None)
+                    if semantic is not None and math.dist(
+                            tuple(semantic.get("centroid", (float("inf"), float("inf")))),
+                            track.centroid) <= 32.0:
+                        track.enrich(entity_type=str(semantic.get("entity_type", track.entity_type)),
+                                     semantic_role=str(semantic.get("semantic_role", "unknown")))
+                        combined.remove(semantic)
+                    bbox = tuple(round(value * (scale_x if index % 2 == 0 else scale_y))
+                                 for index, value in enumerate(track.bbox))
+                    centroid = (track.centroid[0] * scale_x, track.centroid[1] * scale_y)
+                    provisional_rows.append({
+                        "track_id": track.track_id, "entity_type": track.entity_type,
+                        "semantic_role": track.semantic_role, "bbox": bbox,
+                        "centroid": centroid,
+                        "velocity": (track.velocity[0] * scale_x, track.velocity[1] * scale_y),
+                        "confidence": track.confidence, "observation_id": track.last_observation_id,
+                        "source_observation_id": track.last_observation_id,
+                        "frame_id": frame.frame_id,
+                        "captured_at_monotonic_s": track.last_timestamp_s,
+                        "timestamp_s": track.last_timestamp_s,
+                        "missed_observations": track.missed_observations,
+                        "track_timestamp_s": track.last_timestamp_s,
+                        "freshness_s": max(0.0, now-track.last_timestamp_s),
+                        "episode_id": frame.episode_id, "scene_id": scene_id,
+                        "coordinate_space": "viewport_pixels",
+                        "provisional": track.provisional,
+                        "static_fraction": track.static_fraction,
+                        "association_ambiguous": track.association_ambiguous,
+                        "spatial_provenance": "cpu_quantized_components"})
+                combined.extend(provisional_rows)
         return combined, 1.0 if combined else .5
 
     def _record_entity_detector_health(self, entity_type: str, *, frame: VisualFrame,

@@ -2268,6 +2268,17 @@ def test_uncertain_screens_keep_dispatching_while_strategic_request_is_pending(t
     asyncio.run(run())
 
 
+def test_uncertain_official_frames_bound_baseline_pause_when_capture_clock_is_proxy():
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    for frame_id in range(2):
+        observation = replace(_observation(frame_id), frame_number=frame_id,
+            public_info={"fps": 20, "grid_frames": 4},
+            captured_at_monotonic_s=time.monotonic(), capture_timestamp_uncertain=True)
+        manager.observe(observation, scene_id="ep:0")
+    assert manager.requires_idle_baseline is False
+
+
 def test_dispatch_after_capture_is_confirmed_by_the_following_frame():
     manager = VisualLifecycleManager()
     options = dict(public_instructions="Press Space to start", allowed_keys={"Space"})

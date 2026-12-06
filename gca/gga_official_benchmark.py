@@ -9,6 +9,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import concurrent.futures
+import hashlib
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -16,6 +19,133 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from tools.gga_runtime import discover_official_gga_runtime
+from .gga import OFFICIAL_GAME_ORDER, load_ds01_games, load_practice_games
+
+
+class _Progress:
+    def __init__(self, total: int, titles: Mapping[str, str]):
+        self.start = time.monotonic()
+        self.total, self.titles = total, titles
+        self.lock = threading.RLock()
+        self.done = 0
+        self.running: dict[int, str] = {}
+        self.queued = total
+
+    def line(self, text: str) -> None:
+        elapsed = int(time.monotonic() - self.start)
+        stamp = f"{elapsed // 60:02d}:{elapsed % 60:02d}"
+        with self.lock:
+            print(f"{stamp} | {text}", flush=True)
+
+    def started(self, index: int, worker: int, game: str) -> None:
+        with self.lock:
+            self.running[worker] = game
+            self.queued -= 1
+            self.line(f"{index:02d}/{self.total:02d} | W{worker} | START | {self.titles[game]}")
+            self.line(f"Progress: {self.done}/{self.total} completed | {len(self.running)} running | {self.queued} queued")
+
+    def finished(self, index: int, worker: int, game: str,
+                 row: Mapping[str, Any] | None, error: str | None = None) -> None:
+        with self.lock:
+            self.running.pop(worker, None)
+            self.done += 1
+            if error:
+                self.line(f"{index:02d}/{self.total:02d} | W{worker} | FAIL  | {self.titles[game]} | {error}")
+            else:
+                normalized = row.get("normalized_score")
+                normalized_text = f"{normalized:.4f}" if isinstance(normalized, (int, float)) else "N/A"
+                self.line(f"{index:02d}/{self.total:02d} | W{worker} | DONE  | {self.titles[game]} | steps={row.get('steps', 0)} | raw={row.get('raw_score')} | norm={normalized_text}")
+            self.line(f"Progress: {self.done}/{self.total} completed | {len(self.running)} running | {self.queued} queued")
+
+    def heartbeat(self) -> None:
+        with self.lock:
+            running = ", ".join(f"W{worker}:{self.titles[game]}" for worker, game in sorted(self.running.items()))
+            self.line(f"Progress: {self.done}/{self.total} completed | {len(self.running)} running | {self.queued} queued" +
+                      (f" | {running}" if running else ""))
+
+
+def _runtime_overlay(runtime, root: Path) -> Path:
+    """Build a writable, per-run game registry over the pinned runtime sources."""
+    overlay = root / "official-runtime-overlay"
+    package = overlay / "gga"
+    if package.is_dir():
+        try:
+            registered = json.loads((overlay / "games.json").read_text(encoding="utf-8"))["games"]
+            readers = json.loads((overlay / "ds01-readers.json").read_text(encoding="utf-8"))
+            if (overlay / "dataset_provenance.json").is_file() and len(readers) == 10 and len(registered) >= 14:
+                return overlay
+        except (OSError, KeyError, json.JSONDecodeError):
+            pass
+        shutil.rmtree(overlay)
+    overlay.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(runtime.root / "gga", package, symlinks=True)
+    shutil.copy2(runtime.root / "dataset_provenance.json", overlay / "dataset_provenance.json")
+    spec_source = package / "spec.py"
+    spec_text = spec_source.read_text(encoding="utf-8")
+    if spec_text.count("return ASSETS / self.entry") != 1:
+        raise RuntimeError("pinned GGA spec entry path changed; cannot add DS-01 query support")
+    spec_source.write_text(spec_text.replace(
+        "return ASSETS / self.entry", "return ASSETS / self.entry.split('?', 1)[0]"), encoding="utf-8")
+    browser_source = package / "browser.py"
+    browser_text = browser_source.read_text(encoding="utf-8")
+    if browser_text.count("quote(self.spec.entry)") != 1:
+        raise RuntimeError("pinned GGA browser URL builder changed; cannot add DS-01 query support")
+    browser_source.write_text(browser_text.replace(
+        "quote(self.spec.entry)", "quote(self.spec.entry, safe='/?:=&')"), encoding="utf-8")
+    assets = overlay / "assets"
+    assets.mkdir()
+    for child in (runtime.root / "assets").iterdir():
+        (assets / child.name).symlink_to(child, target_is_directory=child.is_dir())
+    ds_games = load_ds01_games()
+    manifest = json.loads((Path(__file__).resolve().parents[1] / "datasets" / "browser_games_v1" / "manifest.json").read_text())
+    manifest_rows = {str(row["candidate_id"]): row for row in manifest.get("games", [])
+                     if row.get("status") == "validated"}
+    registry_path = overlay / "games.json"
+    shutil.copy2(runtime.root / "games.json", registry_path)
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    for game_id, game in ds_games.items():
+        target = assets / "ds01" / game_id
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(game.directory, target_is_directory=True)
+        validation = manifest_rows[game_id].get("validation", {})
+        task_id = validation.get("task_id")
+        import yaml
+        task = yaml.safe_load((Path(__file__).resolve().parents[1] / "catalog" / "tasks" /
+                               game_id / f"{task_id}.yaml").read_text(encoding="utf-8"))
+        api = game.directory / "game_api.js"
+        digest = hashlib.sha256(api.read_bytes()).hexdigest()
+        entry = f"ds01/{game_id}/index.html{task.get('game_url_suffix', '')}"
+        row = {"title": game.title, "genre": game.genre or "browser game",
+               "description": game.description, "entry": entry,
+               "viewport": [game.width, game.height], "controls": game.controls,
+               "minutes": 10, "start_policy": [], "scoring": {
+                   "metric": "score", "direction": "maximize", "reference": game.reference,
+                   "floor": game.floor}, "split": "unassigned", "published": False}
+        registry["games"][game_id] = row
+        # game_api.js is shipped with and loaded by the validated bundle. Pin it
+        # for this run and expose its evaluator-only engine reading to GGA.
+        evaluator = task.get("evaluator_config") or {}
+        fields = evaluator.get("aggregate_score_fields") or [evaluator.get("score_field")]
+        fields = [field for field in fields if isinstance(field, str) and field]
+        if not fields:
+            raise ValueError(f"{game_id}/{task_id}: validated task has no direct score field")
+        paths = json.dumps([field.split(".") for field in fields], separators=(",", ":"))
+        reader_code = ("globalThis.__ggaGroundTruthRead=()=>{const s=globalThis.gameAPI?.getState?.();"
+                       "if(!s)return null;const paths=" + paths + ";"
+                       "const vals=paths.map(p=>p.reduce((v,k)=>v==null?undefined:v[k],s));"
+                       "if(vals.some(v=>!Number.isFinite(v)))return null;const value=vals.reduce((a,v)=>a+v,0);"
+                       "const t=s.terminal?.isTerminal;const playing=s.status==='playing'||s.status==='running';"
+                       "return {state:t?'terminal':playing?'playing':s.status==='ready'?'menu':'loading',"
+                       "value,details:{source:'validated gameAPI engine score',gameId:s.gameId,fields:paths}}};")
+        reader_path = overlay / "ds01-readers.json"
+        reader_path.parent.mkdir(exist_ok=True)
+        generated = json.loads(reader_path.read_text()) if reader_path.exists() else {}
+        generated[game_id] = {"game": game_id, "hook": f"ds01/{game_id}/game_api.js",
+                              "sha256": digest, "code": reader_code,
+                              "reference": game.reference, "floor": game.floor}
+        reader_path.write_text(json.dumps(generated, indent=2) + "\n", encoding="utf-8")
+    registry_path.write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
+    return overlay
 
 
 def run_official_gga_benchmark(
@@ -23,19 +153,14 @@ def run_official_gga_benchmark(
     output: Path, run_id: str, run_count: int, base_seed: int,
     duration_s: float, selected_ids: tuple[str, ...], repeat_same_seed: bool,
 ) -> int:
-    """Run the pinned competition runner and translate its artifacts for ABTI.
-
-    The official CLI selects complete splits only. A standard four-game run is
-    one official ``--games public`` session, so one Agent instance persists
-    across the games as it does in the competition service. Custom subsets use
-    the legacy comparison runner until the official runtime exposes a public
-    per-game list selector.
-    """
+    """Run every selected game through the pinned GGA runner and shared adapter."""
     runtime = discover_official_gga_runtime().activate()
-    full_public = selected_ids == ("asteroid_capitalist", "blarglike", "cavebots", "off_line")
+    ds_games = load_ds01_games()
     output.mkdir(parents=True, exist_ok=True)
     official_root = output / "official_runtime"
     official_root.mkdir(parents=True, exist_ok=True)
+    overlay = _runtime_overlay(runtime, official_root) if any(game in ds_games for game in selected_ids) else runtime.root
+    workers = max(1, int(getattr(args, "workers", 1)))
     browser_source = runtime.root / "kit" / "browsers"
     browser_root = official_root / "playwright-browsers"
     if browser_source.is_dir() and not browser_root.is_dir():
@@ -53,61 +178,101 @@ def run_official_gga_benchmark(
     evaluator_bootstrap = Path(__file__).resolve().parents[1] / "tools" / "gga_local_evaluator" / "bootstrap"
     agent_config_path = output / "official_agent_config.json"
     agent_config_path.write_text(json.dumps(dict(agent_config), indent=2) + "\n", encoding="utf-8")
+    ds_reader_config = overlay / "ds01-readers.json"
     config["runtime"] = {**runtime.identity, "execution": "official local runner",
                           "score_source": "locally evaluated with SHA-pinned GGA Reader hooks",
-                          "score_label": "local evaluation; not official Kaggle score readers"}
+                          "score_label": "local evaluation; not official Kaggle score readers",
+                          "game_registry_overlay": ("official_runtime/official-runtime-overlay/"
+                                                    if overlay != runtime.root else None),
+                          "worker_count": workers}
     config["runtime_artifact_directory"] = "official_runtime/"
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
+    titles = {**{game_id: game.title for game_id, game in load_practice_games().items()},
+              **{game_id: game.title for game_id, game in ds_games.items()}}
+    progress = _Progress(len(selected_ids) * run_count, titles)
+    print(f"Benchmark {config.get('benchmark_version', 'custom')} | run {run_id} | "
+          f"{len(selected_ids)} games | {duration_s:g}s/episode | workers={workers} | "
+          f"inference={config.get('model', 'configured agent')} / {config.get('reasoning_effort', 'configured')} ", flush=True)
     all_runs: list[dict[str, Any]] = []
     adapter_path = Path(__file__).resolve().parents[1] / "agents" / "gga_adapter.py"
     for index in range(run_count):
         seed = base_seed if repeat_same_seed else base_seed + index
         current_run_id = f"{run_id}_r{index + 1:02d}"
-        runner_output = official_root / current_run_id
-        env = dict(os.environ)
-        env.update({
-            "GCA_GGA_RUNTIME_PATH": str(runtime.root),
-            "GCA_GGA_AGENT_CONFIG": str(agent_config_path),
-            "GCA_GGA_TRACE_ROOT": str(output),
-            "GCA_GGA_RUN_ID": current_run_id,
-            "GCA_GGA_ARTIFACT_PROFILE": str(config.get("artifact_profile", "lean")),
-            "GGA_HEADLESS": "1",
-            "GGA_SEED": str(seed),
-            "PYTHONPATH": os.pathsep.join((str(evaluator_bootstrap), str(python_packages), str(runtime.root),
-                                           str(adapter_path.parents[1]),
-                                           env.get("PYTHONPATH", ""))).rstrip(os.pathsep),
-        })
-        if browser_root.is_dir():
-            env["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_root)
-        common = [sys.executable, "-m", "gga.runner", "--agent", str(adapter_path),
-                  "--minutes", str(duration_s / 60), "--out", str(runner_output)]
-        commands = ([common[:3] + ["--games", "public"] + common[3:]] if full_public else
-                    [common[:3] + ["--game", game_id] + common[3:]
-                     for game_id in selected_ids])
-        log_path = output / f"{current_run_id}.official-runner.log"
-        runner_output.mkdir(parents=True, exist_ok=True)
-        with log_path.open("w", encoding="utf-8") as log:
-            return_code = 0
-            for command in commands:
-                process = subprocess.Popen(command, cwd=runtime.root, env=env,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                    encoding="utf-8", errors="replace", bufsize=1)
-                assert process.stdout is not None
-                for line in process.stdout:
-                    log.write(line)
-                    log.flush()
-                    print(line, end="", flush=True)
-                return_code = process.wait()
+        game_rows: list[dict[str, Any]] = []
+        worker_lock = threading.Lock()
+        def execute(indexed_game: tuple[int, str]) -> tuple[str, dict[str, Any] | None, str | None]:
+            index_in_run, game_id = indexed_game
+            worker = threading.get_ident()
+            with worker_lock:
+                worker_number = worker_ids.setdefault(worker, len(worker_ids) + 1)
+            global_index = index * len(selected_ids) + index_in_run + 1
+            progress.started(global_index, worker_number, game_id)
+            job_id = f"{current_run_id}_{index_in_run + 1:02d}_{game_id}"
+            runner_output = official_root / job_id
+            runner_output.mkdir(parents=True, exist_ok=True)
+            env = dict(os.environ)
+            env.update({
+                "GCA_GGA_RUNTIME_PATH": str(overlay),
+                "GCA_GGA_AGENT_CONFIG": str(agent_config_path),
+                "GCA_GGA_TRACE_ROOT": str(output), "GCA_GGA_RUN_ID": job_id,
+                "GCA_GGA_ARTIFACT_PROFILE": str(config.get("artifact_profile", "lean")),
+                "GGA_HEADLESS": "1", "GGA_SEED": str(seed),
+                "PYTHONPATH": os.pathsep.join((str(evaluator_bootstrap), str(python_packages), str(overlay),
+                    str(adapter_path.parents[1]), env.get("PYTHONPATH", ""))).rstrip(os.pathsep),
+            })
+            if ds_reader_config.is_file():
+                env["GCA_GGA_DS01_READER_CONFIG"] = str(ds_reader_config)
+            if browser_root.is_dir():
+                env["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_root)
+            command = [sys.executable, "-m", "gga.runner", "--game", game_id,
+                       "--agent", str(adapter_path), "--minutes", str(duration_s / 60),
+                       "--out", str(runner_output)]
+            log_path = output / f"{job_id}.official-runner.log"
+            try:
+                with log_path.open("w", encoding="utf-8") as log:
+                    process = subprocess.Popen(command, cwd=overlay, env=env, stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
+                    assert process.stdout is not None
+                    for line in process.stdout:
+                        log.write(line); log.flush()
+                    return_code = process.wait()
                 if return_code:
-                    break
-        if return_code != 0:
-            print(f"Official GGA runner failed with exit {return_code}; see {log_path}",
-                  file=sys.stderr, flush=True)
-            return return_code
-        all_runs.append(_read_official_run(
-            runtime=runtime, runner_output=runner_output, output=output,
-            run_id=current_run_id, seed=seed, game_ids=selected_ids))
+                    raise RuntimeError(f"runner exit {return_code}; log={log_path}")
+                run = _read_official_run(runtime=runtime, runner_output=runner_output, output=output,
+                    run_id=job_id, seed=seed, game_ids=(game_id,))
+                row = run["games"][0]
+                row["title"] = titles[game_id]
+                progress.finished(global_index, worker_number, game_id, row)
+                return game_id, row, None
+            except Exception as exc:
+                failure = {"game_id": game_id, "title": titles[game_id], "status": "failed",
+                           "raw_score": None, "normalized_score": None, "steps": 0,
+                           "error": f"{type(exc).__name__}: {exc}"}
+                progress.finished(global_index, worker_number, game_id, None, failure["error"])
+                return game_id, failure, failure["error"]
+
+        worker_ids: dict[int, int] = {}
+        heartbeat_stop = threading.Event()
+        def heartbeat_loop() -> None:
+            while not heartbeat_stop.wait(10):
+                progress.heartbeat()
+        heartbeat_thread = threading.Thread(target=heartbeat_loop, name="gga-progress", daemon=True)
+        heartbeat_thread.start()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers,
+                                                    thread_name_prefix="gga-game") as pool:
+            futures = [pool.submit(execute, (game_index, game_id))
+                       for game_index, game_id in enumerate(selected_ids)]
+            for future in concurrent.futures.as_completed(futures):
+                _game_id, row, _error = future.result()
+                if row is not None:
+                    game_rows.append(row)
+        heartbeat_stop.set()
+        heartbeat_thread.join()
+        game_rows.sort(key=lambda row: selected_ids.index(row["game_id"]))
+        all_runs.append({"run_id": current_run_id, "seed": seed, "games": game_rows,
+                         "aggregate_score": sum(float(row.get("normalized_score") or 0)
+                             for row in game_rows) / max(1, len(selected_ids))})
 
     from .gga import aggregate_gga_scores
     from .benchmark_results import aggregate_gga_metrics, append_gga_run_result_row
@@ -136,6 +301,20 @@ def run_official_gga_benchmark(
         "aggregate_score": aggregate_gga_scores(scores),
         "metrics": metrics,
     }
+    if set(OFFICIAL_GAME_ORDER).issubset(selected_ids) and set(ds_games).issubset(selected_ids):
+        results["group_aggregates"] = {}
+        for group, member_ids in (("official_four", set(OFFICIAL_GAME_ORDER)),
+                                  ("ds01_ten", set(ds_games))):
+            rows = [row for run in all_runs for row in run["games"]
+                    if row["game_id"] in member_ids]
+            scored_group = [row for row in rows if row.get("raw_score") is not None and
+                            isinstance(row.get("normalized_score"), (int, float))]
+            results["group_aggregates"][group] = {
+                "scored": len(scored_group), "attempted": len(member_ids) * run_count,
+                "coverage": len(scored_group) / (len(member_ids) * run_count),
+                "mean_normalized_score": sum(float(row.get("normalized_score") or 0)
+                    for row in rows) / (len(member_ids) * run_count),
+            }
     results["scoring_coverage"] = results["metrics"]["scoring_coverage"]
     inference_samples = [latency for run in all_runs for row in run["games"]
                          for latency in row.get("inference_latency_samples_s", [])]
@@ -150,18 +329,38 @@ def run_official_gga_benchmark(
               "| Game | Status | Raw | Normalized | Steps | Actions |", "|---|---|---:|---:|---:|---:|"]
     for run in all_runs:
         for row in run["games"]:
-            report.append(f"| {row['game_id']} | {row['status']} | {row.get('raw_score')} | "
+            report.append(f"| {row.get('title', row['game_id'])} | {row['status']} | {row.get('raw_score')} | "
                           f"{row.get('normalized_score')} | {row.get('steps')} | "
                           f"{row.get('effective_actions')} |")
     report.append("")
     (output / "results.md").write_text("\n".join(report), encoding="utf-8")
-    if (config.get("benchmark_version") and results["status"] == "complete" and full_public
-            and duration_s in {300, 600}):
+    if _should_publish_standard_result(config, results, selected_ids, duration_s):
         append_gga_run_result_row(results, str(config["benchmark_version"]),
                                   protocol="300s" if duration_s == 300 else "600s")
     print(json.dumps({"status": results["status"], "aggregate_score": results["aggregate_score"],
                       "output": str(output)}, indent=2), flush=True)
+    print("\nResults", flush=True)
+    print("| Game | Status | Duration | Raw score | Normalized score |", flush=True)
+    print("|---|---:|---:|---:|---:|", flush=True)
+    for run in all_runs:
+        for row in run["games"]:
+            print(f"| {row.get('title', row['game_id'])} | {row['status']} | {row.get('duration_s', 0):.1f}s | "
+                  f"{row.get('raw_score')} | {row.get('normalized_score')} |", flush=True)
+    print(f"Aggregate normalized score: {results['aggregate_score']} | ABTI analysis: pending", flush=True)
+    if results.get("group_aggregates"):
+        groups = results["group_aggregates"]
+        print("Aggregate normalized scores: " + " | ".join(
+            f"{name}={values['mean_normalized_score']:.4f} "
+            f"({values['scored']}/{values['attempted']} scored)"
+            for name, values in groups.items()), flush=True)
     return 0 if results["status"] == "complete" else 2
+
+
+def _should_publish_standard_result(config: Mapping[str, Any], results: Mapping[str, Any],
+                                    selected_ids: tuple[str, ...], duration_s: float) -> bool:
+    """Only standard-duration, full-suite completed runs update cumulative results."""
+    return bool(config.get("benchmark_version") and results.get("status") == "complete" and
+        selected_ids == OFFICIAL_GAME_ORDER and duration_s in {300, 600})
 
 
 def _execution_status(all_runs: list[dict[str, Any]], run_count: int,
@@ -221,6 +420,17 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
         meta_path = source_dir / "episode.json"
         meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
         score = score_by_game.get(game_id, {})
+        normalized_score = score.get("score")
+        ds_game = load_ds01_games().get(game_id)
+        if ds_game is not None:
+            normalized_score = None
+            raw_value = meta.get("raw_best")
+            if isinstance(raw_value, (int, float)):
+                normalized_score = meta.get("score")
+                if not isinstance(normalized_score, (int, float)):
+                    from .gga import normalize_gga_score
+                    normalized_score = normalize_gga_score(raw_value, ds_game.reference,
+                        ds_game.direction, ds_game.floor)
         episode_id = f"{run_id}_{game_id}"
         evidence_dir = output / "episodes" / episode_id
         evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -233,7 +443,7 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
         # Stable project-level artifacts retain the official payloads while
         # explicitly labeling their evaluator-only score provenance.
         projected_episode = {**meta, "raw_score": meta.get("raw_best"),
-                             "normalized_score": score.get("score"),
+                             "normalized_score": normalized_score,
                              "score_source": "local_gga_reader",
                              "score_label": "locally evaluated; not official Kaggle score readers"}
         (evidence_dir / "episode.json").write_text(
@@ -316,7 +526,7 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
             "title": game_id,
             "status": status,
             "raw_score": raw_score,
-            "normalized_score": score.get("score"),
+            "normalized_score": normalized_score,
             "score_source": "local_gga_reader" if raw_score is not None else None,
             "duration_s": float(meta.get("elapsed_s") or 0),
             "steps": int(meta.get("steps") or len(steps)),

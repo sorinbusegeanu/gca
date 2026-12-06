@@ -6,8 +6,10 @@ import atexit
 import asyncio
 import contextlib
 import json
+import math
 import os
 import re
+import signal
 import tempfile
 import threading
 import time
@@ -147,7 +149,8 @@ def observation_to_harness(
     program_left_s = float(getattr(observation, "program_left_s", 0.0) or 0.0)
     raw_last_action = dict(getattr(observation, "last_action", {}) or {})
     outcome = _action_outcome(raw_last_action, last_execution, received_at,
-                              program_left_s=program_left_s)
+        program_left_s=program_left_s, fps=float(info.get("fps") or 20),
+        frame=frame_number, program=getattr(observation, "program", ()), held_state=held_state)
     return HarnessObservation(
         step_index=frame_number,
         t=elapsed_s,
@@ -174,8 +177,125 @@ def observation_to_harness(
     )
 
 
+def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mapping[str, Any],
+                           last_action: Mapping[str, Any], observed_at: float,
+                           *, fps: float, frame: int | None,
+                           program: Any = ()) -> list[dict[str, Any]]:
+    """Reconstruct confirmed input edges from accepted GGA actions/program state."""
+    execution_id = str(execution.get("execution_id") or "")
+    if not execution_id:
+        return []
+    rows: list[tuple[int, str, dict[str, Any]]] = []
+    active_program = [item for item in (program or ()) if isinstance(item, Mapping)]
+    if execution.get("tool") == "sequence" or execution.get("program_owner"):
+        for item in active_program:
+            keys = [str(key) for key in item.get("keys", ())]
+            buttons = [str(button) for button in item.get("buttons", ())]
+            if not keys and not buttons:
+                continue
+            start_frame = item.get("start_frame")
+            action_index = next((index for index, action in enumerate(actions)
+                if index not in execution.get("confirmed_action_indexes", set()) and
+                ((bool(keys) and set(keys).issubset(_action_keys(action))) or
+                 (bool(buttons) and set(buttons).issubset(_action_buttons(action))))), None)
+            if action_index is not None:
+                action = actions[action_index]
+                rows.append((action_index, "program_state", {**dict(action),
+                    "keys": keys, "buttons": buttons, "start_frame": start_frame}))
+    # GGA confirms direct tool replies with last_action.ok. For short input edges
+    # that have already been released by the next screenshot, the accepted tool
+    # and its effective frame still provide authoritative dispatch evidence.
+    if not rows and execution.get("tool") != "skip" and not execution.get("continued_program"):
+        for index, action in enumerate(actions):
+            if _action_keys(action) or _action_buttons(action) or action.get("action") in {"mouse_move", "move"}:
+                rows.append((index, "accepted_action", dict(action)))
+                if execution.get("tool") == "sequence":
+                    break
+    result: list[dict[str, Any]] = []
+    input_index = 0
+    for action_index, source, action in rows:
+        start_frame = action.get("start_frame", last_action.get("frame"))
+        try:
+            dispatch_time = (observed_at - max(0.0, int(frame) - int(start_frame)) / max(1.0, fps)
+                if frame is not None and start_frame is not None else
+                float(execution.get("submitted_at_monotonic_s") or observed_at))
+            dispatch_game_time = float(start_frame) / max(1.0, fps) if start_frame is not None else None
+        except (TypeError, ValueError, OverflowError):
+            dispatch_time, dispatch_game_time = observed_at, None
+        for key in _action_keys(action):
+            event = {"event": "keydown", "key": key}
+            result.append({**_dispatch_provenance(event, action, execution,
+                action_index, input_index, dispatch_time, dispatch_game_time, source),
+                "input_dispatch_timestamp_uncertain": source != "program_state"})
+            input_index += 1
+        for button in _action_buttons(action):
+            event = {"event": "mousedown", "button": button}
+            coords = _pixel_coordinates(action, int(execution.get("viewport_width", 1280)),
+                                        int(execution.get("viewport_height", 720)))
+            if "x" in coords and "y" in coords:
+                event.update(client_x=coords["x"], client_y=coords["y"])
+            result.append({**_dispatch_provenance(event, action, execution,
+                action_index, input_index, dispatch_time, dispatch_game_time, source),
+                "input_dispatch_timestamp_uncertain": source != "program_state"})
+            input_index += 1
+        if action.get("action") in {"mouse_move", "move"}:
+            coords = _pixel_coordinates(action, int(execution.get("viewport_width", 1280)),
+                                        int(execution.get("viewport_height", 720)))
+            result.append({**_dispatch_provenance({"event": "mousemove", **{
+                    "client_x": coords.get("x", 0), "client_y": coords.get("y", 0)}},
+                action, execution, action_index, input_index, dispatch_time,
+                dispatch_game_time, source),
+                "input_dispatch_timestamp_uncertain": source != "program_state"})
+            input_index += 1
+        if source == "program_state":
+            confirmed = execution.setdefault("confirmed_action_indexes", set())
+            if isinstance(confirmed, set):
+                confirmed.add(action_index)
+    return result
+
+
+def _action_keys(action: Mapping[str, Any]) -> list[str]:
+    kind = str(action.get("action") or "")
+    if kind in {"press_key", "key_down"}:
+        return [str(action.get("key"))] if action.get("key") else []
+    if kind in {"press_keys", "set_keys", "hold_keys"}:
+        raw = action.get("keys", ())
+        return [raw] if isinstance(raw, str) else [str(key) for key in raw]
+    return [str(key) for key in action.get("keys", ())] if isinstance(action.get("keys"), (list, tuple)) else []
+
+
+def _action_buttons(action: Mapping[str, Any]) -> list[str]:
+    kind = str(action.get("action") or "")
+    if kind in {"click", "click_hold", "drag"}:
+        return [str(action.get("button") or "left")]
+    buttons = action.get("buttons", ())
+    return [buttons] if isinstance(buttons, str) else [str(button) for button in buttons]
+
+
+def _dispatch_provenance(event: dict[str, Any], action: Mapping[str, Any],
+                         execution: Mapping[str, Any], action_index: int, input_index: int,
+                         dispatch_time: float, game_time: float | None, source: str) -> dict[str, Any]:
+    execution_id = str(execution.get("execution_id") or "")
+    physical_id = f"{execution_id}:{action_index}:{input_index}"
+    return {**event, "event_id": physical_id, "physical_dispatch_id": physical_id,
+        "execution_id": execution_id, "parent_execution_id": execution.get("parent_execution_id"),
+        "controller_id": execution.get("controller_id"), "candidate_id": execution.get("candidate_id"),
+        "candidate_trial_id": execution.get("candidate_trial_id"), "trial_id": execution.get("candidate_trial_id"),
+        "context_key": execution.get("candidate_context_key"),
+        "source_observation_id": execution.get("observation_id"),
+        "source_scene_id": execution.get("scene_id"), "action_index": action_index,
+        # Browser client coordinates are pixels even when the requested action
+        # used normalized coordinates. Preserve that request on nested action.
+        "action": dict(action), "coordinate_space": "pixels",
+        "input_dispatch_monotonic_s": dispatch_time, "input_dispatch_game_time_s": game_time,
+        "input_dispatch_timestamp_source": source,
+        "input_dispatch_confirmed_at_monotonic_s": execution.get("confirmed_at_monotonic_s")}
+
+
 def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | None,
-                    observed_at: float, *, program_left_s: float = 0.0) -> ActionOutcome | None:
+                    observed_at: float, *, program_left_s: float = 0.0,
+                    fps: float = 20.0, frame: int | None = None,
+                    program: Any = (), held_state: Mapping[str, Any] | None = None) -> ActionOutcome | None:
     if not execution:
         return None
     accepted = bool(last_action.get("ok")) and not last_action.get("notice")
@@ -189,34 +309,9 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
     errors = () if accepted else (str(last_action.get("error") or last_action.get("notice") or
                                       "official GGA runtime declined or skipped the action"),)
     execution_id = str(execution.get("execution_id") or "")
-    dispatch = []
-    if accepted and tool in _PHYSICAL_TOOLS:
-        dispatch_time = last_action.get("input_dispatch_monotonic_s") or execution.get(
-            "input_dispatch_monotonic_s") or execution.get("submitted_at_monotonic_s") or observed_at
-        try:
-            dispatch_time = float(dispatch_time)
-        except (TypeError, ValueError):
-            dispatch_time = observed_at
-        for index, action in enumerate(actions or ({},)):
-            dispatch.append({
-                "event": "input_dispatched", "execution_id": execution_id,
-                "controller_id": execution.get("controller_id"),
-                "candidate_id": execution.get("candidate_id"),
-                # The official protocol confirms acceptance on the following
-                # observation but does not expose the browser's exact dispatch
-                # instant. Preserve the agent submission timestamp as a bounded
-                # proxy and mark that provenance instead of fabricating capture time.
-                "input_dispatch_monotonic_s": dispatch_time,
-                "input_dispatch_timestamp_uncertain": not bool(
-                    last_action.get("input_dispatch_monotonic_s") or
-                    execution.get("input_dispatch_monotonic_s")),
-                "input_dispatch_timestamp_source": (
-                    "official_action_result" if last_action.get("input_dispatch_monotonic_s") or
-                        execution.get("input_dispatch_monotonic_s") else "agent_action_submission_proxy"),
-                "input_dispatch_confirmed_at_monotonic_s": observed_at,
-                "source_observation_id": execution.get("observation_id"),
-                "action_index": index, "action": dict(action),
-            })
+    dispatch = (_physical_input_events(actions, execution, last_action, observed_at,
+        fps=fps, frame=frame, program=program) if accepted and
+        (tool in _PHYSICAL_TOOLS or execution.get("program_owner")) else [])
     execution_events = []
     program_state = ("interrupted" if last_action.get("replaced") or last_action.get("dropped") else
                      "failed" if not accepted else
@@ -228,8 +323,33 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "state": program_state,
             "started_at_monotonic_s": execution.get("submitted_at_monotonic_s"),
             "observed_at_monotonic_s": observed_at,
+            "candidate_id": execution.get("candidate_id"),
+            "candidate_trial_id": execution.get("candidate_trial_id"),
+            "context_key": execution.get("candidate_context_key"),
+            "actual_input": bool(dispatch),
+            "held_keys": list((held_state or {}).get("keys", ())),
+            "held_buttons": list((held_state or {}).get("buttons", ())),
             "error": None if accepted else (errors[0] if errors else None),
         })
+    if accepted and dispatch and not execution.get("program_owner"):
+        execution_event = {
+            "execution_id": execution_id, "parent_execution_id": execution.get("parent_execution_id"),
+            "controller_id": execution.get("controller_id"), "candidate_id": execution.get("candidate_id"),
+            "candidate_trial_id": execution.get("candidate_trial_id"),
+            "context_key": execution.get("candidate_context_key"),
+            "state": program_state if execution.get("program_owner") else "completed",
+            "started_at_monotonic_s": execution.get("submitted_at_monotonic_s"),
+            "observed_at_monotonic_s": observed_at,
+            "completed_at_monotonic_s": observed_at if not execution.get("program_owner") or
+                program_state == "completed" else None,
+            "actual_input": bool(dispatch), "owner": execution.get("mode"),
+            "held_keys": list((held_state or {}).get("keys", ())),
+            "held_buttons": list((held_state or {}).get("buttons", ())),
+        }
+        execution_events.append(execution_event)
+    for event in dispatch:
+        event["held_keys"] = list((held_state or {}).get("keys", ()))
+        event["held_buttons"] = list((held_state or {}).get("buttons", ()))
     return ActionOutcome(
         actions=actions,
         completed=accepted,
@@ -250,6 +370,43 @@ def _episode_is_new(previous: Any, observation: Any, previous_game_id: str | Non
     if elapsed < old_elapsed:
         return True
     return elapsed == old_elapsed and not getattr(observation, "last_action", None)
+
+
+def _agent_metric_snapshot(harness: Any) -> dict[str, Any]:
+    """Persist capability counters needed to interpret the event trace."""
+    from collections.abc import Mapping as MappingABC
+    from dataclasses import asdict, is_dataclass
+    raw = getattr(harness, "metrics", {})
+    if not isinstance(raw, MappingABC):
+        raw = {}
+    prefixes = ("lifecycle", "objective_reward", "spatial", "tactical", "entity_",
+        "inference_", "action_effect", "controller", "macro", "response_",
+        "capability_request", "visual_signatures", "rejection", "effective_actions",
+        "model_calls", "tokens", "decision_")
+    selected = {key: value for key, value in raw.items()
+                if key == "tactical" or key.startswith(prefixes)}
+    worker = getattr(harness, "tactical_worker", None)
+    if worker is not None:
+        selected["tactical_worker"] = getattr(worker, "metrics", {})
+
+    def safe(value: Any, depth: int = 0) -> Any:
+        if depth > 12:
+            return "<depth-limit>"
+        if value is None or isinstance(value, (str, bool, int)):
+            return value
+        if isinstance(value, float):
+            return value if math.isfinite(value) else None
+        if isinstance(value, Path):
+            return str(value)
+        if is_dataclass(value):
+            return safe(asdict(value), depth + 1)
+        if isinstance(value, MappingABC):
+            return {str(key): safe(item, depth + 1) for key, item in value.items()}
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [safe(item, depth + 1) for item in list(value)[-2000:]]
+        return repr(value)[:500]
+
+    return safe(selected)
 
 
 def _build_context(observation: Any, *, episode_id: str, runtime: OfficialGGARuntime,
@@ -662,11 +819,42 @@ class GGAAgentAdapter:
         except OSError:
             return None
 
-    def _close_trace(self) -> None:
+    def _trace_observation(self, observation: HarnessObservation, screenshot_ref: str | None) -> None:
+        writer = self._trace
+        if writer is None:
+            return
+        outcome = observation.action_outcome
+        if outcome is not None:
+            for input_event in outcome.input_events:
+                # Keep the established event name consumed by ABTI and trace readers.
+                writer.emit("input.dispatched", input_event,
+                    elapsed_s=observation.t,
+                    correlations={key: input_event[key] for key in
+                        ("execution_id", "physical_dispatch_id", "source_observation_id")
+                        if input_event.get(key)}, critical=True)
+            for execution_event in outcome.execution_events:
+                writer.emit("action.execution_feedback", execution_event,
+                    elapsed_s=observation.t,
+                    correlations={key: execution_event[key] for key in
+                        ("execution_id", "candidate_id") if execution_event.get(key)},
+                    critical=True)
+        writer.emit("observation.available", {
+            "observation_id": observation.observation_id,
+            "frame_id": observation.frame_number,
+            "elapsed_s": observation.t,
+            "screenshot": screenshot_ref,
+            "capture_timestamp_uncertain": observation.capture_timestamp_uncertain,
+            "capture_timestamp_source": "official_gga_frame_delivery",
+        }, elapsed_s=observation.t,
+            correlations={"observation_id": observation.observation_id})
+
+    def _close_trace(self, *, timeout_s: float = 10.0) -> None:
         writer, self._trace = self._trace, None
         if writer is None:
             return
-        metrics = writer.close()
+        trace_metrics = writer.close(timeout_s=timeout_s)
+        metrics = {**trace_metrics, "trace_writer": trace_metrics,
+                   "agent_metrics": _agent_metric_snapshot(self.harness)}
         try:
             (writer.episode_dir / "trace_metrics.json").write_text(
                 json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
@@ -684,9 +872,19 @@ class GGAAgentAdapter:
             explorer = getattr(self.harness, "explorer", self.harness)
             confirm = getattr(explorer, "confirm_physical_dispatch", None)
             if confirm is not None:
+                held = dict(getattr(obs, "held", {}) or {})
+                held_keys = {str(key).casefold() for key in held.get("keys", ())}
+                held_buttons = {str(button).casefold() for button in held.get("buttons", ())}
+                action = execution.get("canonical_action") or {}
+                expected_keys = {key.casefold() for key in _action_keys(action)}
+                expected_buttons = {button.casefold() for button in _action_buttons(action)}
+                program_continues = bool(getattr(obs, "program_left_s", 0.0) and
+                                         self._active_program is not None)
                 with contextlib.suppress(Exception):
                     confirm(execution["candidate_id"], execution["candidate_trial_id"],
-                            timestamp, continuing_held_input=bool(execution.get("continued")))
+                            timestamp, continuing_held_input=(program_continues or
+                                bool(held_keys & expected_keys) or
+                                bool(held_buttons & expected_buttons)))
         active_program = self._active_program
         if active_program is not None:
             replaced = last.get("replaced")
@@ -706,7 +904,9 @@ class GGAAgentAdapter:
         record = {**self._active_program, "state": state, "reason": reason,
                   "terminated_at_monotonic_s": time.monotonic()}
         if self._trace is not None:
-            self._trace.emit("action.execution", record,
+            trace_record = {key: value for key, value in record.items()
+                            if key != "confirmed_action_indexes"}
+            self._trace.emit("action.execution", trace_record,
                 correlations={"execution_id": record.get("execution_id"),
                               "proposal_id": record.get("proposal_id")}, critical=True)
         self._active_program = None
@@ -757,8 +957,19 @@ class GGAAgentAdapter:
         if self._should_continue_program(proposal, macro_proposal):
             action = protocol.Action("skip", {}, {"source": "gca", "owner": self._active_program.get("owner")})
             return action, {"tool": "skip", "canonical_action": None,
+                            "canonical_actions": list(self._active_program.get("actions", ())),
                             "execution_id": self._active_program.get("execution_id"),
-                            "program_owner": self._active_program.get("owner")}
+                            "program_owner": self._active_program.get("owner"),
+                            "continued_program": True,
+                            "controller_id": self._active_program.get("controller_id"),
+                            "candidate_id": self._active_program.get("candidate_id"),
+                            "candidate_trial_id": self._active_program.get("candidate_trial_id"),
+                            "observation_id": self._active_program.get("source_observation_id"),
+                            "scene_id": observation.scene_id,
+                            "submitted_at_monotonic_s": self._active_program.get("started_at_monotonic_s"),
+                            "mode": self._active_program.get("mode"),
+                            "confirmed_action_indexes": self._active_program.setdefault(
+                                "confirmed_action_indexes", set())}
 
         release_inputs = bool(getattr(proposal, "release_inputs", False))
         if not actions and release_inputs:
@@ -792,9 +1003,19 @@ class GGAAgentAdapter:
                 "source_observation_id": observation.observation_id,
                 "expected_duration_s": sum(float(step.get("duration_ms", 0)) / 1000
                                             for step in tool_action.params.get("steps", ())),
+                "actions": [dict(item) for item in actions],
+                "controller_id": getattr(proposal, "controller_id", None) or
+                    getattr(self.harness, "controller_id", mode),
+                "candidate_id": getattr(proposal, "candidate_id", None),
+                "candidate_trial_id": getattr(proposal, "candidate_trial_id", None),
+                "candidate_context_key": getattr(proposal, "candidate_context_key", None),
+                "mode": mode,
+                "confirmed_action_indexes": set(),
             }
             if self._trace is not None:
-                self._trace.emit("action.execution", {**self._active_program, "state": "started",
+                trace_program = {key: value for key, value in self._active_program.items()
+                                 if key != "confirmed_action_indexes"}
+                self._trace.emit("action.execution", {**trace_program, "state": "started",
                     "action_count": len(actions), "actions": actions},
                     correlations={"execution_id": execution_id,
                                   **({"proposal_id": self._active_program["proposal_id"]}
@@ -809,10 +1030,15 @@ class GGAAgentAdapter:
                       getattr(self.harness, "controller_id", mode),
                   "candidate_id": candidate_id,
                   "candidate_trial_id": candidate_trial_id,
+                  "candidate_context_key": getattr(proposal, "candidate_context_key", None),
                   "observation_id": observation.observation_id,
                   "submitted_at_monotonic_s": time.monotonic(),
                   "program_owner": program_owner,
-                  "mode": mode}
+                  "mode": mode,
+                  "scene_id": observation.scene_id,
+                  "viewport_width": width, "viewport_height": height,
+                  "confirmed_action_indexes": (self._active_program.get(
+                      "confirmed_action_indexes", set()) if self._active_program else set())}
         return tool_action, record
 
     def step(self, obs: Any, tools: Any) -> Any:
@@ -880,6 +1106,7 @@ class GGAAgentAdapter:
             last_execution=last_execution)
         self._scene_generation += bool((dict(getattr(obs, "last_action", {}) or {}).get("dropped") or ()))
         screenshot_ref = self._selected_screenshot(observation, observation.t)
+        self._trace_observation(observation, screenshot_ref)
         started = time.monotonic()
         future = self.loop.submit(self._decide(observation))
         try:
@@ -917,14 +1144,6 @@ class GGAAgentAdapter:
         self._previous_execution = execution
         if self._trace is not None:
             decision = getattr(proposal, "decision", proposal)
-            self._trace.emit("observation.available", {
-                "observation_id": observation.observation_id,
-                "frame_id": observation.frame_number,
-                "elapsed_s": observation.t,
-                "screenshot": screenshot_ref,
-                "capture_timestamp_uncertain": True,
-            }, elapsed_s=observation.t,
-                correlations={"observation_id": observation.observation_id})
             self._trace.emit("agent.decision", {
                 "observation_id": observation.observation_id,
                 "decision_latency_s": latency,
@@ -1000,12 +1219,34 @@ class Agent:
             specialist_factories=specialists,
             config=config)
         atexit.register(self.close)
+        self._previous_sigterm_handler = None
+        self._signal_handler_installed = False
+        try:
+            self._previous_sigterm_handler = signal.getsignal(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, self._handle_sigterm)
+            self._signal_handler_installed = True
+        except ValueError:
+            # Agent instances can be embedded from a non-main thread. The
+            # gateway's normal process shutdown still triggers atexit there.
+            pass
 
     def step(self, obs: Any, tools: Any) -> Any:
         return self.adapter.step(obs, tools)
 
+    def _handle_sigterm(self, signum, _frame) -> None:
+        # The official local gateway gives agent workers a very short SIGTERM
+        # grace period. Persist trace metrics before awaiting inference or
+        # harness cleanup, which can exceed that period and lose the artifact.
+        self.adapter._close_trace(timeout_s=0.1)
+        self.close()
+        raise SystemExit(128 + int(signum))
+
     def close(self) -> None:
         self.adapter.close()
+        if self._signal_handler_installed:
+            with contextlib.suppress(ValueError):
+                signal.signal(signal.SIGTERM, self._previous_sigterm_handler)
+            self._signal_handler_installed = False
 
 
 __all__ = [

@@ -1,8 +1,11 @@
 """Gateway-only registration for the local evaluator readers."""
 from __future__ import annotations
 
+import json
+import os
 import sys
 import types
+from pathlib import Path
 from typing import Any
 
 
@@ -27,6 +30,15 @@ def install_gateway_readers(readers_module: Any, modules: dict[str, Any] | None 
 
     verify_asset_pins()
     readers_module.READERS.update(READERS)
+    generated_path = os.environ.get("GCA_GGA_DS01_READER_CONFIG")
+    if generated_path:
+        from gga.state import Hook, Reader
+        entries = json.loads(Path(generated_path).read_text(encoding="utf-8"))
+        for game_id, spec in entries.items():
+            hook = Hook(path=spec["hook"], sha256=spec["sha256"], append=spec["code"])
+            readers_module.READERS[game_id] = Reader(
+                game=game_id, hooks=(hook,), aggregation="max",
+                note="SHA-pinned validated gameAPI engine score")
     module_map = sys.modules if modules is None else modules
     pause = types.ModuleType("gga.readers.pause")
     pause.without_pause = lambda reader: reader

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -64,10 +65,136 @@ def test_official_observation_converts_with_history_timestamps_and_no_evaluator_
     assert "score" not in mapped.public_info
     assert "evaluator_state" not in mapped.public_info
     assert mapped.public_info["description"] == "Move with WASD."
-    assert mapped.action_outcome.input_events[0]["input_dispatch_monotonic_s"] == 50.25
+    assert mapped.action_outcome.input_events[0]["input_dispatch_monotonic_s"] >= 50.25
     assert mapped.action_outcome.input_events[0]["input_dispatch_timestamp_uncertain"] is True
+    assert mapped.action_outcome.input_events[0]["input_dispatch_game_time_s"] == pytest.approx(1.2)
     assert mapped.action_outcome.actions == ({"action": "set_keys", "keys": ["w"]},)
     assert mapped.action_outcome.input_events[0]["execution_id"] == "exec-7"
+
+
+def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record():
+    from agents.gga_adapter import _action_outcome
+    from harnesses.lifecycle import causal_dispatched_actions
+
+    outcome = _action_outcome(
+        {"tool": "press_key", "ok": True, "frame": 24},
+        {"tool": "press_key", "canonical_action": {"action": "press_key", "key": "ArrowRight"},
+         "execution_id": "exec-key", "controller_id": "cpu", "candidate_id": "right",
+         "candidate_trial_id": "trial-1", "observation_id": "ep:20",
+         "submitted_at_monotonic_s": 50.25},
+        50.30, program_left_s=0.0)
+
+    assert outcome is not None
+    assert len(causal_dispatched_actions(SimpleNamespace(action_outcome=outcome))) == 1
+    assert outcome.input_events[0]["key"] == "ArrowRight"
+    assert outcome.input_events[0]["physical_dispatch_id"] == "exec-key:0:0"
+    assert outcome.execution_events[0]["state"] == "completed"
+    assert outcome.execution_events[0]["candidate_trial_id"] == "trial-1"
+
+
+def test_confirmed_normalized_click_records_browser_pixel_coordinates():
+    from agents.gga_adapter import _action_outcome
+
+    outcome = _action_outcome(
+        {"tool": "click", "ok": True, "frame": 24},
+        {"tool": "click", "canonical_action": {"action": "click", "x": .5, "y": .25,
+            "button": "left", "coordinate_space": "normalized"},
+         "execution_id": "exec-click", "observation_id": "ep:20",
+         "submitted_at_monotonic_s": 50.25, "viewport_width": 1280,
+         "viewport_height": 720},
+        50.30, frame=24)
+
+    event = outcome.input_events[0]
+    assert (event["client_x"], event["client_y"]) == (640, 180)
+    assert event["coordinate_space"] == "pixels"
+    assert event["action"]["coordinate_space"] == "normalized"
+
+
+def test_official_dispatches_use_shared_abti_event_name(tmp_path, monkeypatch):
+    from agents.gga_adapter import _action_outcome
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "dispatch-event-test")
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+
+    class Harness:
+        metrics = {}
+
+    class Writer:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, payload, kwargs))
+
+    adapter = GGAAgentAdapter(runtime=runtime, harness=Harness())
+    adapter._trace = Writer()
+    outcome = _action_outcome(
+        {"tool": "press_key", "ok": True, "frame": 4},
+        {"tool": "press_key", "canonical_action": {"action": "press_key", "key": "Space"},
+         "execution_id": "exec", "observation_id": "ep:0", "submitted_at_monotonic_s": 2.0},
+        2.1, frame=4)
+    adapter._trace_observation(SimpleNamespace(action_outcome=outcome, t=.2,
+        observation_id="ep:4", frame_number=4, capture_timestamp_uncertain=True), None)
+    assert adapter._trace.events[0][0] == "input.dispatched"
+    adapter._trace = None
+    adapter.close()
+
+
+def test_adapter_trace_metrics_include_final_harness_and_tactical_counters(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "metrics-test")
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+
+    class Harness:
+        metrics = {"model_calls": 3, "objective_reward_measurements": [{"valid": True}],
+                   "tactical": {"requests": 2, "accepted": 1}}
+
+    adapter = GGAAgentAdapter(runtime=runtime, harness=Harness())
+    adapter.episode_id = "ep"
+    adapter.current_game_id = "game"
+    adapter._open_trace("game")
+    adapter._close_trace()
+    metrics_path = tmp_path / "traces" / "episodes" / "metrics-test_game" / "trace_metrics.json"
+    saved = json.loads(metrics_path.read_text())
+    assert saved["agent_metrics"]["model_calls"] == 3
+    assert saved["agent_metrics"]["tactical"]["requests"] == 2
+    adapter.close()
+
+
+def test_agent_sigterm_persists_trace_before_slow_adapter_cleanup():
+    import signal
+    from agents.gga_adapter import Agent
+
+    events = []
+
+    class Adapter:
+        def _close_trace(self, *, timeout_s):
+            events.append(("flush", timeout_s))
+
+        def close(self):
+            events.append(("cleanup", None))
+
+    agent = Agent.__new__(Agent)
+    agent.adapter = Adapter()
+    agent._signal_handler_installed = False
+    with pytest.raises(SystemExit):
+        agent._handle_sigterm(signal.SIGTERM, None)
+    assert events == [("flush", 0.1), ("cleanup", None)]
+
+
+def test_lifecycle_observes_confirmed_official_key_dispatch(tmp_path):
+    from harnesses.lifecycle import causal_dispatched_actions
+    from agents.gga_adapter import _action_outcome
+
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    result = _action_outcome(
+        {"tool": "press_key", "ok": True, "frame": 24},
+        {"tool": "press_key", "canonical_action": {"action": "press_key", "key": "Space"},
+         "execution_id": "exec-start", "observation_id": "ep:20",
+         "submitted_at_monotonic_s": 50.25}, 50.30)
+    actions = causal_dispatched_actions(SimpleNamespace(action_outcome=result))
+    assert actions and actions[0]["key"] == "Space"
+    assert actions[0]["dispatches"][0]["source_observation_id"] == "ep:20"
 
 
 def test_adapter_returns_real_official_action_and_supports_multiple_games(tmp_path, monkeypatch):
@@ -223,3 +350,32 @@ def test_v10_profile_enables_spatial_model_without_mutating_v9():
     assert v10["runtime"] == v9["runtime"]
     assert v10["capabilities"]["spatial_world_model"] is True
     assert v10["hybrid_config"] == v9["hybrid_config"]
+
+
+def test_v10_ab_profiles_differ_only_by_spatial_world_model():
+    v10_a = _version_execution_profile("V10-A")
+    v10_b = _version_execution_profile("V10-B")
+    assert v10_a["capabilities"]["spatial_world_model"] is False
+    assert v10_b["capabilities"]["spatial_world_model"] is True
+    assert {key: value for key, value in v10_a.items()
+            if key not in {"capabilities", "profile_description"}} == {
+        key: value for key, value in v10_b.items()
+        if key not in {"capabilities", "profile_description"}}
+    assert {key: value for key, value in v10_a["capabilities"].items()
+            if key != "spatial_world_model"} == {
+        key: value for key, value in v10_b["capabilities"].items()
+        if key != "spatial_world_model"}
+
+
+def test_v10x_profiles_add_each_spatial_capability_incrementally():
+    v10 = _version_execution_profile("V10")
+    v101 = _version_execution_profile("V10.1")
+    v102 = _version_execution_profile("V10.2")
+    v103 = _version_execution_profile("V10.3")
+    assert v101["capabilities"]["autonomous_object_discovery"] is True
+    assert v102["capabilities"]["robust_spatial_correlation"] is True
+    assert v103["capabilities"]["visual_navigation_reconstruction"] is True
+    for key in ("model", "reasoning_effort", "response_mode", "hybrid_config"):
+        assert v10[key] == v101[key] == v102[key] == v103[key]
+    assert v101["capabilities"].get("robust_spatial_correlation", False) is False
+    assert v102["capabilities"].get("visual_navigation_reconstruction", False) is False

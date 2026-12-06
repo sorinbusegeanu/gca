@@ -142,9 +142,9 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             "artifact_profile": "lean", "capabilities": experiment_profile.get("capabilities", {})})
         expected.update({"games": list(OFFICIAL_GAMES), "duration_s_per_game": 300.0,
             "runs": 1, "seed": 67})
-    elif version == "V10":
+    elif version in {"V10", "V10-A", "V10-B"}:
         from gca.gga_benchmark import _version_execution_profile
-        profile = _version_execution_profile("V10")
+        profile = _version_execution_profile(version)
         expected.update({"agent": "hybrid", "hybrid_config": profile.get("hybrid_config"),
             "hybrid_response_mode": profile.get("response_mode"),
             "objective_reward_mode": profile.get("objective_reward_mode"),
@@ -228,6 +228,11 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             # Preserve prior repeated-control artifacts while the standard
             # profile now defaults to one run.
             same = isinstance(actual, int) and actual >= 1
+        elif key == "duration_s_per_game":
+            same = (actual == value or
+                (isinstance(actual, (int, float)) and not isinstance(actual, bool) and
+                 math.isfinite(float(actual)) and actual > 0 and
+                 config.get("duration_override_s") == actual))
         elif key == "seed" and v82_base:
             same = isinstance(actual, int) and actual >= 0
         else:

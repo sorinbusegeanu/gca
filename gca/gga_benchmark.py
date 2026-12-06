@@ -68,6 +68,7 @@ from .gga import (
     aggregate_gga_scores,
     game_seed,
     load_practice_games,
+    load_ds01_games,
     next_decision_boundary,
     normalize_gga_score,
 )
@@ -562,6 +563,35 @@ _VERSION_EXECUTION_PROFILES["V10"] = {
         "spatial_world_model": True},
     "profile_description": "V9 official runtime with spatial understanding and world modelling",
 }
+_VERSION_EXECUTION_PROFILES["V10-A"] = {
+    **_VERSION_EXECUTION_PROFILES["V9"],
+    "capabilities": {**_VERSION_EXECUTION_PROFILES["V9"]["capabilities"],
+        "spatial_world_model": False},
+    "profile_description": "V10 controlled baseline with spatial world modelling disabled",
+}
+_VERSION_EXECUTION_PROFILES["V10-B"] = {
+    **_VERSION_EXECUTION_PROFILES["V10"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10"]["capabilities"]),
+    "profile_description": "V10 controlled treatment with spatial world modelling enabled",
+}
+_VERSION_EXECUTION_PROFILES["V10.1"] = {
+    **_VERSION_EXECUTION_PROFILES["V10"],
+    "capabilities": {**_VERSION_EXECUTION_PROFILES["V10"]["capabilities"],
+        "autonomous_object_discovery": True},
+    "profile_description": "V10 with autonomous CPU visual object discovery and tracking",
+}
+_VERSION_EXECUTION_PROFILES["V10.2"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.1"],
+    "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.1"]["capabilities"],
+        "robust_spatial_correlation": True},
+    "profile_description": "V10.1 with strengthened input-motion and camera compensation",
+}
+_VERSION_EXECUTION_PROFILES["V10.3"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2"],
+    "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
+        "visual_navigation_reconstruction": True},
+    "profile_description": "V10.2 with screenshot-reconstructed navigation grids",
+}
 
 # Cumulative ablation profiles share one execution path and change only the
 # capability introduced at each stage. E14 matches the canonical V8.8.9 setup.
@@ -706,12 +736,14 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
             if actual is not None and actual != expected_value:
                 raise SystemExit(f"{version} requires {name}={expected_value}; got {actual!r}")
             setattr(args, name, expected_value)
-        if (tuple(selected_ids) != tuple(OFFICIAL_GAME_ORDER) or
-                float(duration_s) != 300.0 or run_count != 1 or base_seed != 67 or
-                getattr(args, "artifact_profile", "lean") != "lean"):
+        has_ds01 = bool(set(selected_ids).intersection(load_ds01_games()))
+        if (not has_ds01 and
+                (tuple(selected_ids) != tuple(OFFICIAL_GAME_ORDER) or
+                 float(duration_s) != 300.0 or run_count != 1 or base_seed != 67 or
+                 getattr(args, "artifact_profile", "lean") != "lean")):
             raise SystemExit(f"{version} requires the four official games, 300 seconds, one run, seed 67, lean artifacts and headless execution")
     if (not duration_valid or not selected_ids
-            or not set(selected_ids).issubset(OFFICIAL_GAME_ORDER)
+            or not set(selected_ids).issubset(set(OFFICIAL_GAME_ORDER) | set(load_ds01_games()))
             or not runs_valid or not seed_valid or getattr(args, "headless", True) is not True):
         repetition_rule = f"at least {expected_runs}"
         seed_rule = (f"seed {v82_seed_label.group(2)}" if v82_seed_label else "seed 67")
@@ -4145,11 +4177,14 @@ async def _sample_gpu(stop: asyncio.Event, samples: list[dict[str, Any]],
 
 async def run_gga_benchmark(args) -> int:
     games = load_practice_games()
-    selected_ids = tuple(value.strip() for value in (args.games or ",".join(OFFICIAL_GAME_ORDER)).split(",") if value.strip())
-    unknown = set(selected_ids) - games.keys()
+    ds_games = load_ds01_games()
+    games.update(ds_games)
+    requested_ids = tuple(value.strip() for value in (args.games or ",".join(OFFICIAL_GAME_ORDER)).split(",") if value.strip())
+    game_order = (*OFFICIAL_GAME_ORDER, *ds_games.keys())
+    selected_ids = tuple(game_id for game_id in game_order if game_id in requested_ids)
+    unknown = set(requested_ids) - games.keys()
     if unknown:
         raise SystemExit(f"Unknown GGA practice games: {', '.join(sorted(unknown))}")
-    selected_ids = tuple(game_id for game_id in OFFICIAL_GAME_ORDER if game_id in selected_ids)
     has_custom_execution = any(getattr(args, name, None) is not None for name in
         ("hybrid_config", "games", "duration_s", "hybrid_response_mode", "model_endpoint",
          "objective_reward_mode", "entity_discovery", "entity_tracking",
@@ -4263,7 +4298,7 @@ async def run_gga_benchmark(args) -> int:
         re.IGNORECASE) if benchmark_version else None
     required_seed = int(seed_label.group(1)) if seed_label else 67
     if benchmark_version and (
-        (not selected_ids or not set(selected_ids).issubset(OFFICIAL_GAME_ORDER))
+        (not selected_ids or not set(selected_ids).issubset(set(OFFICIAL_GAME_ORDER) | set(ds_games)))
         or not math.isfinite(duration_s) or duration_s <= 0
         or run_count < int(_version_execution_profile(benchmark_version).get("runs", 1))
         or base_seed != required_seed

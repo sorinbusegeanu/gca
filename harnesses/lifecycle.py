@@ -854,6 +854,9 @@ class VisualLifecycleManager:
         self._gameplay_activity_last_capture_s: float | None = None
         self._gameplay_activity_scene_id: str | None = None
         self._gameplay_activity_idle_baseline: deque[tuple[float, float, float]] = deque(maxlen=8)
+        self._baseline_pause_scene_id: str | None = None
+        self._baseline_pause_observations: set[str] = set()
+        self._baseline_pause_decisions = 0
         self._gameplay_activity_last_dispatch_s: float | None = None
         self._gameplay_activity_dispatches: dict[str, dict[str, Any]] = {}
         self._lifecycle_start_reference_hash: str | None = None
@@ -907,6 +910,9 @@ class VisualLifecycleManager:
         self._gameplay_activity_last_capture_s = None
         self._gameplay_activity_scene_id = None
         self._gameplay_activity_idle_baseline.clear()
+        self._baseline_pause_scene_id = None
+        self._baseline_pause_observations.clear()
+        self._baseline_pause_decisions = 0
         self._gameplay_activity_last_dispatch_s = None
         self._gameplay_activity_dispatches.clear()
         self._lifecycle_start_reference_hash = None
@@ -1133,8 +1139,9 @@ class VisualLifecycleManager:
 
     @property
     def requires_idle_baseline(self) -> bool:
-        """Whether uncertain lifecycle needs two fresh input-free visual samples."""
-        return self.state == "uncertain" and len(self._gameplay_activity_idle_baseline) < 2
+        """Bound startup idling even when official capture timestamps are proxies."""
+        return (self.state == "uncertain" and len(self._baseline_pause_observations) < 2 and
+                self._baseline_pause_decisions < 2)
 
     def accept_alternative(self, identity) -> bool:
         if identity in self._strategic_alternatives:
@@ -1181,6 +1188,15 @@ class VisualLifecycleManager:
             return LifecycleDecision(self.state, control_required=False)
         now = time.monotonic()
         scene_id = scene_id or getattr(observation, "scene_id", None)
+        if self._baseline_pause_scene_id != scene_id:
+            self._baseline_pause_scene_id = scene_id
+            self._baseline_pause_observations.clear()
+            self._baseline_pause_decisions = 0
+        observation_id = getattr(observation, "observation_id", None)
+        if self.state in {"unknown", "uncertain"}:
+            self._baseline_pause_decisions += 1
+        if observation_id is not None:
+            self._baseline_pause_observations.add(str(observation_id))
         self._observe_recovery_program(observation)
         self._confirm_pending_dispatch(observation)
         completed_ocr = self._consume_ocr(observation, scene_id, now, features)
@@ -1341,8 +1357,19 @@ class VisualLifecycleManager:
             feature_capture = current_capture
         feature_episode = getattr(features, "source_episode_id", None) or observation.episode_id
         feature_scene = getattr(features, "source_scene_id", None) or scene_id
+        official_frame_order = bool(
+            getattr(observation, "frame_number", None) is not None and
+            isinstance(getattr(observation, "public_info", None), dict) and
+            float(observation.public_info.get("fps") or 0) > 0 and
+            (feature_frame_id is None or feature_frame_id == current_frame) and
+            feature_episode == observation.episode_id and
+            feature_capture is not None and math.isfinite(float(feature_capture)))
+        # Official GGA provides an ordered frame counter and episode clock but
+        # not the browser's wall-clock capture instant. Receipt monotonic time
+        # plus the authoritative frame number is sufficient for ordering; keep
+        # the original uncertainty flag in emitted provenance.
         feature_uncertain = bool(capture_uncertain or
-            getattr(features, "source_timestamp_uncertain", False))
+            getattr(features, "source_timestamp_uncertain", False)) and not official_frame_order
         feature_identity = (feature_episode,
             feature_frame_id if feature_frame_id is not None else observation.observation_id)
         feature_valid = bool(features is not None and feature_capture is not None and

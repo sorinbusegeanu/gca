@@ -5,6 +5,7 @@ import argparse
 from contextlib import redirect_stderr, redirect_stdout
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 from .analysis import (DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_REASONING,
                        _artifact_exists, _read_json, analyse_artifacts)
 from gca.gga_benchmark import DEFAULT_CURRENT_VERSION
-from gca.gga import OFFICIAL_GAME_ORDER, load_practice_games
+from gca.gga import OFFICIAL_GAME_ORDER, load_practice_games, load_ds01_games
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -281,14 +282,19 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--runs must be positive")
         run_id = args.run_id or _default_run_id()
         output = (args.output or ROOT / "data" / "experiments" / args.version / run_id).resolve()
-        official_output = output / "official" if args.extended else output
+        official_output = output
         reasoning_effort = "low" if args.version == "V8.1e" else "medium"
         command = [sys.executable, "-m", "gca.benchmark", "--suite", "gga-practice", "--agent", "hybrid",
             "--model", "gpt-6-luna", "--reasoning-effort", reasoning_effort, "--seed", "67", "--runs", str(args.runs),
             "--duration-s", str(args.duration), "--benchmark-version", args.version, "--output", str(official_output),
             "--run-id", run_id, "--artifact-profile", args.artifact_profile,
             "--runtime", args.runtime]
-        if args.games:
+        if args.extended:
+            selected_games = (*OFFICIAL_GAME_ORDER, *load_ds01_games().keys())
+            command.extend(["--games", ",".join(selected_games)])
+            if args.runtime != "official":
+                raise SystemExit("--extended requires the official GGA runtime")
+        elif args.games:
             selected_games = tuple(dict.fromkeys(
                 value.strip() for value in args.games.split(",") if value.strip()))
             known_games = set(OFFICIAL_GAME_ORDER)
@@ -337,8 +343,8 @@ def main(argv: list[str] | None = None) -> int:
             for line in process.stdout:
                 process_log.write(line)
                 process_log.flush()
-                if ((line.startswith("[") and "] " in line and ":" in line) or
-                        (line.startswith("  ") and "steps=" in line and "score=" in line)):
+                if (" | " in line or line.startswith("Benchmark ") or
+                        line.startswith("Progress:") or re.match(r"^\[\d+/\d+\]\s", line)):
                     progress_lines.append(line)
                     print(line, end="", flush=True)
             returncode = process.wait()
@@ -361,48 +367,20 @@ def main(argv: list[str] | None = None) -> int:
                 config["model_profile_artifact"] = str(archived.relative_to(official_output))
                 config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         if args.extended:
-            from gca.benchmark import select_validated_ds01_cases
-            ds_cases = select_validated_ds01_cases()
-            ds_output = output / "ds01"
-            ds_command = [sys.executable, "-m", "gca.benchmark", "--suite", "browser-dataset",
-                "--model", "gpt-6-luna", "--reasoning-effort", "medium", "--seed", "67",
-                "--runs", str(args.runs), "--duration-s", str(args.duration),
-                "--workers", str(args.threads), "--games", ",".join(game for game, _ in ds_cases),
-                "--output", str(ds_output), "--run-id", f"{run_id}-ds01"]
-            ds_log = output / "ds01.benchmark.log"
-            with ds_log.open("w", encoding="utf-8") as process_log:
-                process = subprocess.Popen(ds_command, cwd=ROOT, stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
-                assert process.stdout is not None
-                for line in process.stdout:
-                    process_log.write(line)
-                    process_log.flush()
-                    if line.startswith("[") and "] " in line:
-                        print(line, end="", flush=True)
-                ds_returncode = process.wait()
-            if ds_returncode:
-                print(f"DS-01 benchmark failed (exit {ds_returncode}); details: {ds_log}", file=sys.stderr)
-                return ds_returncode
-            official_results = json.loads((official_output / "results.json").read_text(encoding="utf-8"))
-            ds_results = json.loads((ds_output / "results.json").read_text(encoding="utf-8"))
-            merged = _merge_extended_results(official_results, ds_results, ds_cases,
-                                             args.threads, args.duration)
-            output.mkdir(parents=True, exist_ok=True)
-            (output / "abti").mkdir(parents=True, exist_ok=True)
-            archived_profile = official_output / "abti" / "model_profile.yaml"
-            if archived_profile.is_file():
-                shutil.copy2(archived_profile, output / "abti" / "model_profile.yaml")
-                merged["config"]["model_profile_artifact"] = "abti/model_profile.yaml"
-            (output / "config.json").write_text(json.dumps(merged["config"], indent=2) + "\n", encoding="utf-8")
-            (output / "results.json").write_text(json.dumps(merged, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-            (output / "results.md").write_text(_extended_markdown(merged), encoding="utf-8")
-            benchmark_output += "\n" + ds_log.read_text(encoding="utf-8")
+            result_path = output / "results.json"
+            results = json.loads(result_path.read_text(encoding="utf-8"))
+            results["benchmark_scope"] = "extended_14_game"
+            results["config"]["benchmark_scope"] = "extended_14_game"
+            result_path.write_text(json.dumps(results, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            config_path.write_text(json.dumps(results["config"], indent=2) + "\n", encoding="utf-8")
         refs = args.reference or _references(args.version, duration_s=args.duration)
         (output / "abti").mkdir(parents=True, exist_ok=True)
         (output / "abti" / "benchmark.log").write_text(benchmark_output, encoding="utf-8")
+        print(f"ABTI analysis START | {output}", flush=True)
         data = _analyse_with_log(output, references=refs, model=args.analysis_model,
             reasoning=args.analysis_reasoning, timeout_s=args.analysis_timeout_s,
             log_path=output / "abti" / "investigation.log", **options)
+        print(f"ABTI analysis DONE | status={data['investigation']['status']}", flush=True)
     else:
         refs = args.reference or _references(exclude=args.artifacts)
         data = _analyse_with_log(args.artifacts, references=refs, model=args.model,

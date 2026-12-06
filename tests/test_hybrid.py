@@ -107,6 +107,23 @@ def test_v10_coaching_context_includes_bounded_spatial_state_and_agent_provenanc
     assert "evaluator" not in json.dumps(payload).casefold()
 
 
+def test_tactical_worker_events_are_connected_to_episode_trace():
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    captured = []
+    class Writer:
+        def emit(self, event_type, payload, **kwargs):
+            captured.append((event_type, payload, kwargs))
+    harness.trace_writer = Writer()
+    harness._tactical_event_game_time_s = 1.25
+    harness.tactical_worker._emit_event("tactical.request", {
+        "request_id": "req-1", "observation_id": "ep:5", "episode_id": "ep"})
+    assert captured[0][0] == "tactical.request"
+    assert captured[0][2]["elapsed_s"] == 1.25
+    assert captured[0][2]["correlations"] == {
+        "request_id": "req-1", "observation_id": "ep:5", "episode_id": "ep"}
+
+
 def test_visual_worker_caches_exact_screencast_bytes_in_ram_ring():
     from gca.gga_benchmark import _RamScreenshotStore
 

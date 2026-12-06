@@ -98,6 +98,25 @@ def test_v10_spatial_checks_report_latency_and_missing_identity_evidence():
     assert checks["S-02"]["status"] == "WARNING"
 
 
+@pytest.mark.parametrize(("version", "spatial_enabled"), [("V10-A", False), ("V10-B", True)])
+def test_v10_ab_profiles_pass_configuration_check_with_explicit_debug_duration(version, spatial_enabled):
+    from gca.gga_benchmark import _version_execution_profile
+    from tools.abti.checks import _profile_mismatches
+
+    profile = _version_execution_profile(version)
+    config = standard_config() | {
+        "benchmark_version": version, "hybrid_config": profile["hybrid_config"],
+        "hybrid_response_mode": profile["response_mode"],
+        "objective_reward_mode": profile["objective_reward_mode"],
+        "model_thinking": profile["model_thinking"], "artifact_profile": profile["artifact_profile"],
+        "runtime": {"name": profile["runtime"]}, "capabilities": profile["capabilities"],
+        "repeat_seed_policy": "same base seed for every repetition",
+        "duration_s_per_game": 30.0, "duration_override_s": 30.0,
+    }
+    assert config["capabilities"]["spatial_world_model"] is spatial_enabled
+    assert _profile_mismatches(config) == []
+
+
 def test_tactical_abti_checks_distinguish_age_decision_influence_and_attributed_outcomes():
     from tools.abti.checks import run_checks
     from gca.gga import OFFICIAL_GAME_ORDER

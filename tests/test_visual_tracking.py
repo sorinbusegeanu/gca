@@ -3,7 +3,67 @@ from dataclasses import replace
 from PIL import Image, ImageDraw
 import pytest
 
-from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+from harnesses.cpu.tracking import (AutonomousObjectTracker, ObjectTracker,
+                                    VisualEntityDescription)
+
+
+def test_autonomous_tracker_discovers_and_reacquires_unlabelled_objects():
+    tracker = AutonomousObjectTracker(min_area=5, max_objects=12)
+
+    def frame(x=None):
+        image = Image.new("RGB", (96, 64), (12, 18, 24))
+        if x is not None:
+            ImageDraw.Draw(image).rectangle((x, 22, x + 7, 29), fill=(245, 40, 25))
+        return image
+
+    first = tracker.update(frame(15), observation_id="o1", episode_id="ep",
+                           scene_id="scene", timestamp_s=1.0)
+    assert first
+    track = max(first, key=lambda row: row.area)
+    assert track.semantic_role == "unknown"
+    assert track.provisional is True
+    second = tracker.update(frame(21), observation_id="o2", episode_id="ep",
+                            scene_id="scene", timestamp_s=1.2)
+    moved = next(row for row in second if row.track_id == track.track_id)
+    assert moved.velocity[0] > 0
+    missing = tracker.update(frame(), observation_id="o3", episode_id="ep",
+                             scene_id="scene", timestamp_s=1.4)
+    assert any(row.track_id == track.track_id and row.missed_observations == 1
+               for row in missing)
+    reacquired = tracker.update(frame(33), observation_id="o4", episode_id="ep",
+                                scene_id="scene", timestamp_s=1.6)
+    assert any(row.track_id == track.track_id and row.missed_observations == 0
+               for row in reacquired)
+
+
+def test_hybrid_visual_worker_emits_cpu_discoveries_without_llm_definitions():
+    from io import BytesIO
+    import threading
+    from types import SimpleNamespace
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.hybrid import HybridHarness
+
+    image = Image.new("RGB", (96, 64), (12, 18, 24))
+    ImageDraw.Draw(image).rectangle((15, 22, 22, 29), fill=(245, 40, 25))
+    data = BytesIO(); image.save(data, format="PNG")
+    harness = SimpleNamespace(
+        _entity_source_frame_cache={}, _entity_detection_results={},
+        _entity_worker_lock=threading.RLock(), entity_worker=None,
+        visual_entity_descriptions=[], visual_entity_trackers={},
+        scene_id="scene", lifecycle_manager=SimpleNamespace(state="active"),
+        capabilities=CapabilityConfig(autonomous_object_discovery=True),
+        autonomous_object_tracker=AutonomousObjectTracker(),
+        explorer=SimpleNamespace(viewport=(96, 64)), entity_detector_budget=1,
+        entity_detector_budget_s=.02, _entity_detector_cursor=0,
+        _entity_detector_revisions={})
+    frame = preprocess_frame(CapturedFrame(1, "ep", 1.0, 1.0, data.getvalue(),
+        source_format="png", source_scene_id="scene"))
+    entities, _ = HybridHarness._process_visual_entity_frame(harness, frame)
+    assert entities
+    assert entities[0]["provisional"] is True
+    assert entities[0]["semantic_role"] == "unknown"
+    assert entities[0]["source_observation_id"] == "frame:ep:1"
 
 
 def test_object_tracker_stable_identity_motion_and_occlusion():

@@ -342,6 +342,20 @@ async def _run(args: argparse.Namespace) -> int:
     if args.suite == "gga-practice":
         from .gga_benchmark import run_gga_benchmark
 
+        requested = tuple(value.strip() for value in (args.games or "").split(",") if value.strip())
+        ds_ids = set()
+        if requested:
+            ds_ids = set(requested).intersection(
+                str(row.get("candidate_id")) for row in
+                json.loads((ROOT / "datasets" / "browser_games_v1" / "manifest.json").read_text()).get("games", [])
+                if row.get("status") == "validated")
+        if ds_ids:
+            if args.runtime != "official":
+                raise SystemExit("validated DS-01 games require --runtime official")
+            selected = {game for game, _task in select_validated_ds01_cases(games=sorted(ds_ids))}
+            if selected != ds_ids:
+                raise SystemExit("the official GGA DS-01 selection did not validate completely")
+
         return await run_gga_benchmark(args)
     if args.benchmark_version:
         raise SystemExit("--benchmark-version is only supported for --suite gga-practice")
@@ -558,7 +572,8 @@ def parser() -> argparse.ArgumentParser:
                         help="whether gameplay continues during model inference; browser-dataset defaults to realtime, V0 defaults to paused")
     result.add_argument("--max-steps", type=int, default=baseline.get("max_steps", DEFAULT_MAX_STEPS))
     result.add_argument("--wall-clock-s", type=float, default=baseline.get("wall_clock_s", DEFAULT_WALL_CLOCK_S))
-    result.add_argument("--workers", type=int, default=baseline.get("workers", 1))
+    result.add_argument("--workers", type=int, default=baseline.get("workers", 1),
+                        help="maximum concurrent game episodes (default: 1; official GGA uses isolated runners)")
     result.add_argument("--history-steps", type=int, default=baseline.get("history_steps", DEFAULT_HISTORY_STEPS))
     result.add_argument("--history-images", type=int, default=baseline.get("history_images", DEFAULT_HISTORY_IMAGES))
     result.add_argument("--video-backend", choices=("playwright",), default=baseline.get("video_backend", "playwright"))

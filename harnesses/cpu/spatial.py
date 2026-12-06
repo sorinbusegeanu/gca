@@ -118,8 +118,13 @@ def _gray_array(image: Any) -> Any:
     return gray
 
 
-def estimate_camera_motion(previous: Any, current: Any) -> CameraEstimate:
-    """Estimate apparent global scene displacement in viewport pixels."""
+def estimate_camera_motion(previous: Any, current: Any, *,
+                           static_mask: Any | None = None) -> CameraEstimate:
+    """Estimate apparent scene displacement, masking static screen overlays.
+
+    The phase-correlation peak is accepted only when it also improves direct
+    image alignment, avoiding false camera estimates from a few moving sprites.
+    """
     try:
         first, second = _gray_array(previous), _gray_array(current)
         if isinstance(first, Image.Image):
@@ -144,13 +149,48 @@ def estimate_camera_motion(previous: Any, current: Any) -> CameraEstimate:
         height, width = first.shape[:2]
         window = cv2.createHanningWindow((width, height), cv2.CV_32F) if cv2 is not None else None
         if cv2 is not None:
+            valid = np.ones((height, width), dtype=bool)
+            if static_mask is not None:
+                if isinstance(static_mask, Image.Image):
+                    raw_mask = static_mask
+                else:
+                    raw_values = np.asarray(static_mask)
+                    if raw_values.dtype == np.bool_ or (raw_values.size and raw_values.max() <= 1):
+                        raw_values = raw_values.astype(np.uint8) * 255
+                    raw_mask = Image.fromarray(raw_values.astype(np.uint8))
+                mask = np.asarray(raw_mask.convert("L").resize((width, height),
+                    Image.Resampling.NEAREST)) >= 128
+                if mask.shape == valid.shape and .05 <= float(mask.mean()) <= 1.0:
+                    valid = mask
+            if valid.mean() < .05:
+                return CameraEstimate()
+            first = first.copy(); second = second.copy()
+            fill = float(np.mean(first[valid]))
+            first[~valid] = fill; second[~valid] = fill
             (dx, dy), response = cv2.phaseCorrelate(first, second, window)
+            transform = np.array([[1.0, 0.0, -float(dx)],
+                                  [0.0, 1.0, -float(dy)]], dtype=np.float32)
+            aligned = cv2.warpAffine(second, transform, (width, height),
+                flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=fill)
+            aligned_valid = cv2.warpAffine(valid.astype(np.uint8), transform,
+                (width, height), flags=cv2.INTER_NEAREST,
+                borderMode=cv2.BORDER_CONSTANT, borderValue=0).astype(bool)
+            compare = valid & aligned_valid
+            if int(compare.sum()) < max(16, int(.05 * valid.size)):
+                return CameraEstimate()
+            baseline_error = float(np.mean(np.abs(first[compare] - second[compare])))
+            aligned_error = float(np.mean(np.abs(first[compare] - aligned[compare])))
+            improvement = ((baseline_error - aligned_error) / baseline_error
+                           if baseline_error > 1e-6 else 0.0)
+            if improvement < .05:
+                return CameraEstimate((0.0, 0.0), 0.0, "alignment_not_confirmed")
             original_size = (getattr(previous, "original_size", None) or
                              (previous.size if isinstance(previous, Image.Image) else (width, height)))
             scale_x = original_size[0] / width
             scale_y = original_size[1] / height
             return CameraEstimate((float(dx * scale_x), float(dy * scale_y)),
-                                  max(0.0, min(1.0, float(response))), "opencv_phase_correlation")
+                                  max(0.0, min(1.0, float(response) * min(1.0, improvement * 2))),
+                                  "opencv_phase_correlation+alignment")
         # FFT phase correlation fallback.
         f1, f2 = np.fft.fft2(first), np.fft.fft2(second)
         cross = f1 * np.conj(f2)
@@ -188,16 +228,71 @@ def _event_action(event: Mapping[str, Any]) -> Mapping[str, Any]:
     return event
 
 
+def infer_visual_grid_cell_size(image: Any, *, minimum_px: int = 8,
+                                maximum_px: int = 96) -> tuple[int | None, float]:
+    """Infer repeated tile spacing from two-axis image-edge periodicity."""
+    if np is None:
+        return None, 0.0
+    try:
+        gray = _gray_array(image)
+        if not isinstance(gray, np.ndarray) or min(gray.shape[:2]) < minimum_px * 3:
+            return None, 0.0
+        edge_x = np.mean(np.abs(np.diff(gray, axis=1)), axis=0)
+        edge_y = np.mean(np.abs(np.diff(gray, axis=0)), axis=1)
+
+        def period(signal):
+            signal = signal.astype(np.float64)
+            signal -= signal.mean()
+            norm = float(np.dot(signal, signal))
+            if norm <= 1e-6:
+                return None, 0.0
+            scores = {}
+            for lag in range(minimum_px, min(maximum_px, len(signal) // 3) + 1):
+                left, right = signal[:-lag], signal[lag:]
+                denom = math.sqrt(float(np.dot(left, left) * np.dot(right, right)))
+                scores[lag] = float(np.dot(left, right) / denom) if denom > 1e-9 else 0.0
+            if not scores:
+                return None, 0.0
+            peak = max(scores.values())
+            if peak < .35:
+                return None, max(0.0, peak)
+            # Choose the shortest strong period instead of a multiple of the
+            # actual tile width, which also tends to score well.
+            chosen = min(lag for lag, score in scores.items() if score >= peak * .88)
+            return chosen, peak
+
+        px, cx = period(edge_x); py, cy = period(edge_y)
+        if px is None or py is None or abs(px-py) > max(2, .18 * max(px, py)):
+            return None, min(cx, cy)
+        source_size = (getattr(image, "original_size", None) or
+            (image.size if isinstance(image, Image.Image) else (gray.shape[1], gray.shape[0])))
+        scale = math.sqrt((source_size[0] / gray.shape[1]) *
+                          (source_size[1] / gray.shape[0]))
+        return round((px + py) * .5 * scale), min(cx, cy)
+    except (AttributeError, TypeError, ValueError):
+        return None, 0.0
+
+
 class SpatialWorldModel:
     """Bounded spatial tracks and input-grounded player identity for one episode."""
 
     def __init__(self, *, prediction_horizons_s: Iterable[float] = (.2, .5, 1.0),
-                 max_identity_gap_s: float = 3.0):
+                 max_identity_gap_s: float = 3.0,
+                 minimum_identity_observations: int = 2,
+                 camera_static_masking: bool = False,
+                 reconstruct_visual_grid: bool = False,
+                 max_input_response_delay_s: float = .8):
         self.prediction_horizons_s = tuple(max(0.0, float(x)) for x in prediction_horizons_s)
         self.max_identity_gap_s = max_identity_gap_s
+        self.minimum_identity_observations = max(1, int(minimum_identity_observations))
+        self.camera_static_masking = bool(camera_static_masking)
+        self.reconstruct_visual_grid = bool(reconstruct_visual_grid)
+        self.max_input_response_delay_s = max(.1, float(max_input_response_delay_s))
         self.episode_id: str | None = None
         self.scene_id: str | None = None
         self._previous_image: Any | None = None
+        self._camera_previous_gray: Any | None = None
+        self._camera_static_since: Any | None = None
         self._previous_timestamp: float | None = None
         self._previous_positions: dict[str, tuple[tuple[float, float], tuple[float, float], float]] = {}
         self._camera_offset = (0.0, 0.0)
@@ -212,16 +307,22 @@ class SpatialWorldModel:
         self.movement_costs: dict[str, float] = {}
         self.movement_cost_samples: dict[str, int] = {}
         self._visited_cells: set[tuple[int, int]] = set()
+        self._held_input_vector: tuple[float, float] = (0.0, 0.0)
 
     def reset(self, *, episode_id: str | None = None) -> None:
         self.__init__(prediction_horizons_s=self.prediction_horizons_s,
-                      max_identity_gap_s=self.max_identity_gap_s)
+                      max_identity_gap_s=self.max_identity_gap_s,
+                      minimum_identity_observations=self.minimum_identity_observations,
+                      camera_static_masking=self.camera_static_masking,
+                      reconstruct_visual_grid=self.reconstruct_visual_grid,
+                      max_input_response_delay_s=self.max_input_response_delay_s)
         self.episode_id = episode_id
 
     def update_frame(self, image: Any, *, observation_id: str, episode_id: str,
                      scene_id: str | None, timestamp_s: float,
                      entities: Iterable[Mapping[str, Any]] = (),
-                     input_events: Iterable[Mapping[str, Any]] = ()) -> SpatialSnapshot:
+                     input_events: Iterable[Mapping[str, Any]] = (),
+                     held_state: Mapping[str, Any] | None = None) -> SpatialSnapshot:
         from time import perf_counter
         started = perf_counter()
         timestamp = float(timestamp_s)
@@ -234,6 +335,8 @@ class SpatialWorldModel:
             self.scene_id is not None and scene_id is not None and self.scene_id != scene_id)
         if changed:
             self._previous_image = None
+            self._camera_previous_gray = None
+            self._camera_static_since = None
             self._previous_timestamp = None
             self._previous_positions.clear()
             self._camera_offset = (0.0, 0.0)
@@ -244,12 +347,24 @@ class SpatialWorldModel:
             self._player_track_id = None
             self._player_last_seen_s = None
             self._visited_cells.clear()
+            self._held_input_vector = (0.0, 0.0)
             self.last_grid = {"width": 0, "height": 0, "occupancy": {}, "resource_costs": {}}
         if new_episode:
             self.movement_costs.clear()
             self.movement_cost_samples.clear()
         self.episode_id, self.scene_id = episode_id, scene_id
-        camera = (estimate_camera_motion(self._previous_image, image)
+        camera_mask = None
+        current_gray = _gray_array(image) if self.camera_static_masking else None
+        if self.camera_static_masking and np is not None and isinstance(current_gray, np.ndarray):
+            if (self._camera_previous_gray is None or
+                    self._camera_previous_gray.shape != current_gray.shape):
+                self._camera_static_since = np.full(current_gray.shape, timestamp, dtype=np.float32)
+            else:
+                stable = np.abs(current_gray - self._camera_previous_gray) <= 12.0
+                self._camera_static_since[~stable] = timestamp
+                camera_mask = (timestamp - self._camera_static_since) >= .5
+            self._camera_previous_gray = current_gray.copy()
+        camera = (estimate_camera_motion(self._previous_image, image, static_mask=camera_mask)
                   if self._previous_image is not None else CameraEstimate())
         if camera.confidence >= .15:
             self._camera_offset = (self._camera_offset[0] + camera.displacement[0],
@@ -268,6 +383,9 @@ class SpatialWorldModel:
                         item.get("input_dispatch_monotonic_s")) == event_key for item in self._input_history):
                 self._input_history.append(dict(event))
         del self._input_history[:-64]
+        held_keys = (held_state or {}).get("keys", ()) if isinstance(held_state, Mapping) else ()
+        current_held_vector = _key_vector({"keys": held_keys}) or (0.0, 0.0)
+        held_transition = current_held_vector != self._held_input_vector
         identity_correlations: dict[str, list[float]] = {}
         identity_delays: dict[str, list[float]] = {}
         for raw in entities:
@@ -312,30 +430,39 @@ class SpatialWorldModel:
                 previous_position=prior[0] if prior else None)
             current_positions[track_id] = (world, velocity, timestamp)
             causal_dispatches = ([event for event in self._input_history
-                if prior and prior[2] <= float(event.get("input_dispatch_monotonic_s", -math.inf)) <= timestamp]
+                if prior and timestamp - self.max_input_response_delay_s <=
+                    float(event.get("input_dispatch_monotonic_s", -math.inf)) <= timestamp]
                 if prior else [])
-            if prior and track_dt > 0 and causal_dispatches:
+            if prior and track_dt > 0 and (causal_dispatches or held_transition):
                 observed = (world[0] - prior[0][0], world[1] - prior[0][1])
                 observed_norm = math.hypot(*observed)
+                commands = [(_key_vector(_event_action(event)), event)
+                            for event in causal_dispatches]
+                commands = [(command, event) for command, event in commands if command is not None]
+                if (held_transition and current_held_vector != (0.0, 0.0) and
+                        not any(command == current_held_vector for command, _ in commands)):
+                    commands.append((current_held_vector, {}))
                 if observed_norm >= 1.0:
-                    for event in causal_dispatches:
-                        event_time = float(event["input_dispatch_monotonic_s"])
-                        command = _key_vector(_event_action(event))
-                        if command:
-                            alignment = (observed[0] * command[0] + observed[1] * command[1]) / observed_norm
-                            raw_alignment = alignment
-                            if event.get("input_dispatch_timestamp_uncertain"):
-                                alignment *= .8
-                            # Reward motion aligned with an actual dispatch, penalize contrary motion.
-                            identity_correlations.setdefault(track_id, []).append(alignment)
-                            identity_delays.setdefault(track_id, []).append(max(0.0, timestamp - event_time))
-                            if raw_alignment >= .5:
-                                direction = {(1.0, 0.0): "right", (-1.0, 0.0): "left",
-                                             (0.0, -1.0): "up", (0.0, 1.0): "down"}.get(command)
-                                if direction:
-                                    self.record_movement_cost(direction,
-                                        elapsed_s=max(.05, timestamp - event_time),
-                                        distance_px=observed_norm)
+                    for command, event in commands:
+                        alignment = (observed[0] * command[0] + observed[1] * command[1]) / observed_norm
+                        if event.get("input_dispatch_timestamp_uncertain"):
+                            alignment *= .8
+                        identity_correlations.setdefault(track_id, []).append(alignment)
+                        event_time = float(event.get("input_dispatch_monotonic_s", prior[2]))
+                        identity_delays.setdefault(track_id, []).append(max(0.0, timestamp - event_time))
+                        raw_alignment = alignment
+                        if raw_alignment >= .5:
+                            direction = {(1.0, 0.0): "right", (-1.0, 0.0): "left",
+                                         (0.0, -1.0): "up", (0.0, 1.0): "down"}.get(command)
+                            if direction:
+                                self.record_movement_cost(direction,
+                                    elapsed_s=max(.05, timestamp - event_time),
+                                    distance_px=observed_norm)
+                elif held_transition and current_held_vector == (0.0, 0.0):
+                    prior_speed = math.hypot(*prior[1])
+                    if prior_speed >= 4.0 and observed_norm / max(track_dt, 1e-3) <= prior_speed * .45:
+                        identity_correlations.setdefault(track_id, []).append(.7)
+                        identity_delays.setdefault(track_id, []).append(track_dt)
         for track_id, correlations in identity_correlations.items():
             score = sum(correlations) / len(correlations)
             self._identity_scores[track_id] = self._identity_scores.get(track_id, 0.0) + score
@@ -362,7 +489,9 @@ class SpatialWorldModel:
         other_score = max((score for key, score in self._identity_scores.items() if key != winner), default=0.0)
         identity_confidence = (max(0.0, min(1.0,
             (.5 + .5 * (winner_score - other_score) / max(abs(winner_score), 1.0)) *
-            min(1.0, self._identity_observations.get(winner, 0) / 2.0)))
+            min(1.0, self._identity_observations.get(winner, 0) /
+                float(self.minimum_identity_observations +
+                    (1 if self.minimum_identity_observations >= 3 else 0)))))
             if winner and winner_score > 0 else 0.0)
         if winner and (winner in entity_rows or self._player_last_seen_s is None or
                        timestamp - self._player_last_seen_s <= self.max_identity_gap_s):
@@ -382,6 +511,7 @@ class SpatialWorldModel:
         self._previous_positions = retained_positions
         self._previous_timestamp = timestamp
         self._previous_image = image
+        self._held_input_vector = current_held_vector
         self._latest_snapshot = snapshot
         self._update_grid(entities, image)
         return snapshot
@@ -394,6 +524,10 @@ class SpatialWorldModel:
             width, height = image.size
         else:
             return
+        inferred_cell, geometry_confidence = (infer_visual_grid_cell_size(image)
+            if self.reconstruct_visual_grid else (None, 0.0))
+        if inferred_cell is not None:
+            cell_px = inferred_cell
         cols, rows = max(1, math.ceil(width / cell_px)), max(1, math.ceil(height / cell_px))
         occupancy: dict[tuple[int, int], str] = {}
         costs: dict[tuple[int, int], float] = {}
@@ -417,10 +551,20 @@ class SpatialWorldModel:
         if player is not None:
             self._visited_cells.add((int(player.viewport_position[0] // cell_px),
                                      int(player.viewport_position[1] // cell_px)))
+        traversable = set(self._visited_cells)
+        cell_status = {}
+        for x in range(cols):
+            for y in range(rows):
+                cell = (x, y)
+                cell_status[cell] = ("traversable" if cell in traversable else
+                    "occupied" if occupancy.get(cell) == "obstacle" else "unknown")
         self.last_grid = {"width": cols, "height": rows, "cell_size_px": cell_px,
                           "occupancy": occupancy, "resource_costs": costs,
-                          "traversable_cells": sorted(self._visited_cells),
-                          "unknown_cell_count": max(0, cols * rows - len(occupancy) - len(self._visited_cells)),
+                          "traversable_cells": sorted(traversable), "cell_status": cell_status,
+                          "unknown_cell_count": sum(status == "unknown" for status in cell_status.values()),
+                          "geometry_confidence": geometry_confidence,
+                          "geometry_provenance": ("visual_periodicity" if inferred_cell else
+                              "default_unknown_grid"),
                           "source_observation_id": (self._latest_snapshot.observation_id
                               if self._latest_snapshot else None),
                           "confidence": .5 if occupancy else .0}

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from PIL import Image, ImageDraw
 from types import SimpleNamespace
+import pytest
 
 from harnesses.cpu.spatial import (
     SpatialWorldModel,
@@ -155,3 +156,78 @@ def test_spatial_processing_stays_inside_200ms_decision_budget():
     result = model.update_frame(image, observation_id="o2", episode_id="e", scene_id="s",
         timestamp_s=1.2, entities=[])
     assert result.processing_ms < 200
+
+
+def test_robust_player_identity_requires_repeated_input_responses():
+    model = SpatialWorldModel(minimum_identity_observations=3)
+    screen = Image.new("RGB", (160, 80), "black")
+    player_x = 20
+    enemy_x = 100
+    model.update_frame(screen, observation_id="o0", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[
+            {"track_id": "player-candidate", "semantic_role": "unknown",
+             "centroid": (player_x, 35), "confidence": .9},
+            {"track_id": "autonomous", "semantic_role": "unknown",
+             "centroid": (enemy_x, 35), "confidence": .9}], held_state={"keys": []})
+    for index, (key, delta) in enumerate((("ArrowRight", 5), ("ArrowLeft", -5),
+                                           ("ArrowRight", 5)), start=1):
+        player_x += delta
+        enemy_x += 4  # autonomous motion must not follow the changing input.
+        keys = [key]
+        snapshot = model.update_frame(screen, observation_id=f"o{index}", episode_id="ep",
+            scene_id="s", timestamp_s=1.0 + index * .2, entities=[
+                {"track_id": "player-candidate", "semantic_role": "unknown",
+                 "centroid": (player_x, 35), "confidence": .9},
+                {"track_id": "autonomous", "semantic_role": "unknown",
+                 "centroid": (enemy_x, 35), "confidence": .9}],
+            input_events=[{"input_dispatch_monotonic_s": .95 + index * .2,
+                "action": {"keys": keys}}], held_state={"keys": keys})
+        if index < 3:
+            assert snapshot.player_identity_confidence < .6
+    assert snapshot.player_track_id == "player-candidate"
+    assert snapshot.player_identity_confidence >= .6
+
+
+def test_input_response_can_arrive_after_the_immediate_observation_interval():
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (96, 64), "black")
+    model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id": "avatar", "centroid": (20, 24),
+            "confidence": .9}])
+    model.update_frame(screen, observation_id="o2", episode_id="ep", scene_id="s",
+        timestamp_s=1.2, entities=[{"track_id": "avatar", "centroid": (20, 24),
+            "confidence": .9}], input_events=[{"event_id": "dispatch-1",
+            "input_dispatch_monotonic_s": 1.05, "action": {"keys": ["ArrowRight"]}}])
+    model.update_frame(screen, observation_id="o3", episode_id="ep", scene_id="s",
+        timestamp_s=1.4, entities=[{"track_id": "avatar", "centroid": (26, 24),
+            "confidence": .9}])
+    assert model._identity_scores["avatar"] > 0
+    assert model._identity_delays["avatar"][-1] == pytest.approx(.35)
+
+
+def test_camera_estimate_masks_static_screen_regions_and_checks_alignment():
+    from harnesses.cpu.spatial import estimate_camera_motion
+    before = shifted_scene(0).convert("RGB")
+    after = shifted_scene(7).convert("RGB")
+    mask = Image.new("L", before.size, 255)
+    ImageDraw.Draw(mask).rectangle((0, 0, 95, 5), fill=0)  # static HUD band
+    estimate = estimate_camera_motion(before, after, static_mask=mask)
+    assert estimate.confidence >= .15
+    assert abs(abs(estimate.displacement[0]) - 7) <= 1.5
+
+
+def test_grid_reconstruction_adapts_cell_size_and_keeps_unverified_cells_unknown():
+    image = Image.new("RGB", (128, 96), (18, 24, 31))
+    draw = ImageDraw.Draw(image)
+    for x in range(0, 129, 16):
+        draw.line((x, 0, x, 95), fill=(96, 106, 116))
+    for y in range(0, 97, 16):
+        draw.line((0, y, 127, y), fill=(96, 106, 116))
+    model = SpatialWorldModel(reconstruct_visual_grid=True)
+    model.update_frame(image, observation_id="grid", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[])
+    grid = model.last_grid
+    assert abs(grid["cell_size_px"] - 16) <= 2
+    assert grid["geometry_confidence"] >= .5
+    assert grid["unknown_cell_count"] > 0
+    assert grid["geometry_provenance"] == "visual_periodicity"

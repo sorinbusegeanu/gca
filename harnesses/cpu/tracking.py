@@ -128,6 +128,199 @@ class VisualTrack:
     last_frame_id: str | int | None = None
 
 
+@dataclass(slots=True)
+class ProvisionalObjectTrack:
+    """Unlabelled CPU track; semantics can later be attached by strategic discovery."""
+    track_id: str
+    bbox: tuple[int, int, int, int]
+    centroid: tuple[float, float]
+    velocity: tuple[float, float]
+    mean_rgb: tuple[float, float, float]
+    area: int
+    confidence: float
+    last_observation_id: str
+    last_timestamp_s: float
+    missed_observations: int = 0
+    static_fraction: float = 0.0
+    is_static: bool = False
+    association_ambiguous: bool = False
+    semantic_role: str = "unknown"
+    provisional: bool = True
+    entity_type: str = "provisional_object"
+
+    def enrich(self, *, entity_type: str, semantic_role: str) -> None:
+        """Attach an accepted strategic label without replacing visual identity."""
+        self.entity_type = str(entity_type)
+        self.semantic_role = str(semantic_role)
+        self.provisional = False
+
+
+class AutonomousObjectTracker:
+    """Discover and track coarse visual objects without model-provided labels.
+
+    Frames are palette-quantized, large background colors are discarded, and
+    connected components are associated by color, area and camera-adjusted
+    position. Static-region age is retained as context, not used to erase
+    stationary objects that may be useful landmarks.
+    """
+
+    def __init__(self, *, min_area: int = 8, max_area_fraction: float = .04,
+                 max_objects: int = 64, max_missed: int = 4,
+                 max_match_distance_px: float = 72.0, static_after_s: float = 5.0,
+                 processing_size: tuple[int, int] = (320, 240)):
+        self.min_area = max(1, int(min_area))
+        self.max_area_fraction = min(.25, max(.001, float(max_area_fraction)))
+        self.max_objects = max(1, int(max_objects))
+        self.max_missed = max(0, int(max_missed))
+        self.max_match_distance_px = max(1.0, float(max_match_distance_px))
+        self.static_after_s = max(0.0, float(static_after_s))
+        self.processing_size = processing_size
+        self.episode_id: str | None = None
+        self.scene_id: str | None = None
+        self.tracks: dict[str, ProvisionalObjectTrack] = {}
+        self._next_id = 1
+        self._previous_rgb = None
+        self._last_changed_at = None
+
+    def reset(self, *, episode_id: str | None = None) -> None:
+        self.episode_id, self.scene_id = episode_id, None
+        self.tracks.clear()
+        self._next_id = 1
+        self._previous_rgb = self._last_changed_at = None
+
+    @staticmethod
+    def _appearance_distance(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+        return math.sqrt(sum((x-y) ** 2 for x, y in zip(a, b)) / 3.0)
+
+    def _detections(self, image: Image.Image, timestamp_s: float):
+        if np is None:
+            return []
+        width, height = self.processing_size
+        scale = min(1.0, width / image.width, height / image.height)
+        size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+        rgb = np.asarray(image.convert("RGB").resize(size, Image.Resampling.BILINEAR), dtype=np.uint8)
+        if self._previous_rgb is None or self._previous_rgb.shape != rgb.shape:
+            last_changed = np.full(rgb.shape[:2], timestamp_s, dtype=np.float32)
+        else:
+            changed = np.max(np.abs(rgb.astype(np.int16) - self._previous_rgb.astype(np.int16)), axis=2) >= 24
+            last_changed = self._last_changed_at.copy()
+            last_changed[changed] = timestamp_s
+        self._previous_rgb, self._last_changed_at = rgb, last_changed
+        quantized = Image.fromarray(rgb).quantize(colors=32, method=Image.Quantize.MEDIANCUT)
+        labels = np.asarray(quantized, dtype=np.uint8)
+        palette = quantized.getpalette() or []
+        counts = np.bincount(labels.ravel(), minlength=256)
+        background = int(np.argmax(counts))
+        total = labels.size
+        detections = []
+        colors = [int(index) for index in np.argsort(counts)[::-1]
+                  if index != background and self.min_area <= counts[index] <= .2 * total][:24]
+        for color in colors:
+            mask = (labels == color).astype(np.uint8)
+            if cv2 is not None:
+                count, component_labels, stats, centroids = cv2.connectedComponentsWithStats(
+                    mask, connectivity=8, ltype=cv2.CV_32S)
+                components = []
+                for index in range(1, count):
+                    left = int(stats[index, cv2.CC_STAT_LEFT])
+                    top = int(stats[index, cv2.CC_STAT_TOP])
+                    right = left + int(stats[index, cv2.CC_STAT_WIDTH])
+                    bottom = top + int(stats[index, cv2.CC_STAT_HEIGHT])
+                    components.append((int(stats[index, cv2.CC_STAT_AREA]),
+                        (left, top, right, bottom),
+                        (float(centroids[index, 0]), float(centroids[index, 1])),
+                        component_labels == index))
+            else:
+                binary = Image.fromarray(mask * 255, mode="L")
+                components = [(component.area, component.bbox, component.centroid,
+                               None) for component in connected_components(
+                                   binary, min_area=self.min_area, max_components=self.max_objects)]
+            for area, bbox, centroid, region_mask in components:
+                x0, y0, x1, y1 = bbox
+                if area < self.min_area or area > self.max_area_fraction * total:
+                    continue
+                if max(x1-x0, y1-y0) > .45 * max(rgb.shape[:2]):
+                    continue
+                if region_mask is not None:
+                    pixels = rgb[region_mask]
+                    static_fraction = float(np.mean((timestamp_s - last_changed[region_mask]) >= self.static_after_s))
+                else:
+                    pixels = rgb[y0:y1, x0:x1].reshape(-1, 3)
+                    static_fraction = 0.0
+                mean_rgb = tuple(float(value) for value in pixels.mean(axis=0)) if len(pixels) else (0., 0., 0.)
+                sx, sy = image.width / rgb.shape[1], image.height / rgb.shape[0]
+                detections.append({"bbox": tuple(round(value * (sx if i % 2 == 0 else sy))
+                                    for i, value in enumerate(bbox)),
+                    "centroid": (centroid[0] * sx, centroid[1] * sy),
+                    "area": int(area), "mean_rgb": mean_rgb,
+                    "static_fraction": static_fraction})
+        detections.sort(key=lambda item: item["area"], reverse=True)
+        return detections[:self.max_objects]
+
+    def update(self, image: Image.Image, *, observation_id: str, episode_id: str,
+               scene_id: str | None, timestamp_s: float,
+               camera_displacement: tuple[float, float] = (0.0, 0.0),
+               scene_changed: bool = False) -> list[ProvisionalObjectTrack]:
+        if self.episode_id != episode_id or self.scene_id != scene_id or scene_changed:
+            self.reset(episode_id=episode_id)
+            self.scene_id = scene_id
+        detections = self._detections(image, float(timestamp_s))
+        candidates = []
+        for track_id, track in self.tracks.items():
+            dt = max(0.0, float(timestamp_s) - track.last_timestamp_s)
+            predicted = (track.centroid[0] + track.velocity[0] * dt + camera_displacement[0],
+                         track.centroid[1] + track.velocity[1] * dt + camera_displacement[1])
+            for index, detection in enumerate(detections):
+                distance = math.dist(predicted, detection["centroid"])
+                appearance = self._appearance_distance(track.mean_rgb, detection["mean_rgb"])
+                size_ratio = detection["area"] / max(1, track.area)
+                if distance <= self.max_match_distance_px and .3 <= size_ratio <= 3.2 and appearance <= 100:
+                    cost = distance / self.max_match_distance_px + appearance / 120 + abs(math.log(size_ratio)) * .25
+                    candidates.append((cost, track_id, index))
+        candidates.sort()
+        track_degree, detection_degree = {}, {}
+        for cost, track_id, index in candidates:
+            track_degree[track_id] = track_degree.get(track_id, 0) + 1
+            detection_degree[index] = detection_degree.get(index, 0) + 1
+        used_tracks, used_detections = set(), set()
+        assignments = {}
+        for cost, track_id, index in candidates:
+            ambiguous = track_degree[track_id] > 1 and detection_degree[index] > 1
+            if ambiguous or track_id in used_tracks or index in used_detections:
+                continue
+            assignments[index] = track_id
+            used_tracks.add(track_id); used_detections.add(index)
+        for track in self.tracks.values():
+            if track.track_id not in used_tracks:
+                track.missed_observations += 1
+                track.confidence *= .75
+                track.association_ambiguous = any(row[1] == track.track_id for row in candidates)
+        sx, sy = image.width / min(image.width, self.processing_size[0]), image.height / min(image.height, self.processing_size[1])
+        for index, detection in enumerate(detections):
+            track_id = assignments.get(index)
+            previous = self.tracks.get(track_id) if track_id else None
+            if previous is None:
+                track_id = f"cpu-provisional:{episode_id}:{self._next_id}"
+                self._next_id += 1
+                velocity = (0.0, 0.0)
+                confidence = .35
+            else:
+                dt = max(1e-3, float(timestamp_s) - previous.last_timestamp_s)
+                raw = ((detection["centroid"][0] - previous.centroid[0]) / dt,
+                       (detection["centroid"][1] - previous.centroid[1]) / dt)
+                velocity = (.55 * previous.velocity[0] + .45 * raw[0],
+                            .55 * previous.velocity[1] + .45 * raw[1])
+                confidence = min(.95, previous.confidence + .12)
+            track = ProvisionalObjectTrack(track_id, detection["bbox"], detection["centroid"],
+                velocity, detection["mean_rgb"], detection["area"], confidence,
+                observation_id, float(timestamp_s), 0, detection["static_fraction"],
+                detection["static_fraction"] >= .8, False)
+            self.tracks[track_id] = track
+        self.tracks = {key: value for key, value in self.tracks.items()
+                       if value.missed_observations <= self.max_missed}
+        return sorted(self.tracks.values(), key=lambda row: row.confidence, reverse=True)
+
+
 class ObjectTracker:
     """Associate color components by nearest centroid, retaining brief occlusions."""
     def __init__(self, *, max_distance: float = 64.0, max_missed: int = 8):

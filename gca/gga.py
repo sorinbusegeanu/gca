@@ -19,6 +19,32 @@ OFFICIAL_GAME_ORDER = (
     "cavebots",
     "off_line",
 )
+
+
+def load_ds01_games() -> dict[str, GGAGame]:
+    """Load the ten validated DS-01 game definitions for official-runtime runs."""
+    import yaml
+
+    manifest = json.loads((ROOT / "datasets" / "browser_games_v1" / "manifest.json").read_text())
+    games: dict[str, GGAGame] = {}
+    for row in manifest.get("games", []):
+        if row.get("status") != "validated":
+            continue
+        game_id = str(row["candidate_id"])
+        task_id = str(row.get("validation", {}).get("task_id", ""))
+        task_path = ROOT / "catalog" / "tasks" / game_id / f"{task_id}.yaml"
+        task = yaml.safe_load(task_path.read_text(encoding="utf-8"))
+        raw = yaml.safe_load((ROOT / "catalog" / "games" / f"{game_id}.yaml").read_text(encoding="utf-8"))
+        target = float(task["task_target_score_field"])
+        floor = float(task.get("task_start_score_field") or 0)
+        games[game_id] = GGAGame(
+            game_id=game_id, title=str(row.get("title") or game_id),
+            genre=str(row.get("genre") or ""), description=str(raw.get("game_rules") or ""),
+            controls=str(raw.get("game_roles", [{}])[0].get("context", {}).get("control_notes", "")),
+            directory=ROOT / "games" / "benchmark" / game_id,
+            width=int(raw.get("width", 1280)), height=int(raw.get("height", 720)),
+            metric="score", direction="maximize", reference=target, floor=floor)
+    return games
 GGA_FPS = 20
 GGA_GRID_FRAMES = 4
 GGA_DECISION_INTERVAL_S = GGA_GRID_FRAMES / GGA_FPS
