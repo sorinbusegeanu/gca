@@ -22,6 +22,7 @@ from tools.codex_session import CodexSession, logged_usage
 from .checks import run_checks, _profile_mismatches
 from .priority_checks import original_coverage
 from .runtime_evidence import episode_runtime
+from .capability_health import build_capability_health, render_capability_health
 from . import staged
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1056,7 +1057,11 @@ def _benchmark_report(data: dict[str, Any]) -> str:
         lines.append(f"| {ref['reference_label']} | {ref.get('current_duration_s_per_game','N/A')} | {ref.get('reference_duration_s_per_game','N/A')} | {ref['classification']} | {ref['compatible']} | {ref.get('aggregate_score','N/A')} | {ref.get('aggregate_delta','N/A')} |")
     if not data["references"]: lines.append("| None selected | N/A | N/A | N/A | N/A | N/A | N/A |")
     if data["configuration_validity"] == "invalid": lines += ["", "This benchmark is preserved as historical diagnostic evidence and excluded from controlled comparisons."]
-    return "\n".join(lines)+"\n"
+    report = "\n".join(lines)+"\n"
+    capability_health = data.get("capability_health")
+    if capability_health:
+        report += "\n" + render_capability_health(capability_health)
+    return report
 
 
 def _deterministic_report(checks: list[dict[str, Any]]) -> str:
@@ -1597,6 +1602,7 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
     refs=_reference_info(results,config,references or [], errors=artifact_read_errors)
     malformed.extend(f"artifact read: {error}" for error in artifact_read_errors)
     checks=run_checks(events_by_episode,config=config,results=results,references=refs,malformed=malformed,thresholds=thresholds,episode_paths=episode_paths)
+    capability_health = build_capability_health(events_by_episode, config, results)
     trace_summary, per_game = _summarize_trace(events_by_episode, malformed)
     games=_result_games(results)
     score_distributions = _score_distributions(results, config.get("games"))
@@ -1619,6 +1625,7 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
     data={"schema_version":2,"generated_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"artifact_directory":str(root),
         "source_revision":config.get("source_revision"),"benchmark":benchmark,"configuration_validity":"invalid" if checks[0]["status"]=="FAIL" else "valid",
         "checks":checks,"original_checklist_coverage":original_coverage(checks),"references":refs,"trace_summary":trace_summary,"per_game":per_game}
+    data["capability_health"] = capability_health
     data["score_distributions"] = score_distributions
     # Save deterministic evidence before any external investigation starts.
     evidence_dir = root / "abti"

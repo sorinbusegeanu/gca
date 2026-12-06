@@ -191,12 +191,29 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
     execution_id = str(execution.get("execution_id") or "")
     dispatch = []
     if accepted and tool in _PHYSICAL_TOOLS:
+        dispatch_time = last_action.get("input_dispatch_monotonic_s") or execution.get(
+            "input_dispatch_monotonic_s") or execution.get("submitted_at_monotonic_s") or observed_at
+        try:
+            dispatch_time = float(dispatch_time)
+        except (TypeError, ValueError):
+            dispatch_time = observed_at
         for index, action in enumerate(actions or ({},)):
             dispatch.append({
                 "event": "input_dispatched", "execution_id": execution_id,
                 "controller_id": execution.get("controller_id"),
                 "candidate_id": execution.get("candidate_id"),
-                "input_dispatch_monotonic_s": observed_at,
+                # The official protocol confirms acceptance on the following
+                # observation but does not expose the browser's exact dispatch
+                # instant. Preserve the agent submission timestamp as a bounded
+                # proxy and mark that provenance instead of fabricating capture time.
+                "input_dispatch_monotonic_s": dispatch_time,
+                "input_dispatch_timestamp_uncertain": not bool(
+                    last_action.get("input_dispatch_monotonic_s") or
+                    execution.get("input_dispatch_monotonic_s")),
+                "input_dispatch_timestamp_source": (
+                    "official_action_result" if last_action.get("input_dispatch_monotonic_s") or
+                        execution.get("input_dispatch_monotonic_s") else "agent_action_submission_proxy"),
+                "input_dispatch_confirmed_at_monotonic_s": observed_at,
                 "source_observation_id": execution.get("observation_id"),
                 "action_index": index, "action": dict(action),
             })
@@ -454,7 +471,8 @@ def _default_harness_factory(config: Mapping[str, Any]) -> Any:
                           config=VLMConfig(
                               history_steps=int(config.get("history_steps", 50)),
                               images_max=int(config.get("history_images", 6)),
-                              thinking=config.get("thinking")))
+                              thinking=config.get("thinking"),
+                              sampling=dict(config.get("vlm_sampling") or {})))
     if kind != "hybrid":
         raise ValueError(f"unsupported GGA GCA agent kind: {kind!r}")
     from harnesses.hybrid import HybridHarness
@@ -465,6 +483,7 @@ def _default_harness_factory(config: Mapping[str, Any]) -> Any:
         history_steps=int(config.get("history_steps", 50)),
         images_max=int(config.get("history_images", 6)),
         thinking=config.get("thinking"),
+        sampling=dict(config.get("vlm_sampling") or {}),
     )
     options = dict(config.get("hybrid_options") or {})
     if config.get("tactical_config") is not None:

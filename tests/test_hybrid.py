@@ -87,6 +87,26 @@ def test_objective_understanding_context_binds_attached_image_to_source_observat
     }
 
 
+def test_v10_coaching_context_includes_bounded_spatial_state_and_agent_provenance(tmp_path):
+    from harnesses.capabilities import CapabilityConfig
+    image = tmp_path / "spatial.png"
+    Image.new("RGB", (64, 64), "black").save(image)
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", capabilities=CapabilityConfig(spatial_world_model=True))
+    harness._game = SimpleNamespace(width=64, height=64, player=SimpleNamespace(controls=
+        SimpleNamespace(allowed_keys=("ArrowRight",), lifecycle_keys=(), allow_clicks=False)))
+    harness.temporal_memory.historical_context = lambda *_args, **_kwargs: ()
+    observation = HarnessObservation(step_index=1, t=.2, screenshot_path=image,
+        episode_id="spatial-episode", observation_id="spatial-episode:1",
+        captured_at_monotonic_s=100.2)
+    entries = harness._minimal_context(observation, "minimal_coaching", ())
+    spatial_entry = next(entry for entry in entries if entry.field == "spatial_world_model")
+    payload = json.loads(spatial_entry.text.split(": ", 1)[1])
+    assert payload["status"] == "unavailable"
+    assert payload["physical_inputs_between_observations"] == []
+    assert "evaluator" not in json.dumps(payload).casefold()
+
+
 def test_visual_worker_caches_exact_screencast_bytes_in_ram_ring():
     from gca.gga_benchmark import _RamScreenshotStore
 

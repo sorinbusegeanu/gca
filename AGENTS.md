@@ -244,6 +244,20 @@ For each assigned initiative:
 
 Maintain a clear distinction between implemented, experimentally validated and planned capabilities.
 
+### Capability health assessment
+
+The version-independent catalogue and trace-backed assessment in
+`tools/abti/capability_health.py` is part of the standard ABTI benchmark report.
+Every new or materially modified runtime capability must update its catalogue
+configuration mapping, activation opportunity/activation/success/error selectors,
+and regression tests in the same change. Emit bounded authoritative trace evidence
+at the capability's runtime boundary when existing events cannot establish those
+facts. A capability must never receive PASS from configuration alone; PASS needs
+at least one successful output in the trace. Confirm assessment behaviour against
+synthetic cases and at least one retained benchmark artifact. Keep catalogue
+entries independent of GCA version numbers and document intentional evidence gaps
+as `NOT_EXERCISED` or `FAIL`, rather than inferring success.
+
 Execute only the initiatives requested by the project owner.
 
 ### Staged ABTI investigation

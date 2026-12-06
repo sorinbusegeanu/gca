@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import threading
+import tempfile
 import time
 import uuid
 from PIL import Image, ImageChops, ImageStat
@@ -60,6 +61,7 @@ from harnesses.cpu.behaviors import validate_reusable_behavior
 from harnesses.capabilities import CapabilityConfig
 from harnesses.tactical import TacticalConfig, TacticalWorker
 from harnesses.cpu.tracking import ObjectTracker, VisualEntityDescription
+from harnesses.cpu.spatial import SpatialWorldModel, capability_evidence as spatial_capability_evidence
 from harnesses.lifecycle import (VisualLifecycleManager, RejectionFeedback,
     VisualKnowledgeMemory, causal_dispatched_actions, collect_eligible_dispatches,
     select_causal_dispatch, normalize_lifecycle_label, LIFECYCLE_LABELS)
@@ -1900,6 +1902,11 @@ class HybridHarness:
         self._tactical_current_kind = "candidate"
         self._tactical_recommendations_seen = 0
         self.visual_entity_tracking_enabled = self.capabilities.entity_tracking
+        self.spatial_world_model = (SpatialWorldModel()
+            if self.capabilities.spatial_world_model else None)
+        self._spatial_input_history: list[dict[str, Any]] = []
+        self._spatial_entities_current: list[dict[str, Any]] = []
+        self._spatial_snapshot_observation_id: str | None = None
         self.temporal_memory_enabled = temporal_memory_enabled
         self.strategic_context_enabled = strategic_context_enabled
         self.action_effect_adaptation_enabled = action_effect_adaptation_enabled
@@ -2738,7 +2745,8 @@ class HybridHarness:
         entries.append(ContextEntry(type="text", role="user", field="allowed_controls",
                                     text="Allowed game controls: " + json.dumps(control_text, separators=(",", ":"))))
         history = self.temporal_memory.historical_context(Path(observation.screenshot_path),
-            current_archive_path=observation.screenshot_archive_path, max_images=1, max_effects=0)
+            current_archive_path=observation.screenshot_archive_path,
+            max_images=2 if self.capabilities.spatial_world_model else 1, max_effects=0)
         previous_image = next((entry for entry in reversed(history)
                                if entry.type == "image" and entry.image_path != observation.screenshot_path), None)
         previous_is_relevant = previous_image is not None
@@ -2762,6 +2770,29 @@ class HybridHarness:
             entries.append(ContextEntry(type="text", role="user", field="previous_frame_label",
                                         text="Immediately preceding distinct screenshot:"))
             entries.append(previous_image)
+            if self.capabilities.spatial_world_model and observation.screenshot_path:
+                try:
+                    with Image.open(previous_image.image_path) as older, Image.open(observation.screenshot_path) as newer:
+                        older = older.convert("RGB").resize((160, 120), Image.Resampling.BILINEAR)
+                        newer = newer.convert("RGB").resize((160, 120), Image.Resampling.BILINEAR)
+                        difference = ImageChops.difference(older, newer)
+                        difference = Image.eval(difference.convert("L"), lambda value: min(255, value * 4))
+                    episode_key = hashlib.sha256(str(observation.episode_id or "episode").encode()).hexdigest()[:12]
+                    difference_dir = Path(tempfile.gettempdir()) / "gca-spatial-context" / episode_key
+                    difference_dir.mkdir(parents=True, exist_ok=True)
+                    difference_path = difference_dir / (hashlib.sha256(
+                        str(observation.observation_id).encode()).hexdigest()[:20] + ".png")
+                    difference.save(difference_path)
+                    entries.append(ContextEntry(type="text", role="user",
+                        field="visual_difference_provenance",
+                        text="Difference image: 4x amplified pixel change between the previous distinct and current agent screenshots."))
+                    entries.append(ContextEntry(type="image", role="user",
+                        field="visual_difference", image_path=str(difference_path)))
+                    old_differences = sorted(difference_dir.glob("*.png"), key=lambda path: path.stat().st_mtime)
+                    for stale in old_differences[:-8]:
+                        stale.unlink(missing_ok=True)
+                except (OSError, ValueError):
+                    pass
         effects = self.temporal_memory.summary(limit=20).get("effects", [])
         action_rows = [{"actions": effect.get("actions", []),
             "observed_effect": effect.get("assessment"), "visual_change": effect.get("visual_change"),
@@ -2842,6 +2873,12 @@ class HybridHarness:
         if self._last_minimal_coaching:
             entries.append(ContextEntry(type="text", role="user", field="previous_coaching",
                 text="Previous accepted coaching recommendation: " + json.dumps(self._last_minimal_coaching, ensure_ascii=False, separators=(",", ":"))))
+        if self.capabilities.spatial_world_model and self.spatial_world_model is not None:
+            spatial_context = self.spatial_world_model.strategic_context()
+            spatial_context["physical_inputs_between_observations"] = self._spatial_input_history[-12:]
+            entries.append(ContextEntry(type="text", role="user", field="spatial_world_model",
+                text="Screenshot-derived world model with source provenance: " +
+                    json.dumps(spatial_context, ensure_ascii=False, default=str, separators=(",", ":"))))
         if request_type == "indicator_discovery":
             retry_evidence = {
                 "previous_validation_failures": list(
@@ -3066,6 +3103,13 @@ class HybridHarness:
         self._task = None
         self._task_request_id = None
         self.metrics = self._new_metrics()
+        if self.spatial_world_model is not None:
+            self.spatial_world_model.reset()
+            self._spatial_input_history = []
+            self._spatial_entities_current = []
+            self._spatial_snapshot_observation_id = None
+            self.metrics["spatial_updates_ms"] = []
+            self.metrics["spatial_player_identity"] = []
         self.metrics["objective_reward_config"] = {
             "mode": self.objective_reward_mode,
             "weights": {"objective": self.explorer.config.objective_reward_weight,
@@ -3706,7 +3750,7 @@ class HybridHarness:
             self._update_visual_entity_candidates(observation, scene_id,
                 visual_matches=current_visual_matches)
             dynamic_rows = [row for row in self.explorer.candidates
-                if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:"))]
+                if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:", "navigate:"))]
             dynamic_by_key = {str(row.get("_candidate_key")): row for row in dynamic_rows}
             previous_dynamic = getattr(self, "_traced_dynamic_candidate_keys", set())
             added_dynamic = sorted(set(dynamic_by_key) - previous_dynamic)
@@ -5005,6 +5049,20 @@ class HybridHarness:
             item.objective_relevance, item.confidence), reverse=True)
         mechanics = tuple(mechanic_text(item) for item in relevant_mechanics[:3])
         tracks = self._current_entity_evidence()
+        spatial_summary = ""
+        if (self.capabilities.spatial_world_model and
+                self._spatial_snapshot_observation_id == observation.observation_id):
+            tracks = [dict(item) for item in self._spatial_entities_current]
+            snapshot = self.spatial_world_model._latest_snapshot
+            if snapshot is not None:
+                spatial_summary = json.dumps({
+                    "camera_displacement": snapshot.camera_motion,
+                    "camera_confidence": snapshot.camera_confidence,
+                    "player_track_id": snapshot.player_track_id,
+                    "player_identity_confidence": snapshot.player_identity_confidence,
+                    "navigation": self.spatial_world_model.navigation_suggestion(),
+                    "provenance": "current agent screenshot and confirmed dispatches",
+                }, ensure_ascii=False, separators=(",", ":"))
         player = next((item for item in tracks if str(item.get("semantic_role", "")).casefold()
                        in {"player", "avatar"}), None)
         def position_text(item: dict[str, Any]) -> str:
@@ -5072,7 +5130,9 @@ class HybridHarness:
                 ordered.append(candidate_id)
         selected = tuple((candidate_id, by_id[candidate_id]) for candidate_id in ordered[:12])
         entity_context = tuple({key: item.get(key) for key in
-            ("track_id", "entity_type", "semantic_role", "bbox", "centroid", "velocity", "confidence")}
+            ("track_id", "entity_type", "semantic_role", "bbox", "centroid", "velocity",
+             "world_position", "acceleration", "predicted_positions", "confidence",
+             "spatial_source_observation_id", "player_identity_confidence")}
             for item in tracks if float(item.get("confidence", 0.0)) >= .55 and
             int(item.get("missed_observations", 0)) == 0)
         ui_regions = []
@@ -5101,6 +5161,7 @@ class HybridHarness:
             objective_id=objective_id, guidance=guidance, mechanics=mechanics,
             player=player_text, targets=targets, threats=threats,
             obstacles=obstacles,
+            spatial_context=spatial_summary,
             recent=tuple(recent), candidates=selected,
             cpu_candidate_id=cpu_preferred_candidate_id or cpu.candidate_id, scene_id=scene_id,
             entities=entity_context, ui_regions=tuple(ui_regions),
@@ -7119,13 +7180,120 @@ class HybridHarness:
                     confidence >= .55 and missed == 0):
                 player_candidates.append((confidence, capture, entity))
         entities = final_entities
+        spatial_snapshot = None
+        navigation_suggestion = None
+        spatial = getattr(self, "spatial_world_model", None)
+        if spatial is not None and observation.episode_id and observation.observation_id:
+            spatial_frame = observation.visual_frame
+            if spatial_frame is None and observation.screenshot_path:
+                try:
+                    spatial_frame = Image.open(observation.screenshot_path).convert("RGB")
+                except (OSError, ValueError):
+                    spatial_frame = None
+            if spatial_frame is not None:
+                physical_inputs = (observation.action_outcome.input_events
+                    if observation.action_outcome is not None else ())
+                for event in physical_inputs:
+                    if isinstance(event, dict):
+                        keys = ("event", "event_id", "execution_id", "controller_id", "candidate_id",
+                            "input_dispatch_monotonic_s", "source_observation_id", "action_index", "action",
+                            "input_dispatch_timestamp_uncertain", "input_dispatch_timestamp_source",
+                            "input_dispatch_confirmed_at_monotonic_s")
+                        self._spatial_input_history.append({key: event.get(key) for key in keys if key in event})
+                del self._spatial_input_history[:-48]
+                spatial_snapshot = spatial.update_frame(spatial_frame,
+                    observation_id=observation.observation_id,
+                    episode_id=observation.episode_id, scene_id=scene_id,
+                    timestamp_s=float(observation.captured_at_monotonic_s or observation.t),
+                    entities=entities, input_events=physical_inputs)
+                self.metrics.setdefault("spatial_updates_ms", []).append(
+                    spatial_snapshot.processing_ms)
+                self.metrics.setdefault("spatial_player_identity", []).append({
+                    "observation_id": observation.observation_id,
+                    "track_id": spatial_snapshot.player_track_id,
+                    "confidence": spatial_snapshot.player_identity_confidence,
+                    "provenance": spatial_snapshot.player_identity_provenance})
+                for entity in entities:
+                    state = spatial_snapshot.entities.get(str(entity.get("track_id")))
+                    if state is None:
+                        continue
+                    entity.update({"world_position": state.world_position,
+                        "velocity": state.velocity, "camera_compensated_velocity": state.velocity,
+                        "acceleration": state.acceleration, "movement_direction": state.direction,
+                        "predicted_positions": state.predicted_positions,
+                        "spatial_source_observation_id": state.source_observation_id,
+                        "spatial_provenance": state.provenance})
+                identified = spatial_snapshot.player_track_id
+                if identified and spatial_snapshot.player_identity_confidence >= .6:
+                    for entity in entities:
+                        if str(entity.get("track_id")) != identified:
+                            continue
+                        entity["semantic_role"] = "player"
+                        state = spatial_snapshot.entities.get(identified)
+                        if state is not None:
+                            entity.update({"world_position": state.world_position,
+                                "camera_compensated_velocity": state.velocity,
+                                "acceleration": state.acceleration,
+                                "predicted_positions": state.predicted_positions,
+                                "player_identity_confidence": spatial_snapshot.player_identity_confidence,
+                                "player_identity_provenance": spatial_snapshot.player_identity_provenance,
+                                "spatial_source_observation_id": observation.observation_id})
+                objective_text = " ".join((str(primary_text or ""),
+                    str(intermediate_claim.get("text") if isinstance(intermediate_claim, dict) else ""))).casefold()
+                target_roles = (("resource", "objective", "target")
+                    if any(word in objective_text for word in ("collect", "resource", "coin", "battery", "fuel"))
+                    else ("objective", "target", "resource"))
+                navigation_suggestion = spatial.navigation_suggestion(target_roles=target_roles)
+                self._spatial_entities_current = [dict(entity) for entity in entities]
+                self._spatial_snapshot_observation_id = observation.observation_id
+                writer = getattr(self, "trace_writer", None)
+                if writer is not None:
+                    writer.emit("spatial.world_state", {
+                        "camera_displacement": spatial_snapshot.camera_motion,
+                        "camera_confidence": spatial_snapshot.camera_confidence,
+                        "entity_count": len(spatial_snapshot.entities),
+                        "player_track_id": spatial_snapshot.player_track_id,
+                        "player_identity_confidence": spatial_snapshot.player_identity_confidence,
+                        "player_identity_provenance": spatial_snapshot.player_identity_provenance,
+                        **spatial_capability_evidence(spatial_snapshot,
+                            navigation_suggestion=navigation_suggestion,
+                            movement_cost_samples=spatial.movement_cost_samples),
+                        "scene_changed": spatial_snapshot.scene_changed,
+                        "navigation_grid": spatial.last_grid,
+                        "processing_ms": spatial_snapshot.processing_ms,
+                        "source_observation_id": observation.observation_id,
+                        "evaluator_data_used": False,
+                    }, elapsed_s=observation.t,
+                        correlations={"observation_id": observation.observation_id,
+                            "episode_id": observation.episode_id}, critical=False)
         player_entity = (max(player_candidates, key=lambda row: (row[0], row[1]))[2]
                          if player_candidates else None)
+        if spatial is not None:
+            for entity in entities:
+                if str(entity.get("semantic_role", "")).casefold() not in {"player", "avatar"}:
+                    continue
+                verified = bool(spatial_snapshot and
+                    spatial_snapshot.player_track_id == str(entity.get("track_id")) and
+                    spatial_snapshot.player_identity_confidence >= .6)
+                if not verified:
+                    entity["unvalidated_player_claim"] = {
+                        "claimed_role": entity.get("semantic_role"),
+                        "validation_status": "insufficient_input_motion_evidence",
+                        "source_observation_id": observation.observation_id}
+                    entity["semantic_role"] = "unknown"
+                    if player_entity is entity:
+                        player_entity = None
+        if spatial_snapshot and spatial_snapshot.player_track_id:
+            identified_player = next((entity for entity in entities if
+                str(entity.get("track_id")) == spatial_snapshot.player_track_id and
+                spatial_snapshot.player_identity_confidence >= .6), None)
+            if identified_player is not None:
+                player_entity = identified_player
         player = tuple(player_entity["centroid"]) if player_entity else None
         player_velocity = (player_entity.get("velocity") if player_entity else None)
         candidate_keys_before = {
             str(row.get("_candidate_key", "")) for row in self.explorer.candidates
-            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:"))
+            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:", "navigate:"))
         }
         self.explorer.update_visual_candidates(entities, player_position=player,
             player_velocity=player_velocity,
@@ -7154,9 +7322,11 @@ class HybridHarness:
             reusable_behavior=(getattr(self, "_active_reusable_behavior", None)
                 if getattr(self.capabilities, "reusable_behaviors", True) else None),
             screenshot_path=str(observation.screenshot_path) if observation.screenshot_path else None,
-            visual_frame=observation.visual_frame)
+            visual_frame=observation.visual_frame,
+            navigation_direction=(navigation_suggestion.get("direction")
+                if navigation_suggestion else None))
         dynamic_candidates = [row for row in self.explorer.candidates
-            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:"))]
+            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:", "navigate:"))]
         dynamic_keys = {str(row.get("_candidate_key")) for row in dynamic_candidates}
         writer = getattr(self, "trace_writer", None)
         if self.capabilities.dynamic_cpu_candidates and writer is not None:
@@ -7209,6 +7379,20 @@ class HybridHarness:
                 "allowed_directional_controls": sorted(self.explorer._allowed_keys),
                 "dynamic_enabled": bool(self.capabilities.dynamic_cpu_candidates),
                 "candidate_count": len(records),
+                "approach_candidate_count": sum(str(row.get("candidate_key", "")).startswith("approach:")
+                                                 for row in records),
+                "avoidance_candidate_count": sum(str(row.get("candidate_key", "")).startswith("avoid:")
+                                                  for row in records),
+                "navigation_candidate_count": sum(str(row.get("candidate_key", "")).startswith("navigate:")
+                                                   for row in records),
+                "prediction_action_count": sum(
+                    str(row.get("candidate_key", "")).startswith(("approach:", "avoid:")) and
+                    str(row.get("track_id")) in {
+                        track_id for track_id, state in (spatial_snapshot.entities.items()
+                            if spatial_snapshot is not None else ())
+                        if state.previous_position is not None and state.predicted_positions and
+                           (abs(state.velocity[0]) + abs(state.velocity[1]) > 1e-6)}
+                    for row in records),
                 "candidates": records,
                 "explorer_candidate_diagnostics": explorer_diagnostics,
                 "added_candidate_keys": sorted(dynamic_keys - candidate_keys_before),
@@ -8626,6 +8810,12 @@ class HybridHarness:
         facts = list(observation.game_knowledge.facts if observation.game_knowledge else ())
         facts.append(KnowledgeFact("cpu_action_candidates", json.dumps(candidates), 1.0,
                                    observation.observation_id))
+        if self.capabilities.spatial_world_model and self.spatial_world_model is not None:
+            spatial_context = self.spatial_world_model.strategic_context()
+            spatial_context["physical_inputs_between_observations"] = self._spatial_input_history[-12:]
+            facts.append(KnowledgeFact("spatial_world_model",
+                json.dumps(spatial_context, ensure_ascii=False, default=str), .8,
+                observation.observation_id))
         confirmed_mechanics = [{"hypothesis_id": item.hypothesis_id,
             "expected_outcome": item.expected_outcome, "context": item.context,
             "action_sequence": list(item.action_sequence), "confidence": item.confidence,

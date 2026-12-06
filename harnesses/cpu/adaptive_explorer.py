@@ -356,7 +356,8 @@ class AdaptiveExplorer:
                                  scene_id: str | None = None,
                                  episode_id: str | None = None,
                                  screenshot_path: str | None = None,
-                                 visual_frame: Any | None = None) -> None:
+                                 visual_frame: Any | None = None,
+                                 navigation_direction: str | None = None) -> None:
         """Refresh bounded action candidates from already recognized entities.
 
         Input positions are source-viewport pixels. Entity descriptions and
@@ -537,6 +538,18 @@ class AdaptiveExplorer:
                 quadrant = ("right" if dx > 0 else "left") + ("down" if dy > 0 else "up")
                 roles.add(f"{role}-{quadrant}")
                 roles.add(f"{role}-range-{min(3, int(distance // 100))}")
+            collision_time = None
+            if role == "threat" and player_position is not None:
+                try:
+                    from .spatial import estimate_time_to_collision
+                    collision_time = estimate_time_to_collision(
+                        player_position, player_velocity or (0.0, 0.0), (x, y),
+                        entity.get("velocity") or (0.0, 0.0), radius=max(12.0, min(width, height) * .025))
+                except (TypeError, ValueError):
+                    collision_time = None
+                if collision_time is not None and collision_time <= 1.0:
+                    rank = -2
+                    stable = f"urgent-threat:{stable}"
             if role in {"target", "resource", "interactable"} and self._allow_mouse:
                 predicted_x, predicted_y = x, y
                 velocity = entity.get("velocity") or (0.0, 0.0)
@@ -549,7 +562,23 @@ class AdaptiveExplorer:
                     "_entity_semantic_role": role, "action": "click",
                     "x": predicted_x / width, "y": predicted_y / height, "coordinate_space": "normalized"}))
             if player_position is not None and role in {"target", "resource", "threat"}:
-                dx, dy = x - player_position[0], y - player_position[1]
+                steering_target = (x, y)
+                velocity = entity.get("velocity") or (0.0, 0.0)
+                if role == "target" and player_velocity and len(velocity) == 2:
+                    from .spatial import estimate_interception
+                    own_speed = math.hypot(float(player_velocity[0]), float(player_velocity[1]))
+                    intercept = estimate_interception(player_position, (x, y),
+                        (float(velocity[0]), float(velocity[1])), max(own_speed, 1.0))
+                    if intercept is not None:
+                        steering_target = intercept
+                elif role == "threat" and len(velocity) == 2:
+                    # Steer away from the threat's predicted near-term position,
+                    # while TTC controls urgency and the action-effect learner
+                    # continues to assess the actual dispatched movement.
+                    horizon = min(.5, collision_time if collision_time is not None else .5)
+                    steering_target = (x + float(velocity[0]) * horizon,
+                                       y + float(velocity[1]) * horizon)
+                dx, dy = steering_target[0] - player_position[0], steering_target[1] - player_position[1]
                 toward = role != "threat"
                 if not toward:
                     dx, dy = -dx, -dy
@@ -581,6 +610,18 @@ class AdaptiveExplorer:
             prioritized.append((0, 0.0, {"_candidate_key": "objective-region", "action": "click",
                 "x": target[0], "y": target[1], "coordinate_space": "normalized"}))
             roles.add("objective-region")
+        if navigation_direction in {"left", "right", "up", "down"} and generate_candidates:
+            aliases = {"left": ("ArrowLeft", "a"), "right": ("ArrowRight", "d"),
+                       "up": ("ArrowUp", "w"), "down": ("ArrowDown", "s")}
+            key = next((candidate for candidate in aliases[navigation_direction]
+                        if candidate in self._allowed_keys), None)
+            if key:
+                continuous = key in self._continuous_keys
+                action = {"_candidate_key": f"navigate:{navigation_direction}",
+                    "_entity_semantic_role": "navigation",
+                    "action": "set_keys" if continuous else "press_key"}
+                action["keys" if continuous else "key"] = [key] if continuous else key
+                prioritized.append((-1, 0.0, action))
         self._behavior_candidate_id = None
         if reusable_behavior and generate_candidates:
             from .behaviors import reusable_behavior_step
@@ -765,8 +806,9 @@ class AdaptiveExplorer:
             for key, value in dimensions.items() if key in {
                 "objective", "lifecycle", "player", "target", "threat", "strategy",
                 "movement", "obstacle", "execution", "outcome", "controls", "health", "indicators", "mechanics"}}
+        self._context_dimensions["navigation"] = ("available" if navigation_direction else "unavailable")
         generated_dynamic = [row for row in self.candidates
-            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:"))]
+            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:", "navigate:"))]
         self.last_visual_candidate_diagnostics = {
             "episode_id": candidate_episode_id,
             "input_track_ids": input_track_ids[:32],
@@ -1672,7 +1714,7 @@ class AdaptiveExplorer:
         # first-trial priority.
         entity_candidates = [index for index in eligible
             if str(self.candidates[index].get("_candidate_key", "")).startswith(
-                ("click:", "approach:", "avoid:")) and
+                ("click:", "approach:", "avoid:", "navigate:")) and
             self._action_id(index, self.candidates[index]) not in
                 self._physically_dispatched_candidate_ids]
         if entity_candidates:

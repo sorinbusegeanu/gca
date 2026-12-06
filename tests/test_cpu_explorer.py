@@ -113,6 +113,19 @@ def test_documented_discrete_keys_exclude_lifecycle_and_unsupported_mouse() -> N
     assert all("r" not in action.get("keys", []) and action.get("key") != "r" for action in actions)
 
 
+def test_spatial_navigation_suggestion_enters_cpu_candidate_pool() -> None:
+    async def run():
+        explorer = AdaptiveExplorer(ExplorerConfig(max_actions=32))
+        await explorer.activate(_context())
+        explorer.update_visual_candidates([], timestamp_s=100.0,
+            navigation_direction="right", generate_candidates=True)
+        assert any(row.get("_candidate_key") == "navigate:right" and
+                   row.get("action") == "press_key" and row.get("key") == "ArrowRight"
+                   for row in explorer.candidates)
+
+    asyncio.run(run())
+
+
 def test_action_space_reserves_mouse_trials_when_keyboard_combinations_are_large() -> None:
     controls = RoleControls(allowed_keys={"a", "b", "c", "d", "e", "f", "g", "h"})
     actions = AdaptiveExplorer.build_action_space(

@@ -18,6 +18,7 @@ class CapabilityConfig:
     # model and can be disabled for CPU-only capability ablations.
     slow_llm: bool = True
     tactical_vlm: bool = False
+    spatial_world_model: bool = False
 
     def __post_init__(self):
         if any(not isinstance(getattr(self, name), bool) for name in self.__dataclass_fields__):

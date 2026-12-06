@@ -9,6 +9,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -47,9 +50,12 @@ def run_official_gga_benchmark(
                 child.chmod(child.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     python_packages = official_root / "python-packages"
     _install_official_playwright(runtime, python_packages)
+    evaluator_bootstrap = Path(__file__).resolve().parents[1] / "tools" / "gga_local_evaluator" / "bootstrap"
     agent_config_path = output / "official_agent_config.json"
     agent_config_path.write_text(json.dumps(dict(agent_config), indent=2) + "\n", encoding="utf-8")
-    config["runtime"] = {**runtime.identity, "execution": "official local runner"}
+    config["runtime"] = {**runtime.identity, "execution": "official local runner",
+                          "score_source": "locally evaluated with SHA-pinned GGA Reader hooks",
+                          "score_label": "local evaluation; not official Kaggle score readers"}
     config["runtime_artifact_directory"] = "official_runtime/"
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
@@ -68,7 +74,7 @@ def run_official_gga_benchmark(
             "GCA_GGA_ARTIFACT_PROFILE": str(config.get("artifact_profile", "lean")),
             "GGA_HEADLESS": "1",
             "GGA_SEED": str(seed),
-            "PYTHONPATH": os.pathsep.join((str(python_packages), str(runtime.root),
+            "PYTHONPATH": os.pathsep.join((str(evaluator_bootstrap), str(python_packages), str(runtime.root),
                                            str(adapter_path.parents[1]),
                                            env.get("PYTHONPATH", ""))).rstrip(os.pathsep),
         })
@@ -123,6 +129,8 @@ def run_official_gga_benchmark(
         "scoring_status": score_status,
         "duration_s_per_game": duration_s,
         "artifact_profile": config.get("artifact_profile", "lean"),
+        "score_source": "local_gga_reader",
+        "score_label": "locally evaluated; not official Kaggle score readers",
         "config": config,
         "runs": all_runs,
         "aggregate_score": aggregate_gga_scores(scores),
@@ -222,6 +230,25 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
         if steps_path.is_file():
             (evidence_dir / "official_steps.jsonl").write_bytes(steps_path.read_bytes())
         steps = _read_jsonl(steps_path)
+        # Stable project-level artifacts retain the official payloads while
+        # explicitly labeling their evaluator-only score provenance.
+        projected_episode = {**meta, "raw_score": meta.get("raw_best"),
+                             "normalized_score": score.get("score"),
+                             "score_source": "local_gga_reader",
+                             "score_label": "locally evaluated; not official Kaggle score readers"}
+        (evidence_dir / "episode.json").write_text(
+            json.dumps(projected_episode, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        projected_steps = [{**step, "score_source": "local_gga_reader"} for step in steps]
+        (evidence_dir / "steps.jsonl").write_text(
+            "".join(json.dumps(step, allow_nan=False) + "\n" for step in projected_steps),
+            encoding="utf-8")
+        # Evaluation readings are copied into the evaluator trace only after the
+        # episode ends. They never enter the GGA observation or agent process.
+        append_evaluator_score_events(
+            steps_path=steps_path, trace_path=evidence_dir / "trace.jsonl",
+            game_id=game_id, episode_id=episode_id, run_id=run_id,
+            duration_s=float(meta.get("elapsed_s") or 0), final_reading=meta,
+        )
         timing = {"screenshot_capture_s": [], "decision_s": [],
                   "observation_to_action_s": [], "action_dispatch_s": []}
         usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -290,6 +317,7 @@ def _read_official_run(*, runtime, runner_output: Path, output: Path,
             "status": status,
             "raw_score": raw_score,
             "normalized_score": score.get("score"),
+            "score_source": "local_gga_reader" if raw_score is not None else None,
             "duration_s": float(meta.get("elapsed_s") or 0),
             "steps": int(meta.get("steps") or len(steps)),
             "effective_actions": int(effective_actions),
@@ -320,6 +348,76 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
         if isinstance(value, dict):
             rows.append(value)
     return rows
+
+
+def append_evaluator_score_events(*, steps_path: Path, trace_path: Path, game_id: str,
+                                  episode_id: str, run_id: str, duration_s: float,
+                                  final_reading: Mapping[str, Any]) -> int:
+    """Project gateway health and stop readings into evaluator-only trace events.
+
+    The official runner's steps already contain periodic `/health` score and
+    reader values. `/stop` contributes the retained episode best. This runs
+    after the agent has exited and only writes the evaluator artifact trace.
+    """
+    records: list[tuple[float, dict[str, Any], str]] = []
+    for step in _read_jsonl(steps_path):
+        value, normalized = step.get("value"), step.get("score")
+        state = step.get("state")
+        if not isinstance(value, (int, float)) or not isinstance(normalized, (int, float)):
+            continue
+        elapsed = step.get("elapsed_s")
+        if not isinstance(elapsed, (int, float)):
+            frame = step.get("effect_frame", step.get("frame"))
+            elapsed = float(frame) / 20 if isinstance(frame, (int, float)) else 0.0
+        reading = {"state": state, "value": value}
+        records.append((max(0.0, float(elapsed)), {
+            "score": float(normalized), "reading": reading,
+            "evaluation_source": "local_gga_reader", "sampling": "gateway_health",
+        }, f"health-step-{step.get('step', len(records) + 1)}"))
+
+    raw_best = final_reading.get("raw_best")
+    normalized_best = final_reading.get("score")
+    raw_reading = final_reading.get("reading")
+    if (isinstance(raw_best, (int, float)) and isinstance(normalized_best, (int, float))
+            and isinstance(raw_reading, Mapping)):
+        retained = dict(raw_reading)
+        current = retained.get("value")
+        retained["current_value"] = current
+        retained["value"] = raw_best
+        retained["best_value"] = raw_best
+        records.append((max(0.0, float(final_reading.get("elapsed_s") or duration_s)), {
+            "score": float(normalized_best), "reading": retained, "best": raw_best,
+            "evaluation_source": "local_gga_reader", "sampling": "gateway_stop",
+        }, "stop-final"))
+    if not records:
+        return 0
+
+    existing = _read_jsonl(trace_path)
+    already_recorded = {str((event.get("correlations") or {}).get("evaluator_sample_id"))
+                        for event in existing if event.get("event_type") == "evaluator.score"}
+    records = [record for record in records if record[2] not in already_recorded]
+    if not records:
+        return 0
+    next_sequence = max((int(event.get("sequence") or 0) for event in existing), default=0) + 1
+    last_monotonic = max((float(event.get("timestamp_monotonic") or 0) for event in existing), default=0.0)
+    events = []
+    for elapsed, payload, source_id in records:
+        now = max(time.monotonic(), last_monotonic + 1e-9)
+        last_monotonic = now
+        events.append({
+            "schema_version": 1, "sequence": next_sequence, "event_id": uuid.uuid4().hex,
+            "event_type": "evaluator.score",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "timestamp_monotonic": now, "elapsed_gameplay_s": max(0.0, elapsed),
+            "run_id": run_id, "game_id": game_id, "episode_id": episode_id,
+            "correlations": {"evaluator_sample_id": source_id}, "payload": payload,
+        })
+        next_sequence += 1
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
+    with trace_path.open("a", encoding="utf-8") as stream:
+        for event in events:
+            stream.write(json.dumps(event, allow_nan=False) + "\n")
+    return len(events)
 
 
 def _summary(samples: list[float]) -> dict[str, Any]:

@@ -48,6 +48,7 @@ def test_official_observation_converts_with_history_timestamps_and_no_evaluator_
                                        "tool": "sequence", "execution_id": "exec-7",
                                        "controller_id": "cpu", "candidate_id": "candidate-1",
                                        "observation_id": "episode-a:20",
+                                       "submitted_at_monotonic_s": 50.25,
                                        "canonical_actions": [{"action": "set_keys", "keys": ["w"]}],
                                    })
 
@@ -63,6 +64,8 @@ def test_official_observation_converts_with_history_timestamps_and_no_evaluator_
     assert "score" not in mapped.public_info
     assert "evaluator_state" not in mapped.public_info
     assert mapped.public_info["description"] == "Move with WASD."
+    assert mapped.action_outcome.input_events[0]["input_dispatch_monotonic_s"] == 50.25
+    assert mapped.action_outcome.input_events[0]["input_dispatch_timestamp_uncertain"] is True
     assert mapped.action_outcome.actions == ({"action": "set_keys", "keys": ["w"]},)
     assert mapped.action_outcome.input_events[0]["execution_id"] == "exec-7"
 
@@ -211,3 +214,12 @@ def test_v9_profile_and_benchmark_default_select_the_pinned_official_runtime():
     assert profile["runtime"] == "official-kaggle-gga"
     assert profile["model"] == "gpt-6-luna"
     assert args.runtime == "official"
+
+
+def test_v10_profile_enables_spatial_model_without_mutating_v9():
+    v9 = _version_execution_profile("V9")
+    v10 = _version_execution_profile("V10")
+    assert v9["capabilities"].get("spatial_world_model") is None
+    assert v10["runtime"] == v9["runtime"]
+    assert v10["capabilities"]["spatial_world_model"] is True
+    assert v10["hybrid_config"] == v9["hybrid_config"]

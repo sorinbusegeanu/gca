@@ -1,0 +1,25 @@
+{
+  "fixture": "camera-follow-static-world",
+  "coordinate_space": "viewport_pixels",
+  "camera_displacement": [
+    6,
+    0
+  ],
+  "static_world_entity": {
+    "track_id": "landmark",
+    "before": [
+      24,
+      26
+    ],
+    "after": [
+      30,
+      26
+    ]
+  },
+  "expected_world_displacement": [
+    0,
+    0
+  ],
+  "max_camera_error_px": 1.5,
+  "provenance": "synthetic annotated visual fixture; no evaluator state"
+}

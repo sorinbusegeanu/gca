@@ -62,6 +62,8 @@ CHECKS = (
     Check("E-04", "F1", "Objective initialization latency", "Primary objectives are committed within the configured time."),
     Check("E-05", "F1/F5", "Strategic initialization latency", "A provisional objective precedes the first decision; objective reasoning starts within 2s, validated objectives within 15s, and actionable guidance within 20s of the first informative observation."),
     Check("E-06", "F5/F8", "Strategic intervention effectiveness", "Applicable strategic guidance is followed by agent-visible objective progress within the configured observation window; report association, not causation."),
+    Check("S-01", "F2/F3", "Spatial model latency and provenance", "V10 spatial updates remain below the decision budget and cite agent-visible sources."),
+    Check("S-02", "F2/F3", "Input-grounded player identity evidence", "Player identities are supported by repeated confirmed input-to-motion correlations; runtime telemetry does not substitute for annotated accuracy fixtures."),
     Check("V82-01", "reward", "Indicator discovery and objective association", "Discovered indicators have valid objective IDs, visible regions, and source observations."),
     Check("V82-02", "reward", "Indicator measurement integrity", "Measurements include finite values, confidence, timestamps, and source regions."),
     Check("V82-03", "reward", "Indicator temporal consistency", "Change events have ordered, scene-consistent source observations and stable identities."),
@@ -137,6 +139,19 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             "artifact_profile": "lean", "capabilities": experiment_profile.get("capabilities", {})})
         expected.update({"games": list(OFFICIAL_GAMES), "duration_s_per_game": 300.0,
             "runs": 1, "seed": 67})
+    elif version == "V10":
+        from gca.gga_benchmark import _version_execution_profile
+        profile = _version_execution_profile("V10")
+        expected.update({"agent": "hybrid", "hybrid_config": profile.get("hybrid_config"),
+            "hybrid_response_mode": profile.get("response_mode"),
+            "objective_reward_mode": profile.get("objective_reward_mode"),
+            "backend": "codex_cli", "reasoning_effort": profile.get("reasoning_effort"),
+            "model_thinking": profile.get("model_thinking"),
+            "artifact_profile": profile.get("artifact_profile"),
+            "runtime": "official-kaggle-gga",
+            "capabilities": profile.get("capabilities", {}),
+            "repeat_seed_policy": "same base seed for every repetition",
+            "games": list(OFFICIAL_GAMES), "duration_s_per_game": 300.0})
     if version in {"V8.7", "V8.8", "V8.8.1", "V8.8.2", "V8.8.3", "V8.8.4", "V8.8.5", "V8.8.6", "V8.8.7", *v888_variants}:
         expected.update({"agent": "hybrid", "hybrid_config": "V8.1",
             "hybrid_response_mode": "v8.1b-coaching",
@@ -189,6 +204,8 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             same = sorted(actual or []) == sorted(value)
         elif key == "capabilities" and isinstance(actual, dict):
             same = all(actual.get(name) == item for name, item in value.items())
+        elif key == "runtime" and isinstance(actual, dict):
+            same = actual.get("name") == value
         elif key == "runs" and v82_base:
             # Older V8.2 ablation artifacts used three repetitions. Accept them
             # unchanged while allowing the current one-run standard protocol.
@@ -530,6 +547,53 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     checks.append(_result(CHECK_BY_ID["B-01"], "FAIL" if mismatches else "PASS",
         "Benchmark configuration does not match the declared profile or its duration is invalid." if mismatches else "Configuration matches the declared profile and records its actual duration.",
         observed=mismatches if mismatches else {k: config.get(k) for k in ("benchmark_version", "games", "duration_s_per_game", "duration_override_s", "runs", "seed", "headless", "agent", "model", "reasoning_effort")}))
+
+    spatial_enabled = bool((config.get("capabilities") or {}).get("spatial_world_model"))
+    spatial_events = [event for event in flat if event.get("event_type") == "spatial.world_state"]
+    if not spatial_enabled:
+        checks.extend([
+            _result(CHECK_BY_ID["S-01"], "NOT_APPLICABLE", "V10 spatial world modelling is disabled by the execution profile."),
+            _result(CHECK_BY_ID["S-02"], "NOT_APPLICABLE", "V10 spatial world modelling is disabled by the execution profile.")])
+    elif not spatial_events:
+        checks.extend([
+            _result(CHECK_BY_ID["S-01"], "INSUFFICIENT_EVIDENCE", "No spatial.world_state trace events were recorded."),
+            _result(CHECK_BY_ID["S-02"], "INSUFFICIENT_EVIDENCE", "No input-grounded spatial identity events were recorded.")])
+    else:
+        spatial_payloads = [_payload(event) for event in spatial_events]
+        latencies = [float(item["processing_ms"]) for item in spatial_payloads
+            if isinstance(item.get("processing_ms"), (int, float)) and
+            math.isfinite(float(item["processing_ms"]))]
+        latency_p95 = (sorted(latencies)[min(len(latencies)-1, math.ceil(.95*len(latencies))-1)]
+                       if latencies else None)
+        provenance_ok = all(item.get("evaluator_data_used") is False and
+            item.get("source_observation_id") for item in spatial_payloads)
+        latency_ok = latency_p95 is not None and latency_p95 <= 200.0
+        checks.append(_result(CHECK_BY_ID["S-01"], "FAIL" if not provenance_ok or
+            (latency_p95 is not None and not latency_ok) else
+            "PASS" if latency_ok else "INSUFFICIENT_EVIDENCE",
+            "Spatial update timing and public-observation provenance were checked; this does not establish visual accuracy.",
+            occurrences=spatial_events, observed={"updates": len(spatial_events),
+                "processing_p95_ms": latency_p95, "decision_budget_ms": 200,
+                "source_observations_complete": provenance_ok,
+                "evaluator_data_excluded": provenance_ok}))
+        confirmed_identity = [event for event, payload in zip(spatial_events, spatial_payloads)
+            if payload.get("player_track_id") and
+            isinstance(payload.get("player_identity_confidence"), (int, float)) and
+            float(payload["player_identity_confidence"]) >= .6 and
+            payload.get("player_identity_provenance") == "confirmed_input_motion_correlation"]
+        physical_inputs = [event for event in flat if event.get("event_type") in {
+            "input.dispatched", "action.input", "input.dispatch"}]
+        status = ("PASS" if confirmed_identity else
+                  "WARNING" if physical_inputs else "INSUFFICIENT_EVIDENCE")
+        checks.append(_result(CHECK_BY_ID["S-02"], status,
+            "Repeated input-to-motion evidence supports a runtime player identity; check annotated fixtures for accuracy." if confirmed_identity else
+            "No repeated input-grounded player identity reached the confidence threshold; visual role guesses remain unverified.",
+            occurrences=confirmed_identity or physical_inputs,
+            observed={"spatial_updates": len(spatial_events),
+                "confirmed_identity_observations": len(confirmed_identity),
+                "physical_input_events": len(physical_inputs),
+                "accuracy_requires_annotated_fixtures": True},
+            severity="medium"))
 
     configured_games = [str(game) for game in (config.get("games") or OFFICIAL_GAMES)]
     expected_runs = int(config.get("runs", len(run_rows) or 1))

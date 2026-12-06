@@ -11,6 +11,7 @@ import atexit
 import base64
 import contextlib
 import json
+import math
 from collections import deque
 from dataclasses import dataclass, replace
 from io import BytesIO
@@ -135,6 +136,8 @@ class TacticalConfig:
     max_recent_actions: int = 5
     max_mechanics: int = 3
     temperature: float = 0.0
+    top_p: float = 1.0
+    top_k: int = 1
     constrained_decoding: bool = True
 
     def __post_init__(self) -> None:
@@ -152,8 +155,12 @@ class TacticalConfig:
             raise ValueError("tactical output and candidate limits exceed supported budgets")
         if not 0 <= self.max_recent_actions <= 5 or not 0 <= self.max_mechanics <= 3:
             raise ValueError("tactical recent actions/mechanics exceed prompt limits")
-        if self.temperature != 0:
-            raise ValueError("tactical inference uses deterministic temperature 0")
+        if not math.isfinite(self.temperature) or not 0 <= self.temperature <= 2:
+            raise ValueError("tactical temperature must be finite and in 0..2")
+        if not math.isfinite(self.top_p) or not 0 < self.top_p <= 1:
+            raise ValueError("tactical top_p must be finite and in (0, 1]")
+        if not 1 <= self.top_k <= 128:
+            raise ValueError("tactical top_k must be in 1..128")
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,6 +208,7 @@ def build_tactical_context(*, objective: str, guidance: str = "",
                            mechanics: tuple[str, ...] = (), player: str | None = None,
                            targets: tuple[str, ...] = (), threats: tuple[str, ...] = (),
                            obstacles: tuple[str, ...] = (),
+                           spatial_context: str = "",
                            recent: tuple[str, ...] = (),
                            candidates: tuple[tuple[int, dict[str, Any]], ...]) -> str:
     lines = [f"Goal: {objective[:120] or 'make useful progress'}."]
@@ -212,6 +220,8 @@ def build_tactical_context(*, objective: str, guidance: str = "",
     lines.extend(f"Target: {item[:70]}." for item in targets[:3])
     lines.extend(f"Threat: {item[:70]}." for item in threats[:3])
     lines.extend(f"Constraint: {item[:70]}." for item in obstacles[:2])
+    if spatial_context:
+        lines.append(f"Spatial estimate: {spatial_context[:600]}")
     lines.extend(f"Recent: {item[:90]}" for item in recent[:5])
     lines.append("Actions:")
     lines.extend(f"{alias} {describe_action(action)}" for alias, action in candidates)
@@ -395,7 +405,9 @@ class TacticalHTTPClient:
                     if mode == "structured" else TACTICAL_SYSTEM_PROMPT)},
                 {"role": "user", "content": content},
             ],
-            "temperature": 0,
+            "temperature": self.config.temperature,
+            "top_p": self.config.top_p,
+            "top_k": self.config.top_k,
             "max_tokens": self.config.max_output_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
         }
@@ -640,6 +652,7 @@ class TacticalWorker:
                mechanics: tuple[str, ...] = (), player: str | None = None,
                targets: tuple[str, ...] = (), threats: tuple[str, ...] = (),
                obstacles: tuple[str, ...] = (),
+               spatial_context: str = "",
                recent: tuple[str, ...] = (),
                candidates: tuple[tuple[str, dict[str, Any]], ...],
                cpu_candidate_id: str | None = None, scene_id: str = "",
@@ -655,6 +668,7 @@ class TacticalWorker:
         text = build_tactical_context(objective=objective, guidance=guidance,
             mechanics=mechanics[:self.config.max_mechanics], player=player,
             targets=targets, threats=threats, obstacles=obstacles,
+            spatial_context=spatial_context,
             recent=recent[:self.config.max_recent_actions],
             candidates=actions)
         if self.config.response_mode == "structured":
@@ -756,6 +770,15 @@ class TacticalWorker:
                     image_views = cached[2]
                 preprocess_done = time.monotonic()
                 self.metrics.setdefault("preprocessing_s", []).append(preprocess_done - preprocess_started)
+                event_record.update({
+                    "adaptive_visual_input": bool(self.config.adaptive_visual_input),
+                    "visual_view_count": len(image_views),
+                    "crop_count": sum(label != "overview" and
+                                      not label.casefold().startswith("previous frame")
+                                      for label, _ in image_views),
+                    "visual_view_labels": [label for label, _ in image_views],
+                    "max_image_size": list(self.config.max_image_size),
+                })
                 self.metrics.setdefault("visual_view_counts", {})
                 for label, _ in image_views:
                     view_key = "overview" if label == "overview" else "crop"

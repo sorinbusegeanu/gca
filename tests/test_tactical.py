@@ -19,6 +19,13 @@ from harnesses.tactical import (
 )
 
 
+def test_tactical_context_builder_accepts_compact_spatial_estimates():
+    context = build_tactical_context(objective="reach target", spatial_context=(
+        '{"camera_displacement":[4,0],"player_track_id":"entity-1"}'), candidates=())
+    assert "camera_displacement" in context
+    assert "player_track_id" in context
+
+
 def test_tactical_profile_is_sglang_bf16_and_v889_is_canonical():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
@@ -176,6 +183,7 @@ def test_compact_prompt_and_multimodal_http_payload_are_bounded():
     assert captured["url"].endswith("/v1/chat/completions")
     payload = captured["payload"]
     assert payload["temperature"] == 0 and payload["max_tokens"] == 16
+    assert payload["top_p"] == 1.0 and payload["top_k"] == 1
     assert payload["chat_template_kwargs"] == {"enable_thinking": False}
     assert payload["regex"] == "^(?:0|1|2)$"
     assert sum(part["type"] == "image_url" for part in payload["messages"][1]["content"]) == 1
@@ -210,6 +218,25 @@ def test_structured_tactical_payload_uses_json_schema_and_multiple_visual_views(
     content = payload["messages"][1]["content"]
     assert sum(item["type"] == "image_url" for item in content) == 2
     assert any("player entity" in item.get("text", "") for item in content)
+
+
+def test_tactical_sampling_parameters_are_configurable_independently():
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": "1"}}]}
+
+    def post(url, *, json, timeout):
+        captured.update(json)
+        return Response()
+
+    client = TacticalHTTPClient(TacticalConfig(temperature=0.3, top_p=0.9, top_k=7), post=post)
+    client.request(text="choose", candidate_count=1)
+    assert (captured["temperature"], captured["top_p"], captured["top_k"]) == (0.3, 0.9, 7)
 
 
 @pytest.mark.parametrize("response, expected", [

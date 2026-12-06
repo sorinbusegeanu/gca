@@ -61,11 +61,41 @@ def test_summary_does_not_rank_insufficient_evidence_as_a_fix():
 
 
 def test_registry_contains_stable_checks_including_v82_reward_lifecycle():
-    assert len(CHECKS)==48
+    assert len(CHECKS)==50
     assert [c.check_id for c in CHECKS]==["B-01","B-02","B-03","B-04","T-01","T-02","T-03","T-04","T-05",
         "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08","R-09","R-10","R-11","R-12","R-13",
         "F2-02","F5-03","F6-03","F7-07","F9-04","F9-05","F6-04","M-05","F2-01","F1-01","E-01","E-02","E-03","E-04","E-05","E-06",
-        "V82-01","V82-02","V82-03","V82-04","V82-05","V82-06","V82-07","V82-08","V82-09","V82-10"]
+        "S-01","S-02","V82-01","V82-02","V82-03","V82-04","V82-05","V82-06","V82-07","V82-08","V82-09","V82-10"]
+
+
+def test_v10_spatial_checks_assess_latency_provenance_and_identity_evidence():
+    from tools.abti.checks import run_checks
+    config = {"benchmark_version": "V10", "capabilities": {"spatial_world_model": True}}
+    events = [{"event_type": "spatial.world_state", "episode_id": "e1", "game_id": "blarglike",
+        "payload": {"processing_ms": 2.0, "source_observation_id": "e1:2",
+            "evaluator_data_used": False, "player_track_id": "p1",
+            "player_identity_confidence": .9,
+            "player_identity_provenance": "confirmed_input_motion_correlation"}},
+        {"event_type": "input.dispatched", "episode_id": "e1", "game_id": "blarglike", "payload": {}}]
+    rows = run_checks(events, config=config, results={"runs": []}, references=[])
+    checks = {row["check_id"]: row for row in rows}
+    assert checks["S-01"]["status"] == "PASS"
+    assert checks["S-02"]["status"] == "PASS"
+
+
+def test_v10_spatial_checks_report_latency_and_missing_identity_evidence():
+    from tools.abti.checks import run_checks
+    config = {"benchmark_version": "V10", "capabilities": {"spatial_world_model": True}}
+    events = [{"event_type": "spatial.world_state", "episode_id": "e1", "game_id": "cavebots",
+        "payload": {"processing_ms": 250.0, "source_observation_id": "e1:4",
+            "evaluator_data_used": False, "player_track_id": None,
+            "player_identity_confidence": 0.0,
+            "player_identity_provenance": "insufficient_input_motion_evidence"}},
+        {"event_type": "input.dispatched", "episode_id": "e1", "game_id": "cavebots", "payload": {}}]
+    rows = run_checks(events, config=config, results={"runs": []}, references=[])
+    checks = {row["check_id"]: row for row in rows}
+    assert checks["S-01"]["status"] == "FAIL"
+    assert checks["S-02"]["status"] == "WARNING"
 
 
 def test_tactical_abti_checks_distinguish_age_decision_influence_and_attributed_outcomes():
@@ -404,7 +434,7 @@ def test_codex_investigation_partial_status_records_coverage_and_limits(tmp_path
 def test_standard_configuration_and_scores_pass():
     result=standard_results()
     rows=run_checks({},config=result["config"],results=result,references=[],malformed=[])
-    assert len(rows)==48
+    assert len(rows)==50
     assert {r["check_id"]:r["status"] for r in rows}["B-01"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-02"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-03"]=="PASS"

@@ -1,0 +1,474 @@
+"""Version-independent capability catalogue and trace-backed health assessment."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import Any, Iterable, Mapping
+
+
+@dataclass(frozen=True, slots=True)
+class CapabilityDefinition:
+    capability_id: str
+    name: str
+    config_key: str | None
+    always_enabled: bool = False
+
+
+# Keep this catalogue independent of benchmark/version labels. New capabilities
+# should add both a stable catalogue row and trace selectors below.
+CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
+    CapabilityDefinition("runtime_initialization", "Runtime initialization", None, True),
+    CapabilityDefinition("cpu_exploration_action_execution", "CPU exploration and action execution", None, True),
+    CapabilityDefinition("visual_capture_processing", "Visual capture and processing", None, True),
+    CapabilityDefinition("lifecycle_recognition_recovery", "Lifecycle recognition and recovery", None, True),
+    CapabilityDefinition("strategic_llm_scheduling_guidance", "Strategic LLM scheduling and guidance", "slow_llm"),
+    CapabilityDefinition("entity_discovery", "Entity discovery", "entity_discovery"),
+    CapabilityDefinition("entity_tracking", "Entity tracking", "entity_tracking"),
+    CapabilityDefinition("dynamic_cpu_candidate_generation", "Dynamic CPU candidate generation", "dynamic_cpu_candidates"),
+    CapabilityDefinition("objective_understanding", "Objective understanding", "objective_understanding"),
+    CapabilityDefinition("objective_indicator_extraction", "Objective indicator extraction", "objective_indicator_extraction"),
+    CapabilityDefinition("objective_reward_learning", "Objective reward learning", "objective_reward_learning"),
+    CapabilityDefinition("semantic_learning", "Semantic learning", "semantic_learning"),
+    CapabilityDefinition("reusable_behaviors", "Reusable behaviours", "reusable_behaviors"),
+    CapabilityDefinition("productive_persistence", "Productive persistence", "productive_persistence"),
+    CapabilityDefinition("mechanics_discovery_experimentation", "Mechanics discovery and experimentation", "mechanics_experiments"),
+    CapabilityDefinition("tactical_inference", "Tactical inference", "tactical_vlm"),
+    CapabilityDefinition("adaptive_tactical_visual_input", "Adaptive tactical visual input", "adaptive_visual_input"),
+    CapabilityDefinition("local_evaluator_scoring", "Local evaluator scoring", "local_evaluator"),
+    CapabilityDefinition("player_identification_input_movement", "Player identification through input-movement correlation", "spatial_world_model"),
+    CapabilityDefinition("camera_movement_estimation_compensation", "Camera movement estimation and compensation", "spatial_world_model"),
+    CapabilityDefinition("entity_velocity_trajectory_prediction", "Entity velocity and trajectory prediction", "spatial_world_model"),
+    CapabilityDefinition("predictive_interception_collision_avoidance", "Predictive interception and collision avoidance", "spatial_world_model"),
+    CapabilityDefinition("spatial_world_model_resource_navigation", "Spatial world modelling and resource-aware navigation", "spatial_world_model"),
+    CapabilityDefinition("multi_frame_strategic_visual_context", "Multi-frame strategic visual context", "temporal_memory"),
+)
+
+_CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
+
+
+def _matches(event_type: str, patterns: Iterable[str]) -> bool:
+    return any(event_type == item or (item.endswith(".*") and event_type.startswith(item[:-1]))
+               for item in patterns)
+
+
+def _payload(event: Mapping[str, Any]) -> Mapping[str, Any]:
+    value = event.get("payload")
+    return value if isinstance(value, Mapping) else {}
+
+
+def _integer(value: Any, default: int = 0) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _state(event: Mapping[str, Any]) -> str:
+    payload = _payload(event)
+    return str(payload.get("state") or payload.get("event") or
+               payload.get("outcome") or payload.get("status") or "").casefold()
+
+
+def _event_identity(event: Mapping[str, Any], index: int) -> str:
+    return str(event.get("event_id") or f"{event.get('event_type')}:{event.get('sequence', index)}:{index}")
+
+
+def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> bool:
+    flags = config.get("capabilities")
+    if not isinstance(flags, Mapping):
+        enabled = config.get("enabled_capabilities")
+        flags = enabled.get("capabilities", {}) if isinstance(enabled, Mapping) else {}
+    features = config.get("v51_features")
+    if not isinstance(features, Mapping):
+        enabled = config.get("enabled_capabilities")
+        features = enabled.get("v51_features", {}) if isinstance(enabled, Mapping) else {}
+    key = definition.config_key
+    if definition.always_enabled:
+        return True
+    if key == "objective_understanding":
+        return bool(config.get("objective_reward_mode", "disabled") != "disabled" and
+                    flags.get("slow_llm", config.get("model") is not None))
+    if key == "objective_indicator_extraction":
+        return config.get("objective_reward_mode", "disabled") != "disabled"
+    if key == "objective_reward_learning":
+        return config.get("objective_reward_mode", "disabled") != "disabled"
+    if key == "adaptive_visual_input":
+        tactical = config.get("tactical_vlm")
+        if not isinstance(tactical, Mapping):
+            tactical = (config.get("enabled_capabilities") or {}).get("tactical_model", {})
+        return bool(flags.get("tactical_vlm", False) and isinstance(tactical, Mapping)
+                    and tactical.get("enabled", True) and tactical.get("adaptive_visual_input", False))
+    if key == "local_evaluator":
+        return str(config.get("score_source", "local_evaluator")).casefold() in {
+            "local", "local_evaluator", "evaluator", "official_local_evaluator"}
+    if key == "temporal_memory":
+        return bool(features.get("temporal_memory", config.get("history_images", 0) > 1))
+    if key == "slow_llm":
+        return bool(flags.get(key, config.get("model") is not None or config.get("backend") is not None))
+    return bool(flags.get(key, False))
+
+
+def _request_type(event: Mapping[str, Any]) -> str:
+    payload = _payload(event)
+    return str(payload.get("request_type") or "").casefold()
+
+
+def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
+    kind = str(event.get("event_type") or "")
+    payload = _payload(event)
+    state = _state(event)
+    if capability_id == "runtime_initialization":
+        return kind in {"agent.decision", "observation.available"}
+    if capability_id == "cpu_exploration_action_execution":
+        return kind == "input.dispatched" or (kind == "action.execution" and state == "completed")
+    if capability_id == "visual_capture_processing":
+        return kind in {"cpu.visual_assessment", "visual.assessment", "cpu.dynamic_candidate_evaluation"}
+    if capability_id == "lifecycle_recognition_recovery":
+        return kind == "lifecycle.source_recognition" and state not in {"", "unknown", "uncertain"}
+    if capability_id == "strategic_llm_scheduling_guidance":
+        return ((kind == "capability.request_outcome" and state in {
+            "accepted", "applied", "committed", "actionable", "lifecycle_evidence_committed"}) or
+            kind == "strategy.guidance_influence" and bool(payload.get("accepted") and payload.get("applicable")) or
+            kind == "strategy.state_modified")
+    if capability_id == "entity_discovery":
+        registration = payload.get("registration")
+        return ((kind == "visual.entities_discovered" and _integer(payload.get("accepted_count")) > 0) or
+                kind == "capability.entity_discovery" and bool(payload.get("accepted")) or
+                kind == "capability.request_outcome" and "entity" in _request_type(event) and state in {"accepted", "registered", "committed"} or
+                kind == "visual.detector_definition" and bool(payload.get("accepted", True)))
+    if capability_id == "entity_tracking":
+        try:
+            confidence = float(payload.get("confidence", 0.0))
+        except (TypeError, ValueError, OverflowError):
+            confidence = 0.0
+        return (kind == "visual.entity_track" and bool(payload.get("track_id")) and
+                math.isfinite(confidence) and confidence > 0)
+    if capability_id == "dynamic_cpu_candidate_generation":
+        return kind == "cpu.dynamic_candidate_evaluation" and _integer(payload.get("candidate_count")) > 0
+    if capability_id == "objective_understanding":
+        return kind == "objective.initialized" and bool(payload.get("primary_objective"))
+    if capability_id == "objective_indicator_extraction":
+        value = payload.get("value", payload.get("measurement"))
+        valid = payload.get("valid", payload.get("measurement_valid", value is not None))
+        return kind == "reward.indicator_measurement" and bool(valid) and value is not None
+    if capability_id == "objective_reward_learning":
+        return kind in {"learning.objective_reward", "reward.objective_event"} and bool(payload.get("learning_eligible", True))
+    if capability_id == "semantic_learning":
+        return kind in {"learning.semantic_update", "learning.context_update", "learning.action_effect"} and state not in {"", "failed", "error"}
+    if capability_id == "reusable_behaviors":
+        return (kind == "strategy.state_modified" and payload.get("component") == "reusable_behavior" or
+                kind.startswith("behavior.") and state in {"activated", "completed", "success"})
+    if capability_id == "productive_persistence":
+        return kind == "learning.action_trial" and state in {"completed", "continued", "repeated", "productive"}
+    if capability_id == "mechanics_discovery_experimentation":
+        return kind == "learning.mechanics_experiment" and (
+            bool(payload.get("terminal")) or state in {"confirmed", "rejected", "complete", "completed", "uncertain", "inconclusive"})
+    if capability_id == "tactical_inference":
+        return (kind == "tactical.recommendation" and bool(payload.get("valid", True)) and
+                state not in {"abstained", "invalid", "expired", "failed"})
+    if capability_id == "adaptive_tactical_visual_input":
+        return kind == "tactical.request" and _integer(payload.get("crop_count")) > 0
+    if capability_id == "local_evaluator_scoring":
+        score = payload.get("score")
+        return kind == "evaluator.score" and isinstance(score, (int, float)) and math.isfinite(float(score))
+    if capability_id == "player_identification_input_movement":
+        try:
+            confidence = float(payload.get("player_identity_confidence", 0.0))
+        except (TypeError, ValueError, OverflowError):
+            confidence = 0.0
+        return (kind == "spatial.world_state" and math.isfinite(confidence) and confidence >= .6 and
+                payload.get("player_identity_provenance") == "confirmed_input_motion_correlation")
+    if capability_id == "camera_movement_estimation_compensation":
+        return (kind == "spatial.world_state" and bool(payload.get("camera_estimate_available")) and
+                payload.get("camera_displacement") is not None)
+    if capability_id == "entity_velocity_trajectory_prediction":
+        return kind == "spatial.world_state" and _integer(payload.get("predicted_entity_count")) > 0
+    if capability_id == "predictive_interception_collision_avoidance":
+        return ((kind == "cpu.dynamic_candidate_evaluation" or kind == "spatial.world_state") and
+                _integer(payload.get("prediction_action_count")) > 0)
+    if capability_id == "spatial_world_model_resource_navigation":
+        return kind == "spatial.world_state" and (
+            bool(payload.get("navigation_suggestion_available")) or
+            _integer(payload.get("movement_cost_sample_count")) > 0)
+    if capability_id == "multi_frame_strategic_visual_context":
+        return kind == "model.request" and _integer(payload.get("strategic_image_count",
+            len(payload.get("screenshot_frame_ids", ()) or ()))) > 1
+    return False
+
+
+def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
+    kind = str(event.get("event_type") or "")
+    payload = _payload(event)
+    state = str(payload.get("state") or payload.get("event") or "").casefold()
+    if capability_id == "cpu_exploration_action_execution":
+        return kind == "learning.action_trial" and state in {"started", "action_trial_started"}
+    if capability_id == "runtime_initialization":
+        return kind == "episode.started"
+    if capability_id == "visual_capture_processing":
+        return kind in {"observation.available", "cpu.dynamic_candidate_evaluation", "cpu.visual_assessment"}
+    if capability_id == "lifecycle_recognition_recovery":
+        return kind in {"lifecycle.source_recognition", "lifecycle.evidence", "lifecycle.transition"}
+    if capability_id == "strategic_llm_scheduling_guidance":
+        return kind == "model.request"
+    if capability_id == "entity_discovery":
+        return kind == "model.request" and "entity" in _request_type(event)
+    if capability_id == "entity_tracking":
+        return kind in {"visual.detector_search", "visual.entity_track"}
+    if capability_id == "dynamic_cpu_candidate_generation":
+        return kind == "cpu.dynamic_candidate_evaluation" and _integer(payload.get("candidate_count")) > 0
+    if capability_id == "objective_understanding":
+        return kind == "model.request" and "objective" in _request_type(event)
+    if capability_id == "objective_indicator_extraction":
+        return (kind in {"reward.indicator_measurement", "reward.measurement_skipped"} or
+                kind == "capability.indicator_discovery" or
+                (kind == "model.request" and "indicator" in _request_type(event)))
+    if capability_id == "objective_reward_learning":
+        return kind in {"reward.indicator_measurement", "reward.measurement_skipped", "learning.objective_reward", "reward.objective_event"}
+    if capability_id == "semantic_learning":
+        return kind in {"learning.semantic_update", "learning.context_update", "learning.action_effect"}
+    if capability_id == "reusable_behaviors":
+        return (kind == "strategy.state_modified" and payload.get("component") == "reusable_behavior" or
+                kind.startswith("behavior."))
+    if capability_id == "productive_persistence":
+        return kind == "learning.action_trial" and state in {"started", "action_trial_started", "continued", "repeated"}
+    if capability_id == "mechanics_discovery_experimentation":
+        return kind == "learning.mechanics_experiment"
+    if capability_id == "tactical_inference":
+        return kind.startswith("tactical.")
+    if capability_id == "adaptive_tactical_visual_input":
+        return kind == "tactical.request" and bool(payload.get("adaptive_visual_input"))
+    if capability_id == "player_identification_input_movement":
+        return kind == "spatial.world_state" and payload.get("player_track_id") is not None
+    if capability_id == "camera_movement_estimation_compensation":
+        return kind == "spatial.world_state"
+    if capability_id == "entity_velocity_trajectory_prediction":
+        return kind == "spatial.world_state" and _integer(payload.get("entity_count")) > 0
+    if capability_id == "predictive_interception_collision_avoidance":
+        return kind in {"cpu.dynamic_candidate_evaluation", "spatial.world_state"}
+    if capability_id == "spatial_world_model_resource_navigation":
+        return kind == "spatial.world_state"
+    if capability_id == "multi_frame_strategic_visual_context":
+        return kind == "model.request"
+    return _successful(event, capability_id)
+
+
+def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators: set[str]) -> bool:
+    kind = str(event.get("event_type") or "")
+    payload = _payload(event)
+    if capability_id == "runtime_initialization":
+        return kind == "episode.started"
+    if capability_id == "entity_discovery":
+        return ((kind == "capability.request_routed" and "entity" in _request_type(event)) or
+                kind == "strategy.event" and any(word in str(payload.get("kind", "")).casefold()
+                    for word in ("entity", "target", "opportunity")))
+    if capability_id == "objective_understanding":
+        return kind == "capability.request_routed" and "objective" in _request_type(event)
+    if capability_id in {"cpu_exploration_action_execution", "strategic_llm_scheduling_guidance",
+                          "objective_understanding", "semantic_learning", "productive_persistence"}:
+        return kind == "agent.decision" or (capability_id == "productive_persistence" and kind == "learning.action_trial")
+    if capability_id == "visual_capture_processing":
+        return kind == "observation.available"
+    if capability_id == "lifecycle_recognition_recovery":
+        return kind == "observation.available"
+    if capability_id == "entity_tracking":
+        return kind in {"observation.available", "agent.decision"}
+    if capability_id == "dynamic_cpu_candidate_generation":
+        return kind == "cpu.dynamic_candidate_evaluation"
+    if capability_id == "objective_indicator_extraction":
+        return kind in {"objective.initialized", "capability.indicator_discovery",
+                        "reward.indicator_measurement", "reward.measurement_skipped"}
+    if capability_id == "objective_reward_learning":
+        return kind == "observation.available" and bool(active_indicators)
+    if capability_id == "reusable_behaviors":
+        return kind == "strategy.event" or (kind == "agent.decision" and payload.get("selected_execution_mode") in {"behavior", "reusable_behavior"})
+    if capability_id == "mechanics_discovery_experimentation":
+        return kind == "strategy.event" and any(word in str(payload.get("kind", "")).casefold()
+            for word in ("mechanic", "uncertain", "objective_unexplained"))
+    if capability_id in {"tactical_inference", "adaptive_tactical_visual_input"}:
+        return kind == "agent.decision"
+    if capability_id == "local_evaluator_scoring":
+        return kind == "evaluator.score"
+    if capability_id == "player_identification_input_movement":
+        return kind in {"spatial.world_state", "input.dispatched"}
+    if capability_id in {"camera_movement_estimation_compensation", "entity_velocity_trajectory_prediction",
+                          "spatial_world_model_resource_navigation"}:
+        return kind == "observation.available"
+    if capability_id == "predictive_interception_collision_avoidance":
+        return kind in {"cpu.dynamic_candidate_evaluation", "spatial.world_state"}
+    if capability_id == "multi_frame_strategic_visual_context":
+        return kind == "model.request"
+    return False
+
+
+def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
+    kind = str(event.get("event_type") or "").casefold()
+    payload = _payload(event)
+    state = str(payload.get("state") or payload.get("status") or "").casefold()
+    explicit_error = bool(payload.get("error") or payload.get("exception")) or state in {"error", "failed", "failure"}
+    target = str(payload.get("capability_id") or payload.get("capability") or "").casefold()
+    identified_for_capability = (target == capability_id or
+        target == str(_CAPABILITY_BY_ID[capability_id].config_key or "").casefold() or
+        capability_id in target)
+    if identified_for_capability and explicit_error:
+        return True
+    if capability_id == "cpu_exploration_action_execution":
+        return kind == "action.execution" and state in {"error", "failed", "failure"} or kind == "runtime.execution_error"
+    if capability_id == "runtime_initialization":
+        return kind in {"runtime.initialization_error", "runtime.startup_failed", "episode.initialization_failed"}
+    if capability_id == "visual_capture_processing":
+        return explicit_error or kind.startswith(("visual.error", "frame.error", "observation.capture_failed"))
+    if capability_id == "lifecycle_recognition_recovery":
+        return explicit_error or kind.startswith(("lifecycle.error", "lifecycle.recognition_failed"))
+    if capability_id == "strategic_llm_scheduling_guidance":
+        return kind in {"model.request_failed", "model.inference_error", "strategic.request_failed",
+                        "capability.validation_failed"} or (kind == "capability.request_outcome" and state == "failed")
+    if capability_id == "entity_discovery":
+        return (kind in {"capability.entity_discovery_error", "capability.validation_failed",
+                         "visual.detector_definition_error"} or
+                kind == "capability.request_outcome" and "entity" in _request_type(event) and state == "failed")
+    if capability_id == "entity_tracking":
+        return kind in {"visual.detector_error", "visual.tracking_error", "visual.entity_track_error"}
+    if capability_id == "objective_understanding":
+        return (kind in {"capability.objective_understanding_error", "capability.validation_failed"} or
+                kind == "capability.request_outcome" and "objective" in _request_type(event) and state == "failed")
+    if capability_id == "objective_indicator_extraction":
+        return kind in {"reward.extraction_failed", "reward.processing_error", "capability.indicator_extraction_error"}
+    if capability_id == "objective_reward_learning":
+        return kind in {"reward.extraction_failed", "reward.processing_error", "learning.objective_reward_error"}
+    if capability_id == "semantic_learning":
+        return kind in {"learning.semantic_error", "learning.context_error", "learning.action_effect_error"}
+    if capability_id == "reusable_behaviors":
+        return kind in {"behavior.error", "behavior.execution_failed"}
+    if capability_id == "productive_persistence":
+        return kind in {"execution.persistence_error", "learning.persistence_error"}
+    if capability_id == "tactical_inference":
+        return explicit_error or kind in {"tactical.error", "tactical.request_failed"}
+    if capability_id == "local_evaluator_scoring":
+        return explicit_error or kind in {"evaluator.error", "evaluator.score_failed"}
+    if capability_id == "mechanics_discovery_experimentation":
+        return explicit_error or kind == "learning.mechanics_experiment" and state == "error"
+    if capability_id.startswith("spatial_") or capability_id in {
+            "player_identification_input_movement", "camera_movement_estimation_compensation",
+            "entity_velocity_trajectory_prediction", "predictive_interception_collision_avoidance"}:
+        return explicit_error or kind in {"spatial.error", "spatial.processing_failed"}
+    return identified_for_capability and (explicit_error or kind.endswith(".error") or kind.endswith(".failed"))
+
+
+def _events_for_game(events_by_episode: Mapping[str, list[dict[str, Any]]], game: str,
+                     configured_games: Iterable[str]) -> list[dict[str, Any]]:
+    selected: list[dict[str, Any]] = []
+    for episode, events in events_by_episode.items():
+        for event in events:
+            event_game = str(event.get("game_id") or "")
+            if not event_game:
+                event_game = next((item for item in configured_games if episode.endswith(str(item))), "")
+            if event_game == game:
+                selected.append(event)
+    return selected
+
+
+def _assess_rows(events: list[dict[str, Any]], config: Mapping[str, Any]) -> list[dict[str, Any]]:
+    output = []
+    for definition in CAPABILITY_CATALOGUE:
+        enabled = _enabled(definition, config)
+        opportunities = activations = successes = errors = 0
+        evidence_types: set[str] = set()
+        seen: set[str] = set()
+        active_indicators: set[str] = set()
+        for index, event in enumerate(events):
+            identity = _event_identity(event, index)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            kind = str(event.get("event_type") or "")
+            payload = _payload(event)
+            if kind == "reward.indicators_discovered":
+                registration = payload.get("registration")
+                if isinstance(registration, Mapping) and _integer(registration.get("registered_count")) > 0:
+                    active_indicators.update(str(item) for item in registration.get("indicator_ids", ()) if item)
+                active_indicators.update(str(item) for item in payload.get("indicator_ids", ()) if item)
+            if _opportunity(event, definition.capability_id, active_indicators):
+                opportunities += 1
+                evidence_types.add(kind)
+            if _activation(event, definition.capability_id):
+                activations += 1
+                evidence_types.add(kind)
+            if _successful(event, definition.capability_id):
+                successes += 1
+                evidence_types.add(kind)
+            if _is_error(event, definition.capability_id):
+                errors += 1
+                evidence_types.add(kind)
+        if not enabled:
+            status = "DISABLED"
+            reason = "Configuration disables this capability."
+        elif activations == 0:
+            status = "NOT_EXERCISED"
+            reason = (f"Enabled with {opportunities} activation opportunities, but no matching activation "
+                      "was recorded in the authoritative trace.")
+        elif successes == 0:
+            status = "FAIL"
+            reason = (f"Activated {activations} times but produced no successful outputs; "
+                      f"{errors} runtime errors were recorded.")
+        else:
+            status = "PASS"
+            reason = (f"Produced {successes} successful outputs across {activations} activations; "
+                      f"{errors} runtime errors were recorded.")
+        if evidence_types:
+            reason += " Evidence: " + ", ".join(sorted(evidence_types)[:5]) + "."
+        output.append({
+            "capability_id": definition.capability_id,
+            "capability": definition.name,
+            "enabled": enabled,
+            "activation_opportunities": opportunities,
+            "activations": activations,
+            "successful_outputs": successes,
+            "runtime_errors": errors,
+            "status": status,
+            "explanation": reason,
+        })
+    return output
+
+
+def build_capability_health(events_by_episode: Mapping[str, list[dict[str, Any]]],
+                            config: Mapping[str, Any], results: Mapping[str, Any] | None = None
+                            ) -> dict[str, Any]:
+    """Summarize capability operation per configured game and across all traces."""
+    del results  # Trace evidence is authoritative; result snapshots can be bounded.
+    games = [str(item) for item in (config.get("games") or ())]
+    grouped = {game: _events_for_game(events_by_episode, game, games) for game in games}
+    all_events = [event for rows in grouped.values() for event in rows]
+    return {
+        "catalogue_version": 1,
+        "episodes": len(events_by_episode),
+        "trace_events": len(all_events),
+        "games": {game: _assess_rows(rows, config) for game, rows in grouped.items()},
+        "aggregate": _assess_rows(all_events, config),
+    }
+
+
+def render_capability_health(health: Mapping[str, Any]) -> str:
+    """Render compact benchmark-wide and per-game capability health tables."""
+    def table(rows: list[Mapping[str, Any]]) -> list[str]:
+        lines = ["| Capability | Enabled | Activation opportunities | Activations | Successful outputs | Runtime errors | Status | Explanation |",
+                 "|---|:---:|---:|---:|---:|---:|---|---|"]
+        for row in rows:
+            explanation = str(row.get("explanation", "")).replace("|", "\\|").replace("\n", " ")
+            lines.append(
+                f"| {row.get('capability')} | {'Yes' if row.get('enabled') else 'No'} | "
+                f"{row.get('activation_opportunities', 0)} | {row.get('activations', 0)} | "
+                f"{row.get('successful_outputs', 0)} | {row.get('runtime_errors', 0)} | "
+                f"**{row.get('status')}** | {explanation} |")
+        return lines
+
+    lines = ["## Capability Health Summary", "",
+        f"Catalogue v{health.get('catalogue_version', 'unknown')}; "
+        f"{health.get('episodes', 0)} episodes and {health.get('trace_events', 0)} trace events assessed.", "",
+        "PASS requires at least one trace-backed successful output. Enabled capabilities with no recorded "
+        "activation are NOT_EXERCISED; they are not treated as successful.", "",
+        "### Entire benchmark", ""]
+    lines.extend(table(list(health.get("aggregate", []))))
+    for game, rows in health.get("games", {}).items():
+        lines.extend(["", f"### {game}", ""])
+        lines.extend(table(list(rows)))
+    return "\n".join(lines) + "\n"

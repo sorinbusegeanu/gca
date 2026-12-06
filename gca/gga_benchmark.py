@@ -556,6 +556,12 @@ _VERSION_EXECUTION_PROFILES["V9"] = {
     "capabilities": dict(_VERSION_EXECUTION_PROFILES["V8.8.9"]["capabilities"]),
     "runtime": "official-kaggle-gga",
 }
+_VERSION_EXECUTION_PROFILES["V10"] = {
+    **_VERSION_EXECUTION_PROFILES["V9"],
+    "capabilities": {**_VERSION_EXECUTION_PROFILES["V9"]["capabilities"],
+        "spatial_world_model": True},
+    "profile_description": "V9 official runtime with spatial understanding and world modelling",
+}
 
 # Cumulative ablation profiles share one execution path and change only the
 # capability introduced at each stage. E14 matches the canonical V8.8.9 setup.

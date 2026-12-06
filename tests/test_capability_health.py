@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+from tools.abti.capability_health import CAPABILITY_CATALOGUE, build_capability_health
+from tools.abti.analysis import _benchmark_report
+from harnesses.cpu.spatial import SpatialEntity, SpatialSnapshot, capability_evidence
+
+
+def _event(kind, game, payload, seq):
+    return {"event_type": kind, "game_id": game, "episode_id": f"ep-{game}",
+            "event_id": f"{game}-{seq}", "sequence": seq, "payload": payload}
+
+
+def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_of_versions():
+    ids = {item.capability_id for item in CAPABILITY_CATALOGUE}
+    assert {
+        "runtime_initialization", "cpu_exploration_action_execution",
+        "visual_capture_processing", "lifecycle_recognition_recovery",
+        "strategic_llm_scheduling_guidance", "entity_discovery", "entity_tracking",
+        "dynamic_cpu_candidate_generation", "objective_understanding",
+        "objective_indicator_extraction", "objective_reward_learning",
+        "semantic_learning", "reusable_behaviors", "productive_persistence",
+        "mechanics_discovery_experimentation", "tactical_inference",
+        "adaptive_tactical_visual_input", "local_evaluator_scoring",
+        "player_identification_input_movement", "camera_movement_estimation_compensation",
+        "entity_velocity_trajectory_prediction", "predictive_interception_collision_avoidance",
+        "spatial_world_model_resource_navigation", "multi_frame_strategic_visual_context",
+    } <= ids
+
+
+def test_health_distinguishes_disabled_not_exercised_pass_and_failed_capabilities_per_game():
+    config = {
+        "games": ["asteroid_capitalist", "cavebots"],
+        "capabilities": {"entity_discovery": False, "entity_tracking": True, "slow_llm": True},
+        "objective_reward_mode": "coach",
+        "score_source": "local_evaluator",
+    }
+    traces = {
+        "a": [
+            _event("episode.started", "asteroid_capitalist", {}, 1),
+            _event("agent.decision", "asteroid_capitalist", {}, 2),
+            _event("learning.action_trial", "asteroid_capitalist",
+                   {"event": "started", "trial_id": "t1"}, 3),
+            _event("action.execution", "asteroid_capitalist",
+                   {"state": "completed", "execution_id": "x1"}, 4),
+            _event("lifecycle.source_recognition", "asteroid_capitalist",
+                   {"state": "active"}, 5),
+            _event("visual.entity_track", "asteroid_capitalist",
+                   {"track_id": "player-1", "confidence": .9}, 6),
+            _event("runtime.entity_tracking_error", "asteroid_capitalist", {"reason": "bad frame"}, 7),
+            _event("evaluator.score", "asteroid_capitalist", {"score": 0.5}, 8),
+        ],
+        "c": [
+            _event("observation.available", "cavebots", {}, 1),
+            _event("agent.decision", "cavebots", {}, 2),
+            _event("capability.request_routed", "cavebots",
+                   {"request_type": "objective_understanding"}, 3),
+            _event("model.request", "cavebots",
+                   {"request_id": "r1", "request_type": "objective_understanding"}, 4),
+            _event("capability.request_outcome", "cavebots",
+                   {"request_type": "objective_understanding", "outcome": "rejected"}, 5),
+        ],
+    }
+    health = build_capability_health(traces, config, {})
+    asteroid = {row["capability_id"]: row for row in health["games"]["asteroid_capitalist"]}
+    cavebots = {row["capability_id"]: row for row in health["games"]["cavebots"]}
+    overall = {row["capability_id"]: row for row in health["aggregate"]}
+
+    assert asteroid["runtime_initialization"]["status"] == "PASS"
+    assert asteroid["cpu_exploration_action_execution"]["successful_outputs"] == 1
+    assert asteroid["lifecycle_recognition_recovery"]["status"] == "PASS"
+    assert asteroid["entity_discovery"]["status"] == "DISABLED"
+    assert asteroid["entity_tracking"]["status"] == "PASS"
+    assert asteroid["entity_tracking"]["runtime_errors"] == 1
+    assert asteroid["local_evaluator_scoring"]["status"] == "PASS"
+    assert cavebots["objective_understanding"]["status"] == "FAIL"
+    assert cavebots["tactical_inference"]["status"] == "DISABLED"
+    assert overall["objective_understanding"]["activation_opportunities"] >= 1
+    assert overall["objective_understanding"]["activations"] == 1
+
+
+def test_enabled_capability_without_activation_is_not_exercised_and_report_renders_summary():
+    health = build_capability_health(
+        {"episode": [_event("agent.decision", "off_line", {}, 1)]},
+        {"games": ["off_line"], "capabilities": {"entity_tracking": True}}, {})
+    row = next(row for row in health["games"]["off_line"]
+               if row["capability_id"] == "entity_tracking")
+    assert row["enabled"] is True
+    assert row["activation_opportunities"] >= 1
+    assert row["activations"] == 0
+    assert row["status"] == "NOT_EXERCISED"
+
+    report = _benchmark_report({
+        "configuration_validity": "valid",
+        "benchmark": {"config": {"games": ["off_line"], "duration_s_per_game": 60,
+                    "runs": 1}, "games": {}, "metrics": {}},
+        "per_game": {}, "capability_health": health,
+        "references": [],
+    })
+    assert "## Capability Health Summary" in report
+    assert "NOT_EXERCISED" in report
+    assert "Activation opportunities" in report
+
+
+def test_spatial_capability_success_requires_concrete_trace_outputs():
+    config = {"games": ["asteroid_capitalist"], "capabilities": {"spatial_world_model": True}}
+    trace = {"episode": [
+        _event("observation.available", "asteroid_capitalist", {}, 1),
+        _event("spatial.world_state", "asteroid_capitalist", {
+            "player_track_id": "player-1", "player_identity_confidence": .9,
+            "player_identity_provenance": "confirmed_input_motion_correlation",
+            "camera_displacement": [2, 0], "camera_confidence": .8,
+            "entity_count": 2, "kinematic_entity_count": 1,
+            "predicted_entity_count": 1, "prediction_action_count": 2,
+            "navigation_suggestion_available": True,
+            "movement_cost_sample_count": 3,
+        }, 2),
+    ]}
+    rows = {row["capability_id"]: row for row in
+            build_capability_health(trace, config)["aggregate"]}
+    assert rows["entity_velocity_trajectory_prediction"]["successful_outputs"] == 1
+    assert rows["predictive_interception_collision_avoidance"]["successful_outputs"] == 1
+    assert rows["spatial_world_model_resource_navigation"]["successful_outputs"] == 1
+
+
+def test_spatial_runtime_evidence_reports_only_measured_outputs():
+    stationary = SpatialEntity("s", "target", (10, 10), (10, 10), (0, 0), (0, 0),
+        (0, 0), ((10, 10),), .9, 0, "obs-1", 1.0)
+    moving = SpatialEntity("m", "resource", (20, 20), (20, 20), (3, 0), (0, 0),
+        (1, 0), ((21, 20),), .9, 0, "obs-1", 1.0, previous_position=(17, 20))
+    snapshot = SpatialSnapshot("ep", "scene", "obs-1", 1.0, (0, 0), .8,
+        {"s": stationary, "m": moving}, None, 0.0,
+        "insufficient_input_motion_evidence", False, 1.0)
+    evidence = capability_evidence(snapshot,
+        navigation_suggestion={"path": [(0, 0), (1, 0)], "target_track_id": "m"},
+        movement_cost_samples={"right": 2})
+    assert evidence["kinematic_entity_count"] == 1
+    assert evidence["predicted_entity_count"] == 1
+    assert evidence["camera_estimate_available"] is True
+    assert evidence["navigation_suggestion_available"] is True
+    assert evidence["navigation_path_cells"] == 2
+    assert evidence["movement_cost_sample_count"] == 2
+
+
+def test_runtime_errors_are_not_broadcast_to_unrelated_capabilities():
+    health = build_capability_health({"episode": [
+        _event("runtime.execution_error", "cavebots", {"reason": "input failed"}, 1),
+        _event("visual.detector_error", "cavebots", {"reason": "detector failed"}, 2),
+    ]}, {"games": ["cavebots"], "capabilities": {"entity_tracking": True}}, {})
+    rows = {row["capability_id"]: row for row in health["aggregate"]}
+    assert rows["cpu_exploration_action_execution"]["runtime_errors"] == 1
+    assert rows["entity_tracking"]["runtime_errors"] == 1
+    assert rows["strategic_llm_scheduling_guidance"]["runtime_errors"] == 0
