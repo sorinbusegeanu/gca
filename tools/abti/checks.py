@@ -110,12 +110,15 @@ def _result(check: Check, status: str, explanation: str, *, occurrences: list[di
 
 
 def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
+    extended_scope = config.get("benchmark_scope") == "extended_14_game"
     custom_subset = config.get("benchmark_scope") == "custom_game_subset"
-    selected_games = list(config.get("games") or []) if custom_subset else list(OFFICIAL_GAMES)
+    selected_games = list(config.get("games") or []) if custom_subset or extended_scope else list(OFFICIAL_GAMES)
     expected: dict[str, Any] = {"games": selected_games,
         "runs": 1, "seed": 67, "headless": True, "model": "gpt-6-luna"}
     if custom_subset:
         expected["benchmark_scope"] = "custom_game_subset"
+    if extended_scope:
+        expected["benchmark_scope"] = "extended_14_game"
     version = str(config.get("benchmark_version") or "")
     v82_modes = {"V8.2": "coach", "V8.2a": "observe", "V8.2b": "learn", "V8.2c": "coach"}
     v82_base = next((key for key in v82_modes if version == key or version.startswith(key + "-seed")), None)
@@ -194,6 +197,14 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
                 "action_rejection_feedback": True,
                 "ocr_backend": "optional local tesseract"}
     mismatches = []
+    if extended_scope:
+        from gca.benchmark import select_validated_ds01_cases
+        expected_extended = list(OFFICIAL_GAMES) + [game for game, _task in select_validated_ds01_cases()]
+        if (len(selected_games) != len(expected_extended) or
+                set(selected_games) != set(expected_extended) or
+                len(selected_games) != len(set(selected_games))):
+            mismatches.append({"field": "games", "actual": selected_games,
+                               "expected": "the four official and ten validated DS-01 games"})
     if custom_subset and (not selected_games or len(selected_games) != len(set(selected_games))
                           or not set(selected_games).issubset(OFFICIAL_GAMES)):
         mismatches.append({"field": "games", "actual": selected_games,
