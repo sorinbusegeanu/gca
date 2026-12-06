@@ -954,6 +954,61 @@ def test_tactical_entity_candidate_refreshes_coordinates_and_expires_when_track_
     assert "tactical:entity:interact:gem-1" not in explorer._tactical_candidates
 
 
+
+def test_noncontinuous_threat_action_uses_avoid_candidate_identity():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=12))
+    explorer.viewport = (800, 600)
+    explorer._base_candidates = [{"action": "wait", "duration": .2}]
+    explorer.candidates = list(explorer._base_candidates)
+    explorer._allowed_keys = {"ArrowLeft", "ArrowRight"}
+    explorer._continuous_keys = set()
+    now = time.monotonic()
+    explorer.update_visual_candidates([
+        {"track_id": "enemy:tracked:17", "entity_type": "moving_entity",
+         "semantic_role": "threat", "centroid": (700, 300), "confidence": .9,
+         "missed_observations": 0, "captured_at_monotonic_s": now},
+        {"track_id": "player:tracked:2", "entity_type": "player",
+         "semantic_role": "player", "centroid": (200, 300), "confidence": .9,
+         "missed_observations": 0, "captured_at_monotonic_s": now},
+    ], timestamp_s=now, generate_candidates=True)
+    avoid = next(row for row in explorer.candidates
+        if str(row.get("_candidate_key", "")).startswith("avoid:threat:moving_entity:"))
+    assert avoid["action"] == "press_key"
+    assert avoid["_candidate_key"].endswith("enemy:tracked:17")
+    assert avoid["_entity_track_id"] == "enemy:tracked:17"
+    assert not any(str(row.get("_candidate_key", "")).startswith("approach:threat:")
+        for row in explorer.candidates)
+
+
+def test_late_candidate_boundary_hook_runs_after_context_and_can_affect_selection(tmp_path: Path):
+    path = tmp_path / "boundary.png"
+    _frame(path, 33)
+
+    async def run():
+        explorer = AdaptiveExplorer(ExplorerConfig(seed=2, max_actions=8))
+        await explorer.activate(_context())
+        explorer.viewport = (800, 600)
+        explorer._base_candidates = [{"_candidate_key": "wait", "action": "wait", "duration": .2}]
+        explorer.candidates = list(explorer._base_candidates)
+        explorer._allow_mouse = True
+        order = []
+        def prepare(_signal, _scene):
+            order.append("context")
+        def refresh(_signal, scene):
+            order.append("candidate_boundary")
+            stamp = time.monotonic()
+            explorer.update_visual_candidates([{"track_id": "entity:late:target:1",
+                "entity_type": "target", "semantic_role": "resource", "centroid": (600, 300),
+                "confidence": .9, "missed_observations": 0,
+                "captured_at_monotonic_s": stamp, "episode_id": "test",
+                "scene_id": scene}], timestamp_s=stamp, scene_id=scene, generate_candidates=True)
+        proposal = await explorer.decide(_observation(path, 0), before_select=prepare,
+            before_action_selection=refresh)
+        return order, proposal
+    order, proposal = asyncio.run(run())
+    assert order == ["context", "candidate_boundary"]
+    assert proposal.candidate_id == "action:semantic:click:resource:target:entity:late:target:1"
+
 def test_primitive_candidates_receive_physical_execution_coverage_before_reuse():
     explorer = AdaptiveExplorer(ExplorerConfig(seed=3, max_actions=24))
     asyncio.run(explorer.activate(_context()))

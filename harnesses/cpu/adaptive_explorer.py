@@ -354,6 +354,7 @@ class AdaptiveExplorer:
                                  gameplay_context: dict[str, Any] | None = None,
                                  reusable_behavior: dict[str, Any] | None = None,
                                  scene_id: str | None = None,
+                                 episode_id: str | None = None,
                                  screenshot_path: str | None = None,
                                  visual_frame: Any | None = None) -> None:
         """Refresh bounded action candidates from already recognized entities.
@@ -362,9 +363,11 @@ class AdaptiveExplorer:
         recognition remain outside the learner; evaluator state is not accepted.
         """
         prioritized: list[tuple[int, float, dict[str, Any]]] = []
+        candidate_rejections: list[dict[str, str]] = []
         supplied_context = gameplay_context if isinstance(gameplay_context, dict) else {}
         current_scene = supplied_context.get("scene_id", scene_id)
         self._current_scene_id = str(current_scene) if current_scene is not None else None
+        candidate_episode_id = (str(episode_id) if episode_id is not None else self._episode_id)
         self._current_objective_id = str(objective_id) if objective_id is not None else None
         roles = set()
         threat_tracks = []
@@ -375,10 +378,14 @@ class AdaptiveExplorer:
         player_tracks = []
         validated_entities = []
         decision_capture = timestamp_s
+        input_track_ids = [str(item.get("track_id")) for item in entities
+            if isinstance(item, dict) and item.get("track_id") is not None]
         for entity in entities:
             if not isinstance(entity, dict):
+                candidate_rejections.append({"track_id": "", "reason": "malformed_track_row"})
                 continue
             role = str(entity.get("semantic_role", "")).casefold()
+            track_id_for_rejection = str(entity.get("track_id", ""))
             try:
                 raw_confidence = entity.get("confidence", .5 if role not in {"player", "avatar"} else None)
                 if isinstance(raw_confidence, bool) or raw_confidence is None:
@@ -398,6 +405,8 @@ class AdaptiveExplorer:
                 comparison_time = float(decision_capture if decision_capture is not None else captured)
                 x, y = float(center[0]), float(center[1])
             except (TypeError, ValueError, IndexError):
+                candidate_rejections.append({"track_id": track_id_for_rejection,
+                    "reason": "malformed_confidence_timestamp_or_centroid"})
                 continue
             if (not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0 or
                     missed < 0 or not math.isfinite(captured) or
@@ -406,10 +415,22 @@ class AdaptiveExplorer:
                     not math.isfinite(y) or not (0 <= x < width and 0 <= y < height) or
                     (entity.get("scene_id") is not None and
                      str(entity.get("scene_id")) != self._current_scene_id) or
-                    (entity.get("episode_id") is not None and self._episode_id is not None and
-                     str(entity.get("episode_id")) != self._episode_id)):
+                    (entity.get("episode_id") is not None and candidate_episode_id is not None and
+                     str(entity.get("episode_id")) != candidate_episode_id)):
+                reasons = []
+                if not math.isfinite(confidence) or not 0 <= confidence <= 1: reasons.append("invalid_confidence")
+                if missed < 0: reasons.append("invalid_missed_observations")
+                if not math.isfinite(captured) or comparison_time < captured - .001: reasons.append("invalid_or_future_timestamp")
+                elif comparison_time - captured > .6: reasons.append("stale_timestamp")
+                if not math.isfinite(x) or not math.isfinite(y) or not (0 <= x < width and 0 <= y < height): reasons.append("invalid_centroid")
+                if entity.get("scene_id") is not None and str(entity.get("scene_id")) != self._current_scene_id: reasons.append("scene_mismatch")
+                if entity.get("episode_id") is not None and candidate_episode_id is not None and str(entity.get("episode_id")) != candidate_episode_id: reasons.append("episode_mismatch")
+                candidate_rejections.append({"track_id": track_id_for_rejection,
+                    "reason": "+".join(reasons) or "ineligible_entity"})
                 continue
             if missed != 0:
+                candidate_rejections.append({"track_id": track_id_for_rejection,
+                    "reason": "missed_observation"})
                 continue
             clean_entity = dict(entity)
             clean_entity["confidence"] = confidence
@@ -488,7 +509,7 @@ class AdaptiveExplorer:
                     entity.get("scene_id") is not None and
                     str(entity.get("scene_id")) != self._current_scene_id) or (
                     entity.get("episode_id") is not None and self._episode_id is not None and
-                    str(entity.get("episode_id")) != self._episode_id):
+                    str(entity.get("episode_id")) != candidate_episode_id):
                 continue
             if (not (0 <= x < width and 0 <= y < height) or confidence < .35 or
                     not math.isfinite(x) or not math.isfinite(y) or
@@ -523,7 +544,9 @@ class AdaptiveExplorer:
                     lead_s = min(.6, distance / max(1.0, math.hypot(*velocity)))
                     predicted_x = min(width - 1, max(0.0, x + float(velocity[0]) * lead_s))
                     predicted_y = min(height - 1, max(0.0, y + float(velocity[1]) * lead_s))
-                prioritized.append((rank, distance, {"_candidate_key": f"click:{stable}", "action": "click",
+                prioritized.append((rank, distance, {"_candidate_key": f"click:{stable}",
+                    "_entity_track_id": track_id, "_entity_type": entity_type,
+                    "_entity_semantic_role": role, "action": "click",
                     "x": predicted_x / width, "y": predicted_y / height, "coordinate_space": "normalized"}))
             if player_position is not None and role in {"target", "resource", "threat"}:
                 dx, dy = x - player_position[0], y - player_position[1]
@@ -543,9 +566,14 @@ class AdaptiveExplorer:
                     if key:
                         continuous = key in self._continuous_keys
                         action = ("set_keys" if continuous else "press_key")
-                        candidate = {"_candidate_key": f"{('avoid' if role == 'threat' else 'approach')}:{stable}",
+                        prefix = "avoid" if role == "threat" else "approach"
+                        candidate = {"_candidate_key": f"{prefix}:{stable}",
+                            "_entity_track_id": track_id, "_entity_type": entity_type,
+                            "_entity_semantic_role": role,
                             "action": action, "keys": [key]} if continuous else {
-                            "_candidate_key": f"approach:{stable}", "action": action, "key": key}
+                            "_candidate_key": f"{prefix}:{stable}",
+                            "_entity_track_id": track_id, "_entity_type": entity_type,
+                            "_entity_semantic_role": role, "action": action, "key": key}
                         prioritized.append((rank, distance, candidate))
         if objective_region and player_position:
             x, y, width, height = objective_region
@@ -690,7 +718,7 @@ class AdaptiveExplorer:
             if str(action.get("_candidate_key", "")).startswith("behavior:")), None)
         self._behavior_candidate_id = behavior_action_id
         self.last_survival_signal = self.survival_assessor.observe(
-            episode_id=self._episode_id or "episode", timestamp_s=float(timestamp_s or time.monotonic()),
+            episode_id=candidate_episode_id or "episode", timestamp_s=float(timestamp_s or time.monotonic()),
             lifecycle_state=lifecycle_state, health_value=health_value,
             health_indicator_id=health_indicator_id,
             health_indicator_revision=health_indicator_revision,
@@ -737,10 +765,24 @@ class AdaptiveExplorer:
             for key, value in dimensions.items() if key in {
                 "objective", "lifecycle", "player", "target", "threat", "strategy",
                 "movement", "obstacle", "execution", "outcome", "controls", "health", "indicators", "mechanics"}}
+        generated_dynamic = [row for row in self.candidates
+            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:"))]
+        self.last_visual_candidate_diagnostics = {
+            "episode_id": candidate_episode_id,
+            "input_track_ids": input_track_ids[:32],
+            "accepted_track_ids": [str(row.get("track_id")) for row in validated_entities[:32]],
+            "rejections": candidate_rejections[:32],
+            "generated": [{"track_id": row.get("_entity_track_id"),
+                "candidate_key": row.get("_candidate_key"),
+                "entity_type": row.get("_entity_type"),
+                "semantic_role": row.get("_entity_semantic_role")}
+                for row in generated_dynamic[:32]],
+        }
 
     async def decide(
         self, observation: HarnessObservation,
         *, before_select: Callable[[AssessmentSignal, str], None] | None = None,
+        before_action_selection: Callable[[AssessmentSignal, str], None] | None = None,
         select_action: bool = True,
     ) -> ControllerProposal:
         started = time.monotonic()
@@ -893,6 +935,8 @@ class AdaptiveExplorer:
                 valid_until_monotonic_s=max(time.monotonic(), started) + 1.0,
                 max_observation_age_s=1.0,
             )
+        if before_action_selection is not None:
+            before_action_selection(signal, self.scene_id)
         return self._select_from_assessment(
             observation, signal, features, context_key, recovering, started,
             count_decision=True)
@@ -1419,7 +1463,7 @@ class AdaptiveExplorer:
     def action_candidates(self) -> tuple[dict[str, Any], ...]:
         return tuple({"id": self._action_id(index, action), "action": {
                          key: value for key, value in action.items()
-                         if key not in {"_candidate_key", "_tactical_entity_id", "_tactical_entity_mode"}}}
+                         if not str(key).startswith("_")}}
                      for index, action in enumerate(self.candidates))
 
     def defer_pending_outcome(self, execution_id: str, candidate_id: str) -> None:

@@ -640,6 +640,28 @@ def test_partial_entity_discovery_preserves_accepted_definitions_for_retry():
     assert harness.visual_entity_trackers == {}
 
 
+
+def test_entity_discovery_accepts_exact_frame_prefixed_source_observation_alias():
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
+        capabilities={"entity_discovery": True, "entity_tracking": False})
+    raw = [{"entity_type": "ore", "semantic_role": "resource",
+        "source_observation_id": "frame:ep:9", "visual_evidence": "A bright resource cluster is visible",
+        "recognition_method": "color", "search_region": [.2, .3, .2, .2],
+        "color_ranges": [{"lower": [180, 150, 0], "upper": [255, 255, 120]}],
+        "color_space": "RGB", "min_area": 4, "max_area": 500,
+        "applicability": {"lifecycle_states": ["active"]}}]
+    accepted = harness._validate_visual_entity_discovery(raw, observation_id="ep:9",
+        source_screenshot="unused.png", request_id="req-9")
+    assert len(accepted) == 1
+    assert accepted[0].source_observation_id == "ep:9"
+    assert harness.metrics["visual_entity_source_aliases"][0]["canonical_observation_id"] == "ep:9"
+
+    raw[0]["source_observation_id"] = "frame:ep:8"
+    assert harness._validate_visual_entity_discovery(raw, observation_id="ep:9",
+        source_screenshot="unused.png", request_id="req-10") == []
+    assert "entity evidence must cite the source observation" in harness.metrics[
+        "visual_entity_validation_errors"][-1]["reason"]
+
 def test_entity_discovery_rejects_cursor_as_player_and_keeps_role_missing():
     harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
         capabilities={"entity_discovery": True, "entity_tracking": False})

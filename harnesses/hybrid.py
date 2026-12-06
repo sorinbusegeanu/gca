@@ -3038,41 +3038,6 @@ class HybridHarness:
                     observation.visual_frame or observation.screenshot_path, scene_id=scene_id)
             self._evaluate_active_reusable_behavior(observation, scene_id,
                 current_visual_matches)
-            # Explorer has already produced current-frame features and scene ID
-            # before invoking this callback. Refresh detector tracks/candidates
-            # here, before it reconciles outcomes or chooses the next action.
-            self._update_visual_entity_candidates(observation, scene_id,
-                visual_matches=current_visual_matches)
-            # Keep entity-derived candidate admission auditable in the
-            # authoritative trace. Emit only pool membership changes; action
-            # coordinates are refreshed each observation and are recorded with
-            # the eventual selected/dispatched action instead of repeated here.
-            dynamic_rows = [row for row in self.explorer.candidates
-                if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:"))]
-            dynamic_by_key = {str(row.get("_candidate_key")): row for row in dynamic_rows}
-            previous_dynamic = getattr(self, "_traced_dynamic_candidate_keys", set())
-            added_dynamic = sorted(set(dynamic_by_key) - previous_dynamic)
-            removed_dynamic = sorted(previous_dynamic - set(dynamic_by_key))
-            if added_dynamic or removed_dynamic:
-                writer = getattr(self, "trace_writer", None)
-                if writer is not None:
-                    candidates = []
-                    for key in added_dynamic:
-                        row = dynamic_by_key[key]
-                        action = {name: value for name, value in row.items()
-                            if not str(name).startswith("_")}
-                        track_id = key.split(":", 3)[3] if key.count(":") >= 3 else None
-                        candidates.append({"candidate_id": self.explorer._action_id(
-                            self.explorer.candidates.index(row), row),
-                            "candidate_key": key, "track_id": track_id, "action": action})
-                    writer.emit("cpu.dynamic_candidate_pool", {
-                        "added": candidates, "removed_candidate_keys": removed_dynamic,
-                        "candidate_count": len(dynamic_by_key),
-                        "source_observation_id": observation.observation_id,
-                    }, elapsed_s=observation.t,
-                        correlations={"observation_id": observation.observation_id,
-                                      "scene_id": scene_id})
-            self._traced_dynamic_candidate_keys = set(dynamic_by_key)
             for track in self._current_entity_evidence():
                 key = (scene_id, track["track_id"])
                 if (track["confidence"] >= .7 and track.get("missed_observations", 0) == 0 and
@@ -3539,6 +3504,38 @@ class HybridHarness:
             self.explorer.set_guidance(
                 guidance if self.strategic_guidance_enabled else None)
 
+        def refresh_entity_candidates(_signal, scene_id: str) -> None:
+            self._update_visual_entity_candidates(observation, scene_id,
+                visual_matches=current_visual_matches)
+            dynamic_rows = [row for row in self.explorer.candidates
+                if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:"))]
+            dynamic_by_key = {str(row.get("_candidate_key")): row for row in dynamic_rows}
+            previous_dynamic = getattr(self, "_traced_dynamic_candidate_keys", set())
+            added_dynamic = sorted(set(dynamic_by_key) - previous_dynamic)
+            removed_dynamic = sorted(previous_dynamic - set(dynamic_by_key))
+            writer = getattr(self, "trace_writer", None)
+            if (added_dynamic or removed_dynamic) and writer is not None:
+                candidates = []
+                for key in added_dynamic:
+                    row = dynamic_by_key[key]
+                    action = {name: value for name, value in row.items()
+                        if not str(name).startswith("_")}
+                    candidates.append({"candidate_id": self.explorer._action_id(
+                        self.explorer.candidates.index(row), row),
+                        "candidate_key": key,
+                        "track_id": row.get("_entity_track_id"),
+                        "entity_type": row.get("_entity_type"),
+                        "semantic_role": row.get("_entity_semantic_role"),
+                        "action": action})
+                writer.emit("cpu.dynamic_candidate_pool", {
+                    "added": candidates, "removed_candidate_keys": removed_dynamic,
+                    "candidate_count": len(dynamic_by_key),
+                    "source_observation_id": observation.observation_id,
+                }, elapsed_s=observation.t,
+                    correlations={"observation_id": observation.observation_id,
+                                  "scene_id": scene_id})
+            self._traced_dynamic_candidate_keys = set(dynamic_by_key)
+
         cpu_started = time.monotonic()
         controller_owned_at_observation = bool(
             self._active_generated_runtime is not None and
@@ -3546,6 +3543,7 @@ class HybridHarness:
         self.scene_id = current_scene_id
         cpu = await self.explorer.decide(
             observation, before_select=apply_current_context,
+            before_action_selection=refresh_entity_candidates,
             select_action=not controller_owned_at_observation)
         writer = getattr(self, "trace_writer", None)
         if writer is not None:
@@ -6258,7 +6256,19 @@ class HybridHarness:
         pointer_terms = r"cursor|crosshair|reticle|pointer|hover marker|selection marker|four-corner marker"
         for index, item in enumerate(raw_entities[:6]):
             try:
-                description = VisualEntityDescription.from_mapping(item,
+                normalized_item = dict(item) if isinstance(item, dict) else item
+                # Some model responses prefix the request observation identity
+                # with the established frame-source label. Accept only this exact
+                # alias; arbitrary or neighboring observation IDs remain invalid.
+                if (isinstance(normalized_item, dict) and
+                        normalized_item.get("source_observation_id") == f"frame:{observation_id}"):
+                    normalized_item["source_observation_id"] = observation_id
+                    self.metrics.setdefault("visual_entity_source_aliases", []).append({
+                        "request_id": request_id, "entity_index": index,
+                        "alias": f"frame:{observation_id}",
+                        "canonical_observation_id": observation_id,
+                        "reason": "exact frame-prefixed request observation identity"})
+                description = VisualEntityDescription.from_mapping(normalized_item,
                     observation_id=observation_id, source_screenshot=source_screenshot)
                 evidence = description.evidence.lower()
                 mentions_pointer = bool(re.search(rf"\b(?:{pointer_terms})\b", evidence))
@@ -6502,6 +6512,9 @@ class HybridHarness:
             return
         entities = None
         decision_time = time.monotonic()
+        boundary_rejections: list[dict[str, Any]] = []
+        input_track_ids: list[str] = []
+        worker_source: dict[str, Any] = {"status": "synchronous_or_unavailable"}
         if getattr(self, "_entity_worker_enabled", False) and observation.visual_frame is not None:
             result = (self.entity_worker.latest(episode_id=observation.episode_id, max_age_s=.6,
                         not_after_monotonic_s=observation.captured_at_monotonic_s or observation.t)
@@ -6510,12 +6523,34 @@ class HybridHarness:
                     isinstance(result.payload, list) and
                     result.captured_at_monotonic_s <= (observation.captured_at_monotonic_s or observation.t) + .001):
                 revisions = getattr(self, "_entity_detector_revisions", {})
-                entities = [dict(row) for row in result.payload
-                            if isinstance(row, dict) and row.get("scene_id") == scene_id and
-                            row.get("detector_revision") == revisions.get(str(row.get("entity_type"))) and
-                            HybridHarness._entity_row_is_fresh(row, decision_time)]
+                worker_source = {"status": "fresh_result", "source_frame_id": result.frame_id,
+                    "source_capture_timestamp_monotonic_s": result.captured_at_monotonic_s,
+                    "episode_id": result.episode_id, "payload_count": len(result.payload)}
+                entities = []
+                for raw in result.payload:
+                    if not isinstance(raw, dict):
+                        boundary_rejections.append({"track_id": None, "reason": "malformed_track_row"})
+                        continue
+                    track_id = str(raw.get("track_id", "")) or None
+                    if track_id:
+                        input_track_ids.append(track_id)
+                    reasons = []
+                    if raw.get("scene_id") != scene_id:
+                        reasons.append("scene_mismatch")
+                    if raw.get("detector_revision") != revisions.get(str(raw.get("entity_type"))):
+                        reasons.append("detector_revision_mismatch")
+                    if not HybridHarness._entity_row_is_fresh(raw, decision_time):
+                        reasons.append("source_stale_or_invalid")
+                    if reasons:
+                        boundary_rejections.append({"track_id": track_id, "reason": "+".join(reasons)})
+                    else:
+                        entities.append(dict(raw))
             else:
                 entities = []
+                worker_source = {"status": "no_eligible_worker_result",
+                    "reason": ("no_result" if result is None else
+                        "episode_mismatch" if result.episode_id != observation.episode_id else
+                        "invalid_payload_or_source_after_observation")}
         if entities is None and getattr(self, "_entity_worker_enabled", False):
             entities = []
         if entities is None:
@@ -6540,13 +6575,21 @@ class HybridHarness:
         lifecycle = matched_labels[0] if matched_labels else self.lifecycle_manager.state
         valid_types = {item.entity_type for item in getattr(self, "visual_entity_descriptions", ())
             if not item.applicable_lifecycle_states or lifecycle in item.applicable_lifecycle_states}
-        entities = [item for item in entities if item.get("entity_type") in valid_types]
+        applicable_entities = []
+        for item in entities:
+            if item.get("entity_type") in valid_types:
+                applicable_entities.append(item)
+            else:
+                boundary_rejections.append({"track_id": item.get("track_id"),
+                    "reason": "lifecycle_or_definition_not_applicable"})
+        entities = applicable_entities
         width, height = self.explorer.viewport
         # Entity worker results are published in viewport pixels (including
         # detector downscaling); legacy/source-size results are mapped here.
         transformed_entities = []
         for raw_entity in entities:
             if not isinstance(raw_entity, dict):
+                boundary_rejections.append({"track_id": None, "reason": "malformed_track_row"})
                 continue
             entity = dict(raw_entity)
             try:
@@ -6558,6 +6601,8 @@ class HybridHarness:
                     scale_x, scale_y = width / max(1, image_width), height / max(1, image_height)
                     center = entity.get("centroid")
                     if not isinstance(center, (tuple, list)) or len(center) != 2:
+                        boundary_rejections.append({"track_id": entity.get("track_id"),
+                            "reason": "invalid_centroid_or_coordinate_space"})
                         continue
                     entity["centroid"] = (float(center[0]) * scale_x, float(center[1]) * scale_y)
                     velocity = entity.get("velocity")
@@ -6570,6 +6615,8 @@ class HybridHarness:
                     entity["coordinate_space"] = "viewport_pixels"
                 transformed_entities.append(entity)
             except (TypeError, ValueError, IndexError):
+                boundary_rejections.append({"track_id": entity.get("track_id"),
+                    "reason": "invalid_coordinate_transform"})
                 continue
         entities = transformed_entities
         health_measurement = next((measurement for measurement in self.objective_reward_engine.last_measurements
@@ -6626,7 +6673,10 @@ class HybridHarness:
         final_entities = []
         player_candidates = []
         for raw_entity in entities:
+            track_id = raw_entity.get("track_id") if isinstance(raw_entity, dict) else None
+            reasons = []
             if not isinstance(raw_entity, dict):
+                boundary_rejections.append({"track_id": None, "reason": "malformed_track_row"})
                 continue
             try:
                 capture = float(raw_entity.get("captured_at_monotonic_s",
@@ -6634,25 +6684,43 @@ class HybridHarness:
                 confidence = float(raw_entity.get("confidence"))
                 missed_raw = raw_entity.get("missed_observations", 0)
                 if isinstance(missed_raw, bool) or not isinstance(missed_raw, int):
-                    continue
-                missed = missed_raw
+                    reasons.append("invalid_missed_observations")
+                    missed = -1
+                else:
+                    missed = missed_raw
                 center = raw_entity.get("centroid")
                 if not isinstance(center, (tuple, list)) or len(center) != 2:
-                    continue
-                x, y = float(center[0]), float(center[1])
+                    reasons.append("invalid_centroid")
+                    x = y = float("nan")
+                else:
+                    x, y = float(center[0]), float(center[1])
             except (TypeError, ValueError, IndexError):
+                boundary_rejections.append({"track_id": track_id, "reason": "malformed_timestamp_confidence_or_position"})
                 continue
             age = decision_time - capture
             entity_type = str(raw_entity.get("entity_type", ""))
-            if (not math.isfinite(capture) or not math.isfinite(confidence) or
-                    not 0.0 <= confidence <= 1.0 or not math.isfinite(x) or
-                    not math.isfinite(y) or not (0 <= x < width and 0 <= y < height) or
-                    missed < 0 or age < -.001 or age > .6 or
-                    capture > float(observation_capture) + .001 or
-                    raw_entity.get("episode_id") != observation.episode_id or
-                    raw_entity.get("scene_id") != scene_id or
-                    (entity_type in expected_revisions and
-                     raw_entity.get("detector_revision") != expected_revisions[entity_type])):
+            if not math.isfinite(capture) or age < -.001 or age > .6:
+                reasons.append("stale_or_invalid_capture_timestamp")
+            if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+                reasons.append("invalid_confidence")
+            if not math.isfinite(x) or not math.isfinite(y) or not (0 <= x < width and 0 <= y < height):
+                reasons.append("invalid_or_out_of_viewport_centroid")
+            if missed < 0:
+                if "invalid_missed_observations" not in reasons:
+                    reasons.append("invalid_missed_observations")
+            elif missed != 0:
+                reasons.append("missed_observation")
+            if capture > float(observation_capture) + .001:
+                reasons.append("source_after_decision_observation")
+            if raw_entity.get("episode_id") != observation.episode_id:
+                reasons.append("episode_mismatch")
+            if raw_entity.get("scene_id") != scene_id:
+                reasons.append("scene_mismatch")
+            if (entity_type in expected_revisions and
+                    raw_entity.get("detector_revision") != expected_revisions[entity_type]):
+                reasons.append("detector_revision_mismatch")
+            if reasons:
+                boundary_rejections.append({"track_id": track_id, "reason": "+".join(reasons)})
                 continue
             entity = dict(raw_entity)
             entity.update({"confidence": confidence, "missed_observations": missed,
@@ -6700,6 +6768,7 @@ class HybridHarness:
             },
             timestamp_s=decision_time,
             scene_id=scene_id,
+            episode_id=observation.episode_id,
             generate_candidates=self.capabilities.dynamic_cpu_candidates,
             semantic_learning=self.capabilities.semantic_learning,
             reusable_behavior=(getattr(self, "_active_reusable_behavior", None)
@@ -6709,39 +6778,65 @@ class HybridHarness:
         dynamic_candidates = [row for row in self.explorer.candidates
             if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:"))]
         dynamic_keys = {str(row.get("_candidate_key")) for row in dynamic_candidates}
-        if self.capabilities.dynamic_cpu_candidates and (entities or dynamic_candidates or candidate_keys_before):
-            writer = getattr(self, "trace_writer", None)
-            if writer is not None:
-                records = []
-                for row in dynamic_candidates:
-                    key = str(row.get("_candidate_key", ""))
-                    candidate_index = self.explorer.candidates.index(row)
-                    records.append({
-                        "candidate_id": self.explorer._action_id(candidate_index, row),
-                        "candidate_key": key,
-                        "track_id": key.rsplit(":", 1)[-1] if key.count(":") >= 2 else None,
-                        "action": {name: value for name, value in row.items()
-                                   if not str(name).startswith("_")},
-                    })
-                writer.emit("cpu.dynamic_candidate_evaluation", {
-                    "source_observation_id": observation.observation_id,
-                    "source_frame_id": getattr(observation.visual_frame, "frame_id", None),
-                    "scene_id": scene_id,
-                    "entity_count": len(entities),
-                    "entity_roles": sorted({str(row.get("semantic_role", "unknown"))
-                                             for row in entities}),
-                    "player_position_available": player is not None,
-                    "mouse_interaction_allowed": bool(self.explorer._allow_mouse),
-                    "dynamic_enabled": bool(self.capabilities.dynamic_cpu_candidates),
-                    "candidate_count": len(records),
-                    "added_candidate_keys": sorted(dynamic_keys - candidate_keys_before),
-                    "removed_candidate_keys": sorted(candidate_keys_before - dynamic_keys),
-                    "candidates": records,
-                    "empty_reason": ("no_fresh_applicable_entities" if not entities else
-                                     "no_candidate_for_available_entity" if not records else None),
-                }, elapsed_s=observation.t,
-                    correlations={"observation_id": observation.observation_id,
-                                  "scene_id": scene_id})
+        writer = getattr(self, "trace_writer", None)
+        if self.capabilities.dynamic_cpu_candidates and writer is not None:
+            records = []
+            for row in dynamic_candidates:
+                key = str(row.get("_candidate_key", ""))
+                candidate_index = self.explorer.candidates.index(row)
+                records.append({
+                    "candidate_id": self.explorer._action_id(candidate_index, row),
+                    "candidate_key": key,
+                    "track_id": row.get("_entity_track_id"),
+                    "entity_type": row.get("_entity_type"),
+                    "semantic_role": row.get("_entity_semantic_role"),
+                    "action": {name: value for name, value in row.items()
+                               if not str(name).startswith("_")},
+                })
+            target_entities = [row for row in entities if str(row.get("semantic_role", "")).casefold()
+                in {"target", "resource", "interactable", "threat", "enemy", "hazard"}]
+            if dynamic_candidates:
+                empty_reason = None
+            elif not entities:
+                empty_reason = "no_fresh_applicable_entities"
+            elif not target_entities:
+                empty_reason = "no_actionable_semantic_roles"
+            elif not player:
+                empty_reason = ("mouse_interactions_disabled" if not self.explorer._allow_mouse
+                    else "player_track_unavailable_for_relative_actions")
+            elif not self.explorer._allowed_keys:
+                empty_reason = "no_allowed_directional_controls"
+            else:
+                empty_reason = "no_candidate_for_available_entity_and_controls"
+            explorer_diagnostics = getattr(self.explorer,
+                "last_visual_candidate_diagnostics", {})
+            writer.emit("cpu.dynamic_candidate_evaluation", {
+                "source_observation_id": observation.observation_id,
+                "source_frame_id": getattr(observation.visual_frame, "frame_id", None),
+                "source_capture_timestamp_monotonic_s": observation_capture,
+                "decision_timestamp_monotonic_s": decision_time,
+                "scene_id": scene_id,
+                "worker_source": worker_source,
+                "input_track_ids": input_track_ids[:32],
+                "eligible_track_ids": [str(row.get("track_id")) for row in entities[:32]],
+                "candidate_input_track_ids": [str(row.get("track_id")) for row in final_entities[:32]],
+                "filter_rejections": boundary_rejections[:32],
+                "entity_count": len(entities),
+                "entity_roles": sorted({str(row.get("semantic_role", "unknown"))
+                                         for row in entities}),
+                "player_position_available": player is not None,
+                "mouse_interaction_allowed": bool(self.explorer._allow_mouse),
+                "allowed_directional_controls": sorted(self.explorer._allowed_keys),
+                "dynamic_enabled": bool(self.capabilities.dynamic_cpu_candidates),
+                "candidate_count": len(records),
+                "candidates": records,
+                "explorer_candidate_diagnostics": explorer_diagnostics,
+                "added_candidate_keys": sorted(dynamic_keys - candidate_keys_before),
+                "removed_candidate_keys": sorted(candidate_keys_before - dynamic_keys),
+                "empty_reason": empty_reason,
+            }, elapsed_s=observation.t,
+                correlations={"observation_id": observation.observation_id,
+                              "scene_id": scene_id})
 
     def _cache_visual_source_frame(self, frame: VisualFrame) -> None:
         # Keep the exact screencast bytes in the bounded RAM ring so benchmark

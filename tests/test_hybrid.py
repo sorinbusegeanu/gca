@@ -496,7 +496,7 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
             allow_clicks=True)
         game = GameDefinition(game_name="fixture", game_rules="Click visible resources.",
             game_roles=[PlayerRole("player", controls, RoleContext())], width=1600, height=900)
-        await harness.explorer.activate(HarnessContext("episode", game, None,
+        await harness.explorer.activate(HarnessContext("fixture-game-id", game, None,
             ActionContract(), 67))
         harness._episode_id = "episode"
         harness.scene_id = "episode:1"
@@ -507,15 +507,20 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
         revision = HybridHarness._entity_detection_revision(definition)
         harness._entity_detector_revisions = {"crystal": revision}
         captured = time.monotonic()
-        row = {"track_id": "track-crystal-1", "entity_type": "crystal",
+        row = {"track_id": "entity:hash:crystal:42", "entity_type": "crystal",
             "semantic_role": "resource", "centroid": (1200.0, 360.0),
             "bbox": (1180, 340, 1220, 380), "velocity": (0.0, 0.0),
             "confidence": .92, "missed_observations": 0,
             "captured_at_monotonic_s": captured - .03,
             "episode_id": "episode", "scene_id": "episode:1",
             "detector_revision": revision, "coordinate_space": "viewport_pixels"}
+        stale_revision_row = {**row, "track_id": "entity:hash:crystal:stale",
+            "detector_revision": "obsolete-revision"}
         published = VisualProcessingResult("entities", "episode", 20,
-            captured - .03, captured, .92, [row], .004)
+            captured - .03, captured, .92, [row, stale_revision_row], .004)
+        trace_events = []
+        harness.trace_writer = SimpleNamespace(emit=lambda event_type, payload, **kwargs:
+            trace_events.append((event_type, payload, kwargs)))
         harness._entity_worker_enabled = True
         harness.entity_worker = SimpleNamespace(is_alive=True,
             latest=lambda **_kwargs: published)
@@ -525,7 +530,7 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
 
         HybridHarness._update_visual_entity_candidates(harness, observation, "episode:1")
         dynamic = [item for item in harness.explorer.candidates
-            if str(item.get("_candidate_key", "")).startswith("click:resource:crystal:track-crystal-1")]
+            if str(item.get("_candidate_key", "")).startswith("click:resource:crystal:entity:hash:crystal:42")]
         assert len(dynamic) == 1
         assert dynamic[0]["action"] == "click"
         assert dynamic[0]["x"] == .75 and dynamic[0]["y"] == .4
@@ -534,6 +539,15 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
         chosen = harness.explorer.candidates[index]
         assert chosen["_candidate_key"] == dynamic[0]["_candidate_key"]
         assert "entity-candidate coverage" in rationale
+        telemetry = next(payload for event, payload, _ in trace_events
+            if event == "cpu.dynamic_candidate_evaluation")
+        assert "entity:hash:crystal:42" in telemetry["input_track_ids"]
+        assert telemetry["candidates"][0]["track_id"] == "entity:hash:crystal:42"
+        assert telemetry["explorer_candidate_diagnostics"]["episode_id"] == "episode"
+        assert telemetry["explorer_candidate_diagnostics"]["accepted_track_ids"] == ["entity:hash:crystal:42"]
+        assert any(item["track_id"] == "entity:hash:crystal:stale" and
+            "detector_revision_mismatch" in item["reason"]
+            for item in telemetry["filter_rejections"])
 
     asyncio.run(run())
 
