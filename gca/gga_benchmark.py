@@ -240,6 +240,18 @@ def _evidence_priority(reason: str, capture: Any, observation_id: str) -> int:
         return 110
     if reason == "initial_state":
         return 100
+    if any(state in reason for state in ("entity_tracking_source:appeared:",
+            "entity_tracking_source:missing:", "entity_tracking_source:reacquired:")):
+        if ":player" in reason:
+            return 105
+        if any(role in reason for role in
+                (":target", ":resource", ":threat", ":interactable", ":objective")):
+            return 99
+    if "entity_tracking_absence" in reason:
+        return 98 if any(role in reason for role in
+            (":player", ":target", ":resource", ":threat", ":interactable", ":objective")) else 70
+    if "entity_tracking_failure" in reason:
+        return 96
     if any(token in reason for token in ("failure", "timeout", "rejection", "regression", "death")):
         return 90
     if reason in {"lifecycle_transition", "objective_reward", "objective_completion"}:
@@ -251,7 +263,9 @@ def _evidence_priority(reason: str, capture: Any, observation_id: str) -> int:
         # It may displace ordinary samples and tracking samples, but remains
         # below initial and final episode states.
         return 97
-    if reason == "entity_tracking_source":
+    if "entity_tracking_source:moved:player" in reason:
+        return 100
+    if "entity_tracking_source" in reason:
         # Preserve the exact frame behind a published detection so its box can
         # be audited later, even when ordinary screenshots are evicted.
         return 96
@@ -2033,9 +2047,30 @@ async def _run_game(
         if capture is None or not capture.compressed_data:
             return
         frame_id = int(capture.metadata.get("frame_id", -1))
-        if frame_id < 0 or frame_id in evidence_frame_ids or frame_id in evidence_pending_ids:
+        if frame_id < 0:
             return
         rank = _evidence_priority(reason, capture, observation_id)
+        if frame_id in evidence_frame_ids:
+            meta = evidence_meta.get(frame_id)
+            if meta is not None and rank > int(meta.get("priority", 0)):
+                previous_reason = meta.get("reason")
+                meta.update({"priority": rank, "reason": reason})
+                trace_writer.emit("evidence.screenshot_priority_upgraded", {
+                    "frame_id": frame_id, "path": meta["path"],
+                    "previous_reason": previous_reason, "reason": reason,
+                    "priority": rank}, critical=True)
+            return
+        if frame_id in evidence_pending_ids:
+            for index, item in enumerate(evidence_queue):
+                if int(item[2].metadata.get("frame_id", -1)) == frame_id:
+                    if rank > -item[0]:
+                        evidence_queue[index] = (-rank, item[1], item[2], observation_id, reason)
+                        heapq.heapify(evidence_queue)
+                        trace_writer.emit("evidence.screenshot_priority_upgraded", {
+                            "frame_id": frame_id, "reason": reason,
+                            "priority": rank, "state": "queued"}, critical=True)
+                    break
+            return
         if len(evidence_queue) >= 16:
             worst = max(range(len(evidence_queue)), key=lambda idx: evidence_queue[idx][0])
             if evidence_queue[worst][0] < -rank:
@@ -2061,6 +2096,25 @@ async def _run_game(
                     evidence_pending_ids.discard(int(item.metadata.get("frame_id", -1)))
                     await retain_evidence(item, obs_id, item_reason)
             evidence_worker_task = asyncio.create_task(drain_evidence())
+
+    # Entity-track transitions originate in the visual worker thread. Marshal
+    # evidence requests back to the episode loop so queue state and archival
+    # ordering remain single-writer and deterministic.
+    if isinstance(harness, HybridHarness):
+        evidence_loop = asyncio.get_running_loop()
+
+        def retain_entity_evidence_frame(frame, reason: str) -> None:
+            capture = SimpleNamespace(
+                compressed_data=bytes(frame.compressed_rgb),
+                path=f"frame_{int(frame.frame_id):08d}.jpg",
+                metadata={"frame_id": int(frame.frame_id),
+                          "episode_id": str(frame.episode_id)},
+            )
+            evidence_loop.call_soon_threadsafe(
+                queue_evidence, capture,
+                f"{frame.episode_id}:frame:{frame.frame_id}", reason)
+
+        harness._retain_entity_evidence_frame = retain_entity_evidence_frame
     trace_writer.emit("episode.started", {"seed": seed, "duration_s": duration_s}, critical=True)
     if artifact_profile == "diagnostic":
         (episode_dir / "inputs.jsonl").touch()
@@ -3809,6 +3863,8 @@ async def _run_game(
             },
         }
     finally:
+        if isinstance(harness, HybridHarness):
+            harness._retain_entity_evidence_frame = None
         if stop_score_sampling is not None:
             stop_score_sampling.set()
         if score_sampler is not None:

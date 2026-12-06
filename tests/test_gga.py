@@ -154,6 +154,12 @@ def test_entity_discovery_source_screenshot_outranks_ordinary_evidence():
     assert _evidence_priority("initial_state", capture, "episode:0") == 100
     assert _evidence_priority("final_state", capture, "episode:9") > 97
     assert 95 < _evidence_priority("entity_tracking_source", capture, "episode:7") < 100
+    assert _evidence_priority("entity_tracking_source:appeared:player", capture,
+        "episode:7") > _evidence_priority("entity_tracking_failure:player", capture,
+        "episode:7")
+    assert _evidence_priority("entity_tracking_source:moved:player", capture,
+        "episode:7") > _evidence_priority("entity_tracking_source:moved:environment", capture,
+        "episode:7")
 
 
 def test_priority_evidence_victim_and_physical_tactical_dispatch_deduplication():

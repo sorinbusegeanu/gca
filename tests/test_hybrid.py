@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import pytest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +56,35 @@ def test_entity_discovery_request_retains_source_pointer_after_observation_compa
     asyncio.run(schedule())
     assert captured["request"].source_pointer_normalized == (.5, .5)
     assert captured["observation"].held_state is None
+
+
+def test_objective_understanding_context_binds_attached_image_to_source_observation(tmp_path):
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    harness._game = SimpleNamespace(width=1600, height=900, player=SimpleNamespace(
+        controls=SimpleNamespace(allowed_keys=("ArrowLeft", "ArrowRight"),
+            lifecycle_keys=(), allow_clicks=True)))
+    harness.explorer.public_brief = "Destroy rivals and survive. Use arrows and mouse."
+    harness.temporal_memory.historical_context = lambda *_args, **_kwargs: ()
+    image = tmp_path / "objective-source.jpg"
+    Image.new("RGB", (32, 32), "black").save(image)
+    observation = HarnessObservation(step_index=4, t=.8, screenshot_path=image,
+        episode_id="objective-episode", observation_id="objective-episode:4",
+        frame_number=17, captured_at_monotonic_s=123.45,
+        capture_timestamp_uncertain=False)
+
+    entries = harness._minimal_context(observation, "objective_understanding", ())
+    source_entry = next(entry for entry in entries
+        if entry.field == "current_observation_provenance")
+    provenance = json.loads(source_entry.text.split(": ", 1)[1])
+    assert provenance == {
+        "episode_id": "objective-episode",
+        "observation_id": "objective-episode:4",
+        "frame_id": 17,
+        "capture_timestamp_monotonic_s": 123.45,
+        "capture_timestamp_uncertain": False,
+        "current_screenshot_attached": True,
+    }
 
 
 def test_visual_worker_caches_exact_screencast_bytes_in_ram_ring():
@@ -444,6 +474,88 @@ def test_missing_player_discovery_retries_promptly_after_low_yield_response():
     # or the long backoff used once useful entity definitions exist.
     assert harness._select_v81c_request_type(observation) == "entity_discovery"
     assert harness._last_capability_route_reason == "missing player tracking definition"
+
+
+def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
+    from catalog.games._base import GameDefinition, PlayerRole, RoleContext, RoleControls
+    from harnesses.actions import ActionContract
+    from harnesses.base import HarnessContext
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.cpu.frames import VisualProcessingResult
+    from harnesses.cpu.tracking import VisualEntityDescription
+
+    async def run():
+        harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+            response_mode="v8.1b-coaching", capabilities=CapabilityConfig(
+                entity_tracking=True, dynamic_cpu_candidates=True,
+                entity_discovery=False, semantic_learning=False,
+                reusable_behaviors=False, productive_persistence=False,
+                mechanics_experiments=False, continuous_capture=True,
+                slow_llm=False, tactical_vlm=False))
+        controls = RoleControls(allowed_keys={"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"},
+            allow_clicks=True)
+        game = GameDefinition(game_name="fixture", game_rules="Click visible resources.",
+            game_roles=[PlayerRole("player", controls, RoleContext())], width=1600, height=900)
+        await harness.explorer.activate(HarnessContext("episode", game, None,
+            ActionContract(), 67))
+        harness._episode_id = "episode"
+        harness.scene_id = "episode:1"
+        harness.lifecycle_manager.state = "active"
+        definition = VisualEntityDescription("crystal", "resource",
+            applicable_scenes=("episode:1",), applicable_lifecycle_states=("active",))
+        harness.visual_entity_descriptions = [definition]
+        revision = HybridHarness._entity_detection_revision(definition)
+        harness._entity_detector_revisions = {"crystal": revision}
+        captured = time.monotonic()
+        row = {"track_id": "track-crystal-1", "entity_type": "crystal",
+            "semantic_role": "resource", "centroid": (1200.0, 360.0),
+            "bbox": (1180, 340, 1220, 380), "velocity": (0.0, 0.0),
+            "confidence": .92, "missed_observations": 0,
+            "captured_at_monotonic_s": captured - .03,
+            "episode_id": "episode", "scene_id": "episode:1",
+            "detector_revision": revision, "coordinate_space": "viewport_pixels"}
+        published = VisualProcessingResult("entities", "episode", 20,
+            captured - .03, captured, .92, [row], .004)
+        harness._entity_worker_enabled = True
+        harness.entity_worker = SimpleNamespace(is_alive=True,
+            latest=lambda **_kwargs: published)
+        observation = HarnessObservation(step_index=1, t=.2, episode_id="episode",
+            observation_id="episode:1", captured_at_monotonic_s=captured,
+            visual_frame=SimpleNamespace(frame_id=21, original_size=(1600, 900)))
+
+        HybridHarness._update_visual_entity_candidates(harness, observation, "episode:1")
+        dynamic = [item for item in harness.explorer.candidates
+            if str(item.get("_candidate_key", "")).startswith("click:resource:crystal:track-crystal-1")]
+        assert len(dynamic) == 1
+        assert dynamic[0]["action"] == "click"
+        assert dynamic[0]["x"] == .75 and dynamic[0]["y"] == .4
+        index, rationale = harness.explorer._select(
+            "ctx|objective=primary|lifecycle=active", force_explore=False)
+        chosen = harness.explorer.candidates[index]
+        assert chosen["_candidate_key"] == dynamic[0]["_candidate_key"]
+        assert "entity-candidate coverage" in rationale
+
+    asyncio.run(run())
+
+
+def test_delayed_entity_discovery_keeps_template_and_rebases_stale_search_region():
+    from harnesses.cpu.tracking import VisualEntityDescription
+    from harnesses.hybrid import _broaden_stale_entity_search_regions
+
+    description = VisualEntityDescription("player", "player", min_area=20,
+        recognition_method="template", template_screenshot="frame.png",
+        template_region=(.3, .4, .05, .06), region=(.3, .4, .05, .06))
+    fresh, age, stale = _broaden_stale_entity_search_regions([description],
+        source_capture_timestamp_s=10.0, registered_at_monotonic_s=10.3)
+    assert age == pytest.approx(.3)
+    assert not stale and fresh[0].region == description.region
+
+    delayed, age, stale = _broaden_stale_entity_search_regions([description],
+        source_capture_timestamp_s=10.0, registered_at_monotonic_s=37.0)
+    assert age == pytest.approx(27.0)
+    assert stale and delayed[0].region is None
+    assert delayed[0].template_screenshot == description.template_screenshot
+    assert delayed[0].template_region == description.template_region
 
 
 def test_v83_minimal_profile_routes_mechanics_from_its_own_action_loop_events():
@@ -874,6 +986,45 @@ def test_detector_health_trace_preserves_unreported_search_deltas():
     assert sum(row["resumed_slices_delta"] for row in payloads) == tracker.processing_stats["resumed_slices"]
     assert payloads[-1]["searches_started_total"] == 1
     assert payloads[-1]["completed_searches_total"] == 1
+
+
+def test_entity_tracking_evidence_uses_source_frame_and_missing_frame():
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    class Writer:
+        def emit(self, *_args, **_kwargs):
+            pass
+
+    source = SimpleNamespace(episode_id="ep", frame_id=10,
+        captured_at_monotonic_s=1.0, compressed_rgb=b"source")
+    observation = SimpleNamespace(episode_id="ep", frame_id=11,
+        captured_at_monotonic_s=1.1, compressed_rgb=b"later")
+    missing = SimpleNamespace(episode_id="ep", frame_id=12,
+        captured_at_monotonic_s=1.2, compressed_rgb=b"missing")
+    retained = []
+    track = SimpleNamespace(entity_type="player", track_id="p:1",
+        missed_observations=0, last_timestamp_s=1.0, confidence=.9,
+        centroid=(5.0, 6.0), bbox=(1.0, 2.0, 9.0, 10.0),
+        last_frame_id=10, last_observation_id="obs:10")
+    harness = SimpleNamespace(trace_writer=Writer(), _entity_track_event_state={},
+        _entity_detector_revisions={"player": "rev"},
+        visual_entity_descriptions=[SimpleNamespace(entity_type="player", semantic_role="player")],
+        _entity_source_frame_cache={("ep", "10"): source},
+        _retain_entity_evidence_frame=lambda frame, reason: retained.append((frame.frame_id, reason)))
+
+    HybridHarness._record_entity_track_transitions(harness, "player", frame=observation,
+        tracker=None, tracks=[track], image_size=(20, 20), viewport_size=(20, 20),
+        scene_id="scene")
+    assert retained == [(10, "entity_tracking_source:appeared:player")]
+
+    HybridHarness._record_entity_track_transitions(harness, "player", frame=missing,
+        tracker=None, tracks=[], image_size=(20, 20), viewport_size=(20, 20),
+        scene_id="scene")
+    assert retained[-2:] == [
+        (10, "entity_tracking_source:missing:player"),
+        (12, "entity_tracking_absence:missing:player"),
+    ]
 
 
 def test_detector_health_trace_includes_bounded_viewport_track_provenance():

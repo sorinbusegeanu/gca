@@ -55,6 +55,29 @@ def test_color_roi_expands_to_full_frame_and_reacquires_same_moving_identity():
     assert returned.centroid[0] > moved.centroid[0]
 
 
+def test_unique_strong_player_match_preserves_identity_after_fast_reacquisition():
+    """A missed frame and fast displacement must not manufacture a new player ID."""
+    from harnesses.cpu.perception import VisualComponent
+    from harnesses.cpu.tracking import VisualTrack
+
+    description = VisualEntityDescription("player", "player",
+        recognition_method="template", template_threshold=.8)
+    tracker = ObjectTracker(max_distance=32, max_missed=8)
+    prior = VisualTrack("player-stable", "player", "player", (8, 8, 18, 18),
+        (13.0, 13.0), (0.0, 0.0), .9, "frame-1", 10.0,
+        missed_observations=1, last_frame_id=1)
+    tracker.tracks[prior.track_id] = prior
+
+    returned = tracker._associate([VisualComponent(100, (120, 40, 130, 50),
+        (125.0, 45.0), .91, (120, 40))], description,
+        "frame-2", 10.2, frame_id=2)
+
+    assert len(returned) == 1
+    assert returned[0].track_id == prior.track_id
+    assert returned[0].centroid == (125.0, 45.0)
+    assert returned[0].last_frame_id == 2
+
+
 def test_component_roi_fallback_keeps_source_provenance():
     description = VisualEntityDescription("orb", "target",
         ({"lower": [240, 0, 0], "upper": [255, 20, 20]},),
@@ -609,7 +632,8 @@ def test_resumed_local_template_search_keeps_source_frame_roi_and_offset(tmp_pat
     tracker.tracks[first[0].track_id].velocity = (15.0, 0.0)
     monkeypatch.setattr(ObjectTracker, "_template_matches",
         staticmethod(lambda image, description, offset_x, offset_y, deadline_s=None,
-                     progress=None, source_processing_size=None: []))
+                     progress=None, source_processing_size=None,
+                     template_source_cache=None: []))
     tracker.update(source, description, observation_id="source-search",
         timestamp_s=1.2, scene_id="scene", frame_id=2)
     progress = tracker._template_progress.get("core")
@@ -909,7 +933,7 @@ def test_player_discovery_may_distinguish_a_real_entity_from_the_cursor(tmp_path
         "min_area": 10, "max_area": 300, "applicability": {"lifecycle_states": ["active"]},
         "template_region": [.3, .4, .1, .15]}
     grounded = {**common, "entity_type": "core_bot",
-        "visual_evidence": "Silver Core bot, distinct from the cursor marker near the bottom."}
+        "visual_evidence": "The controlled player is the silver Core bot, distinct from the cursor marker near the bottom."}
     cursor_claim = {**common, "entity_type": "cursor_player",
         "visual_evidence": "The cursor marker represents the player."}
     harness = SimpleNamespace(metrics={})
@@ -919,8 +943,8 @@ def test_player_discovery_may_distinguish_a_real_entity_from_the_cursor(tmp_path
     assert harness.metrics["visual_entity_validation_errors"][0]["entity_index"] == 1
 
 
-def test_r10_player_responses_validate_and_track_on_their_original_frames():
-    """R10 is a visual regression fixture; production validation stays generic."""
+def test_r10_appearance_only_player_responses_are_rejected_on_original_frames():
+    """R10 appearance-only claims must not promote unrelated units to player tracks."""
     import json
     from pathlib import Path
     from harnesses.hybrid import HybridHarness
@@ -951,19 +975,10 @@ def test_r10_player_responses_validate_and_track_on_their_original_frames():
         accepted = harness._validate_visual_entity_discovery(
             players, observation_id=observation_id, source_screenshot=str(screenshot),
             source_pointer_normalized=pointer)
-        assert len(accepted) == 1
-        harness.configure_visual_entities(accepted)
-        assert harness.visual_entity_descriptions[0].entity_type == players[0]["entity_type"]
-        assert "player" not in harness._missing_entity_discovery_roles()
-        tracker = ObjectTracker()
-        frame = Image.open(screenshot).convert("RGB")
-        tracks = tracker.update(frame, accepted[0], observation_id=observation_id,
-            timestamp_s=float(frame_id), scene_id=accepted[0].applicable_scenes[0])
-        current = [track for track in tracks if track.missed_observations == 0]
-        assert current
-        assert min(((track.centroid[0] - expected[0]) ** 2 +
-                    (track.centroid[1] - expected[1]) ** 2) ** .5
-                   for track in current) < 12
+        assert accepted == []
+        assert harness.metrics["visual_entity_validation_errors"][-1]["reason"].startswith(
+            "player evidence describes appearance")
+        assert "player" in harness._missing_entity_discovery_roles()
 
 
 def test_r10_frame_552_source_grounded_definition_detects_and_absences_remain_absent():
@@ -975,7 +990,7 @@ def test_r10_frame_552_source_grounded_definition_detects_and_absences_remain_ab
     source = screenshots / "frame_00000552.jpg"
     raw = {"entity_type": "visible_unit", "semantic_role": "player",
         "source_observation_id": "r10:552",
-        "visual_evidence": "Round silver-blue physical unit with a yellow center, away from the cursor marker.",
+        "visual_evidence": "The public controls identify this round silver-blue unit with a yellow center as the player-controlled avatar, away from the cursor marker.",
         "search_region": [.61, .60, .07, .09], "recognition_method": "template",
         "template_region": [.630, .619, .024, .042], "template_threshold": .9,
         "min_area": 900, "max_area": 2600,
@@ -1015,7 +1030,7 @@ def test_template_discovery_normalizes_area_bounds_to_include_the_template_crop(
     draw.ellipse((34, 18, 45, 29), fill=(230, 200, 60))
     image.save(path)
     raw = {"entity_type": "core", "semantic_role": "player",
-        "source_observation_id": "obs:7", "visual_evidence": "Blue robot on the path",
+        "source_observation_id": "obs:7", "visual_evidence": "The public controls identify the blue robot on the path as the controllable player character",
         "search_region": [.3, .2, .2, .2], "recognition_method": "template",
         "template_region": [.3, .2, .2, .2], "min_area": 20, "max_area": 100,
         "applicability": {"lifecycle_states": ["active"]}}
@@ -1035,7 +1050,11 @@ def test_player_discovery_rejects_not_visible_and_cursor_grounding(tmp_path):
     from harnesses.hybrid import HybridHarness
 
     path = tmp_path / "frame.png"
-    Image.new("RGB", (100, 80), "black").save(path)
+    image = Image.new("RGB", (100, 80), "black")
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((32, 34, 39, 41), fill=(180, 210, 225))
+    draw.ellipse((34, 36, 37, 39), fill=(245, 220, 80))
+    image.save(path)
     common = {"entity_type": "core", "semantic_role": "player",
         "source_observation_id": "obs", "search_region": [.34, .87, .2, .027],
         "recognition_method": "color", "min_area": 2, "max_area": 100,
@@ -1059,8 +1078,9 @@ def test_player_discovery_rejects_not_visible_and_cursor_grounding(tmp_path):
         source_pointer_normalized=(.5, .75))
     assert ambiguous == []
     grounded = HybridHarness._validate_visual_entity_discovery(harness,
-        [{**common, "search_region": [.5, .5, .1, .1],
-          "visual_evidence": "A small silver-blue Core robot is visible against the grass."}],
+        [{**common, "search_region": [.3, .4, .15, .15],
+          "recognition_method": "template", "template_region": [.32, .425, .08, .1],
+          "visual_evidence": "The public controls identify the small silver-blue Core robot against the grass as the controllable player."}],
         observation_id="obs", source_screenshot=str(path),
         source_pointer_normalized=(.5, .85))
     assert len(grounded) == 1
@@ -1075,7 +1095,9 @@ def test_targeted_player_discovery_does_not_reset_healthy_actionable_definition(
         region=(.1, .1, .2, .2))
     harness.visual_entity_descriptions = [existing]
     player = VisualEntityDescription("core", "player", min_area=5,
-        region=(.4, .4, .1, .1))
+        region=(.4, .4, .1, .1), recognition_method="template",
+        template_screenshot="source.jpg", template_region=(.42, .42, .04, .04),
+        source_observation_id="o1", evidence="visible player-controlled entity")
     replacement = VisualEntityDescription("stone", "target", min_area=10,
         region=(.3, .3, .2, .2))
     result = HybridHarness._preserve_satisfied_entity_definitions(
@@ -1092,7 +1114,8 @@ def test_entity_refinement_distinguishes_temporary_invisibility_from_failure():
     color = ({"lower": [0, 150, 0], "upper": [80, 255, 80]},)
     player = VisualEntityDescription("avatar", "player", color_ranges=color,
         region=(.2, .2, .1, .1), evidence="visible controlled entity",
-        source_observation_id="o1")
+        source_observation_id="o1", recognition_method="template",
+        template_screenshot="source.jpg", template_region=(.22, .22, .04, .04))
     target = VisualEntityDescription("object", "target", color_ranges=color,
         region=(.4, .2, .1, .1), evidence="visible actionable object",
         source_observation_id="o1")
@@ -1120,7 +1143,8 @@ def test_successfully_tracked_entity_is_not_refined_due_to_later_invisibility():
     color = ({"lower": [0, 150, 0], "upper": [80, 255, 80]},)
     player = VisualEntityDescription("avatar", "player", color_ranges=color,
         region=(.2, .2, .1, .1), evidence="visible controlled entity",
-        source_observation_id="o1")
+        source_observation_id="o1", recognition_method="template",
+        template_screenshot="source.jpg", template_region=(.22, .22, .04, .04))
     target = VisualEntityDescription("object", "target", color_ranges=color,
         region=(.4, .2, .1, .1), evidence="visible actionable object",
         source_observation_id="o1")
@@ -1392,3 +1416,71 @@ def test_resumed_and_expired_detector_work_is_accounted_once():
     assert stats["expired_searches"] == 1
     assert stats["completed_searches"] == 1
     assert stats["processing_seconds"] >= stats["last_processing_seconds"]
+
+
+def test_template_source_is_retained_across_path_eviction_and_track_identity(tmp_path):
+    """A long-lived detector must not depend on its discovery screenshot path."""
+    template = Image.new("RGB", (12, 12), "black")
+    draw = ImageDraw.Draw(template)
+    draw.rectangle((1, 1, 10, 10), fill=(30, 100, 220))
+    draw.point((5, 5), fill="white")
+    source = Image.new("RGB", (80, 48), "black")
+    source.paste(template, (20, 16))
+    source_path = tmp_path / "discovery.png"
+    source.save(source_path)
+    description = VisualEntityDescription("player", "player", min_area=30,
+        recognition_method="template", template_screenshot=str(source_path),
+        template_region=(.25, 1/3, .15, .25), template_threshold=.90)
+    tracker = ObjectTracker(max_distance=32, max_missed=3)
+
+    def viewport(x: int):
+        frame = Image.new("RGB", (80, 48), "black")
+        frame.paste(template, (x, 16))
+        return frame
+
+    first = tracker.update(viewport(22), description, observation_id="discover-1",
+        timestamp_s=1.0, scene_id="scene", frame_id=10)
+    assert first
+    original_id = first[0].track_id
+    source_path.unlink()
+    moved = tracker.update(viewport(25), description, observation_id="discover-2",
+        timestamp_s=1.1, scene_id="scene", frame_id=11)
+    assert moved and moved[0].track_id == original_id
+    assert moved[0].centroid[0] > first[0].centroid[0]
+    assert tracker.last_search_diagnostics["outcome"] == "detected"
+
+
+def test_r7_core_reacquires_after_global_match_score_falls_above_discovered_threshold():
+    """Replay exact R7 frames where the player remained visible after misses."""
+    from pathlib import Path
+    import time
+
+    evidence = (Path(__file__).resolve().parents[1] / "data/experiments/V1" /
+        "F07-20261205-perception-opencv-r7/episodes/"
+        "F07-20261205-perception-opencv-r7_r01_cavebots/evidence")
+    description = VisualEntityDescription("core", "player", min_area=300,
+        max_area=1800, region=(.49, .45, .055, .09), shape="roundish",
+        recognition_method="template",
+        template_screenshot=str(evidence / "frame_00000512.jpg"),
+        template_region=(.502, .484, .025, .037), template_threshold=.72)
+    tracker = ObjectTracker(max_distance=64, max_missed=8)
+    timestamps = {512: 384501.4569737911, 979: 384524.8240580559,
+        1135: 384532.6275975704, 1183: 384535.0224471092}
+    observed = {}
+    for frame_id in (512, 979, 1135, 1183):
+        with Image.open(evidence / f"frame_{frame_id:08d}.jpg") as source:
+            frame = source.convert("RGB").resize((683, 384))
+        rows = tracker.update(frame, description,
+            observation_id=f"r7:{frame_id}", timestamp_s=timestamps[frame_id],
+            scene_id="r7:scene", frame_id=frame_id,
+            deadline_s=time.perf_counter() + 1.0)
+        fresh = next((row for row in rows if row.missed_observations == 0), None)
+        if fresh:
+            observed[frame_id] = fresh
+    assert 512 in observed and 1183 in observed
+    # The intervening sampled frames show the same object hidden by the scene;
+    # the last frame makes it visible at its original screen location again.
+    assert observed[1183].track_id == observed[512].track_id
+    assert abs(observed[1183].centroid[0] - 146.5) <= 3
+    assert abs(observed[1183].centroid[1] - 181.0) <= 3
+    assert tracker.last_search_diagnostics["match_threshold"] == .72

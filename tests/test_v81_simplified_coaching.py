@@ -514,15 +514,17 @@ def test_eligible_request_wait_ages_while_inference_is_running(monkeypatch):
     assert now[0] - first_eligible_at == 25.0
     harness.visual_entity_descriptions = [
         SimpleNamespace(entity_type="avatar", semantic_role="player",
-            evidence="Controllable blue character", source_observation_id="ep:1",
-            recognition_method="edges", region=(.1, .1, .2, .2)),
+            evidence="The blue character is the player-controlled avatar", source_observation_id="ep:1",
+            recognition_method="template", template_region=(.1, .1, .04, .04),
+            template_screenshot="frame.jpg", region=(.1, .1, .2, .2)),
         SimpleNamespace(entity_type="ore", semantic_role="resource",
-            evidence="Visible red crystal")]
+            evidence="Visible red crystal", source_observation_id="ep:1")]
+    harness._entity_discovery_last_request_s = now[0] + 1.0
     now[0] += 1.0
     harness._refresh_strategic_request_eligibility(first_observation)
     assert "entity_discovery" not in harness._strategic_request_eligible_since
     harness.visual_entity_descriptions.clear()
-    now[0] += 2.0
+    now[0] += 10.0
     harness._refresh_strategic_request_eligibility(first_observation)
     assert harness._strategic_request_eligible_since["entity_discovery"] == now[0]
 
@@ -605,8 +607,9 @@ def test_entity_discovery_requires_active_lifecycle_and_both_required_roles(monk
 
     harness.visual_entity_descriptions = [SimpleNamespace(entity_type="avatar",
         semantic_role="player", evidence="Controllable character",
-        source_observation_id="ep:1", recognition_method="edges",
-        region=(.1, .1, .2, .2))]
+            source_observation_id="ep:1", recognition_method="template",
+        region=(.1, .1, .2, .2), template_region=(.1, .1, .04, .04),
+        template_screenshot="frame.jpg")]
     assert harness._visual_entity_refinement_due()
     assert harness._missing_entity_discovery_roles() == ["actionable"]
     harness.visual_entity_descriptions.append(SimpleNamespace(entity_type="crystal",
@@ -623,7 +626,9 @@ def test_partial_entity_discovery_preserves_accepted_definitions_for_retry():
         capabilities={"entity_discovery": True, "entity_tracking": False})
     player = VisualEntityDescription("avatar", "player", min_area=4,
         source_observation_id="ep:1", region=(.1, .1, .2, .2),
-        recognition_method="edges", max_area=500, evidence="Controllable blue character")
+        recognition_method="template", template_screenshot="frame.jpg",
+        template_region=(.1, .1, .04, .04), max_area=500,
+        evidence="Controllable blue character")
     resource = VisualEntityDescription("crystal", "resource", min_area=4,
         source_observation_id="ep:2", region=(.2, .2, .2, .2),
         recognition_method="edges", max_area=500, evidence="Visible crystal")
@@ -663,7 +668,7 @@ def test_entity_discovery_rejects_player_template_over_known_source_pointer(tmp_
     screenshot_path = tmp_path / "frame.png"
     screenshot.save(screenshot_path)
     raw = {"entity_type": "core", "semantic_role": "player", "source_observation_id": "ep:2",
-        "visual_evidence": "Distinct blue Core structure with a visible round body",
+        "visual_evidence": "Distinct blue Core structure controlled by the player, with a visible round body",
         "recognition_method": "template", "search_region": [.4, .4, .2, .2],
         "template_region": [.4, .4, .2, .2], "min_area": 4, "max_area": 500,
         "applicability": {"lifecycle_states": ["active"]}}

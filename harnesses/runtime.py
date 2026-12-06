@@ -63,6 +63,9 @@ class StrategicRequest:
     objective: str
     source_scene_hash: str | None = None
     source_scene_id: str | None = None
+    source_frame_id: int | str | None = None
+    source_capture_timestamp_monotonic_s: float | None = None
+    source_capture_timestamp_uncertain: bool = False
     candidate_ids: tuple[str, ...] = ()
     # Host-only provenance path; never serialized to model/controller context.
     source_screenshot_path: str | None = None

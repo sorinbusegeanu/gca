@@ -133,6 +133,48 @@ def test_action_space_reserves_mouse_trials_when_keyboard_combinations_are_large
                for action in actions)
 
 
+def test_entity_candidates_get_reserved_slots_without_losing_primitive_controls() -> None:
+    async def run() -> None:
+        explorer = AdaptiveExplorer(ExplorerConfig(max_actions=32))
+        await explorer.activate(_context())
+        assert len(explorer._base_candidates) == explorer.config.max_actions
+
+        explorer.update_visual_candidates([{
+            "track_id": "resource-track-17",
+            "entity_type": "crystal",
+            "semantic_role": "resource",
+            "centroid": (960.0, 300.0),
+            "confidence": .95,
+            "missed_observations": 0,
+            "captured_at_monotonic_s": 100.0,
+            "episode_id": "test",
+            "scene_id": "scene-a",
+        }], timestamp_s=100.1, scene_id="scene-a", generate_candidates=True)
+
+        candidates = explorer.action_candidates()
+        dynamic = [row for row in candidates
+                   if row["id"] == "action:semantic:click:resource:crystal:resource-track-17"]
+        assert len(explorer.candidates) <= explorer.config.max_actions
+        assert len(dynamic) == 1
+        assert dynamic[0]["action"] == {
+            "action": "click", "x": .75, "y": 300 / 720,
+            "coordinate_space": "normalized",
+        }
+        base_actions = [row["action"] for row in candidates if not row["id"].startswith("action:semantic:")]
+        assert all(any(action.get("action") == "set_keys" and action.get("keys") == [key]
+                       for action in base_actions)
+                   for key in ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"))
+        assert all(any(action.get("action") == family for action in base_actions)
+                   for family in ("click", "click_hold", "mouse_move"))
+        selected_index, rationale = explorer._select(
+            "ctx|objective=collect|lifecycle=active", force_explore=False)
+        selected_id = explorer._action_id(selected_index, explorer.candidates[selected_index])
+        assert selected_id == dynamic[0]["id"]
+        assert "entity-candidate coverage" in rationale
+
+    asyncio.run(run())
+
+
 def test_seeded_ucb_controller_is_reproducible_and_learns(tmp_path: Path) -> None:
     path = tmp_path / "screen.png"
     _frame(path, 32)

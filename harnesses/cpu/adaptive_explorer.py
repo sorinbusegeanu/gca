@@ -586,9 +586,42 @@ class AdaptiveExplorer:
                 action = {**action, "_candidate_key": behavior_key}
                 prioritized.append((-1, 0.0, action))
         prioritized.sort(key=lambda item: (item[0], item[1], item[2]["_candidate_key"]))
-        base = self._base_candidates[:max(0, self.config.max_actions)]
-        dynamic_capacity = max(0, self.config.max_actions - len(base))
-        dynamic = [item[2] for item in prioritized[:max(0, min(max_dynamic, dynamic_capacity))]]
+        max_actions = max(0, self.config.max_actions)
+        base_candidates = self._base_candidates[:max_actions]
+        dynamic_limit = max(0, min(max_dynamic, max_actions))
+        dynamic = [item[2] for item in prioritized[:dynamic_limit]] if generate_candidates else []
+
+        # The primitive action space is intentionally full at activation. Reserve
+        # room for grounded entity actions by dropping lower-priority key
+        # combinations first, while retaining primitive controls and representative
+        # mouse interactions. Without this step dynamic_capacity is always zero for
+        # games whose base action space reaches max_actions.
+        if dynamic:
+            dynamic_capacity = min(len(dynamic), max_actions)
+            base_limit = max_actions - dynamic_capacity
+
+            def base_priority(item: dict[str, Any]) -> tuple[int, int]:
+                action = str(item.get("action", ""))
+                keys = item.get("keys")
+                if action == "press_key" or (action == "set_keys" and isinstance(keys, (list, tuple))
+                                              and len(keys) <= 1):
+                    return (0, base_candidates.index(item))
+                if action in {"click", "click_hold", "mouse_move"}:
+                    center = (float(item.get("x", -1)) == .5 and
+                              float(item.get("y", -1)) == .5)
+                    return (1 if center else 2, base_candidates.index(item))
+                if action == "wait":
+                    return (0, base_candidates.index(item))
+                if action == "set_keys" and isinstance(keys, (list, tuple)) and len(keys) > 1:
+                    return (3, base_candidates.index(item))
+                return (2, base_candidates.index(item))
+
+            selected_base = sorted(base_candidates, key=base_priority)[:base_limit]
+            selected_ids = {id(item) for item in selected_base}
+            base = [item for item in base_candidates if id(item) in selected_ids]
+            dynamic = dynamic[:max(0, max_actions - len(base))]
+        else:
+            base = base_candidates
         if generate_candidates:
             self.candidates = [*base, *dynamic]
         else:
@@ -1586,6 +1619,26 @@ class AdaptiveExplorer:
             item["eligible"] = True
         self.last_selection_scores = sorted((dict(item) for item in score_by_id.values()),
             key=lambda item: (item["final_score"], item["candidate_id"]), reverse=True)
+        # Grounded entity actions are a separate capability from primitive
+        # coverage. Give each eligible entity-derived action one physical trial
+        # before primitive coverage can consume the remainder of a short episode.
+        # Physical-dispatch confirmation, rather than proposal, clears this
+        # first-trial priority.
+        entity_candidates = [index for index in eligible
+            if str(self.candidates[index].get("_candidate_key", "")).startswith(
+                ("click:", "approach:", "avoid:")) and
+            self._action_id(index, self.candidates[index]) not in
+                self._physically_dispatched_candidate_ids]
+        if entity_candidates:
+            selected_index = max(entity_candidates, key=lambda index:
+                (score_by_id[self._action_id(index, self.candidates[index])]["final_score"], -index))
+            candidate_id = self._action_id(selected_index, self.candidates[selected_index])
+            self._candidate_contexts[candidate_id] = context
+            for row in self.last_selection_scores:
+                if row["candidate_id"] == candidate_id:
+                    row["rationale"] = "entity-candidate coverage: awaiting confirmed physical trial"
+                    break
+            return selected_index, "entity-candidate coverage: awaiting confirmed physical execution"
         # Give every applicable primitive candidate one real physical execution
         # before score exploitation can repeatedly favor an earlier action.
         # Proposals that never reach the executor do not count as coverage.
