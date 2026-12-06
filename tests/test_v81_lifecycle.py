@@ -388,6 +388,7 @@ def test_continuous_input_evidence_survives_hold_past_discrete_window():
     manager = VisualLifecycleManager(ocr_executable=None)
     manager.state = "uncertain"
     manager._gameplay_activity_scene_id = "scene"
+    manager._evidence_key = (None, None, None, None, "", ("ArrowDown",))
     features = SimpleNamespace(perceptual_hash="f", static=False, difference=.02,
         changed_fraction=.03, motion_x=.4, motion_y=0,
         source_frame_id=1, source_capture_monotonic_s=now + 1.5,
@@ -407,6 +408,7 @@ def test_mouse_button_hold_evidence_survives_discrete_window_then_expires_on_rel
     manager = VisualLifecycleManager(ocr_executable=None)
     manager.state = "uncertain"
     manager._gameplay_activity_scene_id = "scene"
+    manager._evidence_key = (None, None, None, None, "", ("ArrowDown",))
     manager._gameplay_activity_idle_baseline.extend(((.001, .002, 0), (.001, .002, 0)))
     def frame(step, capture, held, events=()):
         features = SimpleNamespace(perceptual_hash=str(step), difference=.02,
@@ -502,7 +504,7 @@ def test_ocr_play_control_region_is_extracted_from_tesseract_word_box(tmp_path, 
     result = lifecycle._ocr_image(image, "tesseract")
     assert str(result) == "PLAY SETTINGS CREDITS"
     assert result.play_region == (.4, .5, .1, 40 / 600)
-    assert calls == 3
+    assert calls == 4
 
 
 @pytest.mark.parametrize(("full_frame_text", "expected_state"), [
@@ -571,7 +573,7 @@ def test_cavebots_captured_title_crop_recovers_play_control_missed_by_full_frame
     assert result.play_region[0] == pytest.approx(.4716, abs=.002)
     assert result.play_region[1] == pytest.approx(.355, abs=.002)
     assert result.play_region[3] == pytest.approx(.0311, abs=.002)
-    assert len(calls) == 3
+    assert len(calls) == 4
 
 
 def test_cavebots_ocr_grounded_play_region_produces_lifecycle_click():
@@ -591,8 +593,16 @@ def test_cavebots_ocr_grounded_play_region_produces_lifecycle_click():
         source_capture_monotonic_s=now, source_timestamp_uncertain=False,
         source_episode_id="ep", source_scene_id="scene")
 
-    decision = manager.observe(observation, features=features, scene_id="scene", allow_mouse=True,
+    first = manager.observe(observation, features=features, scene_id="scene", allow_mouse=True,
         viewport=(1600, 900))
+    assert first.state == "title" and first.action is None
+    observation = replace(_observation(2), captured_at_monotonic_s=now + .2,
+        scene_id="scene", episode_id="ep")
+    features = SimpleNamespace(perceptual_hash="abcd", source_frame_id=1,
+        source_capture_monotonic_s=now + .2, source_timestamp_uncertain=False,
+        source_episode_id="ep", source_scene_id="scene")
+    decision = manager.observe(observation, features=features, scene_id="scene",
+        allow_mouse=True, viewport=(1600, 900))
 
     assert decision.state == "title"
     assert decision.action is not None
@@ -608,6 +618,7 @@ def test_verified_post_dispatch_activity_can_leave_confirmed_title_state():
     manager._awaiting_transition = True
     manager._last_dispatch_monotonic_s = now - .5
     manager._gameplay_activity_scene_id = "scene"
+    manager._evidence_key = (None, None, None, None, "", ("ArrowDown",))
     manager._gameplay_activity_idle_baseline.extend(((.01, .02, .1), (.01, .02, .1)))
     manager._gameplay_activity_dispatches["key:arrowright"] = {
         "control": "key:arrowright", "timestamp_s": now - .5,
@@ -631,6 +642,203 @@ def test_verified_post_dispatch_activity_can_leave_confirmed_title_state():
     assert result is not None
     assert result.state == "active"
     assert any("activity confirmed after dispatched gameplay input" in item
+        for item in result.evidence)
+
+
+def test_title_start_waits_for_two_fresh_input_free_baseline_frames():
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    result = None
+    for frame_id in (1, 2):
+        capture = now + frame_id * .2
+        observation = replace(_observation(frame_id), episode_id="ep",
+            captured_at_monotonic_s=capture, scene_id="scene")
+        features = SimpleNamespace(perceptual_hash=f"{frame_id:04x}",
+            source_frame_id=frame_id, source_capture_monotonic_s=capture,
+            source_timestamp_uncertain=False, source_episode_id="ep",
+            source_scene_id="scene", difference=.001, changed_fraction=.002,
+            motion_x=.0, motion_y=.0)
+        visual = ({"kind": "lifecycle", "label": "title", "confidence": .99,
+            "similarity": .99, "region": (.2, .2, .6, .6),
+            "associated_action": {"action": "press_key", "key": "Space",
+                "duration": .05}, "source_frame_id": frame_id,
+            "source_capture_s": capture, "source_episode_id": "ep",
+            "source_timestamp_uncertain": False},)
+        result = manager.observe(observation, features=features,
+            visual_matches=visual, scene_id="scene", allowed_keys=("Space",))
+        if frame_id == 1:
+            assert result.action is None
+            assert manager._gameplay_activity_idle_baseline
+
+    assert result is not None and result.action is not None
+    assert result.action["key"] == "Space"
+    assert len(manager._gameplay_activity_idle_baseline) >= 2
+
+
+def test_unclassified_public_start_screen_establishes_provenanced_baseline_before_input():
+    from harnesses.cpu.visual import VisualFeatureExtractor
+
+    source = Path(__file__).parent / "fixtures/lifecycle/blarglike_loading.jpg"
+    assert source.is_file()
+    extractor = VisualFeatureExtractor()
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    result = None
+    for frame_id in (1, 2):
+        capture = now + frame_id * .2
+        feature = extractor.extract(source)
+        feature = replace(feature, source_frame_id=frame_id,
+            source_capture_monotonic_s=capture, source_timestamp_uncertain=False,
+            source_episode_id="ep", source_scene_id="scene")
+        observation = replace(_observation(frame_id), episode_id="ep",
+            captured_at_monotonic_s=capture, scene_id="scene")
+        result = manager.observe(observation, features=feature, scene_id="scene",
+            public_instructions="Press any key to begin.", allowed_keys=("r", "ArrowDown"))
+        assert manager._lifecycle_start_reference_hash == feature.perceptual_hash
+        if frame_id == 1:
+            assert result.action is None
+
+    assert result is not None and result.state == "title"
+    assert result.action is not None
+    assert len(manager._gameplay_activity_idle_baseline) >= 2
+
+
+def test_blarglike_captured_loading_to_playfield_frames_confirm_static_gameplay():
+    from harnesses.cpu.visual import VisualFeatureExtractor
+
+    fixture = Path(__file__).parent / "fixtures/lifecycle"
+    loading = fixture / "blarglike_loading.jpg"
+    playfield = fixture / "blarglike_playfield.jpg"
+    assert loading.is_file() and playfield.is_file()
+    extractor = VisualFeatureExtractor()
+    source_features = extractor.extract(loading)
+    active_features = extractor.extract(playfield)
+    assert source_features.perceptual_hash != active_features.perceptual_hash
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    manager._attempts = 1
+    manager._last_dispatch_monotonic_s = now - .4
+    manager._gameplay_activity_scene_id = "scene"
+    manager._evidence_key = (None, None, None, None, "", ("ArrowDown",))
+    manager._lifecycle_start_reference_hash = source_features.perceptual_hash
+    manager._lifecycle_start_reference_capture_s = now - .5
+    manager._lifecycle_start_episode_id = "ep"
+    manager._lifecycle_start_scene_id = "scene"
+
+    result = None
+    for frame_id in (3, 4):
+        capture = now + frame_id * .2
+        features = replace(active_features, source_frame_id=frame_id,
+            source_capture_monotonic_s=capture, source_timestamp_uncertain=False,
+            source_episode_id="ep", source_scene_id="scene")
+        observation = replace(_observation(frame_id), episode_id="ep",
+            captured_at_monotonic_s=capture, scene_id="scene")
+        result = manager.observe(observation, features=features, scene_id="scene",
+            allowed_keys=("ArrowDown",))
+
+    assert result is not None and result.state == "active"
+    assert any("distinct post-dispatch playfield frames differ from the title source" in item
+        for item in result.evidence)
+
+
+def test_captured_blarglike_loading_frame_is_recognized_by_center_ocr():
+    import shutil
+    import harnesses.lifecycle as lifecycle
+
+    source = Path(__file__).parent / "fixtures/lifecycle/blarglike_loading.jpg"
+    executable = shutil.which("tesseract") or "/home/zodrak/.local/bin/tesseract"
+    if not Path(executable).is_file():
+        pytest.skip("local Tesseract is unavailable")
+    assert lifecycle.VisualLifecycleManager.classify_text(
+        lifecycle._ocr_image(source, executable)) == "loading"
+
+
+def test_async_ocr_with_matching_source_frame_remains_actionable_within_processing_window():
+    from harnesses.lifecycle import _OcrResult
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager._gameplay_activity_scene_id = "scene"
+    manager._gameplay_activity_idle_baseline.extend(((0.0, 0.0, 0.0),) * 2)
+    text = "PLAY SETTINGS CREDITS"
+    manager._text = text
+    manager._text_source = _OcrResult(text, "ep:1", 1, now - .6, False,
+        .2, "scene", "abcd", "ep", None, (.45, .35, .1, .03), None, True)
+    observation = replace(_observation(2), captured_at_monotonic_s=now,
+        scene_id="scene")
+    decision = manager.observe(observation, features=SimpleNamespace(
+        perceptual_hash="abcd", source_frame_id=2,
+        source_capture_monotonic_s=now, source_timestamp_uncertain=False,
+        source_episode_id="ep", source_scene_id="scene"), scene_id="scene",
+        allowed_keys=("Space",))
+
+    assert decision.state == "title"
+    assert decision.action is not None
+
+
+def test_distinct_post_start_playfield_frames_confirm_gameplay_without_hud_ocr():
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    manager._awaiting_transition = True
+    manager._attempts = 1
+    manager._last_dispatch_monotonic_s = now - .1
+    manager._gameplay_activity_scene_id = "scene"
+    manager._evidence_key = (None, None, None, None, "", ("ArrowDown",))
+    manager._lifecycle_start_reference_hash = "0000000000000000"
+    manager._lifecycle_start_reference_capture_s = now - .2
+    manager._lifecycle_start_episode_id = "ep"
+    manager._lifecycle_start_scene_id = "scene"
+
+    result = None
+    for frame_id in (3, 4):
+        capture = now + frame_id * .2
+        observation = replace(_observation(frame_id), episode_id="ep",
+            captured_at_monotonic_s=capture, scene_id="scene")
+        features = SimpleNamespace(perceptual_hash="ffffffffffffffff",
+            source_frame_id=frame_id, source_capture_monotonic_s=capture,
+            source_timestamp_uncertain=False, source_episode_id="ep",
+            source_scene_id="scene", difference=.08, changed_fraction=.12,
+            motion_x=.0, motion_y=.0)
+        result = manager.observe(observation, features=features, scene_id="scene",
+            allowed_keys=("ArrowDown",))
+
+    assert result is not None and result.state == "active"
+    assert any("distinct post-dispatch playfield frames differ from the title source" in item
+        for item in result.evidence)
+
+
+def test_stable_playfield_frames_confirm_transition_after_input_driven_screen_change():
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    manager._attempts = 1
+    manager._last_dispatch_monotonic_s = now - .1
+    manager._gameplay_activity_scene_id = "scene"
+    manager._evidence_key = (None, None, None, None, "", ("ArrowDown",))
+    manager._lifecycle_start_reference_hash = "0000000000000000"
+    manager._lifecycle_start_reference_capture_s = now - .2
+    manager._lifecycle_start_episode_id = "ep"
+    manager._lifecycle_start_scene_id = "scene"
+
+    result = None
+    for frame_id in (3, 4):
+        capture = now + frame_id * .2
+        observation = replace(_observation(frame_id), episode_id="ep",
+            captured_at_monotonic_s=capture, scene_id="scene")
+        features = SimpleNamespace(perceptual_hash="ffffffffffffffff",
+            source_frame_id=frame_id, source_capture_monotonic_s=capture,
+            source_timestamp_uncertain=False, source_episode_id="ep",
+            source_scene_id="scene", difference=0.0, changed_fraction=0.0,
+            motion_x=0.0, motion_y=0.0)
+        result = manager.observe(observation, features=features, scene_id="scene",
+            allowed_keys=("ArrowDown",))
+
+    assert result is not None and result.state == "active"
+    assert any("distinct post-dispatch playfield frames differ from the title source" in item
         for item in result.evidence)
 
 
@@ -701,6 +909,7 @@ def test_generic_activity_does_not_override_established_title_or_credits_menu():
     manager = VisualLifecycleManager(ocr_executable=None)
     manager.state = "title"
     manager._gameplay_activity_scene_id = "scene"
+    manager._evidence_key = (None, None, None, None, "", ("ArrowDown",))
     manager._gameplay_activity_streak = 1
     manager._gameplay_activity_idle_baseline.extend(((.001, .002, 0), (.001, .002, 0)))
     manager._last_dispatch_monotonic_s = now - .1
@@ -765,6 +974,7 @@ def test_source_grounded_numeric_indicator_requires_observed_gameplay_change(cha
     manager = VisualLifecycleManager(ocr_executable=None)
     manager.state = "uncertain"
     manager._gameplay_activity_scene_id = "scene"
+    manager._evidence_key = (None, None, None, None, "", ("ArrowDown",))
     manager._text = ""
     manager._text_source = _OcrResult("", "ep:1", 1, now - .05, False, .2,
         "scene", "abcd", "ep", "frame.jpg", None,
@@ -833,6 +1043,7 @@ def test_low_motion_activity_below_old_idle_threshold_is_confirmed_after_input()
     manager = VisualLifecycleManager(ocr_executable=None)
     manager.state = "uncertain"
     manager._gameplay_activity_scene_id = "scene"
+    manager._evidence_key = (None, None, None, None, "", ("ArrowDown",))
     manager._gameplay_activity_idle_baseline.extend(((.001, .003, .01), (.001, .003, .01)))
     result = None
     for index in (1, 2):

@@ -36,7 +36,9 @@ _LOADING = re.compile(r"\b(loading|please wait|connecting|starting|preparing)\b"
 _ACTIVE_HUD = re.compile(r"\b(?:score|health|lives?|battery|energy|floor|level)\s*[:#]?\s*\d+", re.I)
 _REJECTION = re.compile(r"\b(can't|cannot|invalid|not allowed|can't use|cannot use|blocked|no space|can't dig|cannot dig|failed interaction)\b", re.I)
 _PRESS_KEY = re.compile(r"\bpress\s+(space(?:bar)?|enter|return|escape|esc|[a-z])\b", re.I)
-_KEY_START = re.compile(_PRESS_KEY.pattern + r"\s+to\s+(?:start|begin|play)\b", re.I)
+_KEY_START = re.compile(
+    r"\bpress\s+(any\s+key|space(?:bar)?|enter|return|escape|esc|[a-z])"
+    r"\s+to\s+(?:start|begin|play)\b", re.I)
 _CLICK_START = re.compile(r"\b(click|tap)\b.{0,30}\b(start|begin|play|continue)\b", re.I)
 LIFECYCLE_LABELS = ("title", "overlay", "loading", "active", "failure", "success", "recovery", "uncertain")
 LIFECYCLE_ALIASES = {"active gameplay": "active", "active_gameplay": "active",
@@ -447,9 +449,16 @@ def _ocr_image(path: Any, executable: str) -> str:
     full_frame.thumbnail((800, 800), Image.Resampling.LANCZOS)
     full_buffer = BytesIO()
     full_frame.save(full_buffer, format="PNG", optimize=False)
+    center = source.crop((round(width * .2), round(height * .25),
+        round(width * .8), round(height * .75)))
+    center = ImageEnhance.Contrast(ImageOps.grayscale(center).resize(
+        (max(1, center.width * 3), max(1, center.height * 3)),
+        Image.Resampling.LANCZOS)).enhance(3.0)
+    center_buffer = BytesIO()
+    center.save(center_buffer, format="PNG", optimize=False)
     fast_hud_text = ""
     full_frame_scan_complete = False
-    hud_result = full_result = None
+    hud_result = full_result = center_result = None
     def run_ocr(payload: bytes, psm: str, timeout: float):
         try:
             return subprocess.run([executable, "stdin", "stdout", "--psm", psm],
@@ -457,15 +466,20 @@ def _ocr_image(path: Any, executable: str) -> str:
                 timeout=timeout, check=False)
         except (OSError, subprocess.TimeoutExpired):
             return None
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="lifecycle-ocr") as pool:
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="lifecycle-ocr") as pool:
         hud_future = pool.submit(run_ocr, hud_buffer.getvalue(), "6", .75)
         full_future = pool.submit(run_ocr, full_buffer.getvalue(), "11", 1.5)
+        center_future = pool.submit(run_ocr, center_buffer.getvalue(), "6", .8)
         try:
             hud_result = hud_future.result(timeout=1.0)
         except FutureTimeout:
             pass
         try:
             full_result = full_future.result(timeout=2.0)
+        except FutureTimeout:
+            pass
+        try:
+            center_result = center_future.result(timeout=.9)
         except FutureTimeout:
             pass
     if hud_result is not None:
@@ -484,6 +498,9 @@ def _ocr_image(path: Any, executable: str) -> str:
         text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output
     else:
         text = ""
+    center_text = (center_result.stdout.decode("utf-8", errors="replace")
+        if center_result is not None and isinstance(center_result.stdout, bytes) else
+        center_result.stdout if center_result is not None else "")
     # Recover compact menu labels from their source pixels. The resized sparse
     # scan often drops small pixel-font controls even when the full title is
     # readable, so inspect the central menu area independently and map its
@@ -534,8 +551,15 @@ def _ocr_image(path: Any, executable: str) -> str:
         menu_crop_text = ""
     localized_menu_text = (menu_crop_text if play_region and
                            not _PLAY_MENU.search(text) else "")
-    combined_text = "\n".join(item for item in
+    base_text = "\n".join(item for item in
         (fast_hud_text, text, localized_menu_text) if item)
+    # Restrict the extra OCR pass to lifecycle cues, and use it only when the
+    # existing OCR paths did not already classify the source frame. This keeps
+    # noisy center-board OCR from overriding clear menu or HUD evidence.
+    center_cues = ([pattern.search(center_text).group(0) for pattern in
+        (_SUCCESS, _FAIL, _START, _OVERLAY, _LOADING) if pattern.search(center_text)]
+        if not VisualLifecycleManager.classify_text(base_text) else [])
+    combined_text = "\n".join(item for item in (*base_text.splitlines(), *center_cues) if item)
     # Numeric indicators are localized from source-frame glyph components,
     # rather than from a presumed HUD location. Do this only after the full
     # frame scan, and skip menus, overlays and already-labeled HUDs. This keeps
@@ -780,7 +804,11 @@ class VisualLifecycleManager:
     RETRY_BACKOFF_S = 1.0
     TRANSITION_GRACE_S = 1.0
     OCR_MAX_AGE_S = 2.0
-    OCR_CURRENT_MAX_AGE_S = 0.45
+    # Source-frame OCR runs asynchronously and may take several 200 ms
+    # observation periods. A slightly wider window is safe because the caller
+    # also requires a same-scene, same-episode frame with a near-identical
+    # perceptual hash before applying a result.
+    OCR_CURRENT_MAX_AGE_S = 0.75
     OCR_STARTUP_WINDOW_S = 5.0
     OCR_STARTUP_INTERVAL_S = 0.20
     OCR_UNRESOLVED_INTERVAL_S = 0.35
@@ -828,6 +856,13 @@ class VisualLifecycleManager:
         self._gameplay_activity_idle_baseline: deque[tuple[float, float, float]] = deque(maxlen=8)
         self._gameplay_activity_last_dispatch_s: float | None = None
         self._gameplay_activity_dispatches: dict[str, dict[str, Any]] = {}
+        self._lifecycle_start_reference_hash: str | None = None
+        self._lifecycle_start_reference_capture_s: float | None = None
+        self._lifecycle_start_episode_id: str | None = None
+        self._lifecycle_start_scene_id: str | None = None
+        self._lifecycle_start_activity_streak = 0
+        self._lifecycle_start_last_identity: tuple[Any, ...] | None = None
+        self._lifecycle_start_last_capture_s: float | None = None
         self.metrics = self._new_metrics()
 
     @staticmethod
@@ -874,6 +909,13 @@ class VisualLifecycleManager:
         self._gameplay_activity_idle_baseline.clear()
         self._gameplay_activity_last_dispatch_s = None
         self._gameplay_activity_dispatches.clear()
+        self._lifecycle_start_reference_hash = None
+        self._lifecycle_start_reference_capture_s = None
+        self._lifecycle_start_episode_id = None
+        self._lifecycle_start_scene_id = None
+        self._lifecycle_start_activity_streak = 0
+        self._lifecycle_start_last_identity = None
+        self._lifecycle_start_last_capture_s = None
         self.metrics = self._new_metrics()
 
     @staticmethod
@@ -1315,6 +1357,13 @@ class VisualLifecycleManager:
             self._gameplay_activity_idle_baseline.clear()
             self._gameplay_activity_last_dispatch_s = None
             self._gameplay_activity_dispatches.clear()
+            self._lifecycle_start_reference_hash = None
+            self._lifecycle_start_reference_capture_s = None
+            self._lifecycle_start_episode_id = None
+            self._lifecycle_start_scene_id = None
+            self._lifecycle_start_activity_streak = 0
+            self._lifecycle_start_last_identity = None
+            self._lifecycle_start_last_capture_s = None
             self._gameplay_activity_scene_id = scene_id
         allowed_game_controls = {self._canonical(str(key)) for key in controls - lifecycle}
         held_state = getattr(observation, "held_state", None)
@@ -1460,12 +1509,30 @@ class VisualLifecycleManager:
         numeric_active_hud = numeric_supported_by_change or numeric_supported_by_signature
         explicit_title = bool(text_state == "title" or
             (visual is not None and visual.get("label") == "title"))
+        public_start_instruction = bool(_KEY_START.search(instructions))
+        if (self.state == "unknown" and public_start_instruction and
+                self._initial_hash is None and features is not None):
+            self._initial_hash = getattr(features, "perceptual_hash", None)
+        # The first screenshot may be an unlabelled loading frame. Startup
+        # inference from public controls happens later in this method, so gather
+        # a short input-free baseline while state is still unknown or title.
+        startup_baseline_phase = bool(self.state in {"unknown", "title"} and
+            public_start_instruction and self._last_dispatch_monotonic_s is None and
+            not self._awaiting_transition and feature_valid)
+        title_baseline_phase = bool((state == "title" or startup_baseline_phase) and
+            self._last_dispatch_monotonic_s is None and not self._awaiting_transition)
         explicit_non_gameplay = bool((visual and visual.get("label") in {
             "title", "loading", "overlay", "failure", "success"}) or
             text_state in {"title", "failure", "success", "loading", "overlay"})
         if explicit_non_gameplay:
             self._gameplay_activity_streak = 0
-            self._gameplay_activity_idle_baseline.clear()
+            # Keep an input-free title baseline until the first lifecycle
+            # action is physically dispatched. Preserve that baseline while
+            # its transition is being verified; later title visits (for
+            # example after a death) begin a fresh baseline after the previous
+            # confirmed dispatch has been cleared.
+            if not title_baseline_phase and not (explicit_title and self._awaiting_transition):
+                self._gameplay_activity_idle_baseline.clear()
         elif (feature_valid and not duplicate_or_out_of_order and confirmed_input_interval and
               screen_activity and exceeds_idle_baseline and not explicit_title and
               not visual_blocks_active):
@@ -1473,9 +1540,54 @@ class VisualLifecycleManager:
         elif feature_valid and not duplicate_or_out_of_order:
             self._gameplay_activity_streak = 0
         if (feature_valid and not duplicate_or_out_of_order and not confirmed_input_interval and
-                not held_control and not explicit_non_gameplay):
+                not held_control and (not explicit_non_gameplay or title_baseline_phase)):
             self._gameplay_activity_idle_baseline.append((observed_difference,
                 observed_changed, motion_level))
+            if (title_baseline_phase and isinstance(feature_frame_id, int) and
+                    isinstance(getattr(features, "perceptual_hash", None), str) and
+                    getattr(features, "perceptual_hash", "")):
+                self._lifecycle_start_reference_hash = features.perceptual_hash
+                self._lifecycle_start_reference_capture_s = float(feature_capture)
+                self._lifecycle_start_episode_id = feature_episode
+                self._lifecycle_start_scene_id = feature_scene
+        if explicit_non_gameplay:
+            self._lifecycle_start_activity_streak = 0
+            self._lifecycle_start_last_identity = None
+            self._lifecycle_start_last_capture_s = None
+        start_transition_frame = False
+        dispatch_capture = self._last_dispatch_monotonic_s
+        reference_hash = self._lifecycle_start_reference_hash
+        if (reference_hash and dispatch_capture is not None and self._attempts > 0 and
+                feature_valid and feature_capture is not None and
+                self._lifecycle_start_reference_capture_s is not None and
+                self._lifecycle_start_episode_id == feature_episode and
+                self._lifecycle_start_scene_id == feature_scene and
+                self._lifecycle_start_reference_capture_s <= dispatch_capture <= feature_capture and
+                0.0 <= float(feature_capture) - dispatch_capture <= 8.0 and
+                not explicit_non_gameplay):
+            try:
+                reference_value = int(reference_hash, 16)
+                current_value = int(str(getattr(features, "perceptual_hash", "")), 16)
+                hash_changed = ((reference_value ^ current_value).bit_count() / 64.0) >= .12
+            except (TypeError, ValueError):
+                hash_changed = False
+            # A newly entered playfield can be static (turn-based grids and
+            # paused-by-default games are common). Require distinct, certain
+            # frames that differ from the pre-input source instead of requiring
+            # motion between adjacent frames.
+            start_transition_frame = hash_changed
+        if start_transition_frame and not duplicate_or_out_of_order:
+            if (feature_identity != self._lifecycle_start_last_identity and
+                    (self._lifecycle_start_last_capture_s is None or
+                     float(feature_capture) > self._lifecycle_start_last_capture_s)):
+                self._lifecycle_start_activity_streak += 1
+                self._lifecycle_start_last_identity = feature_identity
+                self._lifecycle_start_last_capture_s = float(feature_capture)
+        elif feature_valid and not duplicate_or_out_of_order:
+            self._lifecycle_start_activity_streak = 0
+            self._lifecycle_start_last_identity = None
+            self._lifecycle_start_last_capture_s = None
+        start_transition_confirmation = self._lifecycle_start_activity_streak >= 2
         activity_confirmation = self._gameplay_activity_streak >= 2
         if activity_confirmation:
             evidence.append("two changing agent-visible playfield frames followed actual input")
@@ -1535,13 +1647,14 @@ class VisualLifecycleManager:
         # to establish gameplay. Generic activity may resolve an uncertain
         # state, but an established non-gameplay state needs explicit current
         # gameplay evidence (HUD, active signature, or strategic confirmation).
-        activity_can_confirm = bool(activity_confirmation and (
+        activity_can_confirm = bool((activity_confirmation or start_transition_confirmation) and (
             self.state not in {"title", "overlay", "loading", "failure", "success", "recovery"} or
             # A source-grounded lifecycle action has already been physically
             # dispatched. Its distinct, post-dispatch response may therefore
             # resolve a previously confirmed title state once its OCR evidence
             # is no longer current.
-            self._awaiting_transition and self.state == "title"))
+            self._awaiting_transition and self.state == "title" or
+            start_transition_confirmation and self.state in {"title", "uncertain"}))
         if ((positive_gameplay_evidence or activity_can_confirm) and not pending_dispatch_is_future and
                 positive_is_current and not protected_current_state):
             state = "active"
@@ -1551,7 +1664,9 @@ class VisualLifecycleManager:
             state_evidence_id = observation.observation_id
             state_evidence_confidence = max(state_evidence_confidence, .95)
             evidence.append("explicit agent-visible gameplay confirmation" if positive_gameplay_evidence
-                            else "agent-visible activity confirmed after dispatched gameplay input")
+                            else "distinct post-dispatch playfield frames differ from the title source"
+                            if start_transition_confirmation else
+                            "agent-visible activity confirmed after dispatched gameplay input")
         elif (positive_gameplay_evidence or activity_can_confirm) and protected_current_state:
             evidence.append("positive gameplay evidence retained below stronger current terminal or overlay evidence")
         elif positive_gameplay_evidence:
@@ -1619,7 +1734,13 @@ class VisualLifecycleManager:
         actionable = state in {"title", "overlay", "failure", "success", "recovery"}
         if state == "title":
             match = bootstrap
-            key = self._canonical(match.group(1)) if match else None
+            key_text = match.group(1).casefold() if match else ""
+            if key_text == "any key":
+                key = next((self._canonical(str(candidate)) for candidate in
+                    (*allowed_keys, *lifecycle_keys)
+                    if self._canonical(str(candidate)) in controls | lifecycle), None)
+            else:
+                key = self._canonical(key_text) if match else None
             if visual and visual.get("associated_action"):
                 raw = visual["associated_action"]
             elif key in controls | lifecycle:
@@ -1662,6 +1783,12 @@ class VisualLifecycleManager:
         if raw is not None:
             action = self._typed_action(raw, region, controls=controls, lifecycle=lifecycle,
                                         allow_mouse=allow_mouse, viewport=viewport)
+        if (state == "title" and action is not None and features is not None and
+                feature_valid and feature_frame_id is not None and
+                self._last_dispatch_monotonic_s is None and
+                len(self._gameplay_activity_idle_baseline) < 2):
+            action = None
+            evidence.append("collecting distinct input-free title frames before the first start action")
         if self._awaiting_transition and self._last_dispatch_t is not None:
             elapsed = float(observation.t) - self._last_dispatch_t
             if elapsed < self.TRANSITION_GRACE_S - 1e-9:
