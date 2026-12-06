@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "run_id": "20261206_2037",
+  "source_directory": "data/experiments/V8.8.9/20261206_2037",
+  "destination_directory": "abti/20261206_2037",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "20261206_2037_r01_01_asteroid_capitalist_asteroid_capitalist",
+    "20261206_2037_r01_02_blarglike_blarglike",
+    "20261206_2037_r01_03_cavebots_cavebots",
+    "20261206_2037_r01_04_off_line_off_line"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 7118,
+      "sha256": "2e19f149dc5263e3db1d1a4252ab3573bb8dac6abf7c8f5f2fc034e9ad9b02c7",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 484644,
+      "sha256": "73f816dd92e19d3c0ba5f0191ebb8998428404487074090e94aa53ac1556f53e",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_2037_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 22716791,
+      "sha256": "f4085b8585c1f3bea4d94a4cb0550063c6d964b0bab08b02e2245ecf382d4c46",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_2037_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_2037_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 979044,
+      "sha256": "ac8b82a24ab81a0a0dc62277e0689a111aac47d6b16eebf5d2041df1419614de",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_2037_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_2037_r01_02_blarglike_blarglike/trace.jsonl",
+      "size_bytes": 15535517,
+      "sha256": "de20e6ce5f511512c99f91fd4b42d8788cf331b1ae4792d6cdb06bfa35660ab9",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_2037_r01_02_blarglike_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_2037_r01_02_blarglike_blarglike/trace_metrics.json",
+      "size_bytes": 949538,
+      "sha256": "9cde9baef13be258a7a35a87d640ef8cf2479fd1645f8f3c40e05c72bc9b4161",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_2037_r01_02_blarglike_blarglike/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_2037_r01_03_cavebots_cavebots/trace.jsonl",
+      "size_bytes": 18522721,
+      "sha256": "edf80055b8cfbcb05b695ab24d9a23ccfc18159b3b74a82009002b6e31d2c608",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_2037_r01_03_cavebots_cavebots/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261206_2037_r01_04_off_line_off_line/trace.jsonl",
+      "size_bytes": 19779400,
+      "sha256": "9b3ab721397e7b89a46cddddcf3c7e53a7adfb5607b8f0915e90fc4994bd19f3",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261206_2037_r01_04_off_line_off_line/trace.jsonl.gz"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [
+    {
+      "source": "episodes/20261206_2037_r01_03_cavebots_cavebots/trace_metrics.json",
+      "reason": "source file is missing"
+    },
+    {
+      "source": "episodes/20261206_2037_r01_04_off_line_off_line/trace_metrics.json",
+      "reason": "source file is missing"
+    }
+  ],
+  "status": "incomplete"
+}
