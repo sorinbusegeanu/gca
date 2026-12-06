@@ -72,7 +72,14 @@ def _runtime_overlay(runtime, root: Path) -> Path:
         try:
             registered = json.loads((overlay / "games.json").read_text(encoding="utf-8"))["games"]
             readers = json.loads((overlay / "ds01-readers.json").read_text(encoding="utf-8"))
-            if (overlay / "dataset_provenance.json").is_file() and len(readers) == 10 and len(registered) >= 14:
+            puzzle_id = "15076798_puzzlepuzzle_e4d53e36"
+            register_id = "710414_the-register-a-paper-campaign_099e8ef4"
+            os_id = "7308302_you-re-the-os_6e4b8ed6"
+            if ((overlay / "dataset_provenance.json").is_file() and len(readers) == 10 and
+                    len(registered) >= 14 and "__unityBridge" in readers.get(puzzle_id, {}).get("code", "") and
+                    "gameAPI?.init" in readers.get(register_id, {}).get("code", "") and
+                    registered.get("cavebots", {}).get("start_policy") and
+                    registered.get(os_id, {}).get("start_policy")):
                 return overlay
         except (OSError, KeyError, json.JSONDecodeError):
             pass
@@ -103,6 +110,12 @@ def _runtime_overlay(runtime, root: Path) -> Path:
     registry_path = overlay / "games.json"
     shutil.copy2(runtime.root / "games.json", registry_path)
     registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    # These games have explicit, deterministic boot gestures. Cavebots' PLAY
+    # location is retained and regression-tested in test_cavebots.py. PyGBag
+    # waits for a trusted page gesture before starting its Python event loop.
+    registry["games"]["cavebots"]["start_policy"] = [
+        {"tool": "click", "params": {"x": 800, "y": 335, "button": "left"}},
+    ]
     for game_id, game in ds_games.items():
         target = assets / "ds01" / game_id
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -121,6 +134,10 @@ def _runtime_overlay(runtime, root: Path) -> Path:
                "minutes": 10, "start_policy": [], "scoring": {
                    "metric": "score", "direction": "maximize", "reference": game.reference,
                    "floor": game.floor}, "split": "unassigned", "published": False}
+        if game_id == "7308302_you-re-the-os_6e4b8ed6":
+            row["start_policy"] = [
+                {"tool": "click", "params": {"x": 640, "y": 360, "button": "left"}},
+            ]
         registry["games"][game_id] = row
         # game_api.js is shipped with and loaded by the validated bundle. Pin it
         # for this run and expose its evaluator-only engine reading to GGA.
@@ -130,7 +147,25 @@ def _runtime_overlay(runtime, root: Path) -> Path:
         if not fields:
             raise ValueError(f"{game_id}/{task_id}: validated task has no direct score field")
         paths = json.dumps([field.split(".") for field in fields], separators=(",", ":"))
-        reader_code = ("globalThis.__ggaGroundTruthRead=()=>{const s=globalThis.gameAPI?.getState?.();"
+        reader_code = ""
+        if game_id == "15076798_puzzlepuzzle_e4d53e36":
+            # The pinned evaluator delegates to the existing Unity adapter. Install
+            # its established WASM bridge before the loader script runs, configure
+            # the matching profile, then let the adapter initialize the task.
+            from tools.unity_webgl.profile import load_profile_for_game
+            from tools.unity_webgl.runtime import bridge_script, configure_script
+
+            profile = load_profile_for_game(game_id)
+            if profile is None:
+                raise RuntimeError(f"Missing validated Unity profile for {game_id}")
+            reader_code = (bridge_script() + "\n" + configure_script(profile) +
+                           "\nwindow.gameAPI.init();\n")
+        elif game_id == "710414_the-register-a-paper-campaign_099e8ef4":
+            # init() waits for the native map to mount, starts the URL-pinned
+            # scenario, and verifies its seed before the evaluator begins.
+            reader_code = ("Promise.resolve().then(()=>window.gameAPI?.init?.())"
+                           ".catch(error=>console.error('GGA task initialization failed',error));\n")
+        reader_code += ("globalThis.__ggaGroundTruthRead=()=>{const s=globalThis.gameAPI?.getState?.();"
                        "if(!s)return null;const paths=" + paths + ";"
                        "const vals=paths.map(p=>p.reduce((v,k)=>v==null?undefined:v[k],s));"
                        "if(vals.some(v=>!Number.isFinite(v)))return null;const value=vals.reduce((a,v)=>a+v,0);"
@@ -159,7 +194,9 @@ def run_official_gga_benchmark(
     output.mkdir(parents=True, exist_ok=True)
     official_root = output / "official_runtime"
     official_root.mkdir(parents=True, exist_ok=True)
-    overlay = _runtime_overlay(runtime, official_root) if any(game in ds_games for game in selected_ids) else runtime.root
+    overlay = (_runtime_overlay(runtime, official_root)
+               if any(game in ds_games or game == "cavebots" for game in selected_ids)
+               else runtime.root)
     workers = max(1, int(getattr(args, "workers", 1)))
     browser_source = runtime.root / "kit" / "browsers"
     browser_root = official_root / "playwright-browsers"

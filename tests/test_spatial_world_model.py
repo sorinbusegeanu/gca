@@ -231,3 +231,39 @@ def test_grid_reconstruction_adapts_cell_size_and_keeps_unverified_cells_unknown
     assert grid["geometry_confidence"] >= .5
     assert grid["unknown_cell_count"] > 0
     assert grid["geometry_provenance"] == "visual_periodicity"
+
+
+def test_v102_smooth_motion_model_estimates_speed_acceleration_and_inertia():
+    model = SpatialWorldModel(smooth_motion=True)
+    screen = Image.new("RGB", (96, 64), "black")
+    model.update_frame(screen, observation_id="m0", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id": "p", "centroid": (10, 20)}],
+        held_state={"keys": []})
+    model.update_frame(screen, observation_id="m1", episode_id="ep", scene_id="s",
+        timestamp_s=1.2, entities=[{"track_id": "p", "centroid": (30, 20)}],
+        input_events=[{"input_dispatch_monotonic_s": 1.05,
+            "action": {"keys": ["ArrowRight"]}}], held_state={"keys": ["ArrowRight"]})
+    snapshot = model.update_frame(screen, observation_id="m2", episode_id="ep", scene_id="s",
+        timestamp_s=1.4, entities=[{"track_id": "p", "centroid": (35, 20)}],
+        held_state={"keys": []})
+    entity = snapshot.entities["p"]
+    assert entity.estimated_speed_px_s > 0
+    assert entity.estimated_acceleration_px_s2 >= 0
+    assert entity.estimated_inertia_s is not None
+
+
+def test_camera_follow_detection_requires_repeated_input_opposed_camera_motion(monkeypatch):
+    import harnesses.cpu.spatial as spatial
+    monkeypatch.setattr(spatial, "estimate_camera_motion",
+        lambda *_a, **_k: spatial.CameraEstimate((-8.0, 0.0), .9, "fixture"))
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (96, 64), "black")
+    for index in range(4):
+        snapshot = model.update_frame(screen, observation_id=f"c{index}", episode_id="ep",
+            scene_id="s", timestamp_s=1 + index * .2,
+            entities=[{"track_id": "p", "centroid": (48, 32)}],
+            input_events=[{"input_dispatch_monotonic_s": .95 + index * .2,
+                "action": {"keys": ["ArrowRight"]}}],
+            held_state={"keys": ["ArrowRight"]})
+    assert snapshot.camera_following is True
+    assert snapshot.camera_follow_confidence >= .65

@@ -583,14 +583,18 @@ _VERSION_EXECUTION_PROFILES["V10.1"] = {
 _VERSION_EXECUTION_PROFILES["V10.2"] = {
     **_VERSION_EXECUTION_PROFILES["V10.1"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.1"]["capabilities"],
-        "robust_spatial_correlation": True},
-    "profile_description": "V10.1 with strengthened input-motion and camera compensation",
+        "robust_spatial_correlation": True,
+        "visual_navigation_reconstruction": True,
+        "spatial_control_primitives": True,
+        "controller_replay_validation": True,
+        "controller_effectiveness_monitoring": True},
+    "profile_description": "V10.1 with complete spatial planning and monitored generated controllers",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
         "visual_navigation_reconstruction": True},
-    "profile_description": "V10.2 with screenshot-reconstructed navigation grids",
+    "profile_description": "Compatibility alias for the completed V10.2 spatial profile",
 }
 
 # Cumulative ablation profiles share one execution path and change only the

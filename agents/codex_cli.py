@@ -39,6 +39,9 @@ DISABLED_FEATURES = ("shell_tool", "multi_agent", "plugins", "apps", "computer_u
 # Disabling tools does not remove their instructions. A player only needs the
 # harness instructions and the game history, not the coding agent's context.
 PLAYER_CONTEXT_SETTINGS = {
+    # Player turns run without a human present. The inherited `ask` policy makes
+    # `codex exec` reject tool/approval requests instead of returning an action.
+    "approval_policy": "never",
     "skills.include_instructions": False,
     "include_permissions_instructions": False,
     "include_apps_instructions": False,

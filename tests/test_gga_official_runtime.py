@@ -108,7 +108,19 @@ def test_ds01_overlay_registers_all_validated_games_and_pinned_score_readers(tmp
         assert (overlay / "assets" / readers[game_id]["hook"]).is_file()
     os_game = "7308302_you-re-the-os_6e4b8ed6"
     assert registry["games"][os_game]["entry"].endswith("?difficulty=easy")
+    assert registry["games"][os_game]["start_policy"] == [
+        {"tool": "click", "params": {"x": 640, "y": 360, "button": "left"}},
+    ]
+    assert registry["games"]["cavebots"]["start_policy"] == [
+        {"tool": "click", "params": {"x": 800, "y": 335, "button": "left"}},
+    ]
     assert '"best_score"' in readers[os_game]["code"]
+    puzzle_id = "15076798_puzzlepuzzle_e4d53e36"
+    assert "__unityBridge" in readers[puzzle_id]["code"]
+    assert "unityAdapter" in readers[puzzle_id]["code"]
+    assert "configure(profile)" in readers[puzzle_id]["code"]
+    register_id = "710414_the-register-a-paper-campaign_099e8ef4"
+    assert "gameAPI?.init" in readers[register_id]["code"]
     assert "self.entry.split('?', 1)[0]" in (overlay / "gga" / "spec.py").read_text()
     assert "safe='/?:=&'" in (overlay / "gga" / "browser.py").read_text()
 

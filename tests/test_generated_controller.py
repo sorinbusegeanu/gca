@@ -16,6 +16,7 @@ from harnesses.actions import ActionContractError, validate_competition_actions
 from harnesses.base import HarnessContext, HarnessObservation, ObservationFrame
 from harnesses.generated_controller import (
     DECISION_BUDGET_S, ControllerSourceError, IsolatedControllerRuntime,
+    controller_validation_sequence, dry_run_controller,
     effective_decision_budget_s, serialize_observation, validate_controller_source,
 )
 
@@ -89,6 +90,56 @@ def test_controller_source_requires_lifecycle_and_allowlisted_imports():
         validate_controller_source("class Controller:\n    def process(self, observation): return {}\n")
     with pytest.raises(ControllerSourceError, match="forbidden capability"):
         validate_controller_source(SOURCE.replace("self.calls += 1", "eval('1 + 1')"))
+
+
+def test_controller_validation_sequence_is_bounded_ordered_and_agent_only(tmp_path):
+    first, second, current = [tmp_path / f"frame-{n}.png" for n in range(3)]
+    for index, path in enumerate((first, second, current)):
+        Image.new("RGB", (24, 24), (index * 20, 0, 0)).save(path)
+    now = time.monotonic()
+    observation = replace(_observation(current, step=3), captured_at_monotonic_s=now,
+        recent_observations=(ObservationFrame(.2, first, now - .4, 1),
+                             ObservationFrame(.4, second, now - .2, 2)))
+    sequence = controller_validation_sequence(observation, max_frames=3)
+    assert [item.observation_id for item in sequence] == ["episode-1:1", "episode-1:2", "episode-1:3"]
+    assert [item.screenshot_path for item in sequence] == [first, second, current]
+    assert all(item.action_outcome is None and item.held_state == {"keys": [], "buttons": []}
+               for item in sequence[:-1])
+    assert all(not item.recent_observations and item.frame_history == () for item in sequence)
+
+
+def test_controller_dry_run_replays_state_transitions_without_dispatching(tmp_path):
+    from harnesses.generated_controller import GeneratedControllerResult
+
+    class FakeRuntime:
+        def __init__(self): self.started = None; self.observations = []; self.state = 0
+        async def start(self, _context, initial): self.started = initial.observation_id
+        async def decide(self, observation):
+            self.state += 1
+            self.observations.append(observation.observation_id)
+            return GeneratedControllerResult(actions=({"action": "press_key", "key": str(self.state)},),
+                                             decision_latency_s=.01)
+
+    async def run():
+        paths = []
+        frames = []
+        now = time.monotonic()
+        for index in range(3):
+            path = tmp_path / f"dry-{index}.png"
+            Image.new("RGB", (24, 24), (index, 0, 0)).save(path)
+            paths.append(path)
+            if index < 2:
+                frames.append(ObservationFrame(index * .2, path,
+                    now - .4 + index * .2, index))
+        current = replace(_observation(paths[-1], step=2), captured_at_monotonic_s=now,
+            recent_observations=tuple(frames))
+        sequence = controller_validation_sequence(current)
+        runtime = FakeRuntime()
+        results = await dry_run_controller(runtime, _context(), sequence)
+        assert runtime.started == "episode-1:0"
+        assert runtime.observations == ["episode-1:1", "episode-1:2"]
+        assert len(results) == 2 and results[-1].actions[0]["key"] == "2"
+    asyncio.run(run())
 
 
 def test_worker_routes_controller_debug_prints_to_stderr(tmp_path):
@@ -1325,3 +1376,10 @@ def test_generated_controller_vision_api_exposes_bounded_follow_path_step():
     done = _VisionAPI.follow_path_step((95, 0), [(100, 0)],
         controls={"right": "d", "left": "a", "up": "w", "down": "s"})
     assert done["complete"]
+    assert _VisionAPI.rotational_steering((0, 0), (1, 0), (0, 10),
+        accelerate="w", reverse="s", turn_left="a", turn_right="d") == ["w", "d"]
+    plan = _VisionAPI.plan_spatial_action((0, 0), (0, 0), (20, 0), [],
+        controls={"right": "d", "left": "a"},
+        max_speed_px_s=100, acceleration_px_s2=200)
+    assert plan["action"]["action"] in {"wait", "press_key"}
+    assert "right" in plan["first_action_options"]

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import heapq
+import itertools
 import math
+from collections import deque
 from typing import Any, Iterable, Mapping
 
 from PIL import Image, ImageChops, ImageStat
@@ -25,6 +27,144 @@ class CameraEstimate:
     displacement: tuple[float, float] = (0.0, 0.0)
     confidence: float = 0.0
     method: str = "unavailable"
+
+
+@dataclass(frozen=True, slots=True)
+class MotionParameters:
+    """Bounded, observation-derived motion parameters for short simulations."""
+    max_speed_px_s: float = 160.0
+    acceleration_px_s2: float = 500.0
+    inertia_s: float = .25
+    response_delay_s: float = 0.0
+
+    def __post_init__(self):
+        if (not all(math.isfinite(float(value)) for value in (
+                self.max_speed_px_s, self.acceleration_px_s2,
+                self.inertia_s, self.response_delay_s)) or
+                self.max_speed_px_s <= 0 or self.acceleration_px_s2 <= 0 or
+                self.inertia_s < 0 or self.response_delay_s < 0):
+            raise ValueError("motion parameters must be finite and nonnegative, with positive speed and acceleration")
+
+
+def simulate_motion_sequence(position: tuple[float, float],
+                             velocity: tuple[float, float],
+                             sequence: Iterable[tuple[float, float]], *,
+                             model: MotionParameters, step_s: float = .2,
+                             bounds: tuple[float, float, float, float] | None = None
+                             ) -> tuple[tuple[float, float], ...]:
+    """Simulate a short sequence with delay, acceleration and inertial response."""
+    if not math.isfinite(step_s) or step_s <= 0:
+        raise ValueError("step_s must be finite and positive")
+    x, y = map(float, position)
+    vx, vy = map(float, velocity)
+    trajectory = []
+    elapsed = 0.0
+    for command in sequence:
+        cx, cy = map(float, command)
+        magnitude = math.hypot(cx, cy)
+        if magnitude > 1.0:
+            cx, cy = cx / magnitude, cy / magnitude
+        if elapsed + step_s <= model.response_delay_s:
+            desired_x, desired_y = vx, vy
+        else:
+            desired_x, desired_y = cx * model.max_speed_px_s, cy * model.max_speed_px_s
+        blend = (1.0 if model.inertia_s <= 0 else
+                 1.0 - math.exp(-step_s / model.inertia_s))
+        dvx, dvy = (desired_x - vx) * blend, (desired_y - vy) * blend
+        delta_speed = math.hypot(dvx, dvy)
+        max_delta = model.acceleration_px_s2 * step_s
+        if delta_speed > max_delta:
+            dvx, dvy = dvx * max_delta / delta_speed, dvy * max_delta / delta_speed
+        vx, vy = vx + dvx, vy + dvy
+        x, y = x + vx * step_s, y + vy * step_s
+        if bounds is not None:
+            left, top, right, bottom = bounds
+            clipped_x, clipped_y = min(right, max(left, x)), min(bottom, max(top, y))
+            if clipped_x != x:
+                vx = 0.0
+            if clipped_y != y:
+                vy = 0.0
+            x, y = clipped_x, clipped_y
+        trajectory.append((x, y))
+        elapsed += step_s
+    return tuple(trajectory)
+
+
+def plan_short_horizon(position: tuple[float, float], velocity: tuple[float, float],
+                       target: tuple[float, float] | None,
+                       threats: Iterable[tuple[tuple[float, float], tuple[float, float]]], *,
+                       controls: Mapping[str, str], model: MotionParameters,
+                       horizon_s: float = .6, step_s: float = .2,
+                       collision_radius_px: float = 24.0,
+                       bounds: tuple[float, float, float, float] | None = None,
+                       max_sequences: int = 256) -> dict[str, Any] | None:
+    """Rank bounded alternative movement sequences by progress and predicted risk."""
+    if not math.isfinite(horizon_s) or horizon_s <= 0 or not math.isfinite(step_s) or step_s <= 0:
+        return None
+    steps = max(1, min(4, int(math.ceil(horizon_s / step_s))))
+    vectors = (("", (0.0, 0.0)), ("left", (-1.0, 0.0)),
+               ("right", (1.0, 0.0)), ("up", (0.0, -1.0)),
+               ("down", (0.0, 1.0)))
+    choices = [(name, vector) for name, vector in vectors
+               if not name or name in controls]
+    threat_rows = [(tuple(map(float, pos)), tuple(map(float, vel)))
+                   for pos, vel in threats]
+    best = None
+    evaluated = 0
+    evaluated_first_actions: list[str] = []
+    evaluation_limit = max(1, int(max_sequences))
+    # Allocate the search budget evenly across first actions. A plain prefix of
+    # itertools.product is biased toward the first lexical direction and can
+    # omit right/down alternatives entirely at the default budget.
+    per_first_action = max(1, math.ceil(evaluation_limit / len(choices)))
+    for first_choice in choices:
+        suffixes = itertools.product(choices, repeat=steps - 1)
+        first_action_evaluated = 0
+        for suffix in suffixes:
+            if evaluated >= evaluation_limit or first_action_evaluated >= per_first_action:
+                break
+            sequence = (first_choice, *suffix)
+            evaluated += 1
+            first_action_evaluated += 1
+            if first_action_evaluated == 1:
+                evaluated_first_actions.append(first_choice[0] or "wait")
+            trajectory = simulate_motion_sequence(position, velocity,
+                (row[1] for row in sequence), model=model, step_s=step_s, bounds=bounds)
+            final = trajectory[-1]
+            progress = math.dist(position, target) - math.dist(final, target) if target else 0.0
+            risk = 0.0
+            minimum_distance = math.inf
+            for index, point in enumerate(trajectory, start=1):
+                future_s = index * step_s
+                for threat_pos, threat_vel in threat_rows:
+                    future_threat = (threat_pos[0] + threat_vel[0] * future_s,
+                                     threat_pos[1] + threat_vel[1] * future_s)
+                    distance = math.dist(point, future_threat)
+                    minimum_distance = min(minimum_distance, distance)
+                    if distance < collision_radius_px:
+                        risk += (collision_radius_px - distance) ** 2
+                    risk += collision_radius_px / max(collision_radius_px, distance)
+            movement = sum(math.dist(a, b) for a, b in zip((position, *trajectory[:-1]), trajectory))
+            score = (math.dist(final, target) if target else 0.0) + risk * 4.0 + movement * .015
+            signature = tuple(row[0] for row in sequence)
+            # When simulations otherwise tie, prefer acting toward the target
+            # now over a sequence that begins with a no-op.
+            candidate = (score, int(not signature[0]), signature, trajectory,
+                         progress, minimum_distance)
+            if best is None or candidate[:3] < best[:3]:
+                best = candidate
+    if best is None:
+        return None
+    _, _, signature, trajectory, progress, min_distance = best
+    first = signature[0]
+    keys = [controls[first]] if first else []
+    action = ({"action": "press_key", "key": keys[0], "duration": min(.2, step_s)}
+              if len(keys) == 1 else {"action": "wait", "duration": min(.2, step_s)})
+    return {"action": action, "direction": first or "wait",
+            "trajectory": trajectory, "predicted_progress_px": progress,
+            "minimum_threat_distance_px": min_distance,
+            "evaluated_sequences": evaluated,
+            "first_action_options": evaluated_first_actions}
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +185,9 @@ class SpatialEntity:
     input_response_delay_s: float | None = None
     input_response_consistency: float = 0.0
     previous_position: tuple[float, float] | None = None
+    estimated_speed_px_s: float = 0.0
+    estimated_acceleration_px_s2: float = 0.0
+    estimated_inertia_s: float | None = None
 
     def predicted_position(self, horizon_s: float) -> tuple[float, float]:
         horizon = max(0.0, float(horizon_s))
@@ -68,6 +211,8 @@ class SpatialSnapshot:
     player_identity_provenance: str
     scene_changed: bool
     processing_ms: float
+    camera_following: bool = False
+    camera_follow_confidence: float = 0.0
 
     def player_claim_valid(self, track_id: str, *, minimum_confidence: float = .6) -> bool:
         current = self.entities.get(track_id)
@@ -89,6 +234,10 @@ def capability_evidence(snapshot: SpatialSnapshot, *,
         "predicted_entity_count": len(moving),
         "prediction_action_count": 0,
         "camera_estimate_available": snapshot.camera_confidence >= .15,
+        "camera_following": snapshot.camera_following,
+        "camera_follow_confidence": snapshot.camera_follow_confidence,
+        "motion_profile_count": sum(entity.estimated_speed_px_s > 0 or
+            entity.estimated_inertia_s is not None for entity in entities),
         "navigation_suggestion_available": bool(navigation_suggestion),
         "navigation_target_track_id": (navigation_suggestion or {}).get("target_track_id"),
         "navigation_path_cells": len((navigation_suggestion or {}).get("path", ())),
@@ -281,12 +430,14 @@ class SpatialWorldModel:
                  minimum_identity_observations: int = 2,
                  camera_static_masking: bool = False,
                  reconstruct_visual_grid: bool = False,
+                 smooth_motion: bool = False,
                  max_input_response_delay_s: float = .8):
         self.prediction_horizons_s = tuple(max(0.0, float(x)) for x in prediction_horizons_s)
         self.max_identity_gap_s = max_identity_gap_s
         self.minimum_identity_observations = max(1, int(minimum_identity_observations))
         self.camera_static_masking = bool(camera_static_masking)
         self.reconstruct_visual_grid = bool(reconstruct_visual_grid)
+        self.smooth_motion = bool(smooth_motion)
         self.max_input_response_delay_s = max(.1, float(max_input_response_delay_s))
         self.episode_id: str | None = None
         self.scene_id: str | None = None
@@ -308,6 +459,10 @@ class SpatialWorldModel:
         self.movement_cost_samples: dict[str, int] = {}
         self._visited_cells: set[tuple[int, int]] = set()
         self._held_input_vector: tuple[float, float] = (0.0, 0.0)
+        self._motion_profiles: dict[str, dict[str, Any]] = {}
+        self._camera_follow_history: deque[float] = deque(maxlen=16)
+        self.camera_follow_confidence = 0.0
+        self.camera_following = False
 
     def reset(self, *, episode_id: str | None = None) -> None:
         self.__init__(prediction_horizons_s=self.prediction_horizons_s,
@@ -315,6 +470,7 @@ class SpatialWorldModel:
                       minimum_identity_observations=self.minimum_identity_observations,
                       camera_static_masking=self.camera_static_masking,
                       reconstruct_visual_grid=self.reconstruct_visual_grid,
+                      smooth_motion=self.smooth_motion,
                       max_input_response_delay_s=self.max_input_response_delay_s)
         self.episode_id = episode_id
 
@@ -343,6 +499,10 @@ class SpatialWorldModel:
             self._identity_scores.clear()
             self._identity_observations.clear()
             self._identity_delays.clear()
+            self._motion_profiles.clear()
+            self._camera_follow_history.clear()
+            self.camera_follow_confidence = 0.0
+            self.camera_following = False
             self._input_history.clear()
             self._player_track_id = None
             self._player_last_seen_s = None
@@ -386,6 +546,18 @@ class SpatialWorldModel:
         held_keys = (held_state or {}).get("keys", ()) if isinstance(held_state, Mapping) else ()
         current_held_vector = _key_vector({"keys": held_keys}) or (0.0, 0.0)
         held_transition = current_held_vector != self._held_input_vector
+        current_input_vector = (_key_vector(_event_action(dispatch_rows[-1]))
+                                if dispatch_rows else current_held_vector)
+        if (camera.confidence >= .15 and math.hypot(*camera.displacement) >= 1.0 and
+                current_input_vector is not None):
+            camera_norm = math.hypot(*camera.displacement)
+            alignment = -(camera.displacement[0] * current_input_vector[0] +
+                          camera.displacement[1] * current_input_vector[1]) / camera_norm
+            self._camera_follow_history.append(max(-1.0, min(1.0, alignment)))
+        self.camera_follow_confidence = (max(0.0, sum(self._camera_follow_history) /
+            len(self._camera_follow_history)) if len(self._camera_follow_history) >= 3 else 0.0)
+        self.camera_following = (len(self._camera_follow_history) >= 3 and
+                                 self.camera_follow_confidence >= .65)
         identity_correlations: dict[str, list[float]] = {}
         identity_delays: dict[str, list[float]] = {}
         for raw in entities:
@@ -405,13 +577,39 @@ class SpatialWorldModel:
             track_dt = timestamp - prior[2] if prior else 0.0
             if prior and track_dt > 0 and not changed:
                 previous_world, previous_velocity, _ = prior
-                velocity = ((world[0] - previous_world[0]) / track_dt,
-                            (world[1] - previous_world[1]) / track_dt)
-                acceleration = ((velocity[0] - previous_velocity[0]) / track_dt,
-                                (velocity[1] - previous_velocity[1]) / track_dt)
+                measured_velocity = ((world[0] - previous_world[0]) / track_dt,
+                                     (world[1] - previous_world[1]) / track_dt)
+                velocity = (tuple(.6 * old + .4 * new for old, new in
+                            zip(previous_velocity, measured_velocity)) if self.smooth_motion
+                            else measured_velocity)
+                measured_acceleration = ((velocity[0] - previous_velocity[0]) / track_dt,
+                                         (velocity[1] - previous_velocity[1]) / track_dt)
+                previous_profile = self._motion_profiles.get(track_id, {})
+                previous_acceleration = previous_profile.get("acceleration", measured_acceleration)
+                acceleration = (tuple(.6 * old + .4 * new for old, new in
+                               zip(previous_acceleration, measured_acceleration))
+                               if self.smooth_motion else measured_acceleration)
             else:
                 velocity = acceleration = (0.0, 0.0)
             speed = math.hypot(*velocity)
+            profile = self._motion_profiles.setdefault(track_id, {
+                "speed_samples": [], "acceleration": (0.0, 0.0),
+                "speed_px_s": 0.0, "inertia_s": None, "sample_count": 0})
+            if prior and track_dt > 0:
+                speed_samples = profile["speed_samples"]
+                speed_samples.append(math.hypot(*measured_velocity))
+                del speed_samples[:-32]
+                recent_speeds = speed_samples[-8:]
+                profile["speed_px_s"] = sum(recent_speeds) / len(recent_speeds)
+                profile["acceleration"] = acceleration
+                profile["sample_count"] += 1
+                if (held_transition and self._held_input_vector != (0.0, 0.0) and
+                        current_held_vector == (0.0, 0.0) and math.hypot(*prior[1]) > speed > 0):
+                    ratio = min(.999, max(.01, speed / math.hypot(*prior[1])))
+                    inertia = min(2.0, max(.02, -track_dt / math.log(ratio)))
+                    old_inertia = profile.get("inertia_s")
+                    profile["inertia_s"] = inertia if old_inertia is None else .7 * old_inertia + .3 * inertia
+            profile["speed_px_s"] = max(float(profile.get("speed_px_s", 0.0)), speed)
             direction = (velocity[0] / speed, velocity[1] / speed) if speed > 1e-6 else (0.0, 0.0)
             delays = self._identity_delays.get(track_id, ())
             delay = sum(delays[-4:]) / len(delays[-4:]) if delays else None
@@ -427,12 +625,20 @@ class SpatialWorldModel:
                 str(raw.get("spatial_provenance") or raw.get("detector_revision") or
                     "visual_tracker+phase_compensation"),
                 input_response_delay_s=delay, input_response_consistency=delay_consistency,
-                previous_position=prior[0] if prior else None)
+                previous_position=prior[0] if prior else None,
+                estimated_speed_px_s=float(profile.get("speed_px_s", speed)),
+                estimated_acceleration_px_s2=math.hypot(*acceleration),
+                estimated_inertia_s=profile.get("inertia_s"))
             current_positions[track_id] = (world, velocity, timestamp)
             causal_dispatches = ([event for event in self._input_history
                 if prior and timestamp - self.max_input_response_delay_s <=
                     float(event.get("input_dispatch_monotonic_s", -math.inf)) <= timestamp]
                 if prior else [])
+            if causal_dispatches:
+                latest_dispatch = max(float(event["input_dispatch_monotonic_s"])
+                                      for event in causal_dispatches)
+                causal_dispatches = [event for event in causal_dispatches
+                    if float(event["input_dispatch_monotonic_s"]) >= latest_dispatch - .03]
             if prior and track_dt > 0 and (causal_dispatches or held_transition):
                 observed = (world[0] - prior[0][0], world[1] - prior[0][1])
                 observed_norm = math.hypot(*observed)
@@ -483,7 +689,9 @@ class SpatialWorldModel:
                     entity.source_timestamp_s, entity.provenance,
                     sum(latest_delays) / len(latest_delays) if latest_delays else None,
                     1.0 / (1.0 + max(latest_delays) - min(latest_delays))
-                        if len(latest_delays) >= 2 else .5, entity.previous_position)
+                        if len(latest_delays) >= 2 else .5, entity.previous_position,
+                    entity.estimated_speed_px_s, entity.estimated_acceleration_px_s2,
+                    entity.estimated_inertia_s)
         winner = max(self._identity_scores, key=self._identity_scores.get, default=None)
         winner_score = self._identity_scores.get(winner, 0.0) if winner else 0.0
         other_score = max((score for key, score in self._identity_scores.items() if key != winner), default=0.0)
@@ -504,7 +712,8 @@ class SpatialWorldModel:
             camera.displacement, camera.confidence, entity_rows, self._player_track_id,
             identity_confidence if self._player_track_id else 0.0,
             "confirmed_input_motion_correlation" if self._player_track_id else "insufficient_input_motion_evidence",
-            changed, (perf_counter() - started) * 1000.0)
+            changed, (perf_counter() - started) * 1000.0,
+            self.camera_following, self.camera_follow_confidence)
         retained_positions = {key: value for key, value in self._previous_positions.items()
             if timestamp - value[2] <= self.max_identity_gap_s}
         retained_positions.update(current_positions)
@@ -531,6 +740,7 @@ class SpatialWorldModel:
         cols, rows = max(1, math.ceil(width / cell_px)), max(1, math.ceil(height / cell_px))
         occupancy: dict[tuple[int, int], str] = {}
         costs: dict[tuple[int, int], float] = {}
+        resource_use: dict[tuple[int, int], dict[str, float]] = {}
         for entity in entities:
             try:
                 role = str(entity.get("semantic_role", ""))
@@ -544,6 +754,13 @@ class SpatialWorldModel:
                 elif role == "resource":
                     occupancy[cell] = "resource"
                     costs[cell] = float(entity.get("movement_cost", 0.0))
+                raw_use = entity.get("resource_use")
+                if isinstance(raw_use, Mapping):
+                    parsed = {str(name): float(amount) for name, amount in raw_use.items()
+                              if isinstance(amount, (int, float)) and
+                              not isinstance(amount, bool) and math.isfinite(float(amount)) and amount >= 0}
+                    if parsed:
+                        resource_use[cell] = parsed
             except (TypeError, ValueError):
                 continue
         snapshot = self._latest_snapshot
@@ -560,6 +777,7 @@ class SpatialWorldModel:
                     "occupied" if occupancy.get(cell) == "obstacle" else "unknown")
         self.last_grid = {"width": cols, "height": rows, "cell_size_px": cell_px,
                           "occupancy": occupancy, "resource_costs": costs,
+                          "resource_use": resource_use,
                           "traversable_cells": sorted(traversable), "cell_status": cell_status,
                           "unknown_cell_count": sum(status == "unknown" for status in cell_status.values()),
                           "geometry_confidence": geometry_confidence,
@@ -591,6 +809,8 @@ class SpatialWorldModel:
         return {"observation_id": snapshot.observation_id, "scene_id": snapshot.scene_id,
             "timestamp_s": snapshot.timestamp_s, "player_track_id": snapshot.player_track_id,
             "player_identity_confidence": snapshot.player_identity_confidence,
+            "camera_following": snapshot.camera_following,
+            "camera_follow_confidence": snapshot.camera_follow_confidence,
             "camera_displacement": snapshot.camera_motion,
             "camera_confidence": snapshot.camera_confidence,
             "entities": [{"track_id": row.track_id, "role": row.semantic_role,
@@ -599,13 +819,17 @@ class SpatialWorldModel:
                 "predicted_positions": row.predicted_positions, "confidence": row.confidence,
                 "input_response_delay_s": row.input_response_delay_s,
                 "input_response_consistency": row.input_response_consistency,
+                "estimated_speed_px_s": row.estimated_speed_px_s,
+                "estimated_acceleration_px_s2": row.estimated_acceleration_px_s2,
+                "estimated_inertia_s": row.estimated_inertia_s,
                 "source_observation_id": row.source_observation_id} for row in entities],
             "navigation_grid": self.last_grid, "movement_costs": dict(self.movement_costs),
             "movement_cost_samples": dict(self.movement_cost_samples),
             "provenance": "agent_visible_screenshot_and_confirmed_inputs"}
 
     def navigation_suggestion(self, *, target_roles: tuple[str, ...] = ("objective", "resource", "target"),
-                              cell_size_px: int | None = None) -> dict[str, Any] | None:
+                              cell_size_px: int | None = None,
+                              resource_budgets: Mapping[str, float] | None = None) -> dict[str, Any] | None:
         """Return the first grid direction toward the nearest visible useful target."""
         snapshot = self._latest_snapshot
         player_id = snapshot.player_track_id if snapshot else None
@@ -626,7 +850,8 @@ class SpatialWorldModel:
         goal = (int(target.viewport_position[0] // cell_size), int(target.viewport_position[1] // cell_size))
         path = find_grid_path(start, goal, width=int(grid["width"]), height=int(grid["height"]),
             occupancy=grid.get("occupancy"), resource_costs=grid.get("resource_costs"),
-            direction_costs=self.movement_costs)
+            direction_costs=self.movement_costs, resource_budgets=resource_budgets,
+            resource_use=grid.get("resource_use"))
         if len(path) < 2:
             return None
         dx, dy = path[1][0] - path[0][0], path[1][1] - path[0][1]
@@ -707,7 +932,10 @@ def find_grid_path(start: tuple[int, int], goal: tuple[int, int], *, width: int,
                    occupancy: Mapping[tuple[int, int], str] | None = None,
                    resource_costs: Mapping[tuple[int, int], float] | None = None,
                    movement_cost: float = 1.0,
-                   direction_costs: Mapping[str, float] | None = None) -> list[tuple[int, int]]:
+                   direction_costs: Mapping[str, float] | None = None,
+                   resource_budgets: Mapping[str, float] | None = None,
+                   resource_use: Mapping[tuple[int, int], Mapping[str, float]] | None = None
+                   ) -> list[tuple[int, int]]:
     """Four-neighbor A* over observed free cells with nonnegative terrain costs."""
     blocked = {cell for cell, kind in (occupancy or {}).items() if kind == "obstacle"}
     costs = resource_costs or {}
@@ -716,38 +944,59 @@ def find_grid_path(start: tuple[int, int], goal: tuple[int, int], *, width: int,
     minimum_step = max(0.0, minimum_step)
     if width <= 0 or height <= 0 or start in blocked or goal in blocked:
         return []
-    queue: list[tuple[float, float, tuple[int, int]]] = [(0.0, 0.0, start)]
-    came_from: dict[tuple[int, int], tuple[int, int] | None] = {start: None}
-    cost_to: dict[tuple[int, int], float] = {start: 0.0}
+    budgets = {str(key): float(value) for key, value in (resource_budgets or {}).items()}
+    use_by_cell = resource_use or {}
+    if any(not math.isfinite(value) or value < 0 for value in budgets.values()):
+        raise ValueError("resource budgets must be finite and nonnegative")
+    if any(not math.isfinite(float(amount)) or float(amount) < 0
+           for costs_at_cell in use_by_cell.values() for amount in costs_at_cell.values()):
+        raise ValueError("resource use must be finite and nonnegative")
+    initial_resources = tuple(budgets.get(key, math.inf) for key in sorted(budgets))
+    start_state = (start, initial_resources)
+    queue: list[tuple[float, float, tuple[int, int], tuple[float, ...]]] = [
+        (0.0, 0.0, start, initial_resources)]
+    came_from: dict[tuple[tuple[int, int], tuple[float, ...]],
+                    tuple[tuple[int, int], tuple[float, ...]] | None] = {start_state: None}
+    cost_to: dict[tuple[tuple[int, int], tuple[float, ...]], float] = {start_state: 0.0}
+    resource_names = tuple(sorted(budgets))
     while queue:
-        _, current_cost, current = heapq.heappop(queue)
+        _, current_cost, current, remaining = heapq.heappop(queue)
+        current_state = (current, remaining)
         if current == goal:
             path = []
-            while current is not None:
-                path.append(current)
-                current = came_from[current]  # type: ignore[assignment]
+            while current_state is not None:
+                path.append(current_state[0])
+                current_state = came_from[current_state]  # type: ignore[assignment]
             return list(reversed(path))
-        if current_cost > cost_to.get(current, math.inf):
+        if current_cost > cost_to.get((current, remaining), math.inf):
             continue
         x, y = current
         for nxt in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
             if not (0 <= nxt[0] < width and 0 <= nxt[1] < height) or nxt in blocked:
                 continue
+            spent = use_by_cell.get(nxt, {})
+            next_remaining = tuple(value - float(spent.get(name, 0.0))
+                                   for name, value in zip(resource_names, remaining))
+            if any(value < -1e-9 for value in next_remaining):
+                continue
+            next_remaining = tuple(max(0.0, value) for value in next_remaining)
+            next_state = (nxt, next_remaining)
             dx, dy = nxt[0] - x, nxt[1] - y
             direction = {(1, 0): "right", (-1, 0): "left",
                          (0, 1): "down", (0, -1): "up"}[(dx, dy)]
             step_cost = max(0.0, float(directional.get(direction, movement_cost)) +
                             float(costs.get(nxt, 0.0)))
             candidate = current_cost + step_cost
-            if candidate >= cost_to.get(nxt, math.inf):
+            if candidate >= cost_to.get(next_state, math.inf):
                 continue
-            cost_to[nxt] = candidate
-            came_from[nxt] = current
+            cost_to[next_state] = candidate
+            came_from[next_state] = (current, remaining)
             heuristic = (abs(goal[0] - nxt[0]) + abs(goal[1] - nxt[1])) * minimum_step
-            heapq.heappush(queue, (candidate + heuristic, candidate, nxt))
+            heapq.heappush(queue, (candidate + heuristic, candidate, nxt, next_remaining))
     return []
 
 
 __all__ = ["CameraEstimate", "SpatialEntity", "SpatialSnapshot", "SpatialWorldModel",
+    "MotionParameters", "simulate_motion_sequence", "plan_short_horizon",
     "estimate_camera_motion", "estimate_interception", "estimate_time_to_collision",
     "choose_evasion_direction", "find_grid_path"]

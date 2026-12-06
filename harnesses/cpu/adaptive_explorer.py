@@ -357,7 +357,8 @@ class AdaptiveExplorer:
                                  episode_id: str | None = None,
                                  screenshot_path: str | None = None,
                                  visual_frame: Any | None = None,
-                                 navigation_direction: str | None = None) -> None:
+                                 navigation_direction: str | None = None,
+                                 spatial_control: bool = False) -> None:
         """Refresh bounded action candidates from already recognized entities.
 
         Input positions are source-viewport pixels. Entity descriptions and
@@ -604,6 +605,48 @@ class AdaptiveExplorer:
                             "_entity_track_id": track_id, "_entity_type": entity_type,
                             "_entity_semantic_role": role, "action": action, "key": key}
                         prioritized.append((rank, distance, candidate))
+        if spatial_control and player_position is not None and generate_candidates:
+            from .spatial import MotionParameters, plan_short_horizon
+            direction_aliases = {"left": ("ArrowLeft", "a"), "right": ("ArrowRight", "d"),
+                                 "up": ("ArrowUp", "w"), "down": ("ArrowDown", "s")}
+            controls = {direction: next((key for key in aliases if key in self._allowed_keys), None)
+                        for direction, aliases in direction_aliases.items()}
+            controls = {direction: key for direction, key in controls.items() if key}
+            threats = [(tuple(map(float, row["centroid"])),
+                        tuple(map(float, row.get("velocity", (0.0, 0.0)))))
+                        for row in validated_entities
+                        if str(row.get("semantic_role", "")).casefold() in {"threat", "enemy", "hazard"}]
+            goals = [row for row in validated_entities
+                     if str(row.get("semantic_role", "")).casefold() in
+                        {"objective", "resource", "target", "interactable"}]
+            target = (tuple(map(float, min(goals,
+                key=lambda row: math.dist(player_position, row["centroid"]))["centroid"]))
+                if goals else None)
+            player_row = next((row for row in validated_entities
+                if str(row.get("semantic_role", "")).casefold() == "player"), {})
+            measured_velocity = tuple(map(float, player_velocity or (0.0, 0.0)))
+            speed = math.hypot(*measured_velocity)
+            model = MotionParameters(
+                max_speed_px_s=max(40.0, min(500.0, speed or 100.0)),
+                acceleration_px_s2=max(80.0, min(1200.0,
+                    math.hypot(*map(float, player_row.get("acceleration", (0.0, 0.0)))) or 300.0)),
+                inertia_s=max(.05, min(1.0, float(player_row.get("estimated_inertia_s", .25)))),
+                response_delay_s=max(0.0, min(.4, float(player_row.get("input_response_delay_s", 0.0) or 0.0))))
+            plan = plan_short_horizon(player_position, measured_velocity, target, threats,
+                controls=controls, model=model,
+                collision_radius_px=max(12.0, min(width, height) * .025),
+                bounds=(0.0, 0.0, float(width - 1), float(height - 1))) if controls else None
+            if plan and (target is not None or threats):
+                action = dict(plan["action"])
+                if action.get("action") == "press_key" and action.get("key") in self._continuous_keys:
+                    action = {"action": "set_keys", "keys": [action["key"]]}
+                action.update({"_candidate_key": f"spatial-plan:{plan['direction']}",
+                    "_entity_semantic_role": "spatial_control",
+                    "_predicted_progress_px": plan["predicted_progress_px"],
+                    "_minimum_threat_distance_px": plan["minimum_threat_distance_px"],
+                    "_evaluated_sequences": plan["evaluated_sequences"]})
+                priority = -3 if threats else 0
+                prioritized.append((priority, 0.0, action))
         if objective_region and player_position:
             x, y, width, height = objective_region
             target = (x + width / 2, y + height / 2)

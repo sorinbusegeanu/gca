@@ -993,6 +993,33 @@ def test_noncontinuous_threat_action_uses_avoid_candidate_identity():
         for row in explorer.candidates)
 
 
+def test_v102_cpu_adds_short_horizon_multi_threat_spatial_candidate():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=12))
+    explorer.viewport = (800, 600)
+    explorer._base_candidates = [{"_candidate_key": "wait", "action": "wait", "duration": .2}]
+    explorer.candidates = list(explorer._base_candidates)
+    explorer._allowed_keys = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"}
+    now = time.monotonic()
+    player = {"track_id": "player", "entity_type": "player", "semantic_role": "player",
+        "centroid": (200.0, 300.0), "velocity": (0.0, 0.0), "confidence": .95,
+        "missed_observations": 0, "captured_at_monotonic_s": now}
+    threats = [
+        {"track_id": "threat-a", "entity_type": "enemy", "semantic_role": "threat",
+         "centroid": (240.0, 300.0), "velocity": (-10.0, 0.0), "confidence": .9,
+         "missed_observations": 0, "captured_at_monotonic_s": now},
+        {"track_id": "threat-b", "entity_type": "hazard", "semantic_role": "threat",
+         "centroid": (200.0, 340.0), "velocity": (0.0, -8.0), "confidence": .9,
+         "missed_observations": 0, "captured_at_monotonic_s": now},
+    ]
+    explorer.update_visual_candidates([player, *threats], timestamp_s=now,
+        generate_candidates=True, spatial_control=True)
+    plan = next(row for row in explorer.candidates
+        if str(row.get("_candidate_key", "")).startswith("spatial-plan:"))
+    assert plan["_evaluated_sequences"] > 1
+    assert plan["_minimum_threat_distance_px"] >= 0
+    assert plan["_entity_semantic_role"] == "spatial_control"
+
+
 def test_late_candidate_boundary_hook_runs_after_context_and_can_affect_selection(tmp_path: Path):
     path = tmp_path / "boundary.png"
     _frame(path, 33)

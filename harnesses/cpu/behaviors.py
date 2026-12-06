@@ -130,6 +130,40 @@ def intercept_target(player, target, velocity, *, controls, lookahead_s=.35, dur
     return _movement_toward(player, predicted, controls, duration=duration)
 
 
+def rotational_steering(position, heading, target, *, accelerate, reverse,
+                        turn_left, turn_right, turn_deadband=.14,
+                        reverse_threshold=-.5):
+    """Choose thrust and turn inputs from observed heading and target bearing."""
+    if position is None or heading is None or target is None:
+        return []
+    hx, hy = map(float, heading)
+    dx, dy = float(target[0]) - float(position[0]), float(target[1]) - float(position[1])
+    hlen, dlen = math.hypot(hx, hy), math.hypot(dx, dy)
+    if hlen < 1e-6 or dlen < 1e-6:
+        return [accelerate] if accelerate else []
+    hx, hy, dx, dy = hx / hlen, hy / hlen, dx / dlen, dy / dlen
+    cross, dot = hx * dy - hy * dx, hx * dx + hy * dy
+    turn = turn_right if cross > turn_deadband else (
+        turn_left if cross < -turn_deadband else None)
+    thrust = (reverse if dot < reverse_threshold else accelerate)
+    return [key for key in (thrust, turn) if isinstance(key, str) and key]
+
+
+def plan_spatial_action(position, velocity, target, threats, *, controls,
+                        max_speed_px_s=160.0, acceleration_px_s2=500.0,
+                        inertia_s=.25, response_delay_s=0.0,
+                        horizon_s=.6, step_s=.2, collision_radius_px=24.0,
+                        bounds=None):
+    """Shared bounded planner used by CPU exploration and generated controllers."""
+    from .spatial import MotionParameters, plan_short_horizon
+    result = plan_short_horizon(position, velocity, target, threats,
+        controls=controls, model=MotionParameters(float(max_speed_px_s),
+            float(acceleration_px_s2), float(inertia_s), float(response_delay_s)),
+        horizon_s=float(horizon_s), step_s=float(step_s),
+        collision_radius_px=float(collision_radius_px), bounds=bounds)
+    return result
+
+
 def maintain_position(player, desired, *, controls, tolerance_px=12.0, duration=.2):
     """Correct drift from a desired point and otherwise hold position."""
     if player is None or desired is None:

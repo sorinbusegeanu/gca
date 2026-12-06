@@ -13,7 +13,8 @@ from PIL import Image
 try:
     from harnesses.cpu.behaviors import (FollowPathConfig, extract_path_centerline,
         follow_path_step, follow_target, avoid_threat, intercept_target,
-        maintain_position, repeat_interaction)
+        maintain_position, repeat_interaction, rotational_steering,
+        plan_spatial_action)
 except ModuleNotFoundError:  # isolated runtime mounts only the approved pure helper
     import importlib.util
     _perception_spec = importlib.util.spec_from_file_location(
@@ -37,6 +38,8 @@ except ModuleNotFoundError:  # isolated runtime mounts only the approved pure he
     intercept_target = _module.intercept_target
     maintain_position = _module.maintain_position
     repeat_interaction = _module.repeat_interaction
+    rotational_steering = _module.rotational_steering
+    plan_spatial_action = _module.plan_spatial_action
 
 
 ALLOWED_IMPORTS = {"math", "statistics", "random", "collections", "itertools", "PIL", "vision", "numpy", "cv2"}
@@ -99,6 +102,8 @@ class _Vision:
     intercept_target = staticmethod(intercept_target)
     maintain_position = staticmethod(maintain_position)
     repeat_interaction = staticmethod(repeat_interaction)
+    rotational_steering = staticmethod(rotational_steering)
+    plan_spatial_action = staticmethod(plan_spatial_action)
 
 
 class _VisionAPI:
@@ -110,6 +115,8 @@ class _VisionAPI:
     intercept_target = staticmethod(intercept_target)
     maintain_position = staticmethod(maintain_position)
     repeat_interaction = staticmethod(repeat_interaction)
+    rotational_steering = staticmethod(rotational_steering)
+    plan_spatial_action = staticmethod(plan_spatial_action)
 
 
 def reply(payload: dict[str, Any]) -> None:

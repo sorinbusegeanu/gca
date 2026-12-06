@@ -157,6 +157,57 @@ def serialize_observation(observation: HarnessObservation, *,
     }
 
 
+def controller_validation_sequence(observation: HarnessObservation, *,
+                                   max_frames: int = 3) -> tuple[HarnessObservation, ...]:
+    """Build a bounded chronological screenshot replay for isolated dry-run checks."""
+    limit = max(1, min(3, int(max_frames)))
+    rows = []
+    for frame in observation.recent_observations:
+        path = Path(frame.screenshot_path)
+        timestamp = frame.captured_at_monotonic_s
+        if (path.is_file() and timestamp is not None and
+                float(timestamp) < float(observation.captured_at_monotonic_s or observation.t)):
+            rows.append((float(timestamp), frame))
+    rows.sort(key=lambda item: item[0])
+    history = rows[-(limit - 1):] if limit > 1 else []
+    current_path = observation.screenshot_archive_path or observation.screenshot_path
+    sequence = []
+    for _timestamp, frame in history:
+        frame_number = frame.frame_number
+        observation_id = (f"{observation.episode_id}:{frame_number}"
+                          if frame_number is not None else
+                          f"{observation.episode_id}:{frame.t:.3f}")
+        sequence.append(replace(observation,
+            step_index=frame_number if frame_number is not None else observation.step_index,
+            t=float(frame.t), screenshot_path=Path(frame.screenshot_path),
+            screenshot_archive_path=None, previous_result=None, action_outcome=None,
+            held_state={"keys": [], "buttons": []}, program_left_s=None,
+            last_action=None, frame_number=frame_number, observation_id=observation_id,
+            captured_at_monotonic_s=frame.captured_at_monotonic_s,
+            capture_completed_monotonic_s=frame.capture_completed_monotonic_s,
+            capture_timestamp_uncertain=frame.capture_timestamp_uncertain,
+            recent_observations=(), frame_history=()))
+    if current_path is not None and Path(current_path).is_file():
+        sequence.append(replace(observation, screenshot_path=Path(current_path),
+            screenshot_archive_path=None, recent_observations=(), frame_history=()))
+    return tuple(sequence[-limit:])
+
+
+async def dry_run_controller(runtime: "IsolatedControllerRuntime",
+                             context: HarnessContext,
+                             observations: tuple[HarnessObservation, ...]
+                             ) -> tuple[GeneratedControllerResult, ...]:
+    """Run a controller in its isolated worker over ordered, non-dispatched frames."""
+    if not observations:
+        raise ValueError("controller dry-run requires at least one screenshot observation")
+    await runtime.start(context, observations[0])
+    sequence = observations[1:] or observations
+    results = []
+    for observation in sequence:
+        results.append(await runtime.decide(observation))
+    return tuple(results)
+
+
 def controller_context(context: HarnessContext, *, controller_id: str,
                        decision_budget_s: float = DECISION_BUDGET_S) -> dict[str, Any]:
     game = context.game
@@ -693,4 +744,5 @@ class IsolatedControllerRuntime:
 __all__ = ["ControllerSourceError", "DECISION_BUDGET_S", "GeneratedControllerResult",
            "GeneratedControllerSpec", "IsolatedControllerRuntime",
            "controller_context", "effective_decision_budget_s", "serialize_observation",
+           "controller_validation_sequence", "dry_run_controller",
            "validate_controller_source"]

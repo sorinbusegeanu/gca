@@ -28,6 +28,12 @@ def test_codex_schema_omits_unique_items_recursively() -> None:
     visit(codex_schema)
 
 
+def test_noninteractive_player_codex_exec_disables_approval_prompts() -> None:
+    from agents.codex_cli import PLAYER_CONTEXT_SETTINGS
+
+    assert PLAYER_CONTEXT_SETTINGS["approval_policy"] == "never"
+
+
 def test_codex_schema_omits_max_properties_recursively_but_keeps_runtime_limit():
     from agents.codex_cli import strict_schema
     from harnesses.cpu.behaviors import validate_reusable_behavior

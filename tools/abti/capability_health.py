@@ -41,6 +41,12 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("predictive_interception_collision_avoidance", "Predictive interception and collision avoidance", "spatial_world_model"),
     CapabilityDefinition("spatial_world_model_resource_navigation", "Spatial world modelling and resource-aware navigation", "spatial_world_model"),
     CapabilityDefinition("multi_frame_strategic_visual_context", "Multi-frame strategic visual context", "temporal_memory"),
+    CapabilityDefinition("autonomous_cpu_object_discovery", "Autonomous CPU object discovery and tracking", "autonomous_object_discovery"),
+    CapabilityDefinition("adaptive_spatial_motion_model", "Adaptive motion, inertia and camera-follow estimation", "robust_spatial_correlation"),
+    CapabilityDefinition("visual_navigation_reconstruction", "Screenshot-based navigation grid reconstruction", "visual_navigation_reconstruction"),
+    CapabilityDefinition("short_horizon_spatial_control", "Short-horizon multi-threat spatial control", "spatial_control_primitives"),
+    CapabilityDefinition("generated_controller_replay_validation", "Generated-controller replay validation", "controller_replay_validation"),
+    CapabilityDefinition("controller_effectiveness_monitoring", "Generated-controller effectiveness monitoring", "controller_effectiveness_monitoring"),
 )
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
@@ -59,6 +65,14 @@ def _payload(event: Mapping[str, Any]) -> Mapping[str, Any]:
 def _integer(value: Any, default: int = 0) -> int:
     try:
         return int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _finite_number(value: Any, default: float = 0.0) -> float:
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else default
     except (TypeError, ValueError, OverflowError):
         return default
 
@@ -207,6 +221,29 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "multi_frame_strategic_visual_context":
         return kind == "model.request" and _integer(payload.get("strategic_image_count",
             len(payload.get("screenshot_frame_ids", ()) or ()))) > 1
+    if capability_id == "autonomous_cpu_object_discovery":
+        return ((kind == "cpu.dynamic_candidate_evaluation" and
+                 _integer(payload.get("provisional_entity_count")) > 0) or
+                kind == "spatial.world_state" and _integer(payload.get("provisional_entity_count")) > 0)
+    if capability_id == "adaptive_spatial_motion_model":
+        return (kind == "spatial.world_state" and
+            (_integer(payload.get("motion_profile_count")) > 0 or
+             bool(payload.get("camera_following"))))
+    if capability_id == "visual_navigation_reconstruction":
+        grid = payload.get("navigation_grid")
+        return (kind == "spatial.world_state" and isinstance(grid, Mapping) and
+                _finite_number(grid.get("geometry_confidence")) >= .35 and
+                _integer(grid.get("width")) > 0 and _integer(grid.get("height")) > 0)
+    if capability_id == "short_horizon_spatial_control":
+        return (kind == "cpu.dynamic_candidate_evaluation" and
+                _integer(payload.get("spatial_control_candidate_count")) > 0)
+    if capability_id == "generated_controller_replay_validation":
+        return (kind == "controller.lifecycle" and state == "validated" and
+                _integer(payload.get("dry_run_decision_count")) > 0)
+    if capability_id == "controller_effectiveness_monitoring":
+        return (kind == "controller.lifecycle" and state == "effectiveness" and
+                payload.get("monitoring_status") in {"progress_observed", "progress_stagnant",
+                    "progress_regressed", "awaiting_visual_progress"})
     return False
 
 
@@ -315,6 +352,16 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return kind in {"cpu.dynamic_candidate_evaluation", "spatial.world_state"}
     if capability_id == "multi_frame_strategic_visual_context":
         return kind == "model.request"
+    if capability_id == "autonomous_cpu_object_discovery":
+        return kind in {"observation.available", "cpu.dynamic_candidate_evaluation"}
+    if capability_id in {"adaptive_spatial_motion_model", "visual_navigation_reconstruction"}:
+        return kind in {"observation.available", "spatial.world_state"}
+    if capability_id == "short_horizon_spatial_control":
+        return kind in {"agent.decision", "cpu.dynamic_candidate_evaluation"}
+    if capability_id == "generated_controller_replay_validation":
+        return kind == "controller.lifecycle" and _state(event) in {"generated", "validated", "rejected"}
+    if capability_id == "controller_effectiveness_monitoring":
+        return kind in {"controller.lifecycle", "agent.decision"}
     return False
 
 

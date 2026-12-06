@@ -22,6 +22,9 @@ class CapabilityConfig:
     autonomous_object_discovery: bool = False
     robust_spatial_correlation: bool = False
     visual_navigation_reconstruction: bool = False
+    spatial_control_primitives: bool = False
+    controller_replay_validation: bool = False
+    controller_effectiveness_monitoring: bool = False
 
     def __post_init__(self):
         if any(not isinstance(getattr(self, name), bool) for name in self.__dataclass_fields__):

@@ -374,8 +374,12 @@ def test_v10x_profiles_add_each_spatial_capability_incrementally():
     v103 = _version_execution_profile("V10.3")
     assert v101["capabilities"]["autonomous_object_discovery"] is True
     assert v102["capabilities"]["robust_spatial_correlation"] is True
-    assert v103["capabilities"]["visual_navigation_reconstruction"] is True
+    assert v102["capabilities"]["visual_navigation_reconstruction"] is True
+    assert v102["capabilities"]["spatial_control_primitives"] is True
+    assert v102["capabilities"]["controller_replay_validation"] is True
+    assert v102["capabilities"]["controller_effectiveness_monitoring"] is True
+    assert v103["capabilities"] == v102["capabilities"]
     for key in ("model", "reasoning_effort", "response_mode", "hybrid_config"):
         assert v10[key] == v101[key] == v102[key] == v103[key]
     assert v101["capabilities"].get("robust_spatial_correlation", False) is False
-    assert v102["capabilities"].get("visual_navigation_reconstruction", False) is False
+    assert v101["capabilities"].get("visual_navigation_reconstruction", False) is False

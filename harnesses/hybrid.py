@@ -48,7 +48,8 @@ from harnesses.macros import (ActionProgramError, CompiledActionProgram,
                               validate_typed_macro)
 from harnesses.vlm.temporal_memory import TemporalVisualMemory
 from harnesses.generated_controller import (DECISION_BUDGET_S, GeneratedControllerSpec,
-    IsolatedControllerRuntime, validate_controller_source)
+    IsolatedControllerRuntime, controller_validation_sequence, dry_run_controller,
+    validate_controller_source)
 from harnesses.strategy import StrategicEventDetector, StrategyTrial, assess_trial_outcome
 from harnesses.objectives import (OBJECTIVE_SCHEMA, validate_objective_model,
     validate_objective_model_components,
@@ -1908,7 +1909,8 @@ class HybridHarness:
         self.spatial_world_model = (SpatialWorldModel(
             minimum_identity_observations=3 if self.capabilities.robust_spatial_correlation else 2,
             camera_static_masking=self.capabilities.robust_spatial_correlation,
-            reconstruct_visual_grid=self.capabilities.visual_navigation_reconstruction)
+            reconstruct_visual_grid=self.capabilities.visual_navigation_reconstruction,
+            smooth_motion=self.capabilities.robust_spatial_correlation)
             if self.capabilities.spatial_world_model else None)
         self._spatial_input_history: list[dict[str, Any]] = []
         self._spatial_entities_current: list[dict[str, Any]] = []
@@ -1962,6 +1964,7 @@ class HybridHarness:
         self._active_reusable_behavior: dict[str, Any] | None = None
         self._active_behavior_started_s: float | None = None
         self._active_behavior_progress: dict[str, Any] = {}
+        self._controller_monitor_state: dict[tuple[str, str, int], dict[str, Any]] = {}
         self.lifecycle_manager = VisualLifecycleManager(enabled=self.lifecycle_enabled)
         self.rejection_feedback = RejectionFeedback(enabled=self.action_rejection_enabled)
         self.visual_knowledge = VisualKnowledgeMemory()
@@ -3092,7 +3095,9 @@ class HybridHarness:
                     old_store.release(owner)
             self._entity_template_source_owners = {}
             self.visual_entity_descriptions.clear()
-            self.autonomous_object_tracker.reset(episode_id=context.episode_id)
+            # HarnessContext identifies the game, while episode identity arrives
+            # with observations. Do not assume the context carries an episode ID.
+            self.autonomous_object_tracker.reset()
             for tracker in self.visual_entity_trackers.values():
                 tracker.reset()
             self.visual_entity_trackers.clear()
@@ -3161,6 +3166,7 @@ class HybridHarness:
         self._active_reusable_behavior = None
         self._active_behavior_started_s = None
         self._active_behavior_progress.clear()
+        self._controller_monitor_state.clear()
         self._stagnation_by_action: dict[str, int] = {}
         self.strategic_state = {}
         public_objective = str(getattr(self.explorer, "public_brief", "") or "").strip()
@@ -6939,6 +6945,62 @@ class HybridHarness:
         active = [record for record in self.execution_progress_tracker.records.values()
                   if record.terminal_state == "active"]
         for record in active:
+            if (record.execution_type == "generated_controller" and
+                    getattr(self.capabilities, "controller_effectiveness_monitoring", False) and
+                    self._active_generated_runtime is not None and
+                    self._active_generated_runtime.controller_id == record.execution_id):
+                measurements = []
+                for measurement in self.objective_reward_engine.last_measurements:
+                    if not measurement.valid or not isinstance(measurement.value, (int, float)) or isinstance(measurement.value, bool):
+                        continue
+                    indicator = self.objective_reward_engine.indicators.get(measurement.indicator_id)
+                    if indicator is not None and indicator.category in {
+                            "score", "progress", "objective", "resource", "health"}:
+                        measurements.append((float(indicator.importance), measurement, indicator))
+                if measurements:
+                    _, measurement, indicator = max(measurements, key=lambda row: row[0])
+                    value = float(measurement.value)
+                    if indicator.reward_direction == "decrease":
+                        value = -value
+                    elif indicator.reward_direction == "target" and isinstance(indicator.target_value, (int, float)):
+                        value = -abs(value - float(indicator.target_value))
+                    key = (record.execution_id, measurement.indicator_id, measurement.indicator_revision)
+                    state = self._controller_monitor_state.setdefault(key, {
+                        "value": None, "stagnant": 0, "regressed": 0})
+                    previous = state.get("value")
+                    delta = value - previous if isinstance(previous, (int, float)) else None
+                    tolerance = max(1e-6, float(indicator.extraction_parameters.get("value_tolerance", 0.0)))
+                    monitoring_status = ("baseline" if delta is None else
+                        "progress_observed" if delta > tolerance else
+                        "progress_regressed" if delta < -tolerance else "progress_stagnant")
+                    inputs = (observation.action_outcome.input_events
+                              if observation.action_outcome is not None else ())
+                    confirmed_inputs = sum(1 for event in inputs if isinstance(event, Mapping) and
+                        event.get("event") in {"keydown", "keyup", "mousedown", "mouseup", "mousemove"} and
+                        (event.get("controller_id") in {None, record.execution_id} or
+                         event.get("owner") == record.execution_id))
+                    state["value"] = value
+                    state["stagnant"] = state.get("stagnant", 0) + 1 if monitoring_status == "progress_stagnant" else 0
+                    state["regressed"] = state.get("regressed", 0) + 1 if monitoring_status == "progress_regressed" else 0
+                    self.metrics["controller_events"].append({
+                        "controller_id": record.execution_id, "execution_id": record.execution_id,
+                        "state": "effectiveness", "monitoring_status": monitoring_status,
+                        "indicator_id": measurement.indicator_id,
+                        "indicator_revision": measurement.indicator_revision,
+                        "value": measurement.value, "delta": delta,
+                        "confirmed_input_count": confirmed_inputs,
+                        "stagnant_observations": state["stagnant"],
+                        "regressed_observations": state["regressed"],
+                        "observation_id": measurement.observation_id,
+                        "source_timestamp_monotonic_s": measurement.captured_at_monotonic_s,
+                        "evaluator_data_used": False,
+                    })
+                    if confirmed_inputs and state["regressed"] >= 2:
+                        record.decision = "interrupt"
+                        self._pending_execution_interrupt_reason = "controller_visual_progress_regressed"
+                    elif confirmed_inputs and state["stagnant"] >= self.execution_progress_tracker.max_stagnant_windows:
+                        record.decision = "interrupt"
+                        self._pending_execution_interrupt_reason = "controller_visual_progress_stagnated"
             applicable = record.applicability
             if self._program_applicability_failures(applicable, scene_id=scene_id,
                     lifecycle=lifecycle, objective_id=current_objective, entities=entities):
@@ -7141,6 +7203,7 @@ class HybridHarness:
                 continue
             indicator_states[measurement.indicator_id] = {
                 "value": measurement.value, "value_type": indicator.value_type,
+                "category": indicator.category,
                 "expected_min": indicator.expected_min, "expected_max": indicator.expected_max,
                 "unit": indicator.extraction_parameters.get("unit"),
             }
@@ -7300,7 +7363,14 @@ class HybridHarness:
                 target_roles = (("resource", "objective", "target")
                     if any(word in objective_text for word in ("collect", "resource", "coin", "battery", "fuel"))
                     else ("objective", "target", "resource"))
-                navigation_suggestion = spatial.navigation_suggestion(target_roles=target_roles)
+                resource_budgets = {indicator_id: float(state["value"])
+                    for indicator_id, state in indicator_states.items()
+                    if state.get("category") in {"resource", "health"} and
+                       isinstance(state.get("value"), (int, float)) and
+                       not isinstance(state.get("value"), bool) and
+                       math.isfinite(float(state["value"])) and float(state["value"]) >= 0}
+                navigation_suggestion = spatial.navigation_suggestion(
+                    target_roles=target_roles, resource_budgets=resource_budgets)
                 self._spatial_entities_current = [dict(entity) for entity in entities]
                 self._spatial_snapshot_observation_id = observation.observation_id
                 writer = getattr(self, "trace_writer", None)
@@ -7308,7 +7378,15 @@ class HybridHarness:
                     writer.emit("spatial.world_state", {
                         "camera_displacement": spatial_snapshot.camera_motion,
                         "camera_confidence": spatial_snapshot.camera_confidence,
+                        "camera_following": spatial_snapshot.camera_following,
+                        "camera_follow_confidence": spatial_snapshot.camera_follow_confidence,
                         "entity_count": len(spatial_snapshot.entities),
+                        "provisional_entity_count": sum(bool(row.get("provisional"))
+                            for row in entities),
+                        "motion_profile_count": sum(row.estimated_speed_px_s > 0 or
+                            row.estimated_inertia_s is not None
+                            for row in spatial_snapshot.entities.values()),
+                        "visual_grid_reconstructed": bool(spatial.last_grid.get("geometry_confidence", 0) >= .35),
                         "player_track_id": spatial_snapshot.player_track_id,
                         "player_identity_confidence": spatial_snapshot.player_identity_confidence,
                         "player_identity_provenance": spatial_snapshot.player_identity_provenance,
@@ -7381,7 +7459,9 @@ class HybridHarness:
             screenshot_path=str(observation.screenshot_path) if observation.screenshot_path else None,
             visual_frame=observation.visual_frame,
             navigation_direction=(navigation_suggestion.get("direction")
-                if navigation_suggestion else None))
+                if navigation_suggestion else None),
+            spatial_control=bool(getattr(self.capabilities,
+                "spatial_control_primitives", False)))
         dynamic_candidates = [row for row in self.explorer.candidates
             if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:", "navigate:"))]
         dynamic_keys = {str(row.get("_candidate_key")) for row in dynamic_candidates}
@@ -7443,6 +7523,7 @@ class HybridHarness:
                 "allowed_directional_controls": sorted(self.explorer._allowed_keys),
                 "dynamic_enabled": bool(self.capabilities.dynamic_cpu_candidates),
                 "candidate_count": len(records),
+                "provisional_entity_count": sum(bool(row.get("provisional")) for row in entities),
                 "approach_candidate_count": sum(str(row.get("candidate_key", "")).startswith("approach:")
                                                  for row in records),
                 "avoidance_candidate_count": sum(str(row.get("candidate_key", "")).startswith("avoid:")
@@ -7450,6 +7531,9 @@ class HybridHarness:
                 "navigation_candidate_count": sum(str(row.get("candidate_key", "")).startswith("navigate:")
                                                    for row in records),
                 "prediction_action_count": prediction_action_count,
+                "spatial_control_candidate_count": sum(
+                    str(row.get("candidate_key", "")).startswith("spatial-plan:")
+                    for row in records),
                 "candidates": records,
                 "explorer_candidate_diagnostics": explorer_diagnostics,
                 "added_candidate_keys": sorted(dynamic_keys - candidate_keys_before),
@@ -10260,8 +10344,9 @@ class HybridHarness:
                     memory_limit_mb=self.controller_memory_limit_mb)
                 if self._harness_context is None:
                     raise RuntimeError("episode context unavailable for controller validation")
-                await validator.start(self._harness_context, observation)
-                smoke = await validator.decide(observation)
+                validation_frames = controller_validation_sequence(observation, max_frames=3)
+                smoke_results = await dry_run_controller(
+                    validator, self._harness_context, validation_frames)
                 await validator.close("smoke_validation_complete")
                 await validator.wait_closed()
                 # A second worker is the live instance. Smoke state and its unexecuted
@@ -10276,7 +10361,12 @@ class HybridHarness:
                 self.metrics["controller_events"].append({
                     "controller_id": controller_id, "request_id": request.request_id,
                     "state": "validated", "smoke_latency_s": round(time.monotonic() - validation_started, 6),
-                    "smoke_action_count": len(smoke.actions),
+                    "smoke_action_count": sum(len(result.actions) for result in smoke_results),
+                    "dry_run_observation_ids": [item.observation_id for item in validation_frames],
+                    "dry_run_decision_count": len(smoke_results),
+                    "dry_run_max_decision_latency_s": max(
+                        (result.decision_latency_s for result in smoke_results), default=0.0),
+                    "dry_run_stateful_replay": len(validation_frames) > 1,
                 })
             except asyncio.CancelledError:
                 if generated_runtime is not None:

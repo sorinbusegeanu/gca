@@ -24,6 +24,9 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "player_identification_input_movement", "camera_movement_estimation_compensation",
         "entity_velocity_trajectory_prediction", "predictive_interception_collision_avoidance",
         "spatial_world_model_resource_navigation", "multi_frame_strategic_visual_context",
+        "autonomous_cpu_object_discovery", "adaptive_spatial_motion_model",
+        "visual_navigation_reconstruction", "short_horizon_spatial_control",
+        "generated_controller_replay_validation", "controller_effectiveness_monitoring",
     } <= ids
 
 
@@ -225,3 +228,68 @@ def test_aggregate_indicator_opportunities_do_not_leak_between_games():
     assert row["activation_opportunities"] == sum(
         next(item for item in rows if item["capability_id"] == "objective_reward_learning")[
             "activation_opportunities"] for rows in health["games"].values())
+
+
+def test_v102_capability_health_requires_and_recognizes_runtime_evidence():
+    capabilities = {
+        "autonomous_object_discovery": True,
+        "robust_spatial_correlation": True,
+        "visual_navigation_reconstruction": True,
+        "spatial_control_primitives": True,
+        "controller_replay_validation": True,
+        "controller_effectiveness_monitoring": True,
+    }
+    config = {"games": ["asteroid_capitalist"], "capabilities": capabilities}
+    events = [
+        _event("observation.available", "asteroid_capitalist", {}, 1),
+        _event("spatial.world_state", "asteroid_capitalist", {
+            "provisional_entity_count": 2,
+            "motion_profile_count": 1,
+            "camera_following": True,
+            "navigation_grid": {"geometry_confidence": .8, "width": 8, "height": 6},
+        }, 2),
+        _event("cpu.dynamic_candidate_evaluation", "asteroid_capitalist", {
+            "spatial_control_candidate_count": 3,
+        }, 3),
+        _event("controller.lifecycle", "asteroid_capitalist", {
+            "state": "validated", "dry_run_decision_count": 2,
+        }, 4),
+        _event("controller.lifecycle", "asteroid_capitalist", {
+            "state": "effectiveness", "monitoring_status": "progress_observed",
+        }, 5),
+    ]
+    health = build_capability_health({"episode": events}, config, {})
+    rows = {row["capability_id"]: row for row in health["aggregate"]}
+    for capability_id in (
+        "autonomous_cpu_object_discovery",
+        "adaptive_spatial_motion_model",
+        "visual_navigation_reconstruction",
+        "short_horizon_spatial_control",
+        "generated_controller_replay_validation",
+        "controller_effectiveness_monitoring",
+    ):
+        assert rows[capability_id]["successful_outputs"] == 1
+        assert rows[capability_id]["status"] == "PASS"
+
+
+def test_v102_capability_health_does_not_pass_without_measured_outputs():
+    health = build_capability_health({"episode": [
+        _event("observation.available", "asteroid_capitalist", {}, 1),
+    ]}, {"games": ["asteroid_capitalist"], "capabilities": {
+        "autonomous_object_discovery": True,
+        "robust_spatial_correlation": True,
+        "visual_navigation_reconstruction": True,
+        "spatial_control_primitives": True,
+        "controller_replay_validation": True,
+        "controller_effectiveness_monitoring": True,
+    }}, {})
+    rows = {row["capability_id"]: row for row in health["aggregate"]}
+    for capability_id in (
+        "autonomous_cpu_object_discovery",
+        "adaptive_spatial_motion_model",
+        "visual_navigation_reconstruction",
+        "short_horizon_spatial_control",
+        "generated_controller_replay_validation",
+        "controller_effectiveness_monitoring",
+    ):
+        assert rows[capability_id]["successful_outputs"] == 0
