@@ -488,12 +488,14 @@ def test_ocr_play_control_region_is_extracted_from_tesseract_word_box(tmp_path, 
     image = tmp_path / "menu.png"
     Image.new("RGB", (1000, 600), "white").save(image)
     tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
-    tsv += "5\t1\t1\t1\t1\t1\t400\t300\t100\t40\t92\tPLAY\n"
+    # The localized menu crop is enlarged 2x before OCR, so these are crop
+    # coordinates that map back to the original 400x300 viewport location.
+    tsv += "5\t1\t1\t1\t1\t1\t250\t252\t200\t80\t92\tPLAY\n"
     calls = 0
     def fake_run(args, **kwargs):
         nonlocal calls
         calls += 1
-        if "tsv" in args:
+        if "tessedit_create_tsv=1" in args:
             return SimpleNamespace(returncode=0, stdout=tsv)
         return SimpleNamespace(returncode=0, stdout=b"PLAY SETTINGS CREDITS")
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -532,6 +534,137 @@ def test_fast_hud_ocr_waits_for_full_frame_menu_and_terminal_scan(
     assert decision.state == expected_state
     assert "Score: 23" in str(ocr) and full_frame_text in str(ocr)
     assert len(calls) >= 2
+
+
+def test_cavebots_captured_title_crop_recovers_play_control_missed_by_full_frame_ocr(
+        monkeypatch):
+    import subprocess
+    import harnesses.lifecycle as lifecycle
+    from pathlib import Path
+
+    image_path = Path(__file__).parent / "fixtures/lifecycle/cavebots_title.jpg"
+    assert image_path.is_file()
+    calls = []
+    tsv = (
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "5\t1\t1\t1\t1\t1\t629\t117\t181\t56\t96.7\tPLAY\n"
+        "5\t1\t1\t1\t2\t1\t536\t370\t368\t56\t96.2\tSETTINGS\n"
+        "5\t1\t1\t1\t3\t1\t559\t565\t321\t56\t96.4\tCREDITS\n"
+    )
+
+    def fake_run(args, **_kwargs):
+        calls.append(tuple(args))
+        if "tessedit_create_tsv=1" in args:
+            return SimpleNamespace(returncode=0, stdout=tsv.encode())
+        # This reproduces the actual full-frame result: title decoration is
+        # found, while the small menu words are missed after downscaling.
+        return SimpleNamespace(returncode=0,
+            stdout=b"CaveBots\nCae |\nCems |\nL054 build 1\n")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = lifecycle._ocr_image(image_path, "tesseract")
+
+    assert "PLAY" in str(result)
+    assert "SETTINGS" in str(result)
+    assert "CREDITS" in str(result)
+    assert result.play_region is not None
+    assert result.play_region[0] == pytest.approx(.4716, abs=.002)
+    assert result.play_region[1] == pytest.approx(.355, abs=.002)
+    assert result.play_region[3] == pytest.approx(.0311, abs=.002)
+    assert len(calls) == 3
+
+
+def test_cavebots_ocr_grounded_play_region_produces_lifecycle_click():
+    import harnesses.lifecycle as lifecycle
+
+    source = Path(__file__).parent / "fixtures/lifecycle/cavebots_title.jpg"
+    assert source.is_file()
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager._text = "PLAY SETTINGS CREDITS"
+    manager._text_source = lifecycle._OcrResult(
+        "PLAY SETTINGS CREDITS", "ep:0", 0, now, False, 0.0, "scene", "abcd",
+        "ep", str(source), (.4716, .355, .0566, .0311))
+    observation = replace(_observation(1), captured_at_monotonic_s=now,
+        scene_id="scene", episode_id="ep")
+    features = SimpleNamespace(perceptual_hash="abcd", source_frame_id=0,
+        source_capture_monotonic_s=now, source_timestamp_uncertain=False,
+        source_episode_id="ep", source_scene_id="scene")
+
+    decision = manager.observe(observation, features=features, scene_id="scene", allow_mouse=True,
+        viewport=(1600, 900))
+
+    assert decision.state == "title"
+    assert decision.action is not None
+    assert decision.action["action"] == "click"
+    assert decision.action["x"] == pytest.approx(800, abs=4)
+    assert decision.action["y"] == pytest.approx(333, abs=4)
+
+
+def test_verified_post_dispatch_activity_can_leave_confirmed_title_state():
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    manager._awaiting_transition = True
+    manager._last_dispatch_monotonic_s = now - .5
+    manager._gameplay_activity_scene_id = "scene"
+    manager._gameplay_activity_idle_baseline.extend(((.01, .02, .1), (.01, .02, .1)))
+    manager._gameplay_activity_dispatches["key:arrowright"] = {
+        "control": "key:arrowright", "timestamp_s": now - .5,
+        "episode_id": "ep", "scene_id": "scene", "held_capable": True,
+        "released_at_s": None}
+
+    result = None
+    for frame_id in (1, 2):
+        capture = now + frame_id * .2
+        observation = replace(_observation(frame_id), episode_id="ep",
+            captured_at_monotonic_s=capture, scene_id="scene",
+            held_state={"keys": ["ArrowRight"]})
+        features = SimpleNamespace(perceptual_hash=str(frame_id), scene_change=False,
+            static=False, difference=.08, changed_fraction=.12, motion_x=1.0,
+            motion_y=0.0, source_frame_id=frame_id,
+            source_capture_monotonic_s=capture, source_timestamp_uncertain=False,
+            source_episode_id="ep", source_scene_id="scene")
+        result = manager.observe(observation, features=features, scene_id="scene",
+            allowed_keys=("ArrowRight",))
+
+    assert result is not None
+    assert result.state == "active"
+    assert any("activity confirmed after dispatched gameplay input" in item
+        for item in result.evidence)
+
+
+def test_off_line_captured_playfield_and_restart_screen_support_distinct_states():
+    from pathlib import Path
+    import harnesses.lifecycle as lifecycle
+
+    active_frame = Path(__file__).parent / "fixtures/lifecycle/offline_active.jpg"
+    restart_frame = Path(__file__).parent / "fixtures/lifecycle/offline_title_after_death.jpg"
+    assert active_frame.is_file() and restart_frame.is_file()
+    with Image.open(active_frame) as active, Image.open(restart_frame) as restart:
+        assert active.size == restart.size == (640, 640)
+        from PIL import ImageChops
+        assert ImageChops.difference(active.convert("RGB"), restart.convert("RGB")).getbbox()
+
+    assert VisualLifecycleManager.classify_text(
+        "OFF LINE press space to start Score: 32 Highscore: 32") == "title"
+    assert VisualLifecycleManager.classify_text("Score: 31") is None
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "active"
+    manager._text = "OFF LINE press space to start Score: 32 Highscore: 32"
+    manager._text_source = lifecycle._OcrResult(manager._text, "ep:35", 35, now,
+        False, 7.0, "scene", "1234", "ep", str(restart_frame))
+    title_observation = replace(_observation(36), episode_id="ep",
+        captured_at_monotonic_s=now, scene_id="scene")
+    title_features = SimpleNamespace(perceptual_hash="1234", source_frame_id=35,
+        source_capture_monotonic_s=now, source_timestamp_uncertain=False,
+        source_episode_id="ep", source_scene_id="scene")
+    title_decision = manager.observe(title_observation, features=title_features,
+        scene_id="scene")
+    assert title_decision.state == "title"
+    assert "ocr:title:ep:35" in title_decision.evidence
 
 
 def test_fast_hud_is_not_accepted_when_full_screenshot_overlay_scan_times_out(

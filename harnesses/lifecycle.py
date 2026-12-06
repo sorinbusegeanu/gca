@@ -6,6 +6,7 @@ text only; missing OCR never delays browser input.
 from __future__ import annotations
 
 import asyncio
+import csv
 import re
 import shutil
 import subprocess
@@ -483,58 +484,65 @@ def _ocr_image(path: Any, executable: str) -> str:
         text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output
     else:
         text = ""
-    # If the OCR identifies a Play menu item, retain its actual word box so a
-    # lifecycle click can be grounded in the rendered control rather than a
-    # screen-relative guess. This runs in the existing background OCR worker.
+    # Recover compact menu labels from their source pixels. The resized sparse
+    # scan often drops small pixel-font controls even when the full title is
+    # readable, so inspect the central menu area independently and map its
+    # word box back to the original screenshot coordinates.
     play_region = None
-    if _PLAY_MENU.search(text) and _MENU_CONTEXT.search(text):
-        try:
-            left, right = round(width * .275), round(width * .725)
-            top, bottom = round(height * .29), round(height * .74)
-            menu_crop = source.crop((left, top, right, bottom)).resize(
-                (max(1, (right - left) * 2), max(1, (bottom - top) * 2)),
-                Image.Resampling.BICUBIC)
-            menu_crop = ImageEnhance.Contrast(ImageOps.grayscale(menu_crop)).enhance(3.0)
-            full_resolution = ImageEnhance.Contrast(ImageOps.grayscale(source)).enhance(1.5)
-            combined = Image.new("L", (width, height + menu_crop.height), color=24)
-            combined.paste(full_resolution, (0, 0))
-            combined.paste(menu_crop, ((width - menu_crop.width) // 2, height))
-            boxes = subprocess.run([executable, "stdin", "stdout", "--psm", "11", "tsv"],
-                input=_png_bytes(combined),
-                capture_output=True, text=False, timeout=1.5, check=False)
-            if boxes.returncode == 0:
-                candidates = []
-                tsv_text = (boxes.stdout.decode("utf-8", errors="replace")
-                            if isinstance(boxes.stdout, bytes) else boxes.stdout)
-                for row in tsv_text.splitlines()[1:]:
-                    columns = row.split("\t")
-                    if len(columns) < 12 or columns[11].strip().casefold() not in {"play", "start", "begin"}:
-                        continue
-                    try:
-                        x, y, w, h, confidence = map(float, columns[6:11])
-                    except ValueError:
-                        continue
-                    if confidence >= 20 and w > 0 and h > 0:
-                        menu_x_offset = (width - menu_crop.width) // 2
-                        if y >= height:
-                            x = left + (x - menu_x_offset) / 2
-                            y = top + (y - height) / 2
-                            w, h = w / 2, h / 2
-                        candidates.append((confidence, x / width, y / height,
-                                           w / width, h / height))
-                if candidates:
-                    _, x, y, w, h = max(candidates)
-                    play_region = (x, y, w, h)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            play_region = None
-    combined_text = "\n".join(item for item in (fast_hud_text, text) if item)
+    menu_crop_text = ""
+    try:
+        left, right = round(width * .275), round(width * .725)
+        top, bottom = round(height * .29), round(height * .74)
+        menu_crop = source.crop((left, top, right, bottom)).resize(
+            (max(1, (right - left) * 2), max(1, (bottom - top) * 2)),
+            Image.Resampling.BICUBIC)
+        menu_crop = ImageEnhance.Contrast(ImageOps.grayscale(menu_crop)).enhance(3.0)
+        boxes = subprocess.run([executable, "stdin", "stdout", "--psm", "6",
+                "-c", "tessedit_create_tsv=1"],
+            input=_png_bytes(menu_crop), capture_output=True, text=False,
+            timeout=1.5, check=False)
+        if boxes.returncode == 0:
+            tsv_text = (boxes.stdout.decode("utf-8", errors="replace")
+                        if isinstance(boxes.stdout, bytes) else boxes.stdout or "")
+            rows = list(csv.DictReader(tsv_text.splitlines(), delimiter="\t",
+                                      quoting=csv.QUOTE_NONE))
+            words = [str(row.get("text", "")).strip() for row in rows
+                     if str(row.get("text", "")).strip()]
+            menu_crop_text = " ".join(words)
+            candidates = []
+            for row in rows:
+                if str(row.get("text", "")).strip().casefold() not in {
+                        "play", "start", "begin"}:
+                    continue
+                try:
+                    x, y, w, h, confidence = (float(row[key]) for key in
+                        ("left", "top", "width", "height", "conf"))
+                except (TypeError, ValueError, KeyError):
+                    continue
+                if confidence >= 40 and w > 0 and h > 0:
+                    candidates.append((confidence,
+                        (left + x / 2) / width,
+                        (top + y / 2) / height,
+                        (w / 2) / width, (h / 2) / height))
+            has_menu_context = bool(_MENU_CONTEXT.search(menu_crop_text) or
+                                    _MENU_CONTEXT.search(text))
+            if candidates and has_menu_context:
+                _, x, y, w, h = max(candidates)
+                play_region = (x, y, w, h)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        play_region = None
+        menu_crop_text = ""
+    localized_menu_text = (menu_crop_text if play_region and
+                           not _PLAY_MENU.search(text) else "")
+    combined_text = "\n".join(item for item in
+        (fast_hud_text, text, localized_menu_text) if item)
     # Numeric indicators are localized from source-frame glyph components,
     # rather than from a presumed HUD location. Do this only after the full
     # frame scan, and skip menus, overlays and already-labeled HUDs. This keeps
     # colorful menu text from triggering repeated per-glyph OCR work.
     numeric_indicator = None
     if (full_frame_scan_complete and not fast_hud_text and
-            not VisualLifecycleManager.classify_text(text) and
+            not VisualLifecycleManager.classify_text(combined_text) and
             not _ACTIVE_HUD.search(combined_text)):
         numeric_indicator = _numeric_indicator_from_frame(source, executable)
     return _OcrText(combined_text, play_region, numeric_indicator,
@@ -1527,8 +1535,13 @@ class VisualLifecycleManager:
         # to establish gameplay. Generic activity may resolve an uncertain
         # state, but an established non-gameplay state needs explicit current
         # gameplay evidence (HUD, active signature, or strategic confirmation).
-        activity_can_confirm = bool(activity_confirmation and
-            self.state not in {"title", "overlay", "loading", "failure", "success", "recovery"})
+        activity_can_confirm = bool(activity_confirmation and (
+            self.state not in {"title", "overlay", "loading", "failure", "success", "recovery"} or
+            # A source-grounded lifecycle action has already been physically
+            # dispatched. Its distinct, post-dispatch response may therefore
+            # resolve a previously confirmed title state once its OCR evidence
+            # is no longer current.
+            self._awaiting_transition and self.state == "title"))
         if ((positive_gameplay_evidence or activity_can_confirm) and not pending_dispatch_is_future and
                 positive_is_current and not protected_current_state):
             state = "active"
