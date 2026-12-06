@@ -196,6 +196,9 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
             expected["v81_features"] = {"visual_lifecycle": True,
                 "action_rejection_feedback": True,
                 "ocr_backend": "optional local tesseract"}
+    if extended_scope:
+        expected["games"] = selected_games
+        expected["benchmark_scope"] = "extended_14_game"
     mismatches = []
     if extended_scope:
         from gca.benchmark import select_validated_ds01_cases
