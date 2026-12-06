@@ -263,6 +263,40 @@ def test_screencast_mode_periodic_fallback_uses_shared_preprocessor(tmp_path):
     asyncio.run(run())
 
 
+def test_periodic_fallback_uses_exact_capture_when_preprocessor_misses_freshness_window(
+        tmp_path, monkeypatch):
+    image = Image.new("RGB", (12, 8), "orange")
+    buffer = BytesIO(); image.save(buffer, format="PNG")
+
+    class Session:
+        async def send(self, method, params):
+            assert method == "Page.captureScreenshot"
+            return {"data": base64.b64encode(buffer.getvalue()).decode()}
+
+    async def run():
+        screenshotter = CDPScreenshotter(ScreenshotConfig(
+            12, 8, tmp_path, capture_mode="screencast", persist_captures=False))
+        screenshotter.begin_episode(time.monotonic(), "fresh-fallback-episode")
+        # Reproduce a live preprocessor that is still running but cannot publish
+        # within the freshness window. The current CDP response is still valid.
+        monkeypatch.setattr(screenshotter.frame_preprocessor, "submit",
+            lambda *_args, **_kwargs: None)
+        result = await screenshotter.capture_with_metadata(
+            context=object(), page=object(), name="fresh-fallback.png",
+            new_cdp_session=lambda: asyncio.sleep(0, result=Session()))
+
+        assert result.visual_frame is not None
+        assert result.visual_frame.episode_id == "fresh-fallback-episode"
+        assert result.visual_frame.frame_id == result.metadata["frame_id"]
+        assert result.visual_frame.source == "periodic_cdp_screenshot"
+        assert result.visual_frame.rgb_image().getpixel((0, 0)) == (255, 165, 0)
+        assert result.metadata["preprocessing_fallback"] == "synchronous_current_capture"
+        assert result.metadata["synchronous_preprocessing_s"] >= 0
+        await screenshotter.close()
+
+    asyncio.run(run())
+
+
 def test_capture_returns_while_slow_archive_is_pending(tmp_path, monkeypatch):
     image = Image.new("RGB", (8, 8), "white")
     buffer = BytesIO(); image.save(buffer, format="PNG")

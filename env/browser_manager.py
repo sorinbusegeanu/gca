@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 from PIL import Image
 from harnesses.cpu.frames import (CapturedFrame, FramePreprocessor, VisualAlgorithmWorker,
-                                  VisualFrame, analyze_color)
+                                  VisualFrame, analyze_color, preprocess_frame)
 from playwright.async_api import (
     Browser,
     BrowserContext,
@@ -647,12 +647,37 @@ class CDPScreenshotter:
                 visual_frame = max(fallback_candidates,
                     key=lambda item: item.captured_at_monotonic_s, default=None)
                 if visual_frame is None:
-                    raise RuntimeError("no fresh fully preprocessed screenshot frame is available "
-                        f"(episode={self._episode_id}, capture_frame_id={capture_frame_id}, "
-                        f"preprocess_error={self.frame_preprocessor.last_error}, "
-                        f"worker_alive={self.frame_preprocessor._thread.is_alive()}, "
-                        f"input_queue={self.frame_preprocessor.input.qsize()}, "
-                        f"output_queue={self.frame_preprocessor.output.occupancy})")
+                    # The current periodic CDP screenshot is already in RAM. If
+                    # the asynchronous preprocessor misses its freshness window,
+                    # prepare this exact capture synchronously instead of failing
+                    # the episode or substituting an older source frame. The
+                    # submitted worker copy may still complete later; frame IDs
+                    # remain the deduplication key for downstream consumers.
+                    if capture_frame_id is None or screenshot_data is None:
+                        raise RuntimeError("no fresh fully preprocessed screenshot frame is available "
+                            f"(episode={self._episode_id}, capture_frame_id={capture_frame_id}, "
+                            f"preprocess_error={self.frame_preprocessor.last_error}, "
+                            f"worker_alive={self.frame_preprocessor._thread.is_alive()}, "
+                            f"input_queue={self.frame_preprocessor.input.qsize()}, "
+                            f"output_queue={self.frame_preprocessor.output.occupancy})")
+                    sync_started = time.perf_counter()
+                    visual_frame = preprocess_frame(CapturedFrame(
+                        frame_id=capture_frame_id,
+                        episode_id=self._episode_id,
+                        captured_at_monotonic_s=capture_started_monotonic_s,
+                        received_at_monotonic_s=rpc_completed_monotonic_s,
+                        compressed_rgb=bytes(screenshot_data),
+                        source_format="png",
+                        source="periodic_cdp_screenshot",
+                        source_scene_id=scene_id,
+                        source_lifecycle_state=lifecycle_state,
+                    ))
+                    synchronous_preprocessing_s = time.perf_counter() - sync_started
+                    metadata["preprocessing_fallback"] = "synchronous_current_capture"
+                    metadata["synchronous_preprocessing_s"] = synchronous_preprocessing_s
+                    self.last_capture_timing_s["synchronous_preprocessing_s"] = synchronous_preprocessing_s
+                    self.last_capture_timing_s["total_s"] = time.perf_counter() - total_started
+                    metadata["timing_s"] = dict(self.last_capture_timing_s)
             screenshot_data = visual_frame.compressed_rgb
             target = target.with_suffix(".jpg" if visual_frame.source_format == "jpeg" else ".png")
             capture_frame_id = visual_frame.frame_id
