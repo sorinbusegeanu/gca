@@ -8,9 +8,11 @@ from __future__ import annotations
 import asyncio
 import re
 import shutil
+import subprocess
 import time
 import hashlib
 import math
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from collections import deque
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -436,75 +438,67 @@ def _ocr_image(path: Any, executable: str) -> str:
     hud_strip = ImageEnhance.Contrast(ImageOps.grayscale(hud_strip)).enhance(2.0)
     hud_buffer = BytesIO()
     hud_strip.save(hud_buffer, format="PNG", optimize=False)
-    import subprocess
-    try:
-        hud_result = subprocess.run([executable, "stdin", "stdout", "--psm", "6"],
-            input=hud_buffer.getvalue(), capture_output=True, text=False,
-            timeout=0.75, check=False)
+    full_frame = ImageEnhance.Contrast(ImageOps.grayscale(source)).enhance(1.5)
+    # Full-scene sparse OCR remains responsible for catching menus and terminal
+    # cues outside the status strip. Downscale only this scan to keep it
+    # responsive on text-heavy playfields; the dedicated HUD scan keeps native
+    # resolution. The two scans run concurrently in this background worker.
+    full_frame.thumbnail((800, 800), Image.Resampling.LANCZOS)
+    full_buffer = BytesIO()
+    full_frame.save(full_buffer, format="PNG", optimize=False)
+    fast_hud_text = ""
+    full_frame_scan_complete = False
+    hud_result = full_result = None
+    def run_ocr(payload: bytes, psm: str, timeout: float):
+        try:
+            return subprocess.run([executable, "stdin", "stdout", "--psm", psm],
+                input=payload, capture_output=True, text=False,
+                timeout=timeout, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="lifecycle-ocr") as pool:
+        hud_future = pool.submit(run_ocr, hud_buffer.getvalue(), "6", .75)
+        full_future = pool.submit(run_ocr, full_buffer.getvalue(), "11", 1.5)
+        try:
+            hud_result = hud_future.result(timeout=1.0)
+        except FutureTimeout:
+            pass
+        try:
+            full_result = full_future.result(timeout=2.0)
+        except FutureTimeout:
+            pass
+    if hud_result is not None:
         hud_text = (hud_result.stdout.decode("utf-8", errors="replace")
                     if isinstance(hud_result.stdout, bytes) else hud_result.stdout or "")
         if hud_result.returncode == 0 and _ACTIVE_HUD.search(hud_text) and not any(
                 pattern.search(hud_text) for pattern in (_START, _FAIL, _SUCCESS, _LOADING, _OVERLAY)):
-            return _OcrText(hud_text)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-
-    # Some games render an unlabeled numeric progress counter in the upper HUD
-    # corner. Read only that compact region with a digit whitelist; the full
-    # OCR pass below still detects start/terminal text, which takes precedence
-    # over a score shown on a title or game-over screen.
-    numeric_hud_text = ""
-    try:
-        score_crop = source.crop((round(width * .08), round(height * .08),
-                                  round(width * .30), round(height * .27)))
-        score_crop = ImageOps.grayscale(score_crop).resize(
-            (max(1, score_crop.width * 4), max(1, score_crop.height * 4)),
-            Image.Resampling.LANCZOS)
-        score_crop = ImageEnhance.Contrast(score_crop).enhance(2.5)
-        score_buffer = BytesIO()
-        score_crop.save(score_buffer, format="PNG", optimize=False)
-        score_result = subprocess.run([executable, "stdin", "stdout", "--psm", "7",
-                "-c", "tessedit_char_whitelist=0123456789"],
-            input=score_buffer.getvalue(), capture_output=True, text=False,
-            timeout=0.5, check=False)
-        score_text = (score_result.stdout.decode("utf-8", errors="replace")
-                      if isinstance(score_result.stdout, bytes) else score_result.stdout or "")
-        numbers = re.findall(r"(?<!\d)\d{1,4}(?!\d)", score_text)
-        if score_result.returncode == 0 and len(numbers) == 1:
-            numeric_hud_text = f"Score: {numbers[0]}"
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-
-    # Small, high-contrast game-font labels can disappear when Tesseract sees a
-    # full 1600x900 scene as one page. Keep the full frame for HUD text and add
-    # a magnified, generic center-screen panel for common title/menu controls.
-    width, height = source.size
-    left, right = round(width * .275), round(width * .725)
-    top, bottom = round(height * .29), round(height * .74)
-    menu_crop = source.crop((left, top, right, bottom)).resize(
-        (max(1, (right - left) * 2), max(1, (bottom - top) * 2)),
-        Image.Resampling.BICUBIC)
-    menu_crop = ImageEnhance.Contrast(ImageOps.grayscale(menu_crop)).enhance(3.0)
-    full_frame = ImageEnhance.Contrast(ImageOps.grayscale(source)).enhance(1.5)
-    combined = Image.new("L", (width, height + menu_crop.height), color=24)
-    combined.paste(full_frame, (0, 0))
-    combined.paste(menu_crop, ((width - menu_crop.width) // 2, height))
-    buffer = BytesIO()
-    combined.save(buffer, format="PNG", optimize=False)
-    image_input = buffer.getvalue()
-    result = subprocess.run([executable, "stdin", "stdout", "--psm", "6"],
-                            input=image_input, capture_output=True, text=False,
-                            timeout=1.5, check=False)
-    if result.returncode != 0:
-        return ""
-    output = result.stdout[:4000]
-    text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output
+            fast_hud_text = hud_text
+    # Sparse-text mode scans the whole image for terminal/menu overlays while
+    # avoiding the long page-segmentation stalls seen on dense game boards.
+    # Keep this independent from the fast HUD crop: HUD text alone must never
+    # confirm play if this full-frame check could not complete.
+    if full_result is not None:
+        full_frame_scan_complete = full_result.returncode == 0
+        output = full_result.stdout[:4000] if full_frame_scan_complete else b""
+        text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output
+    else:
+        text = ""
     # If the OCR identifies a Play menu item, retain its actual word box so a
     # lifecycle click can be grounded in the rendered control rather than a
     # screen-relative guess. This runs in the existing background OCR worker.
     play_region = None
     if _PLAY_MENU.search(text) and _MENU_CONTEXT.search(text):
         try:
+            left, right = round(width * .275), round(width * .725)
+            top, bottom = round(height * .29), round(height * .74)
+            menu_crop = source.crop((left, top, right, bottom)).resize(
+                (max(1, (right - left) * 2), max(1, (bottom - top) * 2)),
+                Image.Resampling.BICUBIC)
+            menu_crop = ImageEnhance.Contrast(ImageOps.grayscale(menu_crop)).enhance(3.0)
+            full_resolution = ImageEnhance.Contrast(ImageOps.grayscale(source)).enhance(1.5)
+            combined = Image.new("L", (width, height + menu_crop.height), color=24)
+            combined.paste(full_resolution, (0, 0))
+            combined.paste(menu_crop, ((width - menu_crop.width) // 2, height))
             boxes = subprocess.run([executable, "stdin", "stdout", "--psm", "11", "tsv"],
                 input=_png_bytes(combined),
                 capture_output=True, text=False, timeout=1.5, check=False)
@@ -533,15 +527,97 @@ def _ocr_image(path: Any, executable: str) -> str:
                     play_region = (x, y, w, h)
         except (OSError, ValueError, subprocess.TimeoutExpired):
             play_region = None
-    if numeric_hud_text:
-        text = numeric_hud_text + ("\n" + text if text else "")
-    return _OcrText(text, play_region)
+    combined_text = "\n".join(item for item in (fast_hud_text, text) if item)
+    # Numeric indicators are localized from source-frame glyph components,
+    # rather than from a presumed HUD location. Do this only after the full
+    # frame scan, and skip menus, overlays and already-labeled HUDs. This keeps
+    # colorful menu text from triggering repeated per-glyph OCR work.
+    numeric_indicator = None
+    if (full_frame_scan_complete and not fast_hud_text and
+            not VisualLifecycleManager.classify_text(text) and
+            not _ACTIVE_HUD.search(combined_text)):
+        numeric_indicator = _numeric_indicator_from_frame(source, executable)
+    return _OcrText(combined_text, play_region, numeric_indicator,
+                    full_frame_scan_complete)
+
+
+def _numeric_indicator_from_frame(source: Image.Image, executable: str):
+    """Locate OCR-able number glyphs by their source pixels; return value and region."""
+    try:
+        from io import BytesIO
+        import cv2
+        import numpy as np
+        rgb = np.asarray(source.convert("RGB"))
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+        height, width = rgb.shape[:2]
+        glyphs: dict[tuple[int, int, int, int], tuple[int, int, int, int]] = {}
+        # Separate hue bands prevent the dominant game background from joining
+        # colored text into one giant component. Achromatic HUDs remain covered
+        # by the labeled fast/full-frame OCR paths.
+        for hue_start in range(0, 180, 15):
+            mask = cv2.inRange(hsv, (hue_start, 65, 70), (min(179, hue_start + 14), 255, 255))
+            count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+            for x, y, w, h, area in stats[1:count]:
+                ratio = float(w) / max(1, h)
+                fill = float(area) / max(1, w * h)
+                if (6 <= h <= max(40, round(height * .12)) and .16 <= ratio <= 1.15
+                        and .12 <= fill <= .88):
+                    glyphs[(int(x), int(y), int(w), int(h))] = (
+                        int(x), int(y), int(w), int(h))
+        ordered = sorted(glyphs.values(), key=lambda box: (box[1] + box[3], box[0]))
+        candidates = []
+        for glyph in ordered:
+            x, y, w, h = glyph
+            group = [glyph]
+            right = x + w
+            for other in ordered:
+                ox, oy, ow, oh = other
+                if ox <= x or ox - right > max(h, oh) * .65:
+                    continue
+                if abs((y + h) - (oy + oh)) <= max(h, oh) * .3 and .6 <= oh / h <= 1.6:
+                    group.append(other)
+                    right = ox + ow
+            if len(group) <= 4:
+                x0 = min(item[0] for item in group)
+                y0 = min(item[1] for item in group)
+                x1 = max(item[0] + item[2] for item in group)
+                y1 = max(item[1] + item[3] for item in group)
+                box = (x0, y0, x1, y1)
+                if box not in candidates:
+                    candidates.append(box)
+        # Rank compact glyph-like regions and cap work per screenshot.
+        candidates.sort(key=lambda box: ((box[3] - box[1]) * (box[2] - box[0]),
+                                         box[3] - box[1]), reverse=True)
+        for x0, y0, x1, y1 in candidates[:3]:
+            pad = max(2, round((y1 - y0) * .12))
+            crop = source.crop((max(0, x0 - pad), max(0, y0 - pad),
+                min(width, x1 + pad), min(height, y1 + pad)))
+            crop = ImageOps.grayscale(crop).resize(
+                (max(1, crop.width * 4), max(1, crop.height * 4)), Image.Resampling.LANCZOS)
+            buffer = BytesIO()
+            crop.save(buffer, format="PNG", optimize=False)
+            result = subprocess.run([executable, "stdin", "stdout", "--psm",
+                    "10" if x1 - x0 < (y1 - y0) * 1.5 else "7",
+                    "-c", "tessedit_char_whitelist=0123456789"],
+                input=buffer.getvalue(), capture_output=True, text=False,
+                    timeout=.1, check=False)
+            raw = result.stdout.decode("utf-8", errors="replace") if isinstance(result.stdout, bytes) else result.stdout or ""
+            match = re.search(r"(?<!\d)\d{1,4}(?!\d)", raw)
+            if result.returncode == 0 and match:
+                return {"value": match.group(), "region": (
+                    x0 / width, y0 / height, (x1 - x0) / width, (y1 - y0) / height)}
+    except (ImportError, OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return None
 
 
 class _OcrText(str):
-    def __new__(cls, value: str, play_region=None):
+    def __new__(cls, value: str, play_region=None, numeric_indicator=None,
+                full_frame_scan_complete: bool = True):
         result = super().__new__(cls, value)
         result.play_region = play_region
+        result.numeric_indicator = numeric_indicator
+        result.full_frame_scan_complete = full_frame_scan_complete
         return result
 
 
@@ -565,6 +641,8 @@ class _OcrResult:
     episode_id: str | None = None
     screenshot_reference: str | None = None
     play_region: tuple[float, float, float, float] | None = None
+    numeric_indicator: dict[str, Any] | None = None
+    full_frame_scan_complete: bool = True
 
 
 def _dispatch_events(observation) -> tuple[dict[str, Any], ...]:
@@ -809,6 +887,7 @@ class VisualLifecycleManager:
         if _FAIL.search(text): return "failure"
         if _START.search(text) or (_PLAY_MENU.search(text) and _MENU_CONTEXT.search(text)): return "title"
         if _OVERLAY.search(text): return "overlay"
+        if re.search(r"\bcredits\b", text, re.I): return "title"
         if _LOADING.search(text): return "loading"
         return None
 
@@ -829,7 +908,9 @@ class VisualLifecycleManager:
                 text = self._task.result()
             except Exception:
                 text = ""
-            completed = _OcrResult(text, *source, getattr(text, "play_region", None))
+            completed = _OcrResult(text, *source, getattr(text, "play_region", None),
+                                   getattr(text, "numeric_indicator", None),
+                                   getattr(text, "full_frame_scan_complete", False))
             self._text_source = completed
             self._text = text
             self._task = None
@@ -1192,10 +1273,13 @@ class VisualLifecycleManager:
         visual_blocks_active = bool(visual and visual.get("label") in {
             "overlay", "loading", "failure", "success", "recovery"})
         active_hud = bool(ocr_source and ocr_timestamp_valid and ocr_after_dispatch and
-                          ocr_fresh_for_current and self._text and _ACTIVE_HUD.search(self._text) and
+                          ocr_fresh_for_current and ocr_source.full_frame_scan_complete and
+                          self._text and _ACTIVE_HUD.search(self._text) and
                           not _START.search(self._text) and not _FAIL.search(self._text) and
                           not _SUCCESS.search(self._text) and not _LOADING.search(self._text) and
-                          not _OVERLAY.search(self._text) and not visual_blocks_active)
+                          not _OVERLAY.search(self._text) and
+                          not _MENU_CONTEXT.search(self._text) and
+                          not visual_blocks_active)
         # Generic gameplay confirmation requires unique, certain feature frames
         # captured after physical input and activity above an input-free
         # animation baseline. A held-state flag alone is not causal evidence.
@@ -1307,6 +1391,16 @@ class VisualLifecycleManager:
               record.get("control") in (held_keys | held_buttons)) or
              float(feature_capture) - float(record.get("released_at_s") or record["timestamp_s"]) <= 1.0)
             for record in self._gameplay_activity_dispatches.values()))
+        numeric_indicator = (ocr_source.numeric_indicator if ocr_source and
+            isinstance(ocr_source.numeric_indicator, dict) else None)
+        numeric_region = numeric_indicator.get("region") if numeric_indicator else None
+        numeric_region_valid = bool(numeric_region and len(numeric_region) == 4 and
+            all(isinstance(value, (int, float)) and math.isfinite(float(value))
+                for value in numeric_region) and
+            0 <= numeric_region[0] < 1 and 0 <= numeric_region[1] < 1 and
+            0 < numeric_region[2] <= 1 and 0 < numeric_region[3] <= 1 and
+            numeric_region[0] + numeric_region[2] <= 1.001 and
+            numeric_region[1] + numeric_region[3] <= 1.001)
         held_control = bool(held_keys or held_buttons)
         duplicate_or_out_of_order = bool(feature_valid and (
             feature_identity == self._gameplay_activity_last_identity or
@@ -1344,6 +1438,18 @@ class VisualLifecycleManager:
             observed_changed >= max(.008, baseline_changed + .003) and
             (motion_level >= baseline_motion + .08 or
              observed_difference >= baseline_difference + .02))
+        numeric_supported_by_change = bool(numeric_region_valid and ocr_source and
+            ocr_source.full_frame_scan_complete and ocr_timestamp_valid and
+            ocr_after_dispatch and ocr_fresh_for_current and feature_valid and
+            confirmed_input_interval and observed_difference >= .0015 and
+            observed_changed >= .01 and not text_state and
+            not (visual and visual.get("label") in {
+                "title", "loading", "overlay", "failure", "success", "recovery"}))
+        numeric_supported_by_signature = bool(numeric_region_valid and ocr_source and
+            ocr_source.full_frame_scan_complete and ocr_timestamp_valid and
+            ocr_after_dispatch and ocr_fresh_for_current and visual and
+            visual.get("label") == "active")
+        numeric_active_hud = numeric_supported_by_change or numeric_supported_by_signature
         explicit_title = bool(text_state == "title" or
             (visual is not None and visual.get("label") == "title"))
         explicit_non_gameplay = bool((visual and visual.get("label") in {
@@ -1392,6 +1498,16 @@ class VisualLifecycleManager:
                 state_evidence_id = ocr_source.observation_id
                 state_evidence_confidence = .82
                 evidence.append(f"fresh gameplay HUD text:{self._text_source.observation_id if self._text_source else 'unknown'}")
+        if numeric_active_hud and not active_hud:
+            state = "active"
+            state_evidence_capture = ocr_capture
+            state_evidence_uncertain = not ocr_timestamp_valid
+            state_evidence_id = ocr_source.observation_id
+            state_evidence_confidence = .8
+            support = ("active visual signature" if numeric_supported_by_signature else
+                       "observed post-input visual change")
+            evidence.append(f"source-grounded numeric indicator {numeric_indicator.get('value')} at "
+                f"region={tuple(round(float(value), 4) for value in numeric_region)} supported by {support}")
         capture = state_evidence_capture
         pending_capture = capture if capture is not None else current_capture
         pending_dispatch_is_future = bool(self._pending_action and pending_capture is not None and any(
@@ -1403,7 +1519,18 @@ class VisualLifecycleManager:
         positive_is_current = (not capture_uncertain and
             (self._last_dispatch_monotonic_s is None or positive_capture is not None and
              positive_capture >= self._last_dispatch_monotonic_s))
-        if (positive_gameplay_evidence or activity_confirmation) and not pending_dispatch_is_future and positive_is_current:
+        protected_current_state = bool(
+            text_state in {"failure", "success", "loading", "overlay"} or
+            (visual and visual.get("label") in {"failure", "success", "loading", "overlay"} and
+             visual_score >= .95))
+        # Motion caused by a menu selection or credits screen is not sufficient
+        # to establish gameplay. Generic activity may resolve an uncertain
+        # state, but an established non-gameplay state needs explicit current
+        # gameplay evidence (HUD, active signature, or strategic confirmation).
+        activity_can_confirm = bool(activity_confirmation and
+            self.state not in {"title", "overlay", "loading", "failure", "success", "recovery"})
+        if ((positive_gameplay_evidence or activity_can_confirm) and not pending_dispatch_is_future and
+                positive_is_current and not protected_current_state):
             state = "active"
             capture = positive_capture
             state_evidence_capture = positive_capture
@@ -1412,6 +1539,8 @@ class VisualLifecycleManager:
             state_evidence_confidence = max(state_evidence_confidence, .95)
             evidence.append("explicit agent-visible gameplay confirmation" if positive_gameplay_evidence
                             else "agent-visible activity confirmed after dispatched gameplay input")
+        elif (positive_gameplay_evidence or activity_can_confirm) and protected_current_state:
+            evidence.append("positive gameplay evidence retained below stronger current terminal or overlay evidence")
         elif positive_gameplay_evidence:
             evidence.append("positive gameplay evidence lacks a certain post-dispatch capture timestamp")
         if text_state:

@@ -338,7 +338,7 @@ V81C_PROMPTS = {
     "rejection_investigation": "Inspect the current screenshot and recent physically executed actions with their observed effects. Identify only explicit visible indicators that an action was rejected. For each indicator, report its localized screen region, meaning, and the associated action only when evidence supports attribution. Do not infer rejection from lack of progress alone. Return visual findings; do not recommend or execute actions.",
     "objective_understanding": "Use the public instructions and first informative screenshot to initialize gameplay immediately. Return a compact objective_model with the primary objective, the most useful immediate intermediate objective, visible progress-indicator claims, resources and constraints. Also return initial_guidance with one actionable sub-objective, a concise approach and only supplied candidate IDs. List up to three essential mechanics hypotheses as unconfirmed hypotheses, never as facts. Cite screenshot claims with the exact current observation ID and public-instruction claims with public_instruction. Preserve established identities. Never use evaluator scores.",
     "indicator_discovery": "Use the accepted objectives, public instructions and current screenshot. Find visible HUD or playfield indicators whose changes show objective progress, setbacks, or terminal outcomes. Return progress_indicators using the supplied schema. Each region is [x,y,width,height] normalized to 0..1. objective_id must be 'primary' or an ID present in the accepted objective model. Use numeric_ocr for numeric/proportional/count values, color_fill for numeric/proportional bars, connected_components for counts, spatial_measurement for spatial values, visual_template for boolean/categorical/event states, and region_change only for explicitly objective-related transitions. Use a supported reward_direction for the value_type. Give concise visual evidence and current observation provenance where the schema requests it. Never use evaluator scores. Return an empty list only when no visible, measurable indicator can be identified; do not invent values or controls.",
-    "entity_discovery": "Inspect the current active-gameplay screenshot and public game controls. Describe at most six visually distinctive entities useful for objective progress, survival, or interaction. Include a player only when the controlled entity is clearly visible in this exact screenshot; instructions alone do not establish its visible location. For a player definition, explain in visual_evidence what visible cue or public instruction links this physical entity to the controlled player, and distinguish it from similar units; appearance alone is insufficient. Player definitions must use recognition_method=template and a tight template_region around the complete visible entity, separate from cursor/reticle graphics. Broad color or edge segmentation alone is not specific enough to preserve player identity. If the controlled entity cannot be isolated, omit the player and return grounded definitions so discovery can retry with a later frame. Never describe a cursor, crosshair, reticle, hover highlight, selection marker, HUD text, or background texture as a player. An actionable role must be a specific visible object or object class the instructions say can be acted on; do not label terrain/background as a target without explaining actionability. Prioritize whichever required role is listed as missing. When visible, include moving entities, threats, and newly actionable objects even when player and target roles are already known. Preserve accurate accepted definitions and correct supplied validation feedback. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible distinguishing characteristics, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. Both search_region and template_region use normalized [x, y, width, height] coordinates relative to the full screenshot. x and y are in [0,1); width and height must be positive; x + width and y + height must each be <= 1. Express min_area/max_area in original screenshot pixels. For template matching, ensure these bounds contain the full template_region crop area because that crop defines the matched bounding box. In applicability, use exact current scene IDs and lifecycle_states only from unknown, uncertain, title, overlay, loading, active, failure, success, recovery, recovery_exhausted; this request is for active gameplay, so use active. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give a valid template_region in this screenshot. Do not invent entities or use evaluator state.",
+    "entity_discovery": "Inspect the current active-gameplay screenshot and public game controls. Describe at most six visually distinctive entities useful for objective progress, survival, or interaction. Include a player only when the controlled entity is clearly visible in this exact screenshot; instructions alone do not establish its visible location. Assign semantic_role=player when the screenshot and public controls together identify the controlled physical entity. The structured semantic_role is the classification; visual_evidence describes visible pixels and need not repeat words such as player, controlled, avatar, or character. Do not omit a source-grounded player only because those words are absent. Distinguish the entity from cursor or reticle graphics using the actual screenshot and pointer position. Player definitions must use recognition_method=template and a tight template_region around the complete visible entity, separate from cursor/reticle graphics. Broad color or edge segmentation alone is not specific enough to preserve player identity. If the controlled entity cannot be isolated, omit the player and return grounded definitions so discovery can retry with a later frame. Never describe a cursor, crosshair, reticle, hover highlight, selection marker, HUD text, or background texture as a player. An actionable role must be a specific visible object or object class the instructions say can be acted on; do not label terrain/background as a target without explaining actionability. Prioritize whichever required role is listed as missing. When visible, include moving entities, threats, and newly actionable objects even when player and target roles are already known. Preserve accurate accepted definitions and correct supplied validation feedback. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible distinguishing characteristics, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. Both search_region and template_region use normalized [x, y, width, height] coordinates relative to the full screenshot. x and y are in [0,1); width and height must be positive; x + width and y + height must each be <= 1. Express min_area/max_area in original screenshot pixels. For template matching, ensure these bounds contain the full template_region crop area because that crop defines the matched bounding box. In applicability, use exact current scene IDs and lifecycle_states only from unknown, uncertain, title, overlay, loading, active, failure, success, recovery, recovery_exhausted; this request is for active gameplay, so use active. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give a valid template_region in this screenshot. Do not invent entities or use evaluator state.",
     "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable predicate: indicator_change (increase/decrease/change), target_state, entity_appearance, entity_disappearance, entity_movement (minimum distance), rejection, or lifecycle_transition. State the expected outcome and bounded observation window. Proposed actions are not evidence until the candidate's physical dispatch is observed; unavailable evidence must remain uncertain.",
     "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. When useful, also return one compact reusable_behavior configuration (follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction, or follow_path) tied to a currently recognized entity or visible region, with only documented controls and measurable completion/failure predicates. Include a program_definition with its objective, expected visible progress, applicability, and completion/failure predicates. Omit either definition when evidence is insufficient. Ground proposals in the current screenshot, available controls and established action effects. Return the execution program and expected observable outcome.",
     "strategy_reassessment": V85_STRATEGY_REASSESSMENT_PROMPT,
@@ -2294,6 +2294,64 @@ class HybridHarness:
             return "rejection_investigation"
         return None
 
+    def _entity_discovery_source_block(self, observation: HarnessObservation) -> dict[str, Any] | None:
+        """Reject discovery sources contradicted by repeated fresh OCR evidence.
+
+        Lifecycle state can lag short transitions. Two distinct OCR results from
+        the same current episode and scene provide a conservative gate against
+        sending title/loading/terminal screenshots to entity discovery after a
+        stale active-state classification.
+        """
+        current_capture = getattr(observation, "captured_at_monotonic_s", None)
+        frame = getattr(observation, "visual_frame", None)
+        if frame is not None:
+            current_capture = getattr(frame, "captured_at_monotonic_s", current_capture)
+        try:
+            current_capture = float(current_capture)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if (not math.isfinite(current_capture) or
+                bool(getattr(observation, "capture_timestamp_uncertain", False))):
+            return None
+        source_rows = getattr(self, "metrics", {}).get("lifecycle_source_recognitions", ())
+        eligible = []
+        for row in source_rows:
+            if not isinstance(row, dict):
+                continue
+            if (row.get("source_episode_id") != observation.episode_id or
+                    row.get("source_scene_id") != self.scene_id or
+                    row.get("source_capture_timestamp_uncertain", False)):
+                continue
+            state = str(row.get("state", "")).casefold()
+            if state not in {"active", "title", "loading", "overlay", "failure", "success"}:
+                continue
+            try:
+                captured = float(row.get("source_capture_monotonic_s"))
+            except (TypeError, ValueError):
+                continue
+            age = current_capture - captured
+            if not math.isfinite(captured) or age < -.001 or age > 2.2:
+                continue
+            source_id = row.get("source_observation_id")
+            if not source_id:
+                continue
+            eligible.append((captured, state, str(source_id), row))
+        eligible.sort(key=lambda item: item[0])
+        if len(eligible) < 2:
+            return None
+        previous, latest = eligible[-2:]
+        if (previous[2] == latest[2] or previous[1] != latest[1] or
+                latest[1] == "active" or latest[0] - previous[0] > 1.6):
+            return None
+        return {"reason": "repeated_fresh_source_lifecycle_evidence",
+            "source_lifecycle_state": latest[1],
+            "source_observation_ids": [previous[2], latest[2]],
+            "source_capture_timestamps_monotonic_s": [previous[0], latest[0]],
+            "source_age_s": max(0.0, current_capture - latest[0]),
+            "decision_observation_id": observation.observation_id,
+            "episode_id": observation.episode_id,
+            "scene_id": self.scene_id}
+
     def _select_v81c_request_type(self, observation: HarnessObservation, *,
                                   refresh_only: bool = False) -> str | None:
         """Select requests by expected gameplay value while bounding diagnostics."""
@@ -2362,21 +2420,36 @@ class HybridHarness:
         has_fresh_visual_source = (observation is not None and
             (getattr(observation, "visual_frame", None) is not None or
              bool(getattr(observation, "screenshot_path", None))))
-        player_tracking_due = (self.capabilities.entity_tracking and
-            has_fresh_visual_source and "player" in entity_missing_roles)
-        # Player tracking is a dependency for spatial CPU actions. Once active
-        # gameplay is established, give its missing definition an early retry
-        # opportunity instead of waiting behind routine coaching.
-        # A missing player definition blocks reliable relative navigation. If
+        entity_source_block = (self._entity_discovery_source_block(observation)
+            if observation is not None else None)
+        if entity_source_block is not None:
+            skips = self.metrics.setdefault("entity_discovery_source_skips", [])
+            source_pair = tuple(entity_source_block["source_observation_ids"])
+            if not skips or tuple(skips[-1].get("source_observation_ids", ())) != source_pair:
+                skips.append(entity_source_block)
+                self.metrics["entity_discovery_source_skips"] = skips[-64:]
+                writer = getattr(self, "trace_writer", None)
+                if writer is not None:
+                    writer.emit("capability.entity_discovery_skipped", entity_source_block,
+                        elapsed_s=getattr(observation, "t", None),
+                        correlations={"observation_id": str(observation.observation_id or ""),
+                            "episode_id": str(observation.episode_id or "")})
+        player_definition_due = (self.capabilities.entity_discovery and
+            has_fresh_visual_source and "player" in entity_missing_roles and
+            entity_source_block is None)
+        # A missing player definition blocks reliable relative navigation.
+        # Once active gameplay is established, give discovery an early retry
+        # opportunity even when tracking is disabled for this isolated stage. If
         # a prior request used an uninformative frame or returned an ambiguous
         # player, retry promptly with the current screenshot. Keep a bounded
         # backoff so repeated unproductive requests cannot monopolize the VLM.
         entity_retry_delay = (min(15.0, 1.0 * (2 ** low_yield_streak("entity_discovery")))
-            if player_tracking_due else
+            if player_definition_due else
             min(45.0, 8.0 * (2 ** low_yield_streak("entity_discovery"))))
         periodic_entity_inventory_due = bool(self.visual_entity_descriptions) and (
             now - self._entity_discovery_last_request_s >= 30.0)
         entity_due = (self.capabilities.entity_discovery and self.lifecycle_manager.state == "active" and
+            entity_source_block is None and
             self._entity_discovery_attempts < 8 and
             now - self._entity_discovery_last_request_s >= entity_retry_delay and
             (not self.visual_entity_descriptions or self._visual_entity_refinement_due() or
@@ -2419,8 +2492,8 @@ class HybridHarness:
             (lifecycle_due, "lifecycle_recovery", 5.0, "bounded lifecycle inspection while CPU continues"),
             (controller_due, "controller_development", 4.8, "repeated action sequence may benefit from a reusable controller"),
             (entity_due, "entity_discovery",
-                18.0 if player_tracking_due else 7.5,
-                "missing player tracking definition" if player_tracking_due else
+                18.0 if player_definition_due else 7.5,
+                "missing player definition" if player_definition_due else
                     "missing or unreliable actionable entities"),
             (not strategy_due and self._strategy_version > 0 and intervention_gap >= 45.0 and
                 now >= self._strategy_reassessment_cooldown_until_s,
@@ -2449,7 +2522,7 @@ class HybridHarness:
             # Validation remains strict; the next request must use fresh
             # visual evidence.
             low_yield_penalty = (0.0 if request_type == "entity_discovery" and
-                player_tracking_due else min(4.5, low_yield * 1.5))
+                player_definition_due else min(4.5, low_yield * 1.5))
             score = priority + wait_bonus - low_yield_penalty
             if remaining_s is not None and float(remaining_s) < 30.0 and request_type in {
                     "objective_understanding", "indicator_discovery", "entity_discovery"}:
@@ -2472,7 +2545,7 @@ class HybridHarness:
         # Preserve accumulated age for eligible requests waiting behind the
         # reserved coaching turn; scheduling coaching only resets its own entry.
         if (self._strategic_requests_since_coaching >= 2 and
-                not (entity_due and player_tracking_due)):
+                not (entity_due and player_definition_due)):
             self._last_capability_route_reason = "reserved_routine_coaching_slot_after_diagnostics"
             self._pending_request_route_score = next((candidate[0]
                 for candidate in candidates if candidate[1] == "minimal_coaching"), 4.2)
@@ -6187,14 +6260,11 @@ class HybridHarness:
                      r"can't identify|not clearly distinguishable|unclear where|not apparent)\b",
                      evidence):
             return False
-        # Semantic role is part of the discovery claim. Appearance alone can
-        # identify a physical object but cannot establish that it is the
-        # controlled player. Require the discovery evidence to state the
-        # visible/control relationship so unrelated units are not promoted to
-        # player tracks merely because their template remains matchable.
-        if not re.search(r"\b(?:player|controlled|controllable|avatar|character|"
-                         r"user[- ]controlled|your\s+\w+)\b", evidence):
-            return False
+        # semantic_role is the structured player classification. Do not also
+        # require visual_evidence to repeat particular English role words:
+        # valid source-grounded Core/character descriptions were rejected
+        # solely because they described appearance instead of saying "player".
+        # Template quality and pointer separation are checked independently.
         pointer_terms = (r"cursor|crosshair|reticle|pointer|hover marker|"
                          r"selection marker|four-corner marker")
         mentions_pointer = bool(re.search(rf"\b(?:{pointer_terms})\b", evidence))
@@ -6289,10 +6359,6 @@ class HybridHarness:
                 if (description.semantic_role == "player" and describes_marker and
                         not explicitly_distinguishes_pointer):
                     raise ValueError("player description identifies a cursor/selection marker, not a grounded entity")
-                if (description.semantic_role == "player" and not re.search(
-                        r"\b(?:player|controlled|controllable|avatar|character|"
-                        r"user[- ]controlled|your\s+\w+)\b", evidence)):
-                    raise ValueError("player evidence describes appearance without linking it to the controlled entity")
                 if description.semantic_role == "player":
                     if description.template_region is None:
                         raise ValueError("player definition requires a source template region for identity tracking")

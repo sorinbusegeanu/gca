@@ -444,13 +444,14 @@ def test_missing_player_entity_discovery_outranks_routine_coaching():
     harness.lifecycle_manager.state = "active"
     harness.objective_reward_mode = "disabled"
     harness._objective_init_attempts = 5
+    harness._strategic_requests_since_coaching = 0
     harness._entity_discovery_attempts = 0
     harness.strategic_state["objective_model"] = {"current_id": "primary"}
     observation = HarnessObservation(0, 0.0, episode_id="episode", observation_id="obs",
         screenshot_path="fresh-frame.jpg")
     assert "player" in harness._missing_entity_discovery_roles()
     assert harness._select_v81c_request_type(observation) == "entity_discovery"
-    assert harness._last_capability_route_reason == "missing player tracking definition"
+    assert harness._last_capability_route_reason == "missing player definition"
 
 
 def test_missing_player_discovery_retries_promptly_after_low_yield_response():
@@ -473,7 +474,64 @@ def test_missing_player_discovery_retries_promptly_after_low_yield_response():
     # A still-required role should not inherit the diagnostic low-yield penalty
     # or the long backoff used once useful entity definitions exist.
     assert harness._select_v81c_request_type(observation) == "entity_discovery"
-    assert harness._last_capability_route_reason == "missing player tracking definition"
+    assert harness._last_capability_route_reason == "missing player definition"
+
+
+def test_missing_player_definition_preempts_reserved_coaching_when_tracking_is_disabled():
+    from harnesses.base import HarnessObservation
+    from harnesses.hybrid import HybridHarness
+
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", objective_reward_mode="disabled",
+        capabilities={"slow_llm": True, "entity_discovery": True,
+            "entity_tracking": False})
+    harness.lifecycle_manager.state = "active"
+    harness._objective_init_attempts = 5
+    harness._strategic_requests_since_coaching = 2
+    harness.strategic_state["objective_model"] = {"current_id": "primary"}
+    observation = HarnessObservation(0, 0.0, episode_id="episode",
+        observation_id="fresh-player-frame", screenshot_path="fresh-frame.jpg")
+
+    assert "player" in harness._missing_entity_discovery_roles()
+    assert harness._select_v81c_request_type(observation) == "entity_discovery"
+    assert harness._last_capability_route_reason == "missing player definition"
+
+
+def test_entity_discovery_waits_for_current_gameplay_frame_after_repeated_title_ocr():
+    from harnesses.base import HarnessObservation
+    from harnesses.hybrid import HybridHarness
+
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1c-coaching", objective_reward_mode="disabled",
+        capabilities={"slow_llm": True, "entity_discovery": True,
+            "entity_tracking": False})
+    harness.lifecycle_manager.state = "active"
+    harness._objective_init_attempts = 5
+    harness._strategic_requests_since_coaching = 0
+    harness.scene_id = "scene:1"
+    harness.strategic_state["objective_model"] = {"current_id": "primary"}
+    harness.metrics["lifecycle_source_recognitions"] = [
+        {"state": "title", "source_observation_id": "obs:8",
+         "source_capture_monotonic_s": 98.8, "source_capture_timestamp_uncertain": False,
+         "source_episode_id": "episode", "source_scene_id": "scene:1"},
+        {"state": "title", "source_observation_id": "obs:9",
+         "source_capture_monotonic_s": 99.4, "source_capture_timestamp_uncertain": False,
+         "source_episode_id": "episode", "source_scene_id": "scene:1"},
+    ]
+    observation = HarnessObservation(0, 100.0, episode_id="episode",
+        observation_id="obs:10", captured_at_monotonic_s=100.0,
+        screenshot_path="current.jpg")
+
+    assert harness._select_v81c_request_type(observation) == "minimal_coaching"
+    assert harness.metrics["entity_discovery_source_skips"][-1][
+        "source_observation_ids"] == ["obs:8", "obs:9"]
+
+    # A new, source-grounded gameplay OCR result reopens discovery immediately.
+    harness.metrics["lifecycle_source_recognitions"].append({
+        "state": "active", "source_observation_id": "obs:10",
+        "source_capture_monotonic_s": 100.0, "source_capture_timestamp_uncertain": False,
+        "source_episode_id": "episode", "source_scene_id": "scene:1"})
+    assert harness._select_v81c_request_type(observation) == "entity_discovery"
 
 
 def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():

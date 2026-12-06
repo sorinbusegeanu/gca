@@ -500,25 +500,25 @@ def test_ocr_play_control_region_is_extracted_from_tesseract_word_box(tmp_path, 
     result = lifecycle._ocr_image(image, "tesseract")
     assert str(result) == "PLAY SETTINGS CREDITS"
     assert result.play_region == (.4, .5, .1, 40 / 600)
-    assert calls == 4
+    assert calls == 3
 
 
-@pytest.mark.parametrize(("final_text", "expected_state"), [
-    ("", "active"),
-    ("press space to start", "title"),
+@pytest.mark.parametrize(("full_frame_text", "expected_state"), [
+    ("PAUSED", "overlay"),
+    ("PLAY SETTINGS CREDITS", "title"),
+    ("CREDITS", "title"),
 ])
-def test_unlabeled_numeric_hud_is_active_only_without_current_title_text(
-        tmp_path, monkeypatch, final_text, expected_state):
+def test_fast_hud_ocr_waits_for_full_frame_menu_and_terminal_scan(
+        tmp_path, monkeypatch, full_frame_text, expected_state):
     import subprocess
     import harnesses.lifecycle as lifecycle
     image_path = tmp_path / "frame.png"
     Image.new("RGB", (640, 640), "white").save(image_path)
     calls = []
     def fake_run(args, **_kwargs):
-        psm = args[args.index("--psm") + 1]
-        calls.append(psm)
-        value = b"23" if psm == "7" else final_text.encode()
-        return SimpleNamespace(returncode=0, stdout=value)
+        calls.append(tuple(args))
+        text = b"Score: 23" if len(calls) == 1 else full_frame_text.encode()
+        return SimpleNamespace(returncode=0, stdout=text)
     monkeypatch.setattr(subprocess, "run", fake_run)
     ocr = lifecycle._ocr_image(image_path, "tesseract")
     now = time.monotonic()
@@ -530,7 +530,154 @@ def test_unlabeled_numeric_hud_is_active_only_without_current_title_text(
         scene_id="scene")
     decision = manager.observe(observation, features=_features("abcd"), scene_id="scene")
     assert decision.state == expected_state
-    assert calls[:3] == ["6", "7", "6"]
+    assert "Score: 23" in str(ocr) and full_frame_text in str(ocr)
+    assert len(calls) >= 2
+
+
+def test_fast_hud_is_not_accepted_when_full_screenshot_overlay_scan_times_out(
+        tmp_path, monkeypatch):
+    import subprocess
+    import harnesses.lifecycle as lifecycle
+    image_path = tmp_path / "frame.png"
+    Image.new("RGB", (640, 640), "white").save(image_path)
+    calls = 0
+    def fake_run(args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return SimpleNamespace(returncode=0, stdout=b"Score: 23")
+        raise subprocess.TimeoutExpired(args, 1.5)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    ocr = lifecycle._ocr_image(image_path, "tesseract")
+    assert "Score: 23" in str(ocr)
+    assert ocr.full_frame_scan_complete is False
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager._text = ocr
+    manager._text_source = lifecycle._OcrResult(str(ocr), "ep:1", 1, now, False,
+        .2, "scene", "abcd", "ep", str(image_path),
+        full_frame_scan_complete=ocr.full_frame_scan_complete)
+    observation = replace(_observation(2), captured_at_monotonic_s=now, scene_id="scene")
+    decision = manager.observe(observation, features=_features("abcd"), scene_id="scene")
+    assert decision.state != "active"
+
+
+def test_generic_activity_does_not_override_established_title_or_credits_menu():
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    manager._gameplay_activity_scene_id = "scene"
+    manager._gameplay_activity_streak = 1
+    manager._gameplay_activity_idle_baseline.extend(((.001, .002, 0), (.001, .002, 0)))
+    manager._last_dispatch_monotonic_s = now - .1
+    features = SimpleNamespace(perceptual_hash="abcd", static=False, difference=.05,
+        changed_fraction=.2, motion_x=.2, motion_y=.2, source_frame_id=2,
+        source_capture_monotonic_s=now, source_timestamp_uncertain=False,
+        source_episode_id="ep", source_scene_id="scene")
+    outcome = ActionOutcome(input_events=({"event": "keydown", "key": "Enter",
+        "episode_id": "ep", "scene_id": "scene", "input_dispatch_monotonic_s": now - .1},))
+    observation = replace(_observation(2), captured_at_monotonic_s=now,
+        scene_id="scene", action_outcome=outcome)
+    decision = manager.observe(observation, features=features, scene_id="scene",
+        allowed_keys=("Enter",))
+    assert decision.state != "active"
+    assert "two changing agent-visible playfield frames followed actual input" in decision.evidence
+    assert decision.state != "active"
+
+
+def test_full_frame_menu_evidence_overrules_fast_hud_text():
+    from harnesses.lifecycle import _OcrResult
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager._text = "Score: 23\nCredits"
+    manager._text_source = _OcrResult(manager._text, "ep:1", 1, now, False, .2,
+        "scene", "abcd", "ep", "frame.jpg", full_frame_scan_complete=True)
+    observation = replace(_observation(2), captured_at_monotonic_s=now, scene_id="scene")
+    decision = manager.observe(observation, features=_features("abcd"), scene_id="scene")
+    assert decision.state == "title"
+
+
+@pytest.mark.parametrize(("positive", "visual_label", "ocr_text", "expected"), [
+    (True, None, "GAME OVER", "failure"),
+    (True, "loading", "", "loading"),
+    (True, "overlay", "", "overlay"),
+    (True, None, "", "active"),
+])
+def test_positive_gameplay_confirmation_arbitrates_against_stronger_current_state(
+        positive, visual_label, ocr_text, expected):
+    from harnesses.lifecycle import _OcrResult
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    manager._text = ocr_text
+    manager._text_source = _OcrResult(ocr_text, "ep:1", 1, now, False, .2,
+        "scene", "abcd", "ep", "frame.jpg") if ocr_text else None
+    visual = (() if visual_label is None else ({
+        "kind": "lifecycle", "label": visual_label, "confidence": .99,
+        "similarity": .99, "signature_id": "current-state", "region": (.2,.2,.3,.2),
+        "source_frame_id": 2, "source_capture_s": now,
+        "source_timestamp_uncertain": False, "source_episode_id": "ep"},))
+    observation = replace(_observation(2), captured_at_monotonic_s=now,
+        scene_id="scene", visual_frame=SimpleNamespace(frame_id=2,
+            captured_at_monotonic_s=now, timestamp_uncertain=False))
+    decision = manager.observe(observation, features=_features("abcd"),
+        visual_matches=visual, scene_id="scene", positive_gameplay_evidence=positive)
+    assert decision.state == expected
+
+
+@pytest.mark.parametrize(("changed", "expected"), [(.02, "active"), (0.0, "uncertain")])
+def test_source_grounded_numeric_indicator_requires_observed_gameplay_change(changed, expected):
+    from harnesses.lifecycle import _OcrResult
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    manager._gameplay_activity_scene_id = "scene"
+    manager._text = ""
+    manager._text_source = _OcrResult("", "ep:1", 1, now - .05, False, .2,
+        "scene", "abcd", "ep", "frame.jpg", None,
+        {"value": "23", "region": (.13, .13, .04, .03)})
+    features = SimpleNamespace(perceptual_hash="abcd", static=False,
+        difference=.003 if changed else 0.0, changed_fraction=changed,
+        motion_x=0.0, motion_y=0.0, source_frame_id=2,
+        source_capture_monotonic_s=now, source_timestamp_uncertain=False,
+        source_episode_id="ep", source_scene_id="scene")
+    action = ActionOutcome(input_events=({"event": "keydown", "key": "ArrowRight",
+        "episode_id": "ep", "scene_id": "scene", "input_dispatch_monotonic_s": now - .1},))
+    observation = replace(_observation(2), captured_at_monotonic_s=now,
+        scene_id="scene", action_outcome=action)
+    decision = manager.observe(observation, features=features, scene_id="scene",
+        allowed_keys=("ArrowRight",))
+    assert decision.state == expected
+    if expected == "active":
+        assert any("source-grounded numeric indicator 23" in row and
+            "observed post-input visual change" in row for row in decision.evidence)
+
+
+def test_numeric_indicator_region_is_derived_from_source_glyph_components(monkeypatch):
+    import subprocess
+    import harnesses.lifecycle as lifecycle
+
+    image = Image.new("RGB", (800, 600), "black")
+    from PIL import ImageDraw, ImageFont
+    draw = ImageDraw.Draw(image)
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 40)
+    except OSError:
+        font = ImageFont.load_default()
+    draw.text((300, 240), "23", font=font, fill=(20, 120, 255))
+    calls = 0
+    def fake_run(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(returncode=0, stdout=b"23")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    finding = lifecycle._numeric_indicator_from_frame(image, "tesseract")
+    assert finding is not None and finding["value"] == "23"
+    x, y, width, height = finding["region"]
+    assert .35 < x < .5 and .35 < y < .5
+    assert 0 < width < .1 and 0 < height < .1
+    assert calls == 1
 
 
 def test_fresh_title_ocr_outranks_broad_active_visual_signature():

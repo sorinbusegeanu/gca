@@ -943,8 +943,8 @@ def test_player_discovery_may_distinguish_a_real_entity_from_the_cursor(tmp_path
     assert harness.metrics["visual_entity_validation_errors"][0]["entity_index"] == 1
 
 
-def test_r10_appearance_only_player_responses_are_rejected_on_original_frames():
-    """R10 appearance-only claims must not promote unrelated units to player tracks."""
+def test_r10_source_grounded_player_responses_survive_role_wording_variants():
+    """Player role comes from the schema; image/template evidence grounds it."""
     import json
     from pathlib import Path
     from harnesses.hybrid import HybridHarness
@@ -975,10 +975,10 @@ def test_r10_appearance_only_player_responses_are_rejected_on_original_frames():
         accepted = harness._validate_visual_entity_discovery(
             players, observation_id=observation_id, source_screenshot=str(screenshot),
             source_pointer_normalized=pointer)
-        assert accepted == []
-        assert harness.metrics["visual_entity_validation_errors"][-1]["reason"].startswith(
-            "player evidence describes appearance")
-        assert "player" in harness._missing_entity_discovery_roles()
+        assert len(accepted) == 1
+        assert accepted[0].semantic_role == "player"
+        assert accepted[0].template_screenshot == str(screenshot)
+        assert HybridHarness._player_description_semantically_grounded(accepted[0])
 
 
 def test_r10_frame_552_source_grounded_definition_detects_and_absences_remain_absent():
