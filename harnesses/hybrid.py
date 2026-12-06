@@ -6427,14 +6427,35 @@ class HybridHarness:
         retained = []
         preserved_types = []
         refined_types = []
+        unverified_types = []
         for item in descriptions:
             existing = existing_by_type.get(item.entity_type)
             if existing is not None and existing.semantic_role == item.semantic_role:
                 if item.semantic_role not in missing_roles:
-                    if not self._entity_detector_has_persistent_failure(item.entity_type):
+                    old_signature = self._entity_detection_signature(existing)
+                    new_signature = self._entity_detection_signature(item)
+                    # When tracking is disabled, registration is the only
+                    # available evidence: we cannot claim the existing visual
+                    # definition is healthy. Permit a newly validated
+                    # source-grounded definition to replace it when its actual
+                    # detector parameters changed. Ignore template file path
+                    # alone, since every source frame has a different path.
+                    if old_signature is not None and new_signature is not None:
+                        old_signature = old_signature[:9] + old_signature[10:]
+                        new_signature = new_signature[:9] + new_signature[10:]
+                    fresh_untracked_refinement = bool(
+                        not self.capabilities.entity_tracking and
+                        item.source_observation_id and
+                        item.source_observation_id != existing.source_observation_id and
+                        old_signature != new_signature)
+                    if (not self._entity_detector_has_persistent_failure(item.entity_type) and
+                            not fresh_untracked_refinement):
                         preserved_types.append(item.entity_type)
                         continue
-                    refined_types.append(item.entity_type)
+                    if fresh_untracked_refinement:
+                        unverified_types.append(item.entity_type)
+                    else:
+                        refined_types.append(item.entity_type)
             retained.append(item)
         if preserved_types:
             self.metrics.setdefault("visual_entity_definition_preserved", []).append({
@@ -6444,6 +6465,10 @@ class HybridHarness:
             self.metrics.setdefault("visual_entity_definition_refined", []).append({
                 "entity_types": refined_types,
                 "reason": "validated_replacement_for_persistently_failing_detector"})
+        if unverified_types:
+            self.metrics.setdefault("visual_entity_definition_refined", []).append({
+                "entity_types": unverified_types,
+                "reason": "fresh_source_definition_without_tracking_evidence"})
         return retained
 
     def _evaluate_active_reusable_behavior(self, observation: HarnessObservation,

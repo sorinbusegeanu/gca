@@ -1106,6 +1106,40 @@ def test_targeted_player_discovery_does_not_reset_healthy_actionable_definition(
     assert harness.metrics["visual_entity_definition_preserved"][0]["entity_types"] == ["stone"]
 
 
+def test_untracked_role_accepts_new_source_grounded_definition_refinement():
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.hybrid import HybridHarness
+
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching",
+        capabilities=CapabilityConfig(entity_tracking=False))
+    old = VisualEntityDescription("core", "player", min_area=100,
+        max_area=1800, region=(.18, .07, .06, .04), shape="any",
+        recognition_method="template", template_screenshot="frame-old.jpg",
+        template_region=(.20, .08, .03, .03), evidence="Dark purple cluster at tunnel edge.",
+        source_observation_id="episode:217")
+    revised = VisualEntityDescription("core", "player", min_area=100,
+        max_area=1800, region=(.49, .47, .05, .06), shape="roundish",
+        recognition_method="template", template_screenshot="frame-new.jpg",
+        template_region=(.50, .48, .03, .04), evidence="Silver-blue Core unit on open ground.",
+        source_observation_id="episode:509")
+    harness.visual_entity_descriptions = [old]
+
+    assert harness._preserve_satisfied_entity_definitions([revised]) == [revised]
+    assert harness.metrics["visual_entity_definition_refined"][-1] == {
+        "entity_types": ["core"],
+        "reason": "fresh_source_definition_without_tracking_evidence"}
+
+    tracked = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching",
+        capabilities=CapabilityConfig(entity_tracking=True))
+    tracked.visual_entity_descriptions = [old]
+    tracked._entity_detector_health["core"] = {
+        "successful_searches": 1, "consecutive_empty_searches": 0,
+        "runtime_errors": 0, "last_completed_at_monotonic_s": 10.0}
+    assert tracked._preserve_satisfied_entity_definitions([revised]) == []
+
+
 def test_entity_refinement_distinguishes_temporary_invisibility_from_failure():
     from harnesses.hybrid import HybridHarness
 
