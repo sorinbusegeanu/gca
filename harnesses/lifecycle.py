@@ -426,6 +426,55 @@ def _ocr_image(path: Any, executable: str) -> str:
         with Image.open(path) as opened:
             source = opened.convert("RGB")
 
+    # A small status strip is common across games and lets us recognize a
+    # gameplay HUD without OCR scanning the high-detail playfield. This fast
+    # path is particularly important for text-mode games whose entire game
+    # board is visually dense; the complete menu/screen OCR remains the
+    # fallback when no numeric HUD is found.
+    width, height = source.size
+    hud_strip = source.crop((0, 0, width, max(1, round(height * .09))))
+    hud_strip = ImageEnhance.Contrast(ImageOps.grayscale(hud_strip)).enhance(2.0)
+    hud_buffer = BytesIO()
+    hud_strip.save(hud_buffer, format="PNG", optimize=False)
+    import subprocess
+    try:
+        hud_result = subprocess.run([executable, "stdin", "stdout", "--psm", "6"],
+            input=hud_buffer.getvalue(), capture_output=True, text=False,
+            timeout=0.75, check=False)
+        hud_text = (hud_result.stdout.decode("utf-8", errors="replace")
+                    if isinstance(hud_result.stdout, bytes) else hud_result.stdout or "")
+        if hud_result.returncode == 0 and _ACTIVE_HUD.search(hud_text) and not any(
+                pattern.search(hud_text) for pattern in (_START, _FAIL, _SUCCESS, _LOADING, _OVERLAY)):
+            return _OcrText(hud_text)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    # Some games render an unlabeled numeric progress counter in the upper HUD
+    # corner. Read only that compact region with a digit whitelist; the full
+    # OCR pass below still detects start/terminal text, which takes precedence
+    # over a score shown on a title or game-over screen.
+    numeric_hud_text = ""
+    try:
+        score_crop = source.crop((round(width * .08), round(height * .08),
+                                  round(width * .30), round(height * .27)))
+        score_crop = ImageOps.grayscale(score_crop).resize(
+            (max(1, score_crop.width * 4), max(1, score_crop.height * 4)),
+            Image.Resampling.LANCZOS)
+        score_crop = ImageEnhance.Contrast(score_crop).enhance(2.5)
+        score_buffer = BytesIO()
+        score_crop.save(score_buffer, format="PNG", optimize=False)
+        score_result = subprocess.run([executable, "stdin", "stdout", "--psm", "7",
+                "-c", "tessedit_char_whitelist=0123456789"],
+            input=score_buffer.getvalue(), capture_output=True, text=False,
+            timeout=0.5, check=False)
+        score_text = (score_result.stdout.decode("utf-8", errors="replace")
+                      if isinstance(score_result.stdout, bytes) else score_result.stdout or "")
+        numbers = re.findall(r"(?<!\d)\d{1,4}(?!\d)", score_text)
+        if score_result.returncode == 0 and len(numbers) == 1:
+            numeric_hud_text = f"Score: {numbers[0]}"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
     # Small, high-contrast game-font labels can disappear when Tesseract sees a
     # full 1600x900 scene as one page. Keep the full frame for HUD text and add
     # a magnified, generic center-screen panel for common title/menu controls.
@@ -443,14 +492,64 @@ def _ocr_image(path: Any, executable: str) -> str:
     buffer = BytesIO()
     combined.save(buffer, format="PNG", optimize=False)
     image_input = buffer.getvalue()
-    import subprocess
     result = subprocess.run([executable, "stdin", "stdout", "--psm", "6"],
                             input=image_input, capture_output=True, text=False,
                             timeout=1.5, check=False)
     if result.returncode != 0:
         return ""
     output = result.stdout[:4000]
-    return output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output
+    text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output
+    # If the OCR identifies a Play menu item, retain its actual word box so a
+    # lifecycle click can be grounded in the rendered control rather than a
+    # screen-relative guess. This runs in the existing background OCR worker.
+    play_region = None
+    if _PLAY_MENU.search(text) and _MENU_CONTEXT.search(text):
+        try:
+            boxes = subprocess.run([executable, "stdin", "stdout", "--psm", "11", "tsv"],
+                input=_png_bytes(combined),
+                capture_output=True, text=False, timeout=1.5, check=False)
+            if boxes.returncode == 0:
+                candidates = []
+                tsv_text = (boxes.stdout.decode("utf-8", errors="replace")
+                            if isinstance(boxes.stdout, bytes) else boxes.stdout)
+                for row in tsv_text.splitlines()[1:]:
+                    columns = row.split("\t")
+                    if len(columns) < 12 or columns[11].strip().casefold() not in {"play", "start", "begin"}:
+                        continue
+                    try:
+                        x, y, w, h, confidence = map(float, columns[6:11])
+                    except ValueError:
+                        continue
+                    if confidence >= 20 and w > 0 and h > 0:
+                        menu_x_offset = (width - menu_crop.width) // 2
+                        if y >= height:
+                            x = left + (x - menu_x_offset) / 2
+                            y = top + (y - height) / 2
+                            w, h = w / 2, h / 2
+                        candidates.append((confidence, x / width, y / height,
+                                           w / width, h / height))
+                if candidates:
+                    _, x, y, w, h = max(candidates)
+                    play_region = (x, y, w, h)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            play_region = None
+    if numeric_hud_text:
+        text = numeric_hud_text + ("\n" + text if text else "")
+    return _OcrText(text, play_region)
+
+
+class _OcrText(str):
+    def __new__(cls, value: str, play_region=None):
+        result = super().__new__(cls, value)
+        result.play_region = play_region
+        return result
+
+
+def _png_bytes(image: Image.Image) -> bytes:
+    from io import BytesIO
+    buffer = BytesIO()
+    image.save(buffer, format="PNG", optimize=False)
+    return buffer.getvalue()
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,6 +564,7 @@ class _OcrResult:
     perceptual_hash: str | None
     episode_id: str | None = None
     screenshot_reference: str | None = None
+    play_region: tuple[float, float, float, float] | None = None
 
 
 def _dispatch_events(observation) -> tuple[dict[str, Any], ...]:
@@ -729,7 +829,7 @@ class VisualLifecycleManager:
                 text = self._task.result()
             except Exception:
                 text = ""
-            completed = _OcrResult(text, *source)
+            completed = _OcrResult(text, *source, getattr(text, "play_region", None))
             self._text_source = completed
             self._text = text
             self._task = None
@@ -959,9 +1059,10 @@ class VisualLifecycleManager:
         instructions = str(public_instructions)
         ocr_source = self._text_source
         ocr_capture = ocr_source.captured_at_monotonic_s if ocr_source else None
-        ocr_timestamp_valid = bool(ocr_source and ocr_capture is not None and
+        ocr_timestamp_valid = bool(ocr_source and ocr_source.observation_id and
+            ocr_capture is not None and math.isfinite(float(ocr_capture)) and
             not ocr_source.capture_timestamp_uncertain and
-            (ocr_source.episode_id is None or ocr_source.episode_id == observation.episode_id) and
+            ocr_source.episode_id == observation.episode_id and
             ocr_source.scene_id == scene_id)
         source_recognition = None
         if completed_ocr is not None:
@@ -988,7 +1089,11 @@ class VisualLifecycleManager:
             ocr_timestamp_valid and ocr_capture >= self._last_dispatch_monotonic_s)
         ocr_age = (float(current_capture) - float(ocr_capture)
             if current_capture is not None and ocr_capture is not None else float("inf"))
-        ocr_fresh_for_current = (ocr_timestamp_valid and 0.0 <= ocr_age <= self.OCR_CURRENT_MAX_AGE_S)
+        ocr_fresh_for_current = (ocr_timestamp_valid and not capture_uncertain and
+            0.0 <= ocr_age <= self.OCR_CURRENT_MAX_AGE_S)
+        # Every OCR-derived lifecycle claim, including numeric gameplay HUD,
+        # must satisfy the same source-frame, episode, scene, freshness and
+        # post-dispatch checks.
         text_state = self.classify_text(self._text) if ocr_after_dispatch and ocr_fresh_for_current else None
         ranked = []
         for item in visual_matches:
@@ -1013,39 +1118,52 @@ class VisualLifecycleManager:
                 area = 1.0
             label = normalize_lifecycle_label(item.get("label"))
             specificity = (1.0 - area) * .04
-            terminal_priority = .18 if label in {"failure", "success", "loading", "overlay"} else 0.0
+            terminal_priority = .24 if label in {"failure", "success", "loading", "overlay"} else 0.0
             freshness = .02 * max(0.0, 1.0 - max(0.0, age) / self.OCR_MAX_AGE_S)
             ranked.append({**item, "label": label,
                 "_evidence_score": (float(item.get("similarity", 1.0)) *
                     float(item.get("confidence", 0.0)) + specificity + terminal_priority + freshness)})
         ranked.sort(key=lambda item: item["_evidence_score"], reverse=True)
-        active = next((item for item in ranked if item["label"] == "active"), None)
-        other = next((item for item in ranked if item["label"] not in {"active", "uncertain"}), None)
-        visual = ranked[0] if ranked else None
+        definite = [item for item in ranked if item["label"] != "uncertain"]
+        visual = definite[0] if definite else (ranked[0] if ranked else None)
         arbitration_reason = None
-        if any(item["label"] == "uncertain" for item in ranked):
-            visual = next(item for item in ranked if item["label"] == "uncertain")
-        elif active is not None and other is not None:
-            difference = active["_evidence_score"] - other["_evidence_score"]
-            active_region = active.get("region") or (0, 0, 1, 1)
-            other_region = other.get("region") or (0, 0, 1, 1)
-            try:
-                active_area = float(active_region[2]) * float(active_region[3])
-                other_area = float(other_region[2]) * float(other_region[3])
-            except (TypeError, ValueError, IndexError):
-                active_area, other_area = 1.0, 1.0
-            specific_terminal = (other["label"] in {"failure", "success", "loading", "overlay"}
-                and active_area >= .8 and other_area <= .5)
-            if specific_terminal:
-                visual = other
-                arbitration_reason = (f"specific current {other['label']} signature outranked "
-                    "broad active signature")
-            elif abs(difference) < self.LIFECYCLE_CONFLICT_MARGIN:
-                visual = {**active, "label": "uncertain",
-                    "meaning": f"Conflicting active and {other['label']} visual evidence",
-                    "confidence": 0.0}
-            else:
-                visual = active if difference > 0 else other
+        if visual is not None:
+            uncertain_match = next((item for item in ranked if item["label"] == "uncertain"), None)
+            if (uncertain_match is not None and
+                    visual["_evidence_score"] - uncertain_match["_evidence_score"] <
+                    self.LIFECYCLE_CONFLICT_MARGIN):
+                visual = {**uncertain_match, "meaning": "Ambiguous lifecycle visual evidence"}
+                arbitration_reason = "uncertain signature is competitive with the strongest lifecycle match"
+            elif len(definite) > 1:
+                second = definite[1]
+                if (visual["label"] != second["label"] and
+                        visual["_evidence_score"] - second["_evidence_score"] <
+                        self.LIFECYCLE_CONFLICT_MARGIN):
+                    visual = {**visual, "label": "uncertain",
+                        "meaning": f"Conflicting {visual['label']} and {second['label']} evidence",
+                        "confidence": 0.0}
+                    arbitration_reason = "competing lifecycle signatures have similar evidence strength"
+        # Compare OCR and visual evidence on one scale. OCR text is more
+        # specific than a broad playfield template, while freshness decays its
+        # score and same-frame visual evidence remains strongest when tied.
+        if text_state is not None and visual is not None and visual.get("label") != "uncertain":
+            visual_score = float(visual.get("_evidence_score", 0.0))
+            ocr_specificity = .13 if text_state in {"failure", "success", "loading", "overlay", "title"} else .08
+            ocr_freshness = max(0.0, 1.0 - max(0.0, ocr_age) / self.OCR_CURRENT_MAX_AGE_S)
+            ocr_score = .92 + ocr_specificity + .02 * ocr_freshness
+            if visual["label"] != text_state:
+                difference = ocr_score - visual_score
+                if abs(difference) < self.LIFECYCLE_CONFLICT_MARGIN:
+                    visual = {**visual, "label": "uncertain",
+                        "meaning": f"Conflicting OCR {text_state} and visual {visual['label']} evidence",
+                        "confidence": 0.0}
+                    arbitration_reason = "fresh OCR and visual lifecycle evidence conflict"
+                elif difference > 0:
+                    visual = None
+                    arbitration_reason = f"fresh specific OCR {text_state} outranked visual signature"
+                else:
+                    arbitration_reason = f"visual {visual['label']} signature outranked OCR {text_state}"
+        visual_score = float(visual.get("_evidence_score", 0.0)) if visual is not None else 0.0
         if visual is not None:
             visual.pop("_evidence_score", None)
         state = visual.get("label") if visual else text_state
@@ -1073,7 +1191,8 @@ class VisualLifecycleManager:
         # states commonly preserve the score display in an overlay.
         visual_blocks_active = bool(visual and visual.get("label") in {
             "overlay", "loading", "failure", "success", "recovery"})
-        active_hud = bool(ocr_source and ocr_timestamp_valid and self._text and _ACTIVE_HUD.search(self._text) and
+        active_hud = bool(ocr_source and ocr_timestamp_valid and ocr_after_dispatch and
+                          ocr_fresh_for_current and self._text and _ACTIVE_HUD.search(self._text) and
                           not _START.search(self._text) and not _FAIL.search(self._text) and
                           not _SUCCESS.search(self._text) and not _LOADING.search(self._text) and
                           not _OVERLAY.search(self._text) and not visual_blocks_active)
@@ -1177,13 +1296,16 @@ class VisualLifecycleManager:
         # for the original one-second discrete response window.
         self._gameplay_activity_dispatches = {identity: record
             for identity, record in self._gameplay_activity_dispatches.items()
-            if feature_capture is None or feature_capture - float(record["timestamp_s"]) <= 1.05}
+            if (feature_capture is None or
+                (record.get("held_capable") and record.get("released_at_s") is None and
+                 record.get("control") in (held_keys | held_buttons)) or
+                feature_capture - float(record.get("released_at_s") or record["timestamp_s"]) <= 1.05)}
         confirmed_input_interval = bool(feature_valid and any(
             record.get("episode_id") == feature_episode and record.get("scene_id") == feature_scene and
             float(record["timestamp_s"]) <= float(feature_capture) and
-            (float(feature_capture) - float(record["timestamp_s"]) <= 1.0 or
-             (record.get("held_capable") and record.get("released_at_s") is None and
-              record.get("control") in (held_keys | held_buttons)))
+            ((record.get("held_capable") and record.get("released_at_s") is None and
+              record.get("control") in (held_keys | held_buttons)) or
+             float(feature_capture) - float(record.get("released_at_s") or record["timestamp_s"]) <= 1.0)
             for record in self._gameplay_activity_dispatches.values()))
         held_control = bool(held_keys or held_buttons)
         duplicate_or_out_of_order = bool(feature_valid and (
@@ -1198,8 +1320,8 @@ class VisualLifecycleManager:
         # separate input-free baseline comparison below rejects ordinary menu
         # animation and still requires distinct post-dispatch frames.
         screen_activity = bool(features is not None and
-            float(getattr(features, "difference", 0.0) or 0.0) >= .004 and
-            float(getattr(features, "changed_fraction", 0.0) or 0.0) >= .02)
+            float(getattr(features, "difference", 0.0) or 0.0) >= .0025 and
+            float(getattr(features, "changed_fraction", 0.0) or 0.0) >= .008)
         baseline = list(self._gameplay_activity_idle_baseline)
         if baseline:
             ordered_difference = sorted(item[0] for item in baseline)
@@ -1218,10 +1340,10 @@ class VisualLifecycleManager:
         except (TypeError, ValueError):
             motion_level = observed_difference = observed_changed = 0.0
         exceeds_idle_baseline = bool(baseline and
-            observed_difference >= max(.004, baseline_difference + .003) and
-            observed_changed >= max(.02, baseline_changed + .01) and
-            (motion_level >= baseline_motion + .25 or
-             observed_difference >= baseline_difference + .05))
+            observed_difference >= max(.0025, baseline_difference + .001) and
+            observed_changed >= max(.008, baseline_changed + .003) and
+            (motion_level >= baseline_motion + .08 or
+             observed_difference >= baseline_difference + .02))
         explicit_title = bool(text_state == "title" or
             (visual is not None and visual.get("label") == "title"))
         explicit_non_gameplay = bool((visual and visual.get("label") in {
@@ -1255,12 +1377,21 @@ class VisualLifecycleManager:
             state_evidence_confidence = .92
             evidence.append(f"specific OCR state {text_state} outranked generic active signature")
         if active_hud and text_state is None:
-            state = "active"
-            state_evidence_capture = ocr_capture
-            state_evidence_uncertain = not ocr_timestamp_valid
-            state_evidence_id = ocr_source.observation_id
-            state_evidence_confidence = .82
-            evidence.append(f"fresh gameplay HUD text:{self._text_source.observation_id if self._text_source else 'unknown'}")
+            hud_score = .82 + .12 + .02 * max(
+                0.0, 1.0 - max(0.0, ocr_age) / self.OCR_CURRENT_MAX_AGE_S)
+            if (visual and visual.get("label") == "title" and
+                    abs(hud_score - visual_score) < self.LIFECYCLE_CONFLICT_MARGIN):
+                state = "uncertain"
+                evidence.append("numeric HUD and title signature have competing evidence strength")
+            elif visual and visual.get("label") == "title" and visual_score > hud_score:
+                evidence.append("specific title signature outranked numeric gameplay HUD")
+            else:
+                state = "active"
+                state_evidence_capture = ocr_capture
+                state_evidence_uncertain = not ocr_timestamp_valid
+                state_evidence_id = ocr_source.observation_id
+                state_evidence_confidence = .82
+                evidence.append(f"fresh gameplay HUD text:{self._text_source.observation_id if self._text_source else 'unknown'}")
         capture = state_evidence_capture
         pending_capture = capture if capture is not None else current_capture
         pending_dispatch_is_future = bool(self._pending_action and pending_capture is not None and any(
@@ -1354,13 +1485,10 @@ class VisualLifecycleManager:
             elif _CLICK_START.search(instructions) and allow_mouse and visual and visual.get("region"):
                 raw = {"action": "click"}
             elif (_PLAY_MENU.search(self._text) and _MENU_CONTEXT.search(self._text)
-                    and allow_mouse):
-                # OCR confirms a visible Play menu item. Its screen-relative
-                # target is estimated from the first prominent menu row; this
-                # remains a public-image-driven fallback when OCR has no boxes.
-                raw = {"action": "click", "x": .5, "y": .375,
-                       "coordinate_space": "normalized"}
-                evidence.append("OCR-confirmed Play menu control; selected first menu row")
+                    and allow_mouse and ocr_source and ocr_source.play_region):
+                region = ocr_source.play_region
+                raw = {"action": "click"}
+                evidence.append("OCR-confirmed Play control; click grounded in its detected text region")
             else:
                 raw = None
         elif state in {"failure", "overlay", "success", "recovery"}:
@@ -1382,7 +1510,10 @@ class VisualLifecycleManager:
         if state == "uncertain" and visual and visual.get("associated_action"):
             raw = visual["associated_action"]
             actionable = True
-        if visual and visual.get("region"):
+        if (state == "title" and ocr_source and ocr_source.play_region and
+                _PLAY_MENU.search(self._text) and _MENU_CONTEXT.search(self._text)):
+            region = tuple(ocr_source.play_region)
+        elif visual and visual.get("region"):
             region = tuple(visual["region"])
         else:
             region = (0.0, 0.0, 1.0, 1.0)

@@ -508,7 +508,7 @@ class AdaptiveExplorer:
             if (role == "player" and confidence < .55) or (
                     entity.get("scene_id") is not None and
                     str(entity.get("scene_id")) != self._current_scene_id) or (
-                    entity.get("episode_id") is not None and self._episode_id is not None and
+                    entity.get("episode_id") is not None and candidate_episode_id is not None and
                     str(entity.get("episode_id")) != candidate_episode_id):
                 continue
             if (not (0 <= x < width and 0 <= y < height) or confidence < .35 or
@@ -1461,9 +1461,11 @@ class AdaptiveExplorer:
             if math.isfinite(float(value)) and float(value) != 0}
 
     def action_candidates(self) -> tuple[dict[str, Any], ...]:
+        internal_keys = {"_candidate_key", "_tactical_entity_id", "_tactical_entity_mode",
+                         "_entity_track_id", "_entity_type", "_entity_semantic_role"}
         return tuple({"id": self._action_id(index, action), "action": {
                          key: value for key, value in action.items()
-                         if not str(key).startswith("_")}}
+                         if key not in internal_keys}}
                      for index, action in enumerate(self.candidates))
 
     def defer_pending_outcome(self, execution_id: str, candidate_id: str) -> None:

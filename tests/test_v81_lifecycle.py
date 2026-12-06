@@ -371,14 +371,203 @@ def test_cavebots_play_menu_ocr_selects_visible_start_control():
     manager = VisualLifecycleManager(ocr_executable=None)
     manager._text = text
     manager._text_source = _OcrResult(text, "ep:0", 7, now, False, .2,
-        "scene", "abcd", "ep", None)
+        "scene", "abcd", "ep", None, (.4, .6, .1, .08))
     observation = replace(_observation(0, .2), captured_at_monotonic_s=now)
     decision = manager.observe(observation, features=_features("abcd"),
         scene_id="scene", allowed_keys={"ArrowLeft"}, allow_mouse=True,
         viewport=(1600, 900))
     assert decision.state == "title"
-    assert decision.action == {"action": "click", "x": 800, "y": 338}
+    assert decision.action == {"action": "click", "x": 720, "y": 576}
     assert any("OCR-confirmed Play" in item for item in decision.evidence)
+
+
+def test_continuous_input_evidence_survives_hold_past_discrete_window():
+    from types import SimpleNamespace
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    manager._gameplay_activity_scene_id = "scene"
+    features = SimpleNamespace(perceptual_hash="f", static=False, difference=.02,
+        changed_fraction=.03, motion_x=.4, motion_y=0,
+        source_frame_id=1, source_capture_monotonic_s=now + 1.5,
+        source_timestamp_uncertain=False, source_episode_id="ep", source_scene_id="scene")
+    observation = replace(_observation(1), captured_at_monotonic_s=now + 1.5,
+        scene_id="scene", held_state={"keys": ["ArrowRight"]},
+        action_outcome=ActionOutcome(input_events=({"event": "keydown", "key": "ArrowRight",
+            "episode_id": "ep", "scene_id": "scene", "input_dispatch_monotonic_s": now},)))
+    manager._gameplay_activity_idle_baseline.extend(((.001, .002, 0), (.001, .002, 0)))
+    manager.observe(observation, features=features, scene_id="scene", allowed_keys=("ArrowRight",))
+    assert "key:ArrowRight" in manager._gameplay_activity_dispatches
+    assert manager._gameplay_activity_streak == 1
+
+
+def test_mouse_button_hold_evidence_survives_discrete_window_then_expires_on_release():
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    manager._gameplay_activity_scene_id = "scene"
+    manager._gameplay_activity_idle_baseline.extend(((.001, .002, 0), (.001, .002, 0)))
+    def frame(step, capture, held, events=()):
+        features = SimpleNamespace(perceptual_hash=str(step), difference=.02,
+            changed_fraction=.03, motion_x=.4, motion_y=0, source_frame_id=step,
+            source_capture_monotonic_s=capture, source_timestamp_uncertain=False,
+            source_episode_id="ep", source_scene_id="scene")
+        observation = replace(_observation(step), captured_at_monotonic_s=capture,
+            scene_id="scene", held_state={"buttons": held},
+            action_outcome=ActionOutcome(input_events=tuple(events)))
+        return manager.observe(observation, features=features, scene_id="scene", allow_mouse=True)
+    frame(1, now + 1.5, ["left"], ({"event": "mousedown", "button": 0,
+        "episode_id": "ep", "scene_id": "scene", "input_dispatch_monotonic_s": now},))
+    assert "button:left" in manager._gameplay_activity_dispatches
+    frame(2, now + 1.6, [], ({"event": "mouseup", "button": 0,
+        "episode_id": "ep", "scene_id": "scene", "input_dispatch_monotonic_s": now + 1.55},))
+    assert "button:left" in manager._gameplay_activity_dispatches
+    frame(3, now + 2.7, [], ())
+    assert "button:left" not in manager._gameplay_activity_dispatches
+
+
+@pytest.mark.parametrize("age, before_dispatch, wrong_episode, wrong_scene, expected", [
+    (.1, False, False, False, True),
+    (.8, False, False, False, False),
+    (.1, True, False, False, False),
+    (.1, False, True, False, False),
+    (.1, False, False, True, False),
+])
+def test_active_hud_ocr_requires_current_matching_post_dispatch_provenance(
+        age, before_dispatch, wrong_episode, wrong_scene, expected):
+    from harnesses.lifecycle import _OcrResult
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    capture = now - age
+    dispatch = capture + .05 if before_dispatch else capture - .2
+    manager._last_dispatch_monotonic_s = dispatch
+    manager._text = "Battery: 30 Floor: 2"
+    manager._text_source = _OcrResult(manager._text, "ep:1", 1, capture, False, .2,
+        "old-scene" if wrong_scene else "scene", "abcd", "other-ep" if wrong_episode else "ep", "frame.jpg")
+    obs = replace(_observation(2), captured_at_monotonic_s=now, scene_id="scene")
+    result = manager.observe(obs, features=_features("abcd"), scene_id="scene")
+    assert (result.state == "active") is expected
+
+
+def test_lower_scored_uncertain_signature_does_not_override_specific_lifecycle_evidence():
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    observation = replace(_observation(1), captured_at_monotonic_s=now)
+    matches = [
+        {"kind": "lifecycle", "label": "uncertain", "confidence": .8, "similarity": .8,
+         "signature_id": "ambiguous", "region": (0, 0, 1, 1),
+         "source_capture_s": now, "source_timestamp_uncertain": False, "source_episode_id": "ep"},
+        {"kind": "lifecycle", "label": "title", "confidence": .95, "similarity": .97,
+         "signature_id": "specific-title", "region": (.2, .2, .3, .2),
+         "source_capture_s": now, "source_timestamp_uncertain": False, "source_episode_id": "ep"},
+    ]
+    assert manager.observe(observation, visual_matches=matches, scene_id="scene").state == "title"
+
+
+def test_play_menu_click_uses_detected_control_region_not_fixed_coordinates():
+    from harnesses.lifecycle import _OcrResult
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    text = "PLAY SETTINGS CREDITS"
+    manager._text = text
+    manager._text_source = _OcrResult(text, "ep:0", 7, now, False, .2,
+        "scene", "abcd", "ep", None, (.35, .6, .2, .08))
+    observation = replace(_observation(0, .2), captured_at_monotonic_s=now)
+    decision = manager.observe(observation, features=_features("abcd"), scene_id="scene",
+        allowed_keys={"ArrowLeft"}, allow_mouse=True, viewport=(1600, 900))
+    assert decision.action == {"action": "click", "x": 720, "y": 576}
+
+
+def test_ocr_play_control_region_is_extracted_from_tesseract_word_box(tmp_path, monkeypatch):
+    import subprocess
+    import harnesses.lifecycle as lifecycle
+
+    image = tmp_path / "menu.png"
+    Image.new("RGB", (1000, 600), "white").save(image)
+    tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+    tsv += "5\t1\t1\t1\t1\t1\t400\t300\t100\t40\t92\tPLAY\n"
+    calls = 0
+    def fake_run(args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if "tsv" in args:
+            return SimpleNamespace(returncode=0, stdout=tsv)
+        return SimpleNamespace(returncode=0, stdout=b"PLAY SETTINGS CREDITS")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = lifecycle._ocr_image(image, "tesseract")
+    assert str(result) == "PLAY SETTINGS CREDITS"
+    assert result.play_region == (.4, .5, .1, 40 / 600)
+    assert calls == 4
+
+
+@pytest.mark.parametrize(("final_text", "expected_state"), [
+    ("", "active"),
+    ("press space to start", "title"),
+])
+def test_unlabeled_numeric_hud_is_active_only_without_current_title_text(
+        tmp_path, monkeypatch, final_text, expected_state):
+    import subprocess
+    import harnesses.lifecycle as lifecycle
+    image_path = tmp_path / "frame.png"
+    Image.new("RGB", (640, 640), "white").save(image_path)
+    calls = []
+    def fake_run(args, **_kwargs):
+        psm = args[args.index("--psm") + 1]
+        calls.append(psm)
+        value = b"23" if psm == "7" else final_text.encode()
+        return SimpleNamespace(returncode=0, stdout=value)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    ocr = lifecycle._ocr_image(image_path, "tesseract")
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager._text = str(ocr)
+    manager._text_source = lifecycle._OcrResult(str(ocr), "ep:1", 1, now, False,
+        .2, "scene", "abcd", "ep", str(image_path))
+    observation = replace(_observation(2), captured_at_monotonic_s=now,
+        scene_id="scene")
+    decision = manager.observe(observation, features=_features("abcd"), scene_id="scene")
+    assert decision.state == expected_state
+    assert calls[:3] == ["6", "7", "6"]
+
+
+def test_fresh_title_ocr_outranks_broad_active_visual_signature():
+    from harnesses.lifecycle import _OcrResult
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager._text = "Press Space to start"
+    manager._text_source = _OcrResult(manager._text, "ep:1", 1, now, False, .2,
+        "scene", "abcd", "ep", "frame.jpg")
+    observation = replace(_observation(2), captured_at_monotonic_s=now, scene_id="scene")
+    active = {"kind": "lifecycle", "label": "active", "confidence": .93,
+        "similarity": .94, "signature_id": "broad-active", "region": (0, 0, 1, 1),
+        "source_capture_s": now, "source_timestamp_uncertain": False, "source_episode_id": "ep"}
+    assert manager.observe(observation, features=_features("abcd"),
+        visual_matches=(active,), scene_id="scene").state == "title"
+
+
+def test_low_motion_activity_below_old_idle_threshold_is_confirmed_after_input():
+    from types import SimpleNamespace
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    manager._gameplay_activity_scene_id = "scene"
+    manager._gameplay_activity_idle_baseline.extend(((.001, .003, .01), (.001, .003, .01)))
+    result = None
+    for index in (1, 2):
+        capture = now + index * .2
+        feature = SimpleNamespace(perceptual_hash=str(index), difference=.003,
+            changed_fraction=.012, motion_x=.16, motion_y=0, source_frame_id=index,
+            source_capture_monotonic_s=capture, source_timestamp_uncertain=False,
+            source_episode_id="ep", source_scene_id="scene")
+        event = ({"event": "keydown", "key": "ArrowRight", "episode_id": "ep",
+            "scene_id": "scene", "input_dispatch_monotonic_s": capture - .01},) if index == 1 else ()
+        obs = replace(_observation(index), captured_at_monotonic_s=capture,
+            scene_id="scene", action_outcome=ActionOutcome(input_events=event))
+        result = manager.observe(obs, features=feature, scene_id="scene", allowed_keys=("ArrowRight",))
+    assert result.state == "active"
 
 
 def test_learned_lifecycle_signature_supplies_its_public_transition_action():
@@ -951,21 +1140,26 @@ def test_unrelated_held_key_and_released_input_do_not_extend_dispatch_evidence()
     observe(3, now, ({"event": "keydown", "key": "ArrowRight", "episode_id": "ep",
         "scene_id": "scene", "input_dispatch_monotonic_s": now - .01},),
         held={"keys": ["ArrowRight"]})
-    # A different held key cannot extend the expired ArrowRight dispatch.
+    # The observation showing release starts the discrete response window.
     observe(4, now + 1.2, held={"keys": ["q"]}, difference=.12)
+    assert manager._gameplay_activity_streak == 1
+    # A different held key cannot extend that window after it expires.
+    observe(5, now + 2.3, held={"keys": ["q"]}, difference=.12)
     assert manager._gameplay_activity_streak == 0
     assert not manager._gameplay_activity_dispatches
 
     # A new physical input can qualify only while its own held interval remains
     # open, and the corresponding keyup closes that interval.
-    observe(5, now + 1.3, ({"event": "keydown", "key": "ArrowRight", "episode_id": "ep",
-        "scene_id": "scene", "input_dispatch_monotonic_s": now + 1.29},),
+    observe(6, now + 2.4, ({"event": "keydown", "key": "ArrowRight", "episode_id": "ep",
+        "scene_id": "scene", "input_dispatch_monotonic_s": now + 2.39},),
         held={"keys": ["ArrowRight"]}, difference=.01)
-    observe(6, now + 1.8, held={"keys": ["ArrowRight"]}, difference=.12)
+    observe(7, now + 2.9, held={"keys": ["ArrowRight"]}, difference=.12)
     assert manager._gameplay_activity_streak == 1
-    observe(7, now + 2.5, ({"event": "keyup", "key": "ArrowRight", "episode_id": "ep",
-        "scene_id": "scene", "input_dispatch_monotonic_s": now + 2.49},),
+    observe(8, now + 3.6, ({"event": "keyup", "key": "ArrowRight", "episode_id": "ep",
+        "scene_id": "scene", "input_dispatch_monotonic_s": now + 3.59},),
         held={}, difference=.12)
+    assert manager._gameplay_activity_streak == 2
+    observe(9, now + 4.7, held={}, difference=.12)
     assert manager._gameplay_activity_streak == 0
 
 
