@@ -73,3 +73,9 @@ construction, independent strategic parameters, official adapter loading,
 specialist route identities and notebook wiring. Mocked inference is used
 locally; live Qwen loading and Kaggle competition execution are performed only
 inside the submitted notebook runtime.
+
+## Gemma 4 submission variant
+
+The private notebook [`zodrak/gca-v9-gga-submission-gemma4`](https://www.kaggle.com/code/zodrak/gca-v9-gga-submission-gemma4) is a separate V9 variant. It pins Gemma model instance 897258 (`gemma-4-31b-it-qat-w4a16-ct`) and preserves the GCA V9 source revision `3b92a91479df26700916b6002a52ca20a9406653`, submission routing, four specialist routes and capability configuration. The Gemma model is loaded from the Kaggle model input using the starter notebook's 16-thread preloading, BF16 dequantization and CUDA mapping. A local OpenAI-compatible adapter preserves the existing multimodal GCA request and structured response contract. Strategic output remains capped at 2048 tokens; tactical output remains capped at 128 tokens.
+
+The notebook includes in-runtime checks for model identity, multimodal structured inference, tactical response parsing and submission-agent initialization. Its notebook source is mirrored at [`gca-v9-kaggle-submission-gemma4.ipynb`](gca-v9-kaggle-submission-gemma4.ipynb).

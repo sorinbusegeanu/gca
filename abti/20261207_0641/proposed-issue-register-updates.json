@@ -1,0 +1,371 @@
+{
+  "benchmark": "20261207_0641",
+  "issues": [
+    {
+      "issue_id": "V81-05",
+      "title": "Lifecycle confirmation and recovery remain unverified",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Off Line; historical register scope: all four games",
+      "evidence": "Current S-02 found zero confirmed player identity observations despite 264 physical input events; R-11 has no lifecycle samples across 298 decisions. Historical register evidence reports unresolved lifecycle confirmation and recovery exhaustion. This one-game run does not establish the broader historical issue's resolution.",
+      "source": "Read-only inspection of the supplied run’s Off Line trace and retained screenshots, `harnesses/lifecycle.py`, `docs/roadmap.md` V8.8.9, and the supplied V81-05 register excerpt. Relevant artifacts: `episodes/20261207_0641_r01_01_off_line_off_line/trace.jsonl`, screenshots `frame-000000008.jpg` and `frame-000000108.jpg`.",
+      "root_cause": "The strongest supported explanation is an evidence-timing gap: the runtime records captures as timestamp-uncertain, while lifecycle confirmation requires a certain capture ordered after dispatch. This prevents the lifecycle manager from accepting the visible transition as confirmation. The retained trace lacks lifecycle samples, so the cause of the missing telemetry and actual recovery behavior remain unconfirmed.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "high",
+      "investigation_question": "Do fresh post-input observations confirm active play and allow bounded recovery in affected games?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.3",
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Current S-02 found zero confirmed player identity observations despite 264 physical input events; R-11 has no lifecycle samples across 298 decisions. Historical register evidence reports unresolved lifecycle confirmation and recovery exhaustion. This one-game run does not establish the broader historical issue's resolution.",
+      "classification_source": "Current run 20261207_0641: S-02, R-11; supplied docs/abti-issues.md entry V81-05",
+      "classification_root_cause": "Not established by the supplied evidence.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.\n\n\nImplementation and regression coverage were added in `harnesses/hybrid.py` and\n`harnesses/lifecycle.py`; focused tests cover saved Off Line startup/restart\nscreenshots, the Asteroid Capitalist active response, canonical lifecycle labels,\nrecovery arbitration and post-dispatch verification. The complete suite passed\n(439 passed, 1 existing Starlette deprecation warning). The authorized V8.1b run\n`20261203_0704` is not valid acceptance evidence: each episode stopped after\n0.631–1.932 seconds with an execution error and zero active-gameplay seconds.\nThe common `TypeError` was reproduced from saved decision inputs, traced to the\nnew rejection-attribution dictionary being initialized as a list, corrected,\nand replayed offline successfully. No gameplay rerun was made. ABTI's artifact\nanalysis was limited (about 284 seconds of investigation); exact usage is\nrecorded in the run's staged-investigation artifacts. This issue remains open\nuntil a successful benchmark demonstrates positive active evidence, bounded\nrecovery, and CPU fallback under uncertainty.",
+      "confirmed_evidence": "In the Off Line trace, observation 8 classified the title and dispatched Space at 0.6 s. The next recorded decision still classified the screen as title and skipped input, citing “waiting for physical lifecycle dispatch confirmation.” Later lifecycle evidence repeatedly says “no positive gameplay or lifecycle evidence”; its source captures are marked timestamp-uncertain. Yet the retained screenshot at frame 108 shows the active playfield, and evaluator-only scores rise to 28 by 5.2 s. This supports that gameplay became active, but does not show the agent confirming it. The current run has no lifecycle samples, so recovery attempts and bounded recovery cannot be verified. In `harnesses/lifecycle.py`, confirmation requires a valid, certain post-dispatch capture; recovery is capped at three attempts with a one-second retry backoff and a five-second ownership limit.",
+      "confidence": "Medium for the lifecycle confirmation failure mechanism; low for whether bounded recovery works at runtime. The screenshot and score progression establish active play in this Off Line episode, but not agent-visible confirmation. This one-game run cannot resolve the historical four-game issue.",
+      "correction": "Preserve reliable capture-to-dispatch ordering in the official runtime observation metadata, or add a safe confirmation path using fresh, ordered post-input frames when monotonic capture time is unavailable. Ensure lifecycle decisions and recovery attempts are emitted to the authoritative trace so runtime recovery can be assessed.",
+      "test": "No tests or gameplay were run. The existing implementation defines bounded recovery as three attempts, one-second backoff, and a five-second ownership limit; this inspection could not confirm those bounds are observed in gameplay.",
+      "acceptance": "On a successful four-game benchmark, capture fresh post-input observations and record lifecycle state, ownership, recovery attempts, and outcomes. Show positive active evidence produces active state; applicable visible recovery instructions produce no more than three attempts with at least one second between retries and return control within five seconds; uncertain evidence permits ordinary CPU decisions. Retain the per-game trace and screenshots as evidence.",
+      "updated_classification": {
+        "category": "CAPABILITY_GAP",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "V8.8.9",
+        "blocks_progression": true,
+        "justification": "The trace shows input and subsequent visual activity but no lifecycle confirmation or lifecycle telemetry, leaving bounded recovery unverified. The authoritative roadmap identifies V8.8.9 lifecycle confirmation work and says gameplay validation is pending. Evidence from one Off Line episode does not resolve the historical four-game blocker."
+      },
+      "uncertainties": "The retained run does not establish why observation timestamps are uncertain, whether the lifecycle retry path was exercised, or whether recovery was bounded in the other affected games. The classification is an investigation proposal only; no persistent register or roadmap was changed.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective indicator measurement and reward learning remain unverified",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Off Line; historical register scope: all four games",
+      "evidence": "V82-01 reports zero valid objective-linked indicator discoveries; V82-02–V82-10 have no measurements, rewards, attribution, learning updates, or offline alignment pairs. Historical register evidence records this pipeline as unresolved.",
+      "source": "Read-only inspection of `data/experiments/V10.2/20261207_0641/episodes/20261207_0641_r01_01_off_line_off_line/trace.jsonl` around lines 1458–1475 and 4259–4260; `docs/abti-issues.md` V887-01; `docs/roadmap.md` V8.2 and classification guidance. No gameplay run or file changes.",
+      "root_cause": "Not established. This run shows two immediate gaps: objective understanding proposed no indicator definitions, and the later indicator-discovery request has no recorded completion. It cannot distinguish whether the complete pipeline fails in discovery, visual extraction, action attribution, or learning.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "V8.2",
+      "investigation_priority": "high",
+      "investigation_question": "Can a valid indicator be discovered, measured from fresh evidence, attributed to dispatched actions, and applied to learning in a complete run?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "V82-01 reports zero valid objective-linked indicator discoveries; V82-02–V82-10 have no measurements, rewards, attribution, learning updates, or offline alignment pairs. Historical register evidence records this pipeline as unresolved.",
+      "classification_source": "Current run 20261207_0641: V82-01–V82-10; supplied docs/abti-issues.md entry V887-01",
+      "classification_root_cause": "Not established by this run; absent downstream events do not identify whether discovery, extraction, attribution, or learning failed.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In the sole 60-second Off Line episode, the objective-understanding request completed at 23.45s, committed an objective at 23.61s, and adapted with `objective_model_present=true` but `indicator_definitions_proposed=0` (trace lines 1458–1475). An `indicator_discovery` request was routed at 54.6s, near episode end; the trace ends before a matching response or outcome. No indicator discovery, measurement, reward, attribution, or objective-reward learning events appear. The run has no retained screenshots listed in the supplied issue evidence. The historical issue register records the capability as implemented but gameplay verification pending.",
+      "confidence": "High confidence that the investigated run does not demonstrate the end-to-end pipeline; low confidence about the underlying failure mechanism.",
+      "correction": "Preserve the existing V8.2 implementation and investigate with a complete authorized run that records the indicator-discovery response and its provenance, fresh-observation measurements, reward events, physical-dispatch attribution, and learning updates. If objective understanding yields no usable indicator, record an explicit discovery/validation outcome and continue to indicator discovery when eligible, rather than treating objective commitment alone as pipeline success.",
+      "test": "Run the existing V8.2 objective-reward path through a complete Off Line episode with retained screenshots for the relevant fresh observations. Reconcile each stage by objective ID, indicator ID, observation ID, reward-event ID, dispatched execution ID, and candidate ID. No gameplay was run in this investigation.",
+      "acceptance": "At least one complete run must contain a valid objective-linked indicator discovery; at least two ordered measurements from fresh, referenced observations with finite values, confidence, timestamps, and source regions; a change/reward event linked to those measurements; attribution to an eligible physical dispatch; and exactly one applied learning update linked to the attributed reward and candidate. Confirm evidence in the trace and screenshots. If any stage is not exercised, retain the issue as unresolved.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F2",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "V8.2",
+        "blocks_progression": true,
+        "justification": "The V8.2 objective-reward association is explicitly supported by the authoritative roadmap, while this run lacks end-to-end evidence and does not establish which stage causes the gap. This is a proposed classification only; it does not change the persistent register."
+      },
+      "uncertainties": "The late indicator-discovery request may have completed outside the persisted trace, but no matching response or terminal event is present here. No screenshot evidence was available to verify visible indicator regions or extraction feasibility. The single-game, 60-second run also cannot resolve the historical all-four-games scope.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Discovered objective indicators receive no measured rewards",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "Off Line; historical register scope: all four games",
+      "evidence": "The current run records zero indicator discoveries and zero measurements, rewards, or learning updates. This is consistent with the previously observed issue, but the current artifact does not identify the failure stage or establish that earlier corrections regressed.",
+      "source": "Current run 20261207_0641: V82-01–V82-10; supplied docs/abti-issues.md entry V889-03",
+      "root_cause": "Not established by the supplied evidence.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "high",
+      "investigation_question": "At which pipeline stage does objective-indicator evidence fail to produce measurements and attributed learning?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The current run records zero indicator discoveries and zero measurements, rewards, or learning updates. This is consistent with the previously observed issue, but the current artifact does not identify the failure stage or establish that earlier corrections regressed.",
+      "classification_source": "Current run 20261207_0641: V82-01–V82-10; supplied docs/abti-issues.md entry V889-03",
+      "classification_root_cause": "Not established by the supplied evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and actionable guidance initialize slowly",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "Off Line; historical register scope: all four games",
+      "evidence": "E-05 reports a 10.03-second objective request delay, 23.41-second validated objective delay, and 23.41-second actionable guidance delay, exceeding the supplied 2-, 15-, and 20-second targets. The first recorded objective was at 23.61 seconds.",
+      "source": "Read-only inspection of `data/experiments/V10.2/20261207_0641/episodes/20261207_0641_r01_01_off_line_off_line/trace.jsonl`, `harnesses/hybrid.py` request selection and objective-understanding prompt, `docs/roadmap.md` V8.8.7, and the supplied E-05 results. No gameplay or file changes.",
+      "root_cause": "Two distinct delays are indicated: startup scheduling gives lifecycle recovery precedence over the first objective-understanding request, and the subsequent objective request takes roughly 13 seconds to produce validated objective and guidance. The precise cause of that latter interval is unconfirmed because the relevant request terminal and inference events were unavailable in the inspected evidence.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "V8.8.7",
+      "investigation_priority": "high",
+      "investigation_question": "What accounts for the delay between episode start, objective request, validated objective, and actionable guidance?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7",
+        "V12"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-05 reports a 10.03-second objective request delay, 23.41-second validated objective delay, and 23.41-second actionable guidance delay, exceeding the supplied 2-, 15-, and 20-second targets. The first recorded objective was at 23.61 seconds.",
+      "classification_source": "Current run 20261207_0641: E-04, E-05; supplied docs/abti-issues.md entry V887-04",
+      "classification_root_cause": "Not established by the supplied evidence.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In the retained Off Line trace, `objective.provisional` appears at 0.4 s, before the first decision. At 0.4 s the scheduler routes `lifecycle_recovery`; objective understanding is not routed until 10.4 s. The objective request is therefore delayed about 10 seconds by startup request selection. E-05 then records 23.412 s to validated objective and 23.412 s to actionable guidance, implying about 13.0 seconds between request routing and validation. The supplied trace excerpt does not include the objective request’s terminal/model lifecycle events, so the inference-side delay cannot be apportioned further. The request prompt asks for both an objective model and initial guidance. The authoritative roadmap has V8.8.7 for early objective initialization and guidance management; V12 is not supported by the inspected roadmap text for this issue.",
+      "confidence": "Medium for lifecycle-priority scheduling as the cause of the request delay; low for the cause of the request-to-validation delay.",
+      "correction": "Ensure the initial objective-understanding request is routed within 2 seconds of the first informative observation even when lifecycle recovery is also required, while retaining lifecycle recovery handling. Preserve the provisional objective before first decision. Instrument the objective request with queued, inference-started, inference-completed, validation and guidance-ready timestamps and terminal outcomes so any remaining latency can be attributed.",
+      "test": "In deterministic scheduler tests, combine an initial lifecycle-recovery request with an uninitialized objective and assert objective routing within 2 seconds without losing lifecycle recovery. Add a delayed-response fixture that checks request-to-inference and inference-to-validation timing are separately recorded. On the next authorized benchmark, measure E-05 against request ≤2 s, validated objective ≤15 s and actionable guidance ≤20 s from first informative observation.",
+      "acceptance": "E-05 passes on each attempted episode: provisional objective precedes the first decision; objective request is routed within 2.0 s, validated objective within 15.0 s, and actionable guidance within 20.0 s of the first informative observation. Trace timestamps reconcile each stage and identify failed, delayed or missing terminals. Validate scheduling with regression tests and runtime thresholds with an authorized benchmark.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F5"
+        ],
+        "roadmap_milestone": "V8.8.7",
+        "target_version": "V8.8.7",
+        "blocks_progression": true,
+        "justification": "The measured request, validated-objective and guidance delays exceed the issue’s stated thresholds. V8.8.7 explicitly covers provisional objective initialization, early validated objective scheduling and durable guidance; this is a proposed association, not a persistent register update."
+      },
+      "uncertainties": "The supplied evidence does not include objective-request completion and validation events or the precise model timing path, so the roughly 13-second post-routing interval’s cause remains unresolved. The inspected detailed trace is for the current Off Line episode; the supplied per-game metrics show no corresponding E-05 timings for the run-id-named episode. Historical all-four-game scope was not independently verified.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack dispatch and outcome evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Off Line; historical register scope: all four games",
+      "evidence": "T-05 reports 129 recommendations, 29 changed CPU decisions, zero dispatched recommendations, and zero attributed outcomes. T-04 reports 130/130 successful requests and recommendation p95 age 0.81 seconds, so request success and freshness do not establish gameplay influence or effectiveness.",
+      "source": "Current run 20261207_0641: T-04, T-05; supplied docs/abti-issues.md entry V889-05",
+      "root_cause": "The trace provides no dispatch or attributed outcome evidence; the cause is not established.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "high",
+      "investigation_question": "Why were recommendations that changed CPU selections not physically dispatched, and can their outcomes be attributed?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9",
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 reports 129 recommendations, 29 changed CPU decisions, zero dispatched recommendations, and zero attributed outcomes. T-04 reports 130/130 successful requests and recommendation p95 age 0.81 seconds, so request success and freshness do not establish gameplay influence or effectiveness.",
+      "classification_source": "Current run 20261207_0641: T-04, T-05; supplied docs/abti-issues.md entry V889-05",
+      "classification_root_cause": "The trace provides no dispatch or attributed outcome evidence; the cause is not established.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "Inference lifecycle has an unmatched request",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Off Line; Off Line; historical register scope: all four games",
+      "evidence": "R-07 reports six requests and five responses, with one request missing a response or inference terminal. It was not pending beyond the episode-end grace period. R-06 has insufficient lifecycle evidence to classify this as an inference failure.; Current R-12 reports no accounting faults and reconciles 298 CPU opportunities, 247 dispatched actions, 242 completed actions, and 245 effective actions. Historical register records prior ABTI opportunity, tactical influence, and cancellation-accounting defects as corrected offline; this run does not independently validate all historical accounting paths, while T-05 still lacks tactical dispatch/outcome evidence.",
+      "source": "Current run 20261207_0641: R-06, R-07; supplied docs/abti-issues.md entry V889-04 is a distinct historical accounting issue",
+      "root_cause": "Unresolved: request termination or trace correlation may be missing; the evidence does not distinguish them.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Did the unmatched request terminate without recording its terminal event, or is its lifecycle record missing from the trace?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "R-07 reports six requests and five responses, with one request missing a response or inference terminal. It was not pending beyond the episode-end grace period. R-06 has insufficient lifecycle evidence to classify this as an inference failure.; Current R-12 reports no accounting faults and reconciles 298 CPU opportunities, 247 dispatched actions, 242 completed actions, and 245 effective actions. Historical register records prior ABTI opportunity, tactical influence, and cancellation-accounting defects as corrected offline; this run does not independently validate all historical accounting paths, while T-05 still lacks tactical dispatch/outcome evidence.",
+      "classification_source": "Current run 20261207_0641: R-06, R-07; supplied docs/abti-issues.md entry V889-04 is a distinct historical accounting issue",
+      "classification_root_cause": "Unresolved: request termination or trace correlation may be missing; the evidence does not distinguish them.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-02",
+      "title": "Spatial model has no confirmed player identity evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Off Line",
+      "evidence": "S-01 confirms 297 spatial updates and public-observation provenance but explicitly does not establish visual accuracy. S-02 reports zero confirmed identity observations across 264 physical input events. This is one custom 60-second game subset and cannot establish cross-game transfer.",
+      "source": "Read-only inspection of data/experiments/V10.2/20261207_0641/episodes/20261207_0641_r01_01_off_line_off_line/trace.jsonl and retained screenshots frame-000000208.jpg and frame-000000512.jpg; harnesses/cpu/spatial.py identity-correlation and navigation gates; harnesses/hybrid.py spatial input/entity wiring and trace emission; docs/roadmap.md V10 acceptance and remaining gate.",
+      "root_cause": "Not established. The implementation correlates tracked entity motion with recent confirmed inputs and only exposes a player identity after accumulating input-motion evidence. The run shows that this evidence threshold was not reached, but without annotated detections and synchronized input-to-frame labels it cannot establish whether the cause is missed/poor entity detections, ambiguous or weak motion responses, input timing/association, or correlation logic. Screenshot appearance alone cannot validate identity accuracy.",
+      "roadmap_milestone": "V10",
+      "target_version": "V10",
+      "investigation_priority": "high",
+      "investigation_question": "Can the spatial model identify the player from input-grounded visual evidence and produce validated tracks or navigation paths?",
+      "functions": [
+        "F2",
+        "F3",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "S-01 confirms 297 spatial updates and public-observation provenance but explicitly does not establish visual accuracy. S-02 reports zero confirmed identity observations across 264 physical input events. This is one custom 60-second game subset and cannot establish cross-game transfer.",
+      "classification_source": "Current run 20261207_0641: S-01, S-02; supplied docs/roadmap.md V10 acceptance status",
+      "classification_root_cause": "Not established; annotated fixtures are required to assess visual accuracy, and the current run produced no identity meeting the confidence threshold.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In the retained Off Line trace, 297 spatial.world_state updates were emitted and 264 physical input events were recorded. Spatial outputs repeatedly report player_track_id=null, player_identity_confidence=0.0, player_identity_provenance=insufficient_input_motion_evidence, and navigation_suggestion_available=false. Early updates include title-screen observations; later retained screenshots show active play, including a black square on the green line and blue and orange squares. The trace records entity counts, but no confirmed player identity, kinematic entities, or navigation path. These screenshots are sparse and are not annotated accuracy fixtures.",
+      "confidence": "High that this run produced no confirmed player identity or navigation path; low on the underlying technical cause. Cross-game transfer is not established.",
+      "correction": "Before changing the correlation algorithm, create annotated, timestamp-aligned Off Line fixtures that label the player and other visible entities, their tracks across frames, camera motion, and confirmed input dispatches. Use them to separate detector/association errors from input-response correlation failures; then correct the failing stage and retain source observation and dispatch provenance in the evaluated outputs. Extend validation to a held-out game before claiming transfer.",
+      "test": "Against annotated multi-game fixtures, measure player-identification precision/recall and ID stability, input-motion correlation accuracy and delay, entity tracking precision/recall, and navigation path validity/cost. Require a confirmed player track with confidence at or above the runtime 0.6 navigation gate, and validate that generated paths use observed traversable cells and visible targets. Confirm at least one retained benchmark artifact provides matching trace-backed identity/path evidence; do not use evaluator-only state.",
+      "acceptance": "V10 acceptance remains open. A measurable pass requires annotated multi-game fixture results for player identity and tracking, a trace-backed source-grounded player track and validated navigation output in a retained gameplay artifact, controller replay safety/effectiveness checks, and held-out transfer evidence, as specified by the roadmap. This run does not meet those criteria.",
+      "updated_classification": {
+        "category": "CAPABILITY_GAP",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F3",
+          "F8"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "V10",
+        "blocks_progression": true,
+        "justification": "The evidence confirms the requested spatial capability produced no confirmed player identity or navigation path in this run, while the authoritative roadmap assigns spatial understanding and world modelling to V10 and explicitly leaves gameplay effectiveness open. No defect root cause is established, so retain the capability-gap classification and V10 association; this proposal does not modify the persistent register."
+      },
+      "uncertainties": "The retained screenshots are sparse, unannotated frames. No synchronized annotated fixture was available to verify that the apparent player was detected or that its movement followed confirmed input. The single custom 60-second game subset cannot establish cross-game generalization. Investigation is therefore incomplete on visual accuracy and causal root cause; no gameplay was run and no files were modified.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V10-03",
+      "title": "Benchmark profile does not meet the standard four-game configuration",
+      "category": "DEFECT",
+      "severity": "medium",
+      "affected_games": "Off Line only; standard suite also requires Asteroid Capitalist, Blarglike, and Cavebots",
+      "evidence": "B-01 fails because the run contains only Off Line, whereas the declared expected game set has four games. Configuration specifies a custom subset, one 60-second episode, and benchmark profile label V10.2; V10.2 is not an authoritative roadmap milestone. Scores and reference comparisons are therefore contextual, not version acceptance evidence.",
+      "source": "Current run 20261207_0641: B-01, B-04; supplied docs/roadmap.md standard benchmark requirements",
+      "root_cause": "The run was configured as a custom one-game 60-second subset rather than the standard four-game benchmark.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can a compatible standard four-game run establish V10 acceptance and valid comparison with its predecessor?",
+      "functions": [
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "B-01 fails because the run contains only Off Line, whereas the declared expected game set has four games. Configuration specifies a custom subset, one 60-second episode, and benchmark profile label V10.2; V10.2 is not an authoritative roadmap milestone. Scores and reference comparisons are therefore contextual, not version acceptance evidence.",
+      "classification_source": "Current run 20261207_0641: B-01, B-04; supplied docs/roadmap.md standard benchmark requirements",
+      "classification_root_cause": "The run was configured as a custom one-game 60-second subset rather than the standard four-game benchmark.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-04",
+      "title": "Macro compilation and acceptance are not demonstrated",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Off Line",
+      "evidence": "Three macros were generated and validated; all three had typed compilation success, but compilation successes and accepted macros were zero. Two were rejected as scene or episode invalid and one for failed applicability conditions. No macro execution failure was recorded.",
+      "source": "Current run 20261207_0641: T-03 trace-writer metrics",
+      "root_cause": "Observed rejections cite invalid scene/episode or failed applicability; the evidence does not establish a compiler defect or a shared underlying cause.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Are macro rejection and compilation metrics correctly distinguishing typed compilation from runtime acceptance, and are the recorded applicability failures expected?",
+      "functions": [
+        "F6",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10",
+        "V11"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Three macros were generated and validated; all three had typed compilation success, but compilation successes and accepted macros were zero. Two were rejected as scene or episode invalid and one for failed applicability conditions. No macro execution failure was recorded.",
+      "classification_source": "Current run 20261207_0641: T-03 trace-writer metrics",
+      "classification_root_cause": "Observed rejections cite invalid scene/episode or failed applicability; the evidence does not establish a compiler defect or a shared underlying cause.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-05",
+      "title": "Strategic guidance has no observed progress association",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Off Line",
+      "evidence": "E-06 reports 181 applicable guidance events and zero guidance-followed-by-attributed-progress associations; 32 sampled associations contain no objective progress events. The check describes temporal association, not causal effectiveness. The 60-second custom run and absent objective measurements limit interpretation.",
+      "source": "Current run 20261207_0641: E-06, V82-01–V82-10",
+      "root_cause": "Unresolved; progress measurement is absent, so lack of association does not distinguish ineffective guidance from missing progress evidence.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Once objective indicators are measured and attributed, does actionable guidance correlate with subsequent progress?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7",
+        "V12"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 reports 181 applicable guidance events and zero guidance-followed-by-attributed-progress associations; 32 sampled associations contain no objective progress events. The check describes temporal association, not causal effectiveness. The 60-second custom run and absent objective measurements limit interpretation.",
+      "classification_source": "Current run 20261207_0641: E-06, V82-01–V82-10",
+      "classification_root_cause": "Unresolved; progress measurement is absent, so lack of association does not distinguish ineffective guidance from missing progress evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

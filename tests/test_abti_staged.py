@@ -63,6 +63,50 @@ def test_classification_validation_failure_preserves_evidence(tmp_path, monkeypa
     assert json.loads((out/'investigation-manifest.json').read_text())['stages']['classification']['status'] == 'failed'
 
 
+def test_classification_retries_once_with_precise_roadmap_validation_error(tmp_path, monkeypatch):
+    calls = []
+    valid = {'issues': []}
+    def classify(prompt, schema, model, reasoning, directory, timeout):
+        calls.append((directory.name, prompt))
+        if len(calls) == 1:
+            invalid = issue('V81-05')
+            invalid['candidate_roadmap_associations'] = ['V10.2 spatial modelling']
+            return {'issues': [invalid]}
+        return valid
+    monkeypatch.setattr(staged, 'codex_call', classify)
+    out = tmp_path/'out'
+    result_data = staged.run(dataset(), tmp_path, [], model='m', reasoning='medium', output=out)
+    assert result_data['classification_freshness'] == 'current'
+    assert [name for name, _ in calls] == ['classification', 'classification-retry-2']
+    assert 'candidate roadmap association' in calls[1][1]
+    assert json.loads((out/'investigation-manifest.json').read_text())[
+        'stages']['classification']['attempts'] == 2
+
+
+def test_nested_large_trace_evidence_is_compacted_recursively():
+    from tools.abti.staged import _compact_metric
+    value = [{'observations': [{'id': index, 'details': 'x' * 5000} for index in range(2000)]}]
+    compacted = _compact_metric(value)
+    assert compacted['count'] == 1
+    assert compacted['samples'][0]['observations']['count'] == 2000
+    assert len(json.dumps(compacted)) < 10000
+
+
+def test_classification_retries_when_issue_id_contains_model_commentary(tmp_path, monkeypatch):
+    calls = []
+    def classify(prompt, schema, model, reasoning, directory, timeout):
+        calls.append(directory.name)
+        if len(calls) == 1:
+            invalid = issue('V81-05 (consolidates V883-02)')
+            return {'issues': [invalid]}
+        return {'issues': []}
+    monkeypatch.setattr(staged, 'codex_call', classify)
+    report = staged.run(dataset(), tmp_path, [], model='m', reasoning='medium',
+        output=tmp_path/'retry-out')
+    assert report['classification_freshness'] == 'current'
+    assert calls == ['classification', 'classification-retry-2']
+
+
 def test_schema_validation_rejects_invalid_values():
     value = {'issues': [issue('V81-01')]}
     staged.validate(value, staged.CLASSIFICATION_SCHEMA)

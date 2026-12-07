@@ -508,6 +508,10 @@ def _reward_score_alignment(flat: list[dict[str, Any]], *, min_pairs: int,
     observations: dict[tuple[str, str], float] = {}
     scores: dict[str, list[tuple[float, float]]] = {}
     reward_events = []
+    objective_events_total = 0
+    uncertain_measurements = 0
+    attributed_reward_events = 0
+    learning_eligible_reward_events = 0
     for event in flat:
         episode = str(event.get("episode_id") or "")
         kind, payload = event.get("event_type"), _payload(event)
@@ -523,7 +527,15 @@ def _reward_score_alignment(flat: list[dict[str, Any]], *, min_pairs: int,
             if isinstance(value, (int, float)) and math.isfinite(value) and isinstance(elapsed, (int, float)) and math.isfinite(elapsed):
                 scores.setdefault(episode, []).append((float(elapsed), float(value)))
         elif kind == "reward.objective_event":
+            objective_events_total += 1
+            if payload.get("classification") == "uncertain":
+                uncertain_measurements += 1
+                continue
+            if payload.get("classification") not in {"beneficial", "detrimental"}:
+                continue
             reward_events.append((episode, payload))
+            attributed_reward_events += bool(payload.get("attributed_execution_ids"))
+            learning_eligible_reward_events += bool(payload.get("learning_eligible"))
     aligned = []
     for episode, payload in reward_events:
         classification, reward = payload.get("classification"), payload.get("reward")
@@ -541,7 +553,10 @@ def _reward_score_alignment(flat: list[dict[str, Any]], *, min_pairs: int,
                 "evaluator_score_delta": after[0][1] - before[-1][1]})
     agreements = [((row["evaluator_score_delta"] > 0) if row["classification"] == "beneficial"
                   else (row["evaluator_score_delta"] < 0)) for row in aligned]
-    return {"pairs": len(aligned), "reward_events": len(reward_events),
+    return {"pairs": len(aligned), "objective_events_total": objective_events_total,
+        "reward_events": len(reward_events), "uncertain_measurements": uncertain_measurements,
+        "attributed_reward_events": attributed_reward_events,
+        "learning_eligible_reward_events": learning_eligible_reward_events,
         "score_samples": sum(map(len, scores.values())),
         "directional_agreement": sum(agreements) / len(agreements) if agreements else None,
         "aligned": aligned, "horizon_s": horizon_s}
@@ -801,7 +816,10 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         "Action errors or decision timeouts occurred." if error_events or result_errors else "No action errors or decision timeouts recorded." if games else "No result data.",
         occurrences=error_events, observed={"trace_errors": len(error_events), "result_errors_and_timeouts": result_errors}))
 
-    inference_events = [e for e in flat if e.get("event_type") == "model.inference_lifecycle"]
+    # The official GGA adapter records request and response as separate events;
+    # older harness traces used a single model.inference_lifecycle record.
+    inference_events = [e for e in flat if e.get("event_type") in {
+        "model.inference_lifecycle", "model.request.created", "model.response"}]
     failed_inference = []
     parse_failures = {}
     post_episode_parse_failures = []
@@ -837,15 +855,25 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             parse_failures.setdefault((_episode_ref(event), ident or event.get("event_id")), event)
     bad_model = failed_inference + list(parse_failures.values())
     in_episode_parse_failures = len(parse_failures) - len(post_episode_parse_failures)
+    submitted_requests = {(_episode_ref(e), str(
+        _payload(e).get("request_id") or (e.get("correlations") or {}).get("request_id")))
+        for e in flat if e.get("event_type") == "model.request.created" and
+        (_payload(e).get("request_id") or (e.get("correlations") or {}).get("request_id"))}
+    completed_requests = {key for key, event in latest.items()
+        if str(_payload(event).get("state", "")).lower() in {
+            "completed", "success", "succeeded", "parsed", "accepted"}}
     explanation = ("Inference failure or response parsing failure occurred during gameplay." if
         failed_inference or in_episode_parse_failures else
         f"{len(post_episode_parse_failures)} response parsing failure(s) were recorded after the configured episode duration; "
         "they are retained for diagnostics and were not available to affect gameplay." if post_episode_parse_failures else
         "Recorded inference lifecycle completed without failures." if inference_events else
         "No inference lifecycle evidence.")
-    checks.append(_result(CHECK_BY_ID["R-06"], "WARNING" if bad_model else "PASS" if inference_events else "INSUFFICIENT_EVIDENCE",
+    has_terminal_evidence = bool(latest) or bool(parse_failures)
+    checks.append(_result(CHECK_BY_ID["R-06"], "WARNING" if bad_model else "PASS" if has_terminal_evidence else "INSUFFICIENT_EVIDENCE",
         explanation, occurrences=bad_model, observed={"failed_requests": len(failed_inference),
             "parse_failures": len(parse_failures),
+            "submitted_requests": len(submitted_requests),
+            "completed_requests": len(completed_requests),
             "in_episode_parse_failures": in_episode_parse_failures,
             "post_episode_parse_failures": len(post_episode_parse_failures)}))
 
@@ -917,8 +945,19 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             if e.get("event_type") == "tactical.recommendation"]
         trace_outcomes = [e.get("payload", {}) for e in flat
             if e.get("event_type") == "tactical.outcome"]
-        trace_dispatches = [e.get("payload", {}) for e in flat
-            if e.get("event_type") == "tactical.action_dispatch"]
+        trace_dispatch_events = [e for e in flat if e.get("event_type") in {
+            "tactical.action_dispatch", "tactical.recommendation_dispatch"}]
+        # The official GGA adapter reports confirmed physical dispatches as
+        # recommendation_dispatch. Older runtimes used action_dispatch. A
+        # repeated lifecycle representation of the same execution is counted once.
+        trace_dispatches_by_execution = {}
+        for event in trace_dispatch_events:
+            row = _payload(event)
+            execution_id = row.get("execution_id")
+            identity = (str(event.get("episode_id") or _episode_ref(event)),
+                        str(execution_id) if execution_id else
+                        str(event.get("event_id") or id(event)))
+            trace_dispatches_by_execution.setdefault(identity, row)
         if trace_selections:
             selections = trace_selections
         if trace_recommendations:
@@ -926,7 +965,8 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         if trace_outcomes:
             outcomes = trace_outcomes
         changed = sum(bool(row.get("changed_cpu_decision")) for row in selections if isinstance(row, dict))
-        dispatched = len(trace_dispatches) if trace_dispatches else int(tactical_metrics.get("dispatched", 0) or 0)
+        dispatched = (len(trace_dispatches_by_execution) if trace_dispatches_by_execution else
+                      int(tactical_metrics.get("dispatched", 0) or 0))
         cpu_agreement = (sum(row.get("candidate_id") == row.get("cpu_preferred_candidate_id")
             for row in recommendations if isinstance(row, dict) and row.get("candidate_id"))
             if trace_recommendations else int(tactical_metrics.get("cpu_agreement", 0) or 0))

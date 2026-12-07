@@ -334,6 +334,17 @@ def estimate_camera_motion(previous: Any, current: Any, *,
             aligned_error = float(np.mean(np.abs(first[compare] - aligned[compare])))
             improvement = ((baseline_error - aligned_error) / baseline_error
                            if baseline_error > 1e-6 else 0.0)
+            zero_shift = math.hypot(float(dx), float(dy)) <= .5
+            changed_fraction = float(np.mean(
+                np.abs(first[compare] - second[compare]) > 12.0))
+            if (zero_shift and float(response) >= .15 and
+                    float(np.std(first[valid])) >= 4.0 and changed_fraction <= .10):
+                # A well-localized phase peak at the origin is positive evidence
+                # for a stationary camera even when moving sprites prevent the
+                # aligned image from improving over the zero-shift baseline.
+                return CameraEstimate((0.0, 0.0),
+                    max(.15, min(1.0, float(response))),
+                    "opencv_phase_correlation+stationary_alignment")
             if improvement < .05:
                 return CameraEstimate((0.0, 0.0), 0.0, "alignment_not_confirmed")
             original_size = (getattr(previous, "original_size", None) or

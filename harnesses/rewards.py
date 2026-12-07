@@ -385,6 +385,7 @@ class IndicatorMeasurement:
     applicable_objective_ids: tuple[str, ...] | None = None
     lifecycle_epoch: int = 0
     capture_timestamp_uncertain: bool = False
+    captured_at_game_time_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -899,6 +900,9 @@ class ObjectiveRewardEngine:
                 "episode_id": observation.episode_id, "scene_id": row.get("scene_id") or scene_id,
                 "context_key": original_context, "actual_input": True,
                 "dispatch_context_key": events[0].get("dispatch_context_key"),
+                "dispatched_at_game_time_s": events[0].get("input_dispatch_game_time_s"),
+                "dispatch_timestamp_uncertain": any(item.get(
+                    "input_dispatch_timestamp_uncertain", True) for item in events),
                 "trial_id": row.get("trial_id") or row.get("candidate_trial_id"),
                 "held_keys": list(events[0].get("held_keys") or ()),
                 "held_buttons": list(events[0].get("held_buttons") or ())})
@@ -1067,15 +1071,29 @@ class ObjectiveRewardEngine:
                 objective_relevance=relevance)
             delayed_window = float(indicator.extraction_parameters.get(
                 "delayed_effect_window_s", indicator.max_effect_delay_s))
-            transition_start = previous.captured_at_monotonic_s - delayed_window
-            transition_end = first_changed.captured_at_monotonic_s
-            uncertain_transition_time = any(item.capture_timestamp_uncertain
-                for item in (previous, first_changed, measurement))
+            frame_clock = (all(item.captured_at_game_time_s is not None
+                    for item in (previous, first_changed, measurement)) and
+                any(item.get("episode_id") == observation.episode_id and
+                    item.get("scene_id") == measurement.scene_id and
+                    item.get("dispatched_at_game_time_s") is not None and
+                    not item.get("dispatch_timestamp_uncertain")
+                    for item in self.execution_history))
+            transition_start = ((previous.captured_at_game_time_s if frame_clock else
+                previous.captured_at_monotonic_s) - delayed_window)
+            transition_end = (first_changed.captured_at_game_time_s if frame_clock else
+                first_changed.captured_at_monotonic_s)
+            uncertain_transition_time = (not frame_clock and any(item.capture_timestamp_uncertain
+                for item in (previous, first_changed, measurement)))
             eligible = [item for item in self.execution_history
                 if item.get("episode_id") == observation.episode_id and item.get("actual_input")
                 and item.get("scene_id") == measurement.scene_id
-                and (transition_start <= float(item.get("dispatched_at", 0)) <= transition_end or
+                and ((not frame_clock and transition_start <= float(
+                        item.get("dispatched_at", 0)) <= transition_end) or
+                    (frame_clock and item.get("dispatched_at_game_time_s") is not None
+                        and not item.get("dispatch_timestamp_uncertain") and
+                        transition_start <= float(item["dispatched_at_game_time_s"]) <= transition_end) or
                     ((item.get("held_keys") or item.get("held_buttons")) and
+                     not frame_clock and
                      float(item.get("dispatched_at", 0)) <= transition_end and
                      float(item.get("released_at", float("inf"))) >= previous.captured_at_monotonic_s))]
             attribution_mode = indicator.extraction_parameters.get("attribution_mode", "mixed")
@@ -1109,8 +1127,13 @@ class ObjectiveRewardEngine:
                 trials.setdefault(trial, []).append(item)
             winner_rows = next(iter(trials.values())) if len(trials) == 1 else []
             winner = winner_rows[0] if winner_rows else None
-            latency = (first_changed.captured_at_monotonic_s - float(winner.get("dispatched_at", 0))) if winner else None
-            interval = max(.1, first_changed.captured_at_monotonic_s - previous.captured_at_monotonic_s)
+            latency = ((first_changed.captured_at_game_time_s - float(
+                winner.get("dispatched_at_game_time_s"))) if winner and frame_clock else
+                (first_changed.captured_at_monotonic_s - float(winner.get("dispatched_at", 0)))
+                if winner else None)
+            interval = max(.1, (first_changed.captured_at_game_time_s -
+                previous.captured_at_game_time_s) if frame_clock else
+                first_changed.captured_at_monotonic_s - previous.captured_at_monotonic_s)
             causal_window = interval + delayed_window
             temporal_support = max(0.0, min(1.0, 1.0 - max(0.0, latency or 0.0) / max(.1, causal_window)))
             attribution_confidence = (max(.50, min(.95, .75 + .2 * temporal_support))
@@ -1183,6 +1206,8 @@ class ObjectiveRewardEngine:
                 captured = float(observation.captured_at_monotonic_s or now)
                 task = asyncio.create_task(self._extract(indicator, source_image,
                     observation.observation_id or f"step:{observation.step_index}", captured,
+                    float(observation.t) if isinstance(observation.t, (int, float)) and
+                        math.isfinite(float(observation.t)) else None,
                     (self._previous_frame if observation.visual_frame is not None else self._previous_screenshot), observation.episode_id, scene_id, lifecycle_state,
                     tuple(sorted(visible_anchors)),
                     tuple(sorted(objective_ids)) if objective_ids is not None else None,
@@ -1231,6 +1256,7 @@ class ObjectiveRewardEngine:
 
     async def _extract(self, indicator: ProgressIndicator, screenshot: Any,
                        observation_id: str, captured: float,
+                       captured_game_time_s: float | None,
                        previous_screenshot: Any | None, episode_id: str | None,
                        scene_id: str | None, lifecycle_state: str | None,
                        visible_anchors: tuple[str, ...],
@@ -1244,7 +1270,8 @@ class ObjectiveRewardEngine:
                 visible_anchors=visible_anchors,
                 applicable_objective_ids=applicable_objective_ids,
                 lifecycle_epoch=lifecycle_epoch)
-            return replace(measurement, capture_timestamp_uncertain=capture_timestamp_uncertain)
+            return replace(measurement, capture_timestamp_uncertain=capture_timestamp_uncertain,
+                captured_at_game_time_s=captured_game_time_s)
 
     def _applicable(self, indicator: ProgressIndicator, *, scene_id: str | None,
                     lifecycle_state: str | None, objective_ids: set[str] | None,

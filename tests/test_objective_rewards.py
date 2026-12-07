@@ -330,6 +330,46 @@ def test_held_input_overlapping_measurement_interval_can_be_attributed(tmp_path)
     asyncio.run(run())
 
 
+def test_official_frame_clock_supports_attribution_when_host_capture_time_is_uncertain(tmp_path):
+    async def run():
+        engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)
+        paths = [tmp_path / f"frame-clock-{i}.png" for i in range(5)]
+        for path, width in zip(paths, (10, 10, 25, 25, 25)):
+            frame(path, width)
+        definition = ProgressIndicator.from_mapping(indicator(extraction_parameters={
+            "foreground_ranges": [{"lower": [220, 0, 0], "upper": [255, 40, 40]}],
+            "attribution_mode": "action_dependent", "expected_action_ids": ["right"]}),
+            observation_id="discover", screenshot_path=str(paths[0]))
+        engine.register([definition])
+        origin = time.monotonic()
+        rewards = []
+        for step, path in enumerate(paths):
+            outcome = None
+            if step == 2:
+                outcome = ActionOutcome(actions=({"action": "press_key", "key": "ArrowRight"},),
+                    execution_events=({"execution_id": "exec-frame", "candidate_id": "right",
+                        "trial_id": "trial-frame", "context_key": "scene|active",
+                        "state": "completed"},),
+                    input_events=({"execution_id": "exec-frame", "action_index": 0,
+                        "candidate_id": "right", "trial_id": "trial-frame",
+                        "input_dispatch_monotonic_s": origin + .31,
+                        "input_dispatch_game_time_s": .31,
+                        "input_dispatch_timestamp_uncertain": False},))
+            obs = HarnessObservation(step, step * .2, screenshot_path=path,
+                episode_id="ep", observation_id=f"frame-{step}",
+                captured_at_monotonic_s=origin + step * .2,
+                capture_timestamp_uncertain=True, action_outcome=outcome)
+            engine.record_executions(obs, scene_id="ep:0")
+            rewards.extend(engine.observe(obs, scene_id="ep:0", objective_ids={"primary"},
+                lifecycle_state="active"))
+            await asyncio.sleep(.04)
+        event = next(item for item in rewards if item.classification == "beneficial")
+        assert event.attributed_execution_ids == ("exec-frame",)
+        assert event.attributed_dispatch_ids == ("exec-frame:frame-2:action:0",)
+        assert event.learning_eligible is True
+    asyncio.run(run())
+
+
 def test_passive_indicator_progress_does_not_reinforce_nearby_cpu_action(tmp_path):
     async def run():
         engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)

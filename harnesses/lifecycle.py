@@ -838,6 +838,7 @@ class VisualLifecycleManager:
         self._attempts = 0
         self._failed_attempts = 0
         self._last_dispatch_monotonic_s = None
+        self._last_dispatch_game_time_s = None
         self._last_failed_t = None
         self._awaiting_transition = False
         self._last_dispatch_t: float | None = None
@@ -894,6 +895,7 @@ class VisualLifecycleManager:
         self._attempts = 0
         self._failed_attempts = 0
         self._last_dispatch_monotonic_s = None
+        self._last_dispatch_game_time_s = None
         self._last_failed_t = None
         self._awaiting_transition = False
         self._last_dispatch_t = None
@@ -1058,11 +1060,22 @@ class VisualLifecycleManager:
         if program is None:
             return
         capture, capture_uncertain, _ = self._capture_metadata(observation)
+        public_info = getattr(observation, "public_info", None)
+        official_frame_order = bool(
+            getattr(observation, "frame_number", None) is not None and
+            isinstance(public_info, dict) and float(public_info.get("fps") or 0) > 0 and
+            isinstance(observation.t, (int, float)) and math.isfinite(float(observation.t)))
         for event in _dispatch_events(observation):
             timestamp = event.get("input_dispatch_monotonic_s")
             owner = event.get("parent_execution_id" if program.macro else "controller_id")
+            monotonic_order = bool(not capture_uncertain and capture is not None and
+                isinstance(timestamp, (int, float)) and timestamp <= capture)
+            game_time = event.get("input_dispatch_game_time_s")
+            game_clock_order = bool(official_frame_order and
+                isinstance(game_time, (int, float)) and math.isfinite(float(game_time)) and
+                float(game_time) <= float(observation.t))
             if (owner != program.owner or timestamp is None or
-                    capture is None or capture_uncertain or timestamp > capture or
+                    not (monotonic_order or game_clock_order) or
                     event.get("event") not in {"keydown", "mousedown", "mousemove"}):
                 continue
             action_index = event.get("action_index")
@@ -1079,6 +1092,9 @@ class VisualLifecycleManager:
                 self._last_dispatch_monotonic_s = timestamp
             self.metrics["recovery_program_attempts"] += 1
             self.metrics["start_attempts" if self.state == "title" else "restart_attempts"] += 1
+            if program.first_dispatch == timestamp:
+                self._last_dispatch_monotonic_s = timestamp
+                self._last_dispatch_game_time_s = game_time
         outcome = observation.action_outcome
         if program.macro and outcome is not None:
             for event in outcome.execution_events:
@@ -1099,15 +1115,31 @@ class VisualLifecycleManager:
             return
         events = _dispatch_events(observation)
         capture, capture_uncertain, _ = self._capture_metadata(observation)
-        # An uncertain frame boundary cannot confirm or reject a physical
-        # dispatch. Keep the pending action until a reliable observation arrives.
-        if capture_uncertain:
+        public_info = getattr(observation, "public_info", None)
+        official_frame_order = bool(
+            getattr(observation, "frame_number", None) is not None and
+            isinstance(public_info, dict) and float(public_info.get("fps") or 0) > 0 and
+            isinstance(observation.t, (int, float)) and math.isfinite(float(observation.t)))
+        # GGA frame/game-clock ordering is authoritative even when host capture
+        # time is only the observation-receipt time. Use the event's game clock
+        # to prove that the physical dispatch precedes this frame.
+        if capture_uncertain and not official_frame_order:
             return
-        matched = next((event for event in events
-            if event.get("source_observation_id") == self._pending_observation_id and
-               _dispatch_matches(self._pending_action, event) and capture is not None and
-               event.get("input_dispatch_monotonic_s") is not None and
-               event.get("input_dispatch_monotonic_s") <= capture), None)
+        matched = None
+        for event in events:
+            if (event.get("source_observation_id") != self._pending_observation_id or
+                    not _dispatch_matches(self._pending_action, event)):
+                continue
+            monotonic_order = bool(not capture_uncertain and capture is not None and
+                isinstance(event.get("input_dispatch_monotonic_s"), (int, float)) and
+                event["input_dispatch_monotonic_s"] <= capture)
+            game_clock_order = bool(official_frame_order and
+                isinstance(event.get("input_dispatch_game_time_s"), (int, float)) and
+                math.isfinite(float(event["input_dispatch_game_time_s"])) and
+                float(event["input_dispatch_game_time_s"]) <= float(observation.t))
+            if monotonic_order or game_clock_order:
+                matched = event
+                break
         if (matched is None and capture is not None and self._pending_capture_s is not None
                 and capture - self._pending_capture_s < self.DISPATCH_CONFIRMATION_S):
             # Dispatch on the next grid boundary can follow the next capture start.
@@ -1118,6 +1150,7 @@ class VisualLifecycleManager:
             self._attempts += 1
             self._awaiting_transition = True
             self._last_dispatch_monotonic_s = matched.get("input_dispatch_monotonic_s")
+            self._last_dispatch_game_time_s = matched.get("input_dispatch_game_time_s")
             capture, _, _ = self._capture_metadata(observation)
             dispatch = self._last_dispatch_monotonic_s
             self._last_dispatch_t = float(observation.t)
@@ -1201,6 +1234,21 @@ class VisualLifecycleManager:
         self._confirm_pending_dispatch(observation)
         completed_ocr = self._consume_ocr(observation, scene_id, now, features)
         current_capture, capture_uncertain, current_frame = self._capture_metadata(observation)
+        feature_frame_id = getattr(features, "source_frame_id", None)
+        if feature_frame_id is None:
+            feature_frame_id = current_frame
+        feature_capture = getattr(features, "source_capture_monotonic_s", None)
+        if feature_capture is None:
+            feature_capture = current_capture
+        feature_episode = getattr(features, "source_episode_id", None) or observation.episode_id
+        feature_scene = getattr(features, "source_scene_id", None) or scene_id
+        public_info = getattr(observation, "public_info", None)
+        official_frame_order = bool(
+            getattr(observation, "frame_number", None) is not None and
+            isinstance(public_info, dict) and float(public_info.get("fps") or 0) > 0 and
+            feature_frame_id is not None and feature_frame_id == current_frame and
+            feature_episode == observation.episode_id and feature_scene == scene_id and
+            feature_capture is not None and math.isfinite(float(feature_capture)))
         controls = {self._canonical(str(key)) for key in allowed_keys}
         lifecycle = {self._canonical(str(key)) for key in lifecycle_keys}
         instructions = str(public_instructions)
@@ -1244,13 +1292,19 @@ class VisualLifecycleManager:
         text_state = self.classify_text(self._text) if ocr_after_dispatch and ocr_fresh_for_current else None
         ranked = []
         for item in visual_matches:
+            source_frame = item.get("source_frame_id")
+            exact_current_official_frame = bool(official_frame_order and
+                source_frame is not None and source_frame == current_frame and
+                item.get("source_episode_id", observation.episode_id) == observation.episode_id and
+                item.get("source_scene_id", scene_id) == scene_id)
+            source_uncertain = item.get("source_timestamp_uncertain",
+                                        observation.capture_timestamp_uncertain) is not False
             if (item.get("kind") != "lifecycle" or
                     float(item.get("confidence", 0)) < .75 or
                     normalize_lifecycle_label(item.get("label")) is None or
                     item.get("source_episode_id", observation.episode_id) != observation.episode_id or
-                    item.get("source_timestamp_uncertain", observation.capture_timestamp_uncertain) is not False):
+                    source_uncertain and not exact_current_official_frame):
                 continue
-            source_frame = item.get("source_frame_id")
             if current_frame is not None and source_frame is not None and source_frame != current_frame:
                 continue
             source_capture = item.get("source_capture_s", current_capture)
@@ -1349,21 +1403,6 @@ class VisualLifecycleManager:
         # Generic gameplay confirmation requires unique, certain feature frames
         # captured after physical input and activity above an input-free
         # animation baseline. A held-state flag alone is not causal evidence.
-        feature_frame_id = getattr(features, "source_frame_id", None)
-        if feature_frame_id is None:
-            feature_frame_id = current_frame
-        feature_capture = getattr(features, "source_capture_monotonic_s", None)
-        if feature_capture is None:
-            feature_capture = current_capture
-        feature_episode = getattr(features, "source_episode_id", None) or observation.episode_id
-        feature_scene = getattr(features, "source_scene_id", None) or scene_id
-        official_frame_order = bool(
-            getattr(observation, "frame_number", None) is not None and
-            isinstance(getattr(observation, "public_info", None), dict) and
-            float(observation.public_info.get("fps") or 0) > 0 and
-            (feature_frame_id is None or feature_frame_id == current_frame) and
-            feature_episode == observation.episode_id and
-            feature_capture is not None and math.isfinite(float(feature_capture)))
         # Official GGA provides an ordered frame counter and episode clock but
         # not the browser's wall-clock capture instant. Receipt monotonic time
         # plus the authoritative frame number is sufficient for ordering; keep
@@ -1663,9 +1702,13 @@ class VisualLifecycleManager:
             event.get("input_dispatch_monotonic_s") is not None and
             event["input_dispatch_monotonic_s"] > pending_capture for event in _dispatch_events(observation)))
         positive_capture = current_capture
-        positive_is_current = (not capture_uncertain and
-            (self._last_dispatch_monotonic_s is None or positive_capture is not None and
-             positive_capture >= self._last_dispatch_monotonic_s))
+        official_evidence_after_dispatch = bool(official_frame_order and
+            (self._last_dispatch_game_time_s is None or
+             observation.t >= self._last_dispatch_game_time_s))
+        positive_is_current = (official_evidence_after_dispatch or
+            (not capture_uncertain and
+             (self._last_dispatch_monotonic_s is None or positive_capture is not None and
+              positive_capture >= self._last_dispatch_monotonic_s)))
         protected_current_state = bool(
             text_state in {"failure", "success", "loading", "overlay"} or
             (visual and visual.get("label") in {"failure", "success", "loading", "overlay"} and
@@ -1703,6 +1746,7 @@ class VisualLifecycleManager:
         if visual:
             evidence.append(f"signature:{visual.get('signature_id')}:{visual.get('meaning')}")
         if (state == "active" and self._last_dispatch_monotonic_s is not None and
+                not official_evidence_after_dispatch and
                 (capture is None or state_evidence_uncertain or
                  capture < self._last_dispatch_monotonic_s)):
             evidence.append("active evidence cannot verify the newer lifecycle dispatch")
@@ -1839,16 +1883,22 @@ class VisualLifecycleManager:
 
         if state == "active" and (previous_state != "active" or self._awaiting_transition):
             recovery_confirmed = bool(self._last_dispatch_monotonic_s is not None and
-                capture is not None and not state_evidence_uncertain and
-                capture >= self._last_dispatch_monotonic_s)
+                ((capture is not None and not state_evidence_uncertain and
+                  capture >= self._last_dispatch_monotonic_s) or
+                 official_evidence_after_dispatch))
             if self.recovery_program_running:
                 self.finish_recovery_program(observation)
             self.metrics["successful_transitions"] += int(previous_state != "active" and recovery_confirmed)
             capture = state_evidence_capture
             dispatch = self._last_dispatch_monotonic_s
-            if capture is not None and dispatch is not None and capture >= dispatch:
+            if (capture is not None and dispatch is not None and
+                    not state_evidence_uncertain and capture >= dispatch):
                 self.metrics["recovery_latency_s"].append(capture - dispatch)
+            elif (self._last_dispatch_game_time_s is not None and official_evidence_after_dispatch):
+                self.metrics["recovery_latency_s"].append(
+                    max(0.0, float(observation.t) - float(self._last_dispatch_game_time_s)))
             self._last_dispatch_monotonic_s = None
+            self._last_dispatch_game_time_s = None
             self._pending_action = None
             self._failed_attempts = 0
             self._last_failed_t = None

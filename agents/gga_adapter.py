@@ -35,6 +35,7 @@ _PUBLIC_INFO_FIELDS = frozenset({
 _RESTART_CODES = frozenset({"reload", "relaunch"})
 _PHYSICAL_TOOLS = frozenset({"click", "move", "drag", "scroll", "press_key",
                               "hold_keys", "key_down", "key_up", "sequence"})
+_HARNESS_CLEANUP_TIMEOUT_S = 30.0
 
 
 class _AsyncLoop:
@@ -70,6 +71,19 @@ def _frame_image(image_bytes: bytes) -> tuple[int, int]:
     with Image.open(BytesIO(image_bytes)) as image:
         image.verify()
         return image.size
+
+
+def _hybrid_decision_trace(harness: Any) -> dict[str, Any]:
+    """Return bounded arbitration and lifecycle evidence for the official trace."""
+    source = getattr(harness, "last_trace", None)
+    if not isinstance(source, dict):
+        return {}
+    fields = (
+        "lifecycle", "execution_lifecycle_owner", "cpu_suppressed_by_lifecycle",
+        "selected_execution_mode", "cpu_action", "selected_action",
+        "selected_candidate_id", "visual_signatures_recognized",
+    )
+    return {key: source[key] for key in fields if key in source}
 
 
 def _write_frame(root: Path, episode_id: str, frame_number: int, data: bytes) -> Path:
@@ -222,11 +236,17 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
             dispatch_game_time = float(start_frame) / max(1.0, fps) if start_frame is not None else None
         except (TypeError, ValueError, OverflowError):
             dispatch_time, dispatch_game_time = observed_at, None
+        # Official GGA supplies the exact episode frame where an accepted
+        # action took effect (`last_action.frame`) and sequence start frames.
+        # The host-monotonic value is reconstructed from that authoritative
+        # frame, so retain the frame-clock provenance for downstream causal
+        # attribution instead of marking every accepted action uncertain.
+        dispatch_time_uncertain = dispatch_game_time is None
         for key in _action_keys(action):
             event = {"event": "keydown", "key": key}
             result.append({**_dispatch_provenance(event, action, execution,
                 action_index, input_index, dispatch_time, dispatch_game_time, source),
-                "input_dispatch_timestamp_uncertain": source != "program_state"})
+                "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
             input_index += 1
         for button in _action_buttons(action):
             event = {"event": "mousedown", "button": button}
@@ -236,7 +256,7 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                 event.update(client_x=coords["x"], client_y=coords["y"])
             result.append({**_dispatch_provenance(event, action, execution,
                 action_index, input_index, dispatch_time, dispatch_game_time, source),
-                "input_dispatch_timestamp_uncertain": source != "program_state"})
+                "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
             input_index += 1
         if action.get("action") in {"mouse_move", "move"}:
             coords = _pixel_coordinates(action, int(execution.get("viewport_width", 1280)),
@@ -245,7 +265,7 @@ def _physical_input_events(actions: tuple[dict[str, Any], ...], execution: Mappi
                     "client_x": coords.get("x", 0), "client_y": coords.get("y", 0)}},
                 action, execution, action_index, input_index, dispatch_time,
                 dispatch_game_time, source),
-                "input_dispatch_timestamp_uncertain": source != "program_state"})
+                "input_dispatch_timestamp_uncertain": dispatch_time_uncertain})
             input_index += 1
         if source == "program_state":
             confirmed = execution.setdefault("confirmed_action_indexes", set())
@@ -382,7 +402,7 @@ def _agent_metric_snapshot(harness: Any) -> dict[str, Any]:
     prefixes = ("lifecycle", "objective_reward", "spatial", "tactical", "entity_",
         "inference_", "action_effect", "controller", "macro", "response_",
         "capability_request", "visual_signatures", "rejection", "effective_actions",
-        "model_calls", "tokens", "decision_")
+        "model_calls", "tokens", "decision_", "context_")
     selected = {key: value for key, value in raw.items()
                 if key == "tactical" or key.startswith(prefixes)}
     worker = getattr(harness, "tactical_worker", None)
@@ -712,6 +732,7 @@ class GGAAgentAdapter:
         self._trace_root = Path(os.environ.get("GCA_GGA_TRACE_ROOT", self.screenshot_root / "traces"))
         self._artifact_profile = os.environ.get("GCA_GGA_ARTIFACT_PROFILE", "lean")
         self._selected_screenshot_elapsed = float("-inf")
+        self._last_metrics_snapshot_elapsed = float("-inf")
 
     def _skip(self, reason: str | None = None) -> Any:
         meta = {"source": "gca", "reason": reason} if reason else {}
@@ -817,6 +838,7 @@ class GGAAgentAdapter:
             setattr(self.harness, "trace_writer", self._trace)
             self._trace.emit("episode.started", {"routing_mode": self.routing_mode,
                 "runtime": self.runtime.identity}, critical=True)
+            self._last_metrics_snapshot_elapsed = float("-inf")
         except Exception:
             self._trace = None
 
@@ -861,13 +883,46 @@ class GGAAgentAdapter:
             "capture_timestamp_source": "official_gga_frame_delivery",
         }, elapsed_s=observation.t,
             correlations={"observation_id": observation.observation_id})
+        # The official runner may SIGTERM its persistent agent with only a
+        # 250 ms grace period after the last episode. Keep a current, explicitly
+        # partial metrics artifact so ABTI still has useful accounting if that
+        # process is killed before normal cleanup can close the writer.
+        if observation.t - self._last_metrics_snapshot_elapsed >= 5.0:
+            self._persist_trace_metrics(writer, writer.metrics_snapshot(),
+                                        persistence_status="in_progress",
+                                        elapsed_s=observation.t)
+            self._last_metrics_snapshot_elapsed = observation.t
+
+    def _persist_trace_metrics(self, writer: Any, trace_metrics: Mapping[str, Any], *,
+                               persistence_status: str, elapsed_s: float | None = None) -> None:
+        from tools.trace.writer import _json_safe
+
+        metrics = {**dict(trace_metrics), "trace_writer": dict(trace_metrics),
+                   "agent_metrics": _agent_metric_snapshot(self.harness),
+                   "persistence_status": persistence_status,
+                   "finalized": persistence_status == "complete"}
+        if elapsed_s is not None:
+            metrics["snapshot_elapsed_gameplay_s"] = float(elapsed_s)
+        target = writer.episode_dir / "trace_metrics.json"
+        temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        try:
+            serialized = json.dumps(_json_safe(metrics), indent=2, allow_nan=False) + "\n"
+            with temporary.open("w", encoding="utf-8") as stream:
+                stream.write(serialized)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, target)
+        except (OSError, TypeError, ValueError) as exc:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            import sys
+            print(f"GCA trace metrics persistence failed for {target}: {type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
 
     def _close_trace(self, *, timeout_s: float = 10.0) -> None:
         writer, self._trace = self._trace, None
         if writer is None:
             return
-        from tools.trace.writer import _json_safe
-
         held = getattr(self._previous_observation, "held", {}) or {}
         keys = sorted(str(key) for key in (held.get("keys", ()) if isinstance(held, Mapping) else ()))
         buttons = sorted(str(button) for button in (held.get("buttons", ()) if isinstance(held, Mapping) else ()))
@@ -885,25 +940,8 @@ class GGAAgentAdapter:
             "remaining_keys": [], "remaining_buttons": [],
         }, critical=True)
         trace_metrics = writer.close(timeout_s=timeout_s)
-        metrics = {**trace_metrics, "trace_writer": trace_metrics,
-                   "agent_metrics": _agent_metric_snapshot(self.harness)}
-        target = writer.episode_dir / "trace_metrics.json"
-        temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-        try:
-            serialized = json.dumps(_json_safe(metrics), indent=2, allow_nan=False) + "\n"
-            with temporary.open("w", encoding="utf-8") as stream:
-                stream.write(serialized)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, target)
-        except (OSError, TypeError, ValueError) as exc:
-            with contextlib.suppress(OSError):
-                temporary.unlink()
-            import sys
-            print(f"GCA trace metrics persistence failed for {target}: {type(exc).__name__}: {exc}",
-                  file=sys.stderr, flush=True)
-        finally:
-            self._executor_shutdown_verified = False
+        self._persist_trace_metrics(writer, trace_metrics, persistence_status="complete")
+        self._executor_shutdown_verified = False
 
     def _confirm_previous(self, obs: Any) -> None:
         execution = self._previous_execution
@@ -912,6 +950,16 @@ class GGAAgentAdapter:
         last = dict(getattr(obs, "last_action", {}) or {})
         accepted = bool(last.get("ok")) and not last.get("notice")
         timestamp = time.monotonic()
+        tactical_selection = execution.get("tactical_selection")
+        if (accepted and execution.get("tool") != "skip" and
+                isinstance(tactical_selection, Mapping) and tactical_selection.get("selected") and
+                execution.get("candidate_id") == tactical_selection.get("candidate_id")):
+            record_dispatch = getattr(self.harness, "record_tactical_dispatch", None)
+            if record_dispatch is not None:
+                with contextlib.suppress(Exception):
+                    record_dispatch({**dict(tactical_selection),
+                        "execution_id": execution.get("execution_id"),
+                        "trial_id": execution.get("candidate_trial_id")})
         if accepted and execution.get("candidate_id") and execution.get("candidate_trial_id"):
             explorer = getattr(self.harness, "explorer", self.harness)
             confirm = getattr(explorer, "confirm_physical_dispatch", None)
@@ -1149,6 +1197,11 @@ class GGAAgentAdapter:
                   "viewport_width": width, "viewport_height": height,
                   "confirmed_action_indexes": (self._active_program.get(
                       "confirmed_action_indexes", set()) if self._active_program else set())}
+        tactical = getattr(self.harness, "_tactical_trial_provenance", {})
+        selection = tactical.get(str(candidate_trial_id)) if candidate_trial_id else None
+        if (isinstance(selection, Mapping) and selection.get("selected") and
+                selection.get("candidate_id") == candidate_id):
+            record["tactical_selection"] = dict(selection)
         return tool_action, record
 
     def step(self, obs: Any, tools: Any) -> Any:
@@ -1293,6 +1346,7 @@ class GGAAgentAdapter:
                 "controller_id": execution.get("controller_id"),
                 "candidate_id": execution.get("candidate_id"),
                 "note": str(getattr(decision, "note", "") or "")[:300],
+                "hybrid": _hybrid_decision_trace(self.harness),
             }, elapsed_s=observation.t,
                 correlations={"observation_id": observation.observation_id})
         return action
@@ -1308,8 +1362,20 @@ class GGAAgentAdapter:
             self._pending_kind = None
         if self._gca_activated:
             future = self.loop.submit(self._close_harness())
-            with contextlib.suppress(Exception):
-                future.result(timeout=max(1.0, self.decision_timeout_s))
+            try:
+                future.result(timeout=_HARNESS_CLEANUP_TIMEOUT_S)
+            except FutureTimeout:
+                if self._trace is not None:
+                    self._trace.emit("runtime.agent_cleanup", {
+                        "state": "timed_out",
+                        "timeout_s": _HARNESS_CLEANUP_TIMEOUT_S,
+                    }, critical=True)
+                future.cancel()
+            except Exception as exc:
+                if self._trace is not None:
+                    self._trace.emit("runtime.agent_cleanup", {
+                        "state": "failed", "error": f"{type(exc).__name__}: {exc}"[:500],
+                    }, critical=True)
         self._executor_shutdown_verified = self.episode_id is not None
         self._close_trace()
         self.loop.close()

@@ -170,6 +170,55 @@ def test_tactical_abti_checks_distinguish_age_decision_influence_and_attributed_
     assert found["T-05"]["observed"]["cpu_agreement"] == 1
 
 
+def test_tactical_check_counts_official_confirmed_recommendation_dispatch_events():
+    from tools.abti.checks import run_checks
+    config = standard_config() | {"tactical_vlm": {"enabled": True}}
+    trace = events(
+        ("tactical.recommendation_selection", {"request_id": "req-1", "selected": True,
+            "changed_cpu_decision": True}),
+        ("tactical.recommendation_dispatch", {"request_id": "req-1",
+            "execution_id": "exec-1", "candidate_id": "candidate-1"}),
+        ("tactical.recommendation_dispatch", {"request_id": "req-1",
+            "execution_id": "exec-1", "candidate_id": "candidate-1"}),
+    )
+    found = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=standard_results(config), references=[])}
+    assert found["T-05"]["observed"]["selected"] == 1
+    assert found["T-05"]["observed"]["changed_cpu_decision"] == 1
+    assert found["T-05"]["observed"]["dispatched"] == 1
+
+
+def test_runtime_inference_check_accepts_official_request_and_response_events():
+    config = standard_config()
+    trace = events(
+        ("model.request.created", {"request_id": "request-1", "state": "submitted"}),
+        ("model.response", {"request_id": "request-1", "state": "completed",
+            "validation": {"valid": True}}),
+    )
+    found = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=standard_results(config), references=[])}
+    assert found["R-06"]["status"] == "PASS"
+    assert found["R-06"]["observed"]["submitted_requests"] == 1
+    assert found["R-06"]["observed"]["completed_requests"] == 1
+
+
+def test_official_decision_lifecycle_summary_counts_in_runtime_evidence():
+    from tools.abti.runtime_evidence import episode_runtime
+    trace = events(("agent.decision", {"observation_id": "ep:1", "action": {"tool": "press_key"},
+        "hybrid": {"lifecycle": {"state": "active", "transition": False},
+            "execution_lifecycle_owner": None, "cpu_action": {"action": "press_key"},
+            "selected_execution_mode": "cpu"}}))
+    trace["episode"][0]["elapsed_gameplay_s"] = 1.0
+    trace["episode"].append({"schema_version": 1, "sequence": 2, "event_id": "e2",
+        "event_type": "agent.decision", "episode_id": "episode", "game_id": "off_line",
+        "elapsed_gameplay_s": 1.2, "payload": {"observation_id": "ep:2",
+            "action": {"tool": "press_key"}, "hybrid": {"lifecycle": {
+                "state": "active", "transition": False}, "selected_execution_mode": "cpu"}}})
+    row = episode_runtime(trace["episode"])
+    assert row["lifecycle_samples"] == 2
+    assert row["lifecycle_state_seconds"]["active"] == pytest.approx(.2)
+
+
 def test_tactical_age_check_extracts_processing_stages_from_trace_events():
     from tools.abti.checks import run_checks
 
@@ -487,6 +536,20 @@ def test_v82_offline_alignment_uses_evaluator_only_score_samples():
     assert check["observed"]["directional_agreement"] == 1.0
 
 
+def test_v82_offline_alignment_separates_uncertain_indicator_events_from_rewards():
+    from tools.abti.checks import _reward_score_alignment
+    trace = [{"event_type": "reward.objective_event", "episode_id": "ep",
+        "payload": {"classification": "uncertain", "reward": 0.0,
+            "learning_eligible": False, "attributed_execution_ids": []}}
+        for _ in range(3)]
+    result = _reward_score_alignment(trace, min_pairs=1, horizon_s=10)
+    assert result["objective_events_total"] == 3
+    assert result["reward_events"] == 0
+    assert result["uncertain_measurements"] == 3
+    assert result["attributed_reward_events"] == 0
+    assert result["learning_eligible_reward_events"] == 0
+
+
 def test_v82_abti_accepts_minimum_repetitions_and_shared_validation_seed():
     config = standard_config() | {"benchmark_version": "V8.2b-seed73", "runs": 4,
         "seed": 73, "objective_reward_mode": "learn", "hybrid_config": "V8.1",
@@ -759,6 +822,7 @@ def test_missed_boundaries_action_errors_and_model_parse_failures():
     assert status["R-04"]=="WARNING" and status["R-05"]=="FAIL" and status["R-06"]=="WARNING"
     inference = next(row for row in rows if row["check_id"] == "R-06")
     assert inference["observed"] == {"failed_requests": 0, "parse_failures": 1,
+        "submitted_requests": 0, "completed_requests": 0,
         "in_episode_parse_failures": 1, "post_episode_parse_failures": 0}
 
 

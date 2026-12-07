@@ -790,6 +790,14 @@ class AdaptiveExplorer:
                     removable = next((index for index in range(len(self.candidates)-1, -1, -1)
                         if str(self.candidates[index].get("_candidate_key", "")).startswith(
                             ("click:", "approach:", "avoid:", "behavior:"))), None)
+                    if removable is None:
+                        # Tactical proposals are registered before this fresh
+                        # candidate rebuild. Preserve their bounded execution
+                        # slot even when primitive controls fill the whole pool,
+                        # matching register_tactical_candidate's fallback.
+                        removable = next((index for index in range(len(self.candidates)-1, -1, -1)
+                            if not str(self.candidates[index].get("_candidate_key", ""))
+                                .startswith("tactical:")), None)
                     if removable is not None:
                         evicted = self.candidates.pop(removable)
                         self._tactical_candidates.pop(str(evicted.get("_candidate_key", "")), None)
@@ -852,7 +860,8 @@ class AdaptiveExplorer:
                 "movement", "obstacle", "execution", "outcome", "controls", "health", "indicators", "mechanics"}}
         self._context_dimensions["navigation"] = ("available" if navigation_direction else "unavailable")
         generated_dynamic = [row for row in self.candidates
-            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:", "navigate:"))]
+            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:",
+                "avoid:", "navigate:", "spatial-plan:"))]
         self.last_visual_candidate_diagnostics = {
             "episode_id": candidate_episode_id,
             "input_track_ids": input_track_ids[:32],

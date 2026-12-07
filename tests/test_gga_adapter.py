@@ -10,7 +10,7 @@ from PIL import Image
 from harnesses.cpu.adaptive_explorer import AdaptiveExplorer, ExplorerConfig
 from tools.gga_runtime import discover_official_gga_runtime
 from agents.gga_adapter import (GGAAgentAdapter, canonical_actions_to_gga,
-                                observation_to_harness)
+                                observation_to_harness, _hybrid_decision_trace)
 from gca.benchmark import parser as benchmark_parser
 from gca.gga_benchmark import _version_execution_profile
 
@@ -66,7 +66,7 @@ def test_official_observation_converts_with_history_timestamps_and_no_evaluator_
     assert "evaluator_state" not in mapped.public_info
     assert mapped.public_info["description"] == "Move with WASD."
     assert mapped.action_outcome.input_events[0]["input_dispatch_monotonic_s"] >= 50.25
-    assert mapped.action_outcome.input_events[0]["input_dispatch_timestamp_uncertain"] is True
+    assert mapped.action_outcome.input_events[0]["input_dispatch_timestamp_uncertain"] is False
     assert mapped.action_outcome.input_events[0]["input_dispatch_game_time_s"] == pytest.approx(1.2)
     assert mapped.action_outcome.actions == ({"action": "set_keys", "keys": ["w"]},)
     assert mapped.action_outcome.input_events[0]["execution_id"] == "exec-7"
@@ -90,6 +90,26 @@ def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record(
     assert outcome.input_events[0]["physical_dispatch_id"] == "exec-key:0:0"
     assert outcome.execution_events[0]["state"] == "completed"
     assert outcome.execution_events[0]["candidate_trial_id"] == "trial-1"
+
+
+def test_confirmed_tactical_selection_is_linked_to_physical_execution():
+    calls = []
+    harness = SimpleNamespace(record_tactical_dispatch=calls.append)
+    adapter = GGAAgentAdapter(runtime=discover_official_gga_runtime(project_root=ROOT).activate(),
+        harness=harness)
+    adapter._previous_execution = {
+        "tool": "press_key", "execution_id": "exec-tactical", "candidate_id": "right",
+        "candidate_trial_id": "trial-9", "canonical_action": {"action": "press_key", "key": "ArrowRight"},
+        "tactical_selection": {"request_id": "req-1", "candidate_id": "right",
+            "objective_id": "primary", "scene_id": "scene-a", "selected": True,
+            "changed_cpu_decision": True},
+    }
+    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True}, held={}))
+    assert calls == [{"request_id": "req-1", "candidate_id": "right",
+        "objective_id": "primary", "scene_id": "scene-a", "selected": True,
+        "changed_cpu_decision": True, "execution_id": "exec-tactical",
+        "trial_id": "trial-9"}]
+    adapter.close()
 
 
 def test_confirmed_normalized_click_records_browser_pixel_coordinates():
@@ -184,7 +204,8 @@ def test_adapter_trace_metrics_include_final_harness_and_tactical_counters(tmp_p
 
     class Harness:
         metrics = {"model_calls": 3, "objective_reward_measurements": [{"valid": True}],
-                   "tactical": {"requests": 2, "accepted": 1}}
+                   "tactical": {"requests": 2, "accepted": 1},
+                   "context_text_chars": [1200], "context_budget_chars": [900]}
 
     adapter = GGAAgentAdapter(runtime=runtime, harness=Harness())
     adapter.episode_id = "ep"
@@ -195,7 +216,87 @@ def test_adapter_trace_metrics_include_final_harness_and_tactical_counters(tmp_p
     saved = json.loads(metrics_path.read_text())
     assert saved["agent_metrics"]["model_calls"] == 3
     assert saved["agent_metrics"]["tactical"]["requests"] == 2
+    assert saved["agent_metrics"]["context_text_chars"] == [1200]
+    assert saved["agent_metrics"]["context_budget_chars"] == [900]
     adapter.close()
+
+
+def test_adapter_periodically_persists_in_progress_trace_metrics(tmp_path, monkeypatch):
+    import json
+    from agents.gga_adapter import GGAAgentAdapter
+
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "periodic-metrics")
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=SimpleNamespace(metrics={}))
+    adapter.episode_id = "ep"
+    adapter.current_game_id = "game"
+    adapter._open_trace("game")
+
+    adapter._trace_observation(SimpleNamespace(
+        observation_id="ep:1", frame_number=1, t=5.0, screenshot_path="missing.jpg",
+        capture_timestamp_uncertain=True, action_outcome=None), None)
+
+    path = tmp_path / "traces" / "episodes" / "periodic-metrics_game" / "trace_metrics.json"
+    snapshot = json.loads(path.read_text())
+    assert snapshot["persistence_status"] == "in_progress"
+    assert snapshot["agent_metrics"] == {}
+
+    adapter._close_trace()
+    final = json.loads(path.read_text())
+    assert final["persistence_status"] == "complete"
+    adapter.close()
+
+
+def test_official_decision_trace_preserves_structured_lifecycle_state():
+    harness = SimpleNamespace(last_trace={
+        "lifecycle": {"state": "active", "transition": False, "confidence": .9,
+            "evidence": ["fresh gameplay HUD"]},
+        "execution_lifecycle_owner": None,
+        "cpu_suppressed_by_lifecycle": False,
+        "selected_execution_mode": "cpu",
+        "cpu_action": {"action": "press_key", "key": "ArrowRight"},
+        "selected_action": {"action": "press_key", "key": "ArrowRight"},
+        "selected_candidate_id": "candidate-1",
+        "visual_signatures_recognized": ["active-hud-signature"],
+        "entity_tracking": {"tracks": ["large payload omitted"]},
+    })
+
+    trace = _hybrid_decision_trace(harness)
+
+    assert trace["lifecycle"]["state"] == "active"
+    assert trace["selected_candidate_id"] == "candidate-1"
+    assert trace["execution_lifecycle_owner"] is None
+    assert "entity_tracking" not in trace
+
+
+def test_adapter_waits_for_episode_cleanup_before_closing_trace(tmp_path, monkeypatch):
+    import asyncio
+    import json
+
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "cleanup-order")
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+
+    class Harness:
+        metrics = {}
+
+        async def finish_episode(self):
+            await asyncio.sleep(1.1)
+            self.trace_writer.emit("harness.cleanup_complete", {"complete": True})
+
+    harness = Harness()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=harness)
+    adapter.episode_id = "episode-cleanup"
+    adapter.current_game_id = "off_line"
+    adapter._gca_activated = True
+    adapter._open_trace("off_line")
+    adapter.close()
+
+    trace_path = (tmp_path / "traces" / "episodes" /
+        "cleanup-order_off_line" / "trace.jsonl")
+    events = [json.loads(line) for line in trace_path.read_text().splitlines()]
+    assert any(row["event_type"] == "harness.cleanup_complete" for row in events)
 
 
 def test_adapter_trace_metrics_sanitize_non_finite_final_counters(tmp_path, monkeypatch):

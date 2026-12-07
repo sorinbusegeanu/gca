@@ -219,6 +219,21 @@ def test_camera_estimate_masks_static_screen_regions_and_checks_alignment():
     assert abs(abs(estimate.displacement[0]) - 7) <= 1.5
 
 
+def test_camera_estimator_accepts_verified_zero_displacement_with_local_motion():
+    import random
+    from harnesses.cpu.spatial import estimate_camera_motion
+    rng = random.Random(41)
+    base = Image.new("RGB", (160, 90))
+    base.putdata([(value := rng.randrange(256), value, value) for _ in range(160 * 90)])
+    before, after = base.copy(), base.copy()
+    ImageDraw.Draw(before).rectangle((44, 35, 51, 42), fill=(255, 0, 0))
+    ImageDraw.Draw(after).rectangle((47, 35, 54, 42), fill=(255, 0, 0))
+
+    estimate = estimate_camera_motion(before, after)
+    assert estimate.displacement == pytest.approx((0.0, 0.0), abs=.75)
+    assert estimate.confidence >= .15
+
+
 def test_grid_reconstruction_adapts_cell_size_and_keeps_unverified_cells_unknown():
     image = Image.new("RGB", (128, 96), (18, 24, 31))
     draw = ImageDraw.Draw(image)

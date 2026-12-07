@@ -207,6 +207,102 @@ def test_uncertain_visual_frame_does_not_confirm_pending_lifecycle_dispatch():
     assert manager._pending_action is not None
 
 
+def test_official_frame_order_confirms_current_active_signature_after_dispatch():
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    first_capture = time.monotonic()
+    first_frame = SimpleNamespace(frame_id=10, captured_at_monotonic_s=first_capture,
+        timestamp_uncertain=True)
+    first = replace(_observation(1, .2), frame_number=10,
+        captured_at_monotonic_s=first_capture, capture_timestamp_uncertain=True,
+        visual_frame=first_frame, public_info={"fps": 60}, scene_id="scene")
+    manager.track_strategic_dispatch(first,
+        {"action": "press_key", "key": "Space", "duration": .05})
+
+    current_capture = first_capture + .3
+    current_frame = SimpleNamespace(frame_id=11, captured_at_monotonic_s=current_capture,
+        timestamp_uncertain=True)
+    observation = replace(_observation(2, .2), frame_number=11,
+        captured_at_monotonic_s=current_capture, capture_timestamp_uncertain=True,
+        visual_frame=current_frame, public_info={"fps": 60}, scene_id="scene",
+        action_outcome=ActionOutcome(input_events=({
+            "event": "keydown", "action": "press_key", "key": "Space",
+            "source_observation_id": first.observation_id,
+            "input_dispatch_monotonic_s": first_capture + .1,
+            "input_dispatch_game_time_s": .25,
+        },)))
+    features = SimpleNamespace(source_frame_id=11,
+        source_capture_monotonic_s=current_capture, source_timestamp_uncertain=True,
+        source_episode_id="ep", source_scene_id="scene", perceptual_hash="active-frame",
+        difference=.03, changed_fraction=.04, motion_x=.2, motion_y=0.0)
+    active_match = {"kind": "lifecycle", "label": "active", "confidence": .98,
+        "similarity": .97, "signature_id": "active-playfield", "region": (.2, .2, .4, .4),
+        "source_frame_id": 11, "source_capture_s": current_capture,
+        "source_timestamp_uncertain": True, "source_episode_id": "ep",
+        "source_scene_id": "scene", "source_observation_id": observation.observation_id}
+
+    decision = manager.observe(observation, features=features,
+        visual_matches=(active_match,), scene_id="scene",
+        allowed_keys=("Space",), lifecycle_keys=("Space",),
+        positive_gameplay_evidence=True)
+
+    assert manager.metrics["confirmed_lifecycle_dispatches"] == 1
+    assert decision.state == "active"
+    assert not decision.control_required
+
+
+def test_official_frame_order_counts_recovery_macro_dispatch_with_uncertain_capture():
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    source_time = time.monotonic()
+    manager._lifecycle_start_reference_hash = "0000000000000000"
+    manager._lifecycle_start_reference_capture_s = source_time
+    manager._lifecycle_start_episode_id = "ep"
+    manager._lifecycle_start_scene_id = "scene"
+    manager._gameplay_activity_scene_id = "scene"
+    manager._evidence_key = (None, None, None, None, "", ())
+    manager.begin_recovery_program("macro-1", deadline=source_time + 2.0, macro=True)
+    observation = replace(_observation(2, .2), frame_number=11,
+        captured_at_monotonic_s=source_time + .3, capture_timestamp_uncertain=True,
+        visual_frame=SimpleNamespace(frame_id=11, captured_at_monotonic_s=source_time + .3,
+            timestamp_uncertain=True), public_info={"fps": 60}, scene_id="scene",
+        action_outcome=ActionOutcome(input_events=({
+            "event": "keydown", "key": "Space", "action": "press_key",
+            "parent_execution_id": "macro-1", "action_index": 0,
+            "input_dispatch_monotonic_s": source_time + .1,
+            "input_dispatch_game_time_s": .25,
+        },)))
+    features = SimpleNamespace(source_frame_id=11,
+        source_capture_monotonic_s=source_time + .3, source_timestamp_uncertain=True,
+        source_episode_id="ep", source_scene_id="scene", perceptual_hash="ffffffffffffffff",
+        difference=.03, changed_fraction=.04, motion_x=.2, motion_y=0.0)
+
+    manager.observe(observation, features=features, scene_id="scene")
+
+    assert manager.metrics["confirmed_lifecycle_dispatches"] == 1
+    assert manager._last_dispatch_game_time_s == .25
+    assert manager.recovery_program_running
+
+    decision = None
+    for step in (3, 4):
+        capture = source_time + .3 + step * .2
+        frame = SimpleNamespace(frame_id=10 + step, captured_at_monotonic_s=capture,
+            timestamp_uncertain=True)
+        current = replace(_observation(step, .2), frame_number=10 + step,
+            captured_at_monotonic_s=capture, capture_timestamp_uncertain=True,
+            visual_frame=frame, public_info={"fps": 60}, scene_id="scene",
+            action_outcome=ActionOutcome())
+        current_features = SimpleNamespace(source_frame_id=10 + step,
+            source_capture_monotonic_s=capture, source_timestamp_uncertain=True,
+            source_episode_id="ep", source_scene_id="scene",
+            perceptual_hash="ffffffffffffffff", difference=.03,
+            changed_fraction=.04, motion_x=.2, motion_y=0.0)
+        decision = manager.observe(current, features=current_features, scene_id="scene")
+
+    assert decision is not None and decision.state == "active"
+    assert manager.metrics["successful_transitions"] == 1
+
+
 def test_retained_game_screenshots_decode_and_stale_lifecycle_evidence_is_rejected():
     from harnesses.lifecycle import _OcrResult
 

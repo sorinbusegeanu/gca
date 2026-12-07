@@ -196,6 +196,32 @@ def validate_classification(value, versions):
                 raise ValueError(f"{issue['issue_id']}: registered target {registered.group(2)!r} is absent from the authoritative roadmap")
 
 
+def validate_and_consolidate_classification(value, versions):
+    validate_classification(value, versions)
+    unique = {}
+    for issue in value['issues']:
+        ident = issue['issue_id']
+        for field in ('title', 'evidence', 'roadmap_milestone', 'target_version'):
+            if not issue[field].strip():
+                raise ValueError(f'{ident}: {field} is empty')
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', ident):
+            raise ValueError(f'invalid issue ID {ident!r}')
+        if ident in unique:
+            prior = unique[ident]
+            if issue['category'] != prior['category']:
+                raise ValueError(f'conflicting categories for {ident}')
+            for field in ('evidence', 'affected_games'):
+                if issue[field] not in prior[field]:
+                    prior[field] += '; ' + issue[field]
+            prior['functions'] = sorted(set(prior['functions']) | set(issue['functions']))
+            prior['blocks_progression'] |= issue['blocks_progression']
+            prior['needs_investigation'] |= issue['needs_investigation']
+        else:
+            unique[ident] = issue
+    value['issues'] = list(unique.values())
+    return value
+
+
 def validate_investigation(value, versions):
     validate(value, INVESTIGATION_SCHEMA)
     update = value['updated_classification']
@@ -276,7 +302,7 @@ def _compact_trace_event(row):
 
 def _compact_metric(value):
     if isinstance(value, list):
-        return {'count': len(value), 'samples': value[:5]}
+        return {'count': len(value), 'samples': [_compact_metric(item) for item in value[:5]]}
     if isinstance(value, dict):
         return {key: _compact_metric(item) for key, item in list(value.items())[:24]}
     if isinstance(value, str):
@@ -490,33 +516,27 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                       'consolidate duplicate causes, distinguish candidate roadmap associations from established dependencies. '
                       'Use only supplied evidence. Return all relevant unresolved and previously observed issues. '
                       'Use exact version labels from the authoritative roadmap, and use Unresolved when no version is supported. '
+                      f'Valid roadmap version labels are: {", ".join(sorted(versions))}. Benchmark profile labels such as V10.2 '
+                      'are not roadmap milestones unless explicitly listed. '
                       'No tools or further artifact browsing are needed.\n' + json.dumps({'evidence': compact_evidence,
                       'roadmap_and_functional_map_and_issue_register': classifier_docs}, ensure_ascii=False))
             stage['context_bytes'] = len(prompt.encode('utf-8'))
-            classification = codex_call(prompt, CLASSIFICATION_SCHEMA, model, reasoning,
-                                        output/'calls'/'classification', min(timeout_s, total_budget_s))
-            validate_classification(classification, versions)
-            unique = {}
-            for issue in classification['issues']:
-                ident = issue['issue_id']
-                for field in ('title', 'evidence', 'roadmap_milestone', 'target_version'):
-                    if not issue[field].strip():
-                        raise ValueError(f'{ident}: {field} is empty')
-                if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', ident):
-                    raise ValueError(f'invalid issue ID {ident!r}')
-                if ident in unique:
-                    prior = unique[ident]
-                    if issue['category'] != prior['category']:
-                        raise ValueError(f'conflicting categories for {ident}')
-                    for field in ('evidence', 'affected_games'):
-                        if issue[field] not in prior[field]:
-                            prior[field] += '; ' + issue[field]
-                    prior['functions'] = sorted(set(prior['functions']) | set(issue['functions']))
-                    prior['blocks_progression'] |= issue['blocks_progression']
-                    prior['needs_investigation'] |= issue['needs_investigation']
-                else:
-                    unique[ident] = issue
-            classification['issues'] = list(unique.values())
+            try:
+                classification = codex_call(prompt, CLASSIFICATION_SCHEMA, model, reasoning,
+                    output/'calls'/'classification', min(timeout_s, total_budget_s))
+                classification = validate_and_consolidate_classification(classification, versions)
+            except ValueError as validation_error:
+                # Roadmap/schema validation is deterministic. Give the model
+                # one bounded correction attempt with the precise rejection;
+                # never silently weaken the authoritative version check.
+                stage['attempts'] = attempts + 1
+                atomic_json(manifest_path, manifest)
+                retry_prompt = (prompt + '\nThe previous structured result was rejected by deterministic validation: '
+                    + str(validation_error) + '\nCorrect only the invalid classification fields and return the complete '
+                    'classification again. Use one of the exact valid roadmap version labels above or Unresolved.')
+                classification = codex_call(retry_prompt, CLASSIFICATION_SCHEMA, model, reasoning,
+                    output/'calls'/'classification-retry-2', min(timeout_s, total_budget_s))
+                classification = validate_and_consolidate_classification(classification, versions)
             # Keep prior findings as provenance instead of silently replacing
             # evidence when a classifier refines an existing issue.
             history_path = output/'classification-history.json'

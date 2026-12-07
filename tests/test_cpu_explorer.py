@@ -260,6 +260,13 @@ def test_tactical_candidate_registration_is_selectable_or_explicitly_rejected():
     assert explorer._action_id(explorer.candidates.index(next(row for row in explorer.candidates
         if row["_candidate_key"] == "tactical:move-right")), next(row for row in explorer.candidates
         if row["_candidate_key"] == "tactical:move-right")) == candidate_id
+    explorer._base_candidates = [
+        {"_candidate_key": "base:left", "action": "set_keys", "keys": ["ArrowLeft"]},
+        {"_candidate_key": "base:right", "action": "set_keys", "keys": ["ArrowRight"]},
+    ]
+    explorer.update_visual_candidates([], generate_candidates=True)
+    assert candidate_id in {explorer._action_id(index, row)
+        for index, row in enumerate(explorer.candidates)}
 
     impossible = AdaptiveExplorer(ExplorerConfig(max_actions=1))
     impossible.candidates = [{"_candidate_key": "base:ArrowLeft", "action": "set_keys", "keys": ["ArrowLeft"]}]
@@ -267,6 +274,29 @@ def test_tactical_candidate_registration_is_selectable_or_explicitly_rejected():
     assert tactical_id is not None
     assert len(impossible.candidates) == 1
     assert impossible.candidates[0]["_candidate_key"] == "tactical:none"
+
+
+def test_registered_tactical_candidate_survives_rebuild_and_reaches_cpu_selection(tmp_path: Path):
+    from harnesses.runtime import AssessmentSignal
+
+    path = tmp_path / "screen.png"
+    _frame(path, 40)
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=2))
+    explorer._base_candidates = [
+        {"_candidate_key": "base:left", "action": "set_keys", "keys": ["ArrowLeft"]},
+        {"_candidate_key": "base:right", "action": "set_keys", "keys": ["ArrowRight"]},
+    ]
+    explorer.candidates = list(explorer._base_candidates)
+    candidate_id = explorer.register_tactical_candidate(
+        {"action": "press_key", "key": "Space"}, semantic_key="fire")
+    explorer.update_visual_candidates([], generate_candidates=True)
+    explorer.set_tactical_recommendation(candidate_id, weight=.28, authority="preferred")
+    explorer._last_signal = AssessmentSignal(observation_id="episode:1",
+        measured_at_monotonic_s=1.0, stagnated=False, new_evidence=True)
+    explorer._last_features = None
+
+    proposal = explorer.select_from_assessment(_observation(path, 1))
+    assert proposal.candidate_id == candidate_id
 
 
 def test_tactical_candidate_expires_with_scene_or_objective_and_preserves_base_controls():
@@ -1024,6 +1054,8 @@ def test_v102_cpu_adds_short_horizon_multi_threat_spatial_candidate():
     assert plan["_evaluated_sequences"] > 1
     assert plan["_minimum_threat_distance_px"] >= 0
     assert plan["_entity_semantic_role"] == "spatial_control"
+    assert any(str(row.get("candidate_key", "")).startswith("spatial-plan:")
+        for row in explorer.last_visual_candidate_diagnostics["generated"])
 
 
 def test_late_candidate_boundary_hook_runs_after_context_and_can_affect_selection(tmp_path: Path):

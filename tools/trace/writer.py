@@ -262,18 +262,34 @@ class TraceWriter:
                 self._closed = True
                 self._condition.notify_all()
             self._thread.join(timeout=min(2.0, max(0.0, timeout_s)))
-        metrics = {**self._counts, "queue_capacity": self.capacity,
-                   "instrumentation_overhead_s": self._overhead_s,
-                   "producer_overhead_s": self._producer_overhead_s,
-                   "total_instrumentation_overhead_s": self._overhead_s + self._producer_overhead_s,
-                   "serialization_s": self._serialization_s,
-                   "writer_busy_s": self._writer_busy_s,
-                   "queue_occupancy": len(self._queue), "queue_peak": self._queue_peak,
-                   "bytes_written": self._bytes_written,
+        return self.metrics_snapshot(flush_complete=flush_result.get("complete", not self._queue),
+                                     flush_duration_s=flush_result.get("duration_s", 0.0))
+
+    def metrics_snapshot(self, *, flush_complete: bool = False,
+                         flush_duration_s: float = 0.0) -> dict[str, Any]:
+        """Return current bounded writer metrics without closing or waiting for its queue."""
+        with self._condition:
+            counts = dict(self._counts)
+            queue_occupancy = len(self._queue)
+            queue_peak = self._queue_peak
+            overhead = self._overhead_s
+            producer_overhead = self._producer_overhead_s
+            serialization = self._serialization_s
+            writer_busy = self._writer_busy_s
+            bytes_written = self._bytes_written
+            writer_terminated = not self._thread.is_alive()
+        metrics = {**counts, "queue_capacity": self.capacity,
+                   "instrumentation_overhead_s": overhead,
+                   "producer_overhead_s": producer_overhead,
+                   "total_instrumentation_overhead_s": overhead + producer_overhead,
+                   "serialization_s": serialization,
+                   "writer_busy_s": writer_busy,
+                   "queue_occupancy": queue_occupancy, "queue_peak": queue_peak,
+                   "bytes_written": bytes_written,
                    "trace_bytes": self.path.stat().st_size if self.path.exists() else 0,
-                   "writer_terminated": not self._thread.is_alive(),
-                   "flush_complete": flush_result.get("complete", not self._queue),
-                   "flush_duration_s": flush_result.get("duration_s", 0.0)}
+                   "writer_terminated": writer_terminated,
+                   "flush_complete": bool(flush_complete),
+                   "flush_duration_s": float(flush_duration_s)}
         return metrics
 
     def __enter__(self) -> "TraceWriter":

@@ -22,11 +22,32 @@ from harnesses.hybrid import (HybridHarness, parse_guidance,
                               parse_macro_first_response, parse_strategic_response,
                               validate_compact_response, structured_response_schema,
                               COMPACT_RESPONSE_SCHEMA_VERSION, V6_RESPONSE_SCHEMA,
-                              _request_audit_payload)
+                              _request_audit_payload, _context_size_metrics)
 from harnesses.macros import compile_action_program
 from harnesses.runtime import StrategicGuidance, StrategicProposal, StrategicRequest
 from gca.gga import load_practice_games
 from gca.gga_benchmark import _game_context
+
+
+def test_context_size_metrics_report_components_and_attached_image_bytes(tmp_path):
+    image = tmp_path / "context.jpg"
+    Image.new("RGB", (12, 10), "black").save(image)
+    entries = (
+        ContextEntry(type="text", role="user", text="instructions", field="public_instructions"),
+        ContextEntry(type="text", role="user", text="candidate list", field="cpu_candidates"),
+        ContextEntry(type="image", role="user", image_path=str(image), field="current_screenshot"),
+    )
+
+    metrics = _context_size_metrics(entries, "system prompt", {"type": "object"})
+
+    assert metrics["context_text_chars"] == len("instructions") + len("candidate list")
+    assert metrics["context_budget_chars"] == (
+        metrics["context_text_chars"] + len("system prompt") + len('{"type":"object"}'))
+    assert metrics["context_component_bytes"]["public_instructions"] == len(b"instructions")
+    assert metrics["context_component_bytes"]["cpu_candidates"] == len(b"candidate list")
+    assert metrics["context_component_bytes"]["current_screenshot:image_bytes"] == image.stat().st_size
+    assert metrics["context_system_prompt_bytes"] == len(b"system prompt")
+    assert metrics["context_schema_bytes"] == len(b'{"type":"object"}')
 
 
 def test_entity_discovery_request_retains_source_pointer_after_observation_compaction():
@@ -800,7 +821,7 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
                 entity_discovery=False, semantic_learning=False,
                 reusable_behaviors=False, productive_persistence=False,
                 mechanics_experiments=False, continuous_capture=True,
-                slow_llm=False, tactical_vlm=False))
+                spatial_control_primitives=True, slow_llm=False, tactical_vlm=False))
         controls = RoleControls(allowed_keys={"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"},
             allow_clicks=True)
         game = GameDefinition(game_name="fixture", game_rules="Click visible resources.",
@@ -833,6 +854,12 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
         harness._entity_worker_enabled = True
         harness.entity_worker = SimpleNamespace(is_alive=True,
             latest=lambda **_kwargs: published)
+        original_candidate_update = harness.explorer.update_visual_candidates
+        def update_with_spatial_plan(*args, **kwargs):
+            original_candidate_update(*args, **kwargs)
+            harness.explorer.candidates.append({"_candidate_key": "spatial-plan:right",
+                "action": "press_key", "key": "ArrowRight"})
+        harness.explorer.update_visual_candidates = update_with_spatial_plan
         observation = HarnessObservation(step_index=1, t=.2, episode_id="episode",
             observation_id="episode:1", captured_at_monotonic_s=captured,
             visual_frame=SimpleNamespace(frame_id=21, original_size=(1600, 900)))
@@ -854,11 +881,48 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
         assert telemetry["candidates"][0]["track_id"] == "entity:hash:crystal:42"
         assert telemetry["explorer_candidate_diagnostics"]["episode_id"] == "episode"
         assert telemetry["explorer_candidate_diagnostics"]["accepted_track_ids"] == ["entity:hash:crystal:42"]
+        assert telemetry["spatial_control_candidate_count"] == 1
+        assert any(item["candidate_key"] == "spatial-plan:right"
+            for item in telemetry["candidates"])
         assert any(item["track_id"] == "entity:hash:crystal:stale" and
             "detector_revision_mismatch" in item["reason"]
             for item in telemetry["filter_rejections"])
 
     asyncio.run(run())
+
+
+def test_uncertain_lifecycle_with_fresh_cpu_tracks_schedules_semantic_discovery(monkeypatch):
+    import harnesses.hybrid as hybrid_module
+    from types import SimpleNamespace
+
+    captured = 70_000.0
+    monkeypatch.setattr(hybrid_module.time, "monotonic", lambda: captured)
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1c-coaching", objective_reward_mode="disabled",
+        capabilities={"slow_llm": True, "entity_discovery": True,
+            "entity_tracking": True, "autonomous_object_discovery": True})
+    harness.lifecycle_manager.state = "uncertain"
+    harness._episode_id = "episode"
+    harness.scene_id = "scene:1"
+    harness._latest_observation_capture_time = captured
+    harness._objective_init_attempts = 5
+    harness.strategic_state["objective_model"] = {"current_id": "primary"}
+    provisional = [{"track_id": f"cpu-provisional:{i}",
+        "entity_type": "provisional_object", "semantic_role": "unknown",
+        "confidence": .8, "missed_observations": 0,
+        "captured_at_monotonic_s": captured - .02,
+        "episode_id": "episode", "scene_id": "scene:1", "provisional": True}
+        for i in range(3)]
+    harness.entity_worker = SimpleNamespace(is_alive=True, latest=lambda **kwargs:
+        SimpleNamespace(payload=provisional, episode_id="episode",
+            timestamp_s=captured - .02))
+    observation = HarnessObservation(0, 0.0, episode_id="episode",
+        observation_id="episode:1", captured_at_monotonic_s=captured,
+        screenshot_path="fresh.png")
+
+    assert harness._select_v81c_request_type(observation) == "entity_discovery"
+    assert harness._last_capability_route_reason in {
+        "missing player definition", "provisional tracks need semantic enrichment"}
 
 
 def test_unlabelled_cpu_tracks_are_not_rejected_for_missing_vlm_definition():

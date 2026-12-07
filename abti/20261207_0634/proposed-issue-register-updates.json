@@ -1,0 +1,329 @@
+{
+  "benchmark": "20261207_0634",
+  "issues": [
+    {
+      "issue_id": "V81-03",
+      "title": "Score regression and gameplay effectiveness remain unresolved",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Off Line; prior register also records Asteroid Capitalist and Cavebots regressions",
+      "evidence": "This one-game 60-second run scored Off Line 0.060179. ABTI reference comparisons are explicitly invalid under the current configuration; the reported aggregate deltas cannot establish a compatible regression. The run does not resolve previously recorded score-regression investigations.",
+      "source": "ABTI B-04 and references; run score; issue register V81-03",
+      "root_cause": "No supported cause: the current run is configuration-incompatible with both listed references, and the evidence is a single short episode.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "What gameplay differences explain score changes in compatible, matched runs?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "This one-game 60-second run scored Off Line 0.060179. ABTI reference comparisons are explicitly invalid under the current configuration; the reported aggregate deltas cannot establish a compatible regression. The run does not resolve previously recorded score-regression investigations.",
+      "classification_source": "ABTI B-04 and references; run score; issue register V81-03",
+      "classification_root_cause": "No supported cause: the current run is configuration-incompatible with both listed references, and the evidence is a single short episode.",
+      "registered_issue_evidence": "## V81-03 · Score regressions\n\nAgainst V8.0-corrected, Asteroid Capitalist fell from 640 to 300 and Cavebots\nfrom 223 to 165. Acceptance requires matched trace intervals that explain the\nbehavioral differences and a regression test for any confirmed defect.",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V81-05",
+      "title": "Lifecycle state lacks confirmed identity and complete telemetry",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Off Line in this run; prior register: all four games, especially Off Line",
+      "evidence": "S-02 reports zero confirmed input-grounded player identity observations across 297 spatial updates and 267 physical input events. R-11 has zero lifecycle samples across 298 decisions, so lifecycle behavior cannot be assessed. The supplied evidence does not show recovery exhaustion or prove an active-state failure in this episode.",
+      "source": "Read-only inspection of the supplied V10.2 trace, the retained initial screenshot, `tools/abti/runtime_evidence.py`, the lifecycle decision path in `harnesses/hybrid.py`, and the V8.1 acceptance text in `docs/roadmap.md`. No gameplay or file changes.",
+      "root_cause": "The episode trace carries lifecycle observations as separate `lifecycle.evidence` events, while ABTI runtime evidence derives its lifecycle timeline from decision records. In this official-runtime trace, decisions do not carry a lifecycle state, so the analyzer counts zero samples despite lifecycle evidence being present. Separately, spatial identity remains unconfirmed because the trace's spatial updates report insufficient input-motion evidence; the available initial screenshot is a title screen and cannot establish active play or player identity.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Does a fresh runtime episode confirm active play from input-grounded evidence, and why is lifecycle telemetry absent from recorded decisions?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "S-02 reports zero confirmed input-grounded player identity observations across 297 spatial updates and 267 physical input events. R-11 has zero lifecycle samples across 298 decisions, so lifecycle behavior cannot be assessed. The supplied evidence does not show recovery exhaustion or prove an active-state failure in this episode.",
+      "classification_source": "ABTI S-02 and R-11; issue register V81-05 and V889-02",
+      "classification_root_cause": "Identity confirmation and lifecycle telemetry are absent from the evidence; this run cannot determine whether the lifecycle transition logic failed.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.\n\n\nImplementation and regression coverage were added in `harnesses/hybrid.py` and\n`harnesses/lifecycle.py`; focused tests cover saved Off Line startup/restart\nscreenshots, the Asteroid Capitalist active response, canonical lifecycle labels,\nrecovery arbitration and post-dispatch verification. The complete suite passed\n(439 passed, 1 existing Starlette deprecation warning). The authorized V8.1b run\n`20261203_0704` is not valid acceptance evidence: each episode stopped after\n0.631–1.932 seconds with an execution error and zero active-gameplay seconds.\nThe common `TypeError` was reproduced from saved decision inputs, traced to the\nnew rejection-attribution dictionary being initialized as a list, corrected,\nand replayed offline successfully. No gameplay rerun was made. ABTI's artifact\nanalysis was limited (about 284 seconds of investigation); exact usage is\nrecorded in the run's staged-investigation artifacts. This issue remains open\nuntil a successful benchmark demonstrates positive active evidence, bounded\nrecovery, and CPU fallback under uncertainty.",
+      "confirmed_evidence": "The saved Off Line episode confirms a title screen at observation `gga-1:off_line:8`: the screenshot explicitly says “press space to start,” and `lifecycle.evidence` records state `title` with a Space action. Subsequent `agent.decision` events at 0.6–2.4 seconds are skips. Spatial updates from 0.6 seconds onward report `player_track_id=null`, identity confidence 0, and provenance `insufficient_input_motion_evidence`. The supplied episode evidence reports 267 physical inputs and 298 decisions but zero lifecycle samples. These facts confirm title recognition and unconfirmed player identity; they do not confirm active play from input-grounded evidence. The artifact analysis identifies the episode trace at `data/experiments/V10.2/20261207_0634/episodes/20261207_0634_r01_01_off_line_off_line/trace.jsonl`; the initial screenshot is `screenshots/frame-000000008.jpg`.",
+      "confidence": "Medium-high for the telemetry mismatch: the trace has a title lifecycle event and decision events, while the supplied ABTI result reports zero lifecycle samples. Medium for the exact integration cause because the full official-runtime decision serialization path was not traced end to end. High that active play and player identity are not confirmed in this episode.",
+      "correction": "Make ABTI lifecycle reconstruction consume authoritative `lifecycle.evidence` events and join their timestamps/state to decisions by episode and observation ID; retain coverage for decisions without matching lifecycle evidence. Ensure the official-runtime trace adapter preserves the lifecycle state (or emits the lifecycle event) for every decision. Continue treating player identity as unconfirmed until repeated input-to-motion correlations cross the configured threshold; do not infer active state from evaluator score or input counts alone.",
+      "test": "Offline regression using this retained trace plus synthetic traces: lifecycle evidence for title and active states produces corresponding samples; joined decisions yield nonzero coverage; missing lifecycle evidence remains explicitly unassessed; identity remains unconfirmed absent threshold-reaching input-motion evidence. Then, in a separately authorized benchmark episode, demonstrate positive input-grounded active evidence and complete lifecycle coverage.",
+      "acceptance": "On a fresh Off Line runtime episode, record a screenshot-grounded title-to-active transition and repeated input-to-motion evidence that confirms the controlled player; ABTI must report lifecycle samples for every decision with an explicit unmatched count of zero (or documented bounded exceptions), and positive active-play duration. On traces lacking this evidence, the assessment must remain insufficient rather than claiming active play. Existing V8.1 lifecycle acceptance also requires bounded recovery and CPU fallback under uncertainty.",
+      "updated_classification": {
+        "category": "CAPABILITY_GAP",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The authoritative roadmap retains V81-05 as a V8.1 progression blocker pending benchmark evidence; it does not support reassociating this finding with V10. The current episode does not establish active play from input-grounded evidence, and lifecycle coverage cannot be assessed due to the recorded-decision evidence gap."
+      },
+      "uncertainties": "The inspected retained screenshot confirms only the title state. No later screenshot was supplied in the issue evidence for visual confirmation of active play, and runtime identity never reached its confidence threshold. The read-only source inspection identifies the likely mismatch between lifecycle event recording and ABTI aggregation, but does not prove where the official-runtime trace adapter drops lifecycle state. Therefore the investigation is partial and the persistent register remains unchanged.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-06",
+      "title": "Rejection cues do not establish target-specific learning influence",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Off Line in this run; prior register: Cavebots",
+      "evidence": "The run records rejection reasons, but no qualifying F9-04 opportunities; it therefore does not establish whether a newly observed rejection onset produces a target-specific penalty or changes a later CPU selection. The issue register says live confirmation remains open.",
+      "source": "ABTI F9-04; issue register V81-06",
+      "root_cause": "No qualifying cue-onset opportunity in this run; the required runtime chain from cue to penalty to changed selection is unobserved.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "When a fresh, uniquely attributable rejection onset occurs, is the intended target penalized once and does the next eligible selection change without affecting unrelated candidates?",
+      "functions": [
+        "F2",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run records rejection reasons, but no qualifying F9-04 opportunities; it therefore does not establish whether a newly observed rejection onset produces a target-specific penalty or changes a later CPU selection. The issue register says live confirmation remains open.",
+      "classification_source": "ABTI F9-04; issue register V81-06",
+      "classification_root_cause": "No qualifying cue-onset opportunity in this run; the required runtime chain from cue to penalty to changed selection is unobserved.",
+      "registered_issue_evidence": "## V81-06 · Rejection attribution\n\nCavebots learned three invalid-dig signatures (including event\n`2fb153f41f2f4f55b5e818dff2ede419`), and 538 decision-level rejection matches\nwere logged. No penalties were recorded. Recorded action hints used `click`\nwhile the runtime adapts Cavebots clicks to `click_hold`. Those actions\nnow share an identity for attribution and penalties. Acceptance requires\nreplay of a fresh cue onset with a uniquely supported dispatch and suppression\nof that target without penalizing unrelated actions. The historical absence of\npenalties has additional possible causes and remains under investigation.\n\n\nThe implementation now collects all eligible preceding physical dispatches\nacross applicable hints and only attributes a cue when their union is unique.\nTrace records carry cue observation, physical dispatch, execution, action/target\nand penalty references. Focused regressions cover Cavebots observations\n1035–1037 and the competing-hints case (one ambiguous hint plus one singleton\nhint must remain unattributed); the full suite passed as recorded under V81-05.\nIn the partial V8.1b run `20261203_0704`, no rejection onset occurred, so the\nnormal runtime chain from cue through penalty to the next CPU selection was not\nobserved. The historical replay is offline evidence only. V81-06 remains open\nuntil a fresh runtime onset confirms one target-specific 0.8 penalty, no penalty\nfor unrelated candidates, no duplicate on a persistent cue, and changed next\neligible CPU selection.",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V883-01",
+      "title": "Objective indicator discovery and reward learning have no runtime evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Off Line in this run; prior register: all four games",
+      "evidence": "V82-01 reports zero discovery events; V82-02–09 report no measurement, reward, attribution, learning, or runtime samples; V82-10 has zero objective events and reward events. Thus this run does not verify the previously implemented pipeline or its gameplay influence.",
+      "source": "`data/experiments/V10.2/20261207_0634/episodes/20261207_0634_r01_01_off_line_off_line/trace.jsonl` (objective response near sequence 1700; no indicator discovery or reward events); `trace_metrics.json` (objective reward arrays empty; mode coach); retained `screenshots/frame-000000208.jpg`; `harnesses/hybrid.py` (indicator registration around lines 8825–8867; observation, attribution and learning around lines 3514–3650); `harnesses/rewards.py` (registration and execution attribution); `docs/roadmap.md` V8.2 milestone.",
+      "root_cause": "For this episode, objective indicator discovery was not scheduled after objective understanding, despite the response containing a proposed progress indicator. The opportunity gap is confirmed; the exact scheduling cause is not isolated from the available read-only evidence. Because there was no registered indicator, there could be no fresh-anchor measurement, reward attribution, or reward-driven learning update. This supports a run-specific activation gap, not a confirmed general defect in the registration, measurement, attribution, or learning implementation.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "V8.2",
+      "investigation_priority": "high",
+      "investigation_question": "Does a compatible benchmark register valid indicators, measure them from fresh visual anchors, attribute rewards to dispatched actions, and apply learning updates?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "V82-01 reports zero discovery events; V82-02–09 report no measurement, reward, attribution, learning, or runtime samples; V82-10 has zero objective events and reward events. Thus this run does not verify the previously implemented pipeline or its gameplay influence.",
+      "classification_source": "ABTI V82-01–V82-10; issue register V883-01 and V887-01",
+      "classification_root_cause": "The required runtime pipeline stages were not exercised or produced no recorded evidence; the supplied evidence does not isolate a specific implementation cause.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Read-only inspection of the V10.2 Off Line episode confirms zero indicator registrations, zero objective reward measurements/events, and zero objective reward learning updates in both the retained trace (`reward.*` runtime events) and `trace_metrics.json`. Reward mode was `coach`, so the feature was configured on. A completed `objective_understanding` response at 27.0s proposed a visual score indicator based on observation `gga-1:off_line:208`; the retained screenshot shows the title screen with “Score: 43” and “Highscore: 43.” The next completed strategic request was `entity_discovery`; no `indicator_discovery` request occurred. Physical inputs and completed action feedback do exist, so attribution could have been exercised if a valid indicator measurement had been produced.",
+      "confidence": "High that the pipeline stages were absent in this episode; medium that missing discovery scheduling was the immediate cause. The implementation contains registration, measurement, dispatch attribution, and guarded learning paths, but their end-to-end behavior is not established by this artifact.",
+      "correction": "Ensure the runtime schedules indicator discovery after a validated objective model provides indicator proposals, or issues discovery against a fresh, informative gameplay observation when the proposed indicator is stale or title-screen-specific. Preserve objective ID validation. Then verify valid measurements are grounded in fresh observation IDs and regions, emitted reward events reference eligible physical dispatch records, and learning updates apply only to sufficiently attributed events without duplicates.",
+      "test": "No tests or gameplay were run. A measurable follow-up acceptance should use a compatible benchmark artifact and demonstrate: at least one valid objective-linked indicator registration; at least two valid measurements from fresh, ordered visual observations; at least one reward event with a valid attributed physical execution; and exactly one learning update for an eligible event, with no update for unmatched/ambiguous events. Confirm trace selectors and synthetic cases as required by AGENTS.md.",
+      "acceptance": "Not met in this run: zero discovery, measurement, reward, and learning records. Confirmation requires a compatible retained benchmark trace satisfying the stage counts and reference-integrity criteria above; gameplay influence remains unverified until such evidence exists.",
+      "updated_classification": {
+        "category": "CAPABILITY_GAP",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F2",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The only supported roadmap association is the V8.2 objective-aligned reward foundation; the current V10.2 run demonstrates no activation or end-to-end evidence, but does not isolate an implementation defect or authorize a new corrective target version. Preserve the blocking status pending compatible trace evidence."
+      },
+      "uncertainties": "The supplied artifact covers only Off Line, and its benchmark configuration is explicitly nonstandard. It cannot confirm behavior across the four games from the prior register. The complete discovery scheduling decision path and a fresh gameplay measurement were not available as evidence here. This is an investigation proposal only and does not modify the persistent issue register.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-02",
+      "title": "Strategic guidance has no associated objective progress",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Off Line in this run; prior register: all four games",
+      "evidence": "E-06 records 102 applicable guidance events and zero followed by attributable objective progress within the 20-second window (association rate 0.0). The check explicitly describes temporal association, not causation; V82-10 also has no objective events for offline alignment analysis.",
+      "source": "Read-only inspection of `data/experiments/V10.2/20261207_0634/episodes/20261207_0634_r01_01_off_line_off_line/trace.jsonl`, retained screenshots at frames 1012 and 1112 (50.6 s and 55.6 s), E-06 association logic in `tools/abti/checks.py`, coaching selection and request routing in `harnesses/hybrid.py`, and the authoritative milestone definitions in `docs/roadmap.md`. No gameplay was run and no files were modified.",
+      "root_cause": "E-06 only counts beneficial objective reward events with attributed physical executions. In this episode, score progress was measurable in evaluator telemetry and visible in screenshots, but the agent-side reward pipeline emitted no qualifying objective progress event. Separately, routine coaching waited behind diagnostic requests and the single inference slot; it was eventually routed after entity discovery completed. The available trace does not establish a persistent scheduling defect, but does show substantial queue delay in this episode.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "With valid objective-progress measurements and compatible gameplay evidence, does routine coaching receive fair scheduling and is guidance followed by measurable progress?",
+      "functions": [
+        "F5",
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 records 102 applicable guidance events and zero followed by attributable objective progress within the 20-second window (association rate 0.0). The check explicitly describes temporal association, not causation; V82-10 also has no objective events for offline alignment analysis.",
+      "classification_source": "ABTI E-06 and V82-10; issue register V887-02",
+      "classification_root_cause": "No attributable progress was observed after guidance, but the absence of objective events prevents determining whether guidance was ineffective or progress measurement was unavailable.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In the Off Line trace, objective understanding completed at 27.02 s and applicable guidance began at 27.4 s. Routine `minimal_coaching` was routed at 45.0 s after an `entity_discovery` request occupied the inference slot from 27.4 to 44.73 s; coaching completed at 52.37 s. Its guidance modified candidate scores and sometimes changed selected actions. The trace contains 61 evaluator score samples, but no `learning.objective_reward` or `reward.objective_event` records. Retained screenshots show the game’s visible score changing from 2 at 50.6 s to 32 at 55.6 s, within five seconds of coaching completion. This is compatible with progress, but one episode cannot establish that routine coaching is fairly scheduled in general or that coaching caused the score increase.",
+      "confidence": "High that E-06’s zero reflects missing qualifying reward-event evidence rather than absence of all measurable progress; medium that routine coaching experienced material queue delay; low on general fairness and causal effectiveness because the evidence is one episode and score change is temporal association only.",
+      "correction": "Instrument agent-visible objective indicators for games whose score is visible, and emit bounded progress events when a source observation confirms a score delta and its objective association. Keep evaluator-only scores out of gameplay-agent evidence. Report coaching eligibility wait, inference-slot wait, and response latency separately so queue delay can be distinguished from request execution time. Preserve E-06’s temporal-association wording; do not claim causality.",
+      "test": "On retained traces and synthetic fixtures, verify that a visible, source-linked score increase creates one beneficial objective-progress event and associates with applicable guidance inside the configured 20-second window; evaluator-only score changes must create none. For subsequent compatible gameplay evidence, report routine-coaching eligibility-to-route and route-to-response latency, plus score deltas in the 20-second post-guidance window.",
+      "acceptance": "For a retained or new compatible episode, demonstrate valid agent-visible objective progress events with source observation and attribution, and report the E-06 association count/rate without causal wording. Assess fairness across repeated episodes by publishing routine-coaching eligibility-to-route latency (including p50/p95) and confirming the configured coaching reservation bound is met while inference requests are busy. Do not mark effectiveness or fairness PASS from this single episode.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F7",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The trace confirms measurable visible score change and eventual routine coaching, while exposing a long diagnostic/inference-slot wait. A single episode does not resolve general scheduling fairness or causal effectiveness. Although V8.2 covers objective reward extraction and V12 covers policy optimization, the evidence does not support assigning this finding to either milestone under the roadmap’s narrow-association rule."
+      },
+      "uncertainties": "The visible score change follows coaching in time but cannot be attributed to it; other actions and game dynamics may explain it. The retained frames do not provide dense enough evidence to reconstruct progress throughout the episode. Repeated compatible episodes and source-linked agent-side reward events are needed to resolve the investigation. This is a proposed classification only; the persistent register was not changed.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Objective and actionable guidance initialization exceed timing targets",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Off Line in this run; prior register: all four games",
+      "evidence": "E-05 records a 10.03-second objective-request delay, 27.01-second validated-objective delay, and 27.01-second actionable-guidance delay, versus targets of 2, 15, and 20 seconds. E-04 reports first committed objective at 27.21 seconds.",
+      "source": "ABTI E-04 and E-05; issue register V887-04",
+      "root_cause": "Initialization was delayed in this episode; the evidence does not determine whether inference scheduling, response time, validation, or another stage dominated.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "V8.8.7",
+      "investigation_priority": "high",
+      "investigation_question": "Which initialization stage accounts for the delay, and does the delay recur in compatible multi-game runs?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-05 records a 10.03-second objective-request delay, 27.01-second validated-objective delay, and 27.01-second actionable-guidance delay, versus targets of 2, 15, and 20 seconds. E-04 reports first committed objective at 27.21 seconds.",
+      "classification_source": "ABTI E-04 and E-05; issue register V887-04",
+      "classification_root_cause": "Initialization was delayed in this episode; the evidence does not determine whether inference scheduling, response time, validation, or another stage dominated.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack dispatch and attributable outcome evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Off Line in this run; prior register: all four games",
+      "evidence": "T-04 records 140 successful tactical requests. T-05 reports 139 recommendations and 45 changed CPU decisions, but zero physical dispatches and zero outcomes. This establishes decision influence without establishing execution or benefit.",
+      "source": "ABTI T-04 and T-05; issue register V889-05",
+      "root_cause": "Recommendation-to-dispatch and dispatch-to-outcome evidence is absent for this run; tactical benefit cannot be evaluated.",
+      "roadmap_milestone": "V8.8.8",
+      "target_version": "V8.8.8",
+      "investigation_priority": "high",
+      "investigation_question": "Do tactical recommendations lead to attributable physical actions and measurable outcomes, including bounded exploration when recommendations are fresh?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-04 records 140 successful tactical requests. T-05 reports 139 recommendations and 45 changed CPU decisions, but zero physical dispatches and zero outcomes. This establishes decision influence without establishing execution or benefit.",
+      "classification_source": "ABTI T-04 and T-05; issue register V889-05",
+      "classification_root_cause": "Recommendation-to-dispatch and dispatch-to-outcome evidence is absent for this run; tactical benefit cannot be evaluated.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "Inference lifecycle reconciliation has an unmatched request",
+      "category": "DEFECT",
+      "severity": "medium",
+      "affected_games": "Off Line",
+      "evidence": "R-07 reports five requests and four responses, with one request lacking a response or terminal state after the episode-end grace period; one trace event is cited at gameplay time 55.2 seconds. R-06 lacks lifecycle evidence and cannot further classify the request.",
+      "source": "ABTI R-07 and R-06; issue register V889-04",
+      "root_cause": "One inference request has no recorded response or terminal event; the evidence does not establish whether the request was cancelled, lost, or left pending.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "medium",
+      "investigation_question": "What terminal state should have been recorded for the unmatched inference request, and where was that lifecycle event lost?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "R-07 reports five requests and four responses, with one request lacking a response or terminal state after the episode-end grace period; one trace event is cited at gameplay time 55.2 seconds. R-06 lacks lifecycle evidence and cannot further classify the request.",
+      "classification_source": "ABTI R-07 and R-06; issue register V889-04",
+      "classification_root_cause": "One inference request has no recorded response or terminal event; the evidence does not establish whether the request was cancelled, lost, or left pending.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-01",
+      "title": "Stagnation-driven trial cancellation remains a previously observed issue",
+      "category": "DEFECT",
+      "severity": "critical",
+      "affected_games": "All four games in prior evidence; this run: Off Line",
+      "evidence": "F9-05 reports 257 trial events and no malformed records, but does not report action cancellation causes. R-13 shows zero cancellation among 35 terminal executions; only 35 of 39 started executions are terminal. The supplied run does not establish recurrence or resolution of the previously observed stagnation-driven cancellations.",
+      "source": "data/experiments/V10.2/20261207_0634/episodes/20261207_0634_r01_01_off_line_off_line/trace.jsonl: learning.action_trial start/end events; ABTI R-07 in the supplied evidence; harnesses/cpu/adaptive_explorer.py::_select_from_assessment; docs/roadmap.md V8.8.9 scope and validation status.",
+      "root_cause": "Stagnation recovery still becomes a trial interruption after the minimum evidence interval: _select_from_assessment sets recovering when stagnation persists without recent positive progress and assigns sustained_stagnation as the interrupt reason. This means the implementation allows a short observation window, then still cancels the trial; the observed repeated cancellations confirm the reported behavior has not stopped. The four unclosed execution outcomes remain unexplained from this artifact.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "medium",
+      "investigation_question": "Do the four started executions without terminal records resolve normally, and does fresh gameplay confirm that stagnation no longer repeatedly cancels CPU action trials?",
+      "functions": [
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "F9-05 reports 257 trial events and no malformed records, but does not report action cancellation causes. R-13 shows zero cancellation among 35 terminal executions; only 35 of 39 started executions are terminal. The supplied run does not establish recurrence or resolution of the previously observed stagnation-driven cancellations.",
+      "classification_source": "ABTI F9-05 and R-13; issue register V889-01",
+      "classification_root_cause": "Not established in this run; the prior register attributes historical repeated cancellations to stagnation-driven trial endings.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In the V10.2 Off Line trace, 257 action-trial events comprise 129 starts, 89 maximum-duration completions, and 33 ended trials. Twelve ended explicitly with interruption_reason=termination_reason=sustained_stagnation; these are repeated stagnation cancellations in this fresh run. Representative records show the trigger after about 0.81 seconds, despite the configured 0.8-second evidence window. Separately, R-07 reports one unmatched inference request (ID 70d04428c1854b3bb9d015ad84f79e06); the supplied evidence does not establish its terminal outcome. The referenced four nonterminal execution records cannot be reconciled from the available focused evidence.",
+      "confidence": "High that stagnation cancellation recurred in Off Line (12 explicit trace endings); low on the four outstanding execution outcomes because their relevant terminal evidence is unavailable.",
+      "correction": "For the observed repeated-cancellation behavior, change trial arbitration so reaching sustained stagnation after the evidence window does not itself terminate the active CPU trial; reserve interruption for independently evidenced conditions such as rejection, objective regression, target loss, threat, objective change, or maximum duration. Preserve stagnation as a selection/recovery signal without treating it as standalone cancellation. Separately, emit or retain a terminal outcome for every started execution/request so the four unmatched records can be classified. These are proposals only; no files or persistent register were changed.",
+      "test": "Focused trace check: count every learning.action_trial start and match it by trial_id to a terminal event; group endings by interruption_reason and verify zero sustained_stagnation endings across a fresh gameplay run. Reconcile all started executions and inference requests against completion/cancellation/rejection terminals, including the four previously unmatched IDs.",
+      "acceptance": "In a fresh Off Line run with enough sustained-stagnation opportunities, no trial is ended solely for sustained_stagnation; other justified cancellation reasons remain recorded. Every started execution and request receives a terminal record, with zero unmatched starts. For a claim covering all four games, repeat the same check on each game; current evidence covers Off Line only.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F7",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "Fresh trace evidence confirms repeated stagnation cancellations in Off Line, so the behavior is not resolved. The authoritative roadmap describes related V8.8.9 work but does not establish a supported association for this issue's V10.2 investigation; no candidate roadmap associations were supplied, so the milestone and target remain Unresolved. Severity is reduced from critical to high because the present trace confirms recurrence in one game, not all four or a quantified cross-game progression blocker."
+      },
+      "uncertainties": "The investigation question is only partly answered. Trial cancellations are directly confirmed, but the four started executions without terminal records were not individually identified or shown to resolve normally. No gameplay was run, as requested; evidence is from the retained fresh Off Line artifact only. The persistent issue register remains unchanged.",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

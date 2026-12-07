@@ -1,0 +1,177 @@
+{
+  "benchmark": "20261207_0608",
+  "issues": [
+    {
+      "issue_id": "B-01",
+      "title": "Benchmark configuration does not match the standard profile",
+      "category": "DEFECT",
+      "severity": "medium",
+      "affected_games": "Off Line",
+      "evidence": "Check B-01 fails because the run includes only Off Line, while the expected profile contains four games. It is a 60-second custom subset, so its score and comparison with the V10.2 reference do not establish standard benchmark performance.",
+      "source": "Run 20261207_0608, check B-01; supplied roadmap benchmark requirements",
+      "root_cause": "The run configuration does not match the declared four-game benchmark profile.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Was this subset intentionally configured, and what profile was it intended to validate?",
+      "functions": [
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Check B-01 fails because the run includes only Off Line, while the expected profile contains four games. It is a 60-second custom subset, so its score and comparison with the V10.2 reference do not establish standard benchmark performance.",
+      "classification_source": "Run 20261207_0608, check B-01; supplied roadmap benchmark requirements",
+      "classification_root_cause": "The run configuration does not match the declared four-game benchmark profile.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-01",
+      "title": "Spatial model lacks input-grounded player identity evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Off Line; prior V10 evidence covered the four-game suite",
+      "evidence": "S-02 reports zero confirmed identity observations despite 264 physical input events. It says visual role guesses remain unverified. The supplied roadmap records the same unresolved limitation for V10: no player tracks or navigation paths were produced. S-01 confirms update timing and observation provenance only, not visual accuracy.",
+      "source": "Run 20261207_0608, checks S-01 and S-02; supplied roadmap V10 status",
+      "root_cause": "The supplied evidence does not establish reliable association between the controlled player and observed entities.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Can annotated visual fixtures and gameplay traces establish accurate, input-grounded player identity and tracking?",
+      "functions": [
+        "F2",
+        "F3"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "S-02 reports zero confirmed identity observations despite 264 physical input events. It says visual role guesses remain unverified. The supplied roadmap records the same unresolved limitation for V10: no player tracks or navigation paths were produced. S-01 confirms update timing and observation provenance only, not visual accuracy.",
+      "classification_source": "Run 20261207_0608, checks S-01 and S-02; supplied roadmap V10 status",
+      "classification_root_cause": "The supplied evidence does not establish reliable association between the controlled player and observed entities.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Objective indicators lack measured values and downstream reward evidence",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Off Line; prior issue covered all four games",
+      "evidence": "V82-01 reports zero indicator discoveries, and V82-02 through V82-10 report no measurements, reward events, attribution, learning updates, or alignment pairs. The issue register records the same unresolved indicator-to-measurement-and-reward chain as V889-03; the current run does not establish whether the earlier code corrections were exercised successfully.",
+      "source": "Run 20261207_0608, checks V82-01 through V82-10; supplied issue register V889-03",
+      "root_cause": "The run produced no objective-indicator evidence to validate extraction, attribution, or learning end to end.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Were indicators discovered and registered, and if not, which stage prevented measurements and attributed rewards from being emitted?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "V82-01 reports zero indicator discoveries, and V82-02 through V82-10 report no measurements, reward events, attribution, learning updates, or alignment pairs. The issue register records the same unresolved indicator-to-measurement-and-reward chain as V889-03; the current run does not establish whether the earlier code corrections were exercised successfully.",
+      "classification_source": "Run 20261207_0608, checks V82-01 through V82-10; supplied issue register V889-03",
+      "classification_root_cause": "The run produced no objective-indicator evidence to validate extraction, attribution, or learning end to end.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization remains slow",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "Off Line; prior evidence covered all four games",
+      "evidence": "E-05 reports an objective request delay of 10.03 seconds, validated objective delay of 27.61 seconds, and actionable guidance delay of 27.61 seconds, exceeding the supplied 2-, 15-, and 20-second targets. The register records this initialization issue as V887-04.",
+      "source": "Run 20261207_0608, check E-05; supplied issue register V887-04",
+      "root_cause": "Actionable objective and guidance are not established within the recorded timing targets.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which initialization stages account for the delay, and does it recur across compatible four-game runs?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-05 reports an objective request delay of 10.03 seconds, validated objective delay of 27.61 seconds, and actionable guidance delay of 27.61 seconds, exceeding the supplied 2-, 15-, and 20-second targets. The register records this initialization issue as V887-04.",
+      "classification_source": "Run 20261207_0608, check E-05; supplied issue register V887-04",
+      "classification_root_cause": "Actionable objective and guidance are not established within the recorded timing targets.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations have no attributed dispatch or outcome evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Off Line; prior issue covered all four games",
+      "evidence": "T-05 reports 139 recommendations, 42 changed CPU decisions, but zero dispatched recommendations and zero attributed outcomes. T-04 reports 141/141 successful requests and capture-to-arbitration p95 of 0.806 seconds, so request completion does not establish gameplay effect. The register tracks missing tactical outcome evidence as V889-05.",
+      "source": "Run 20261207_0608, checks T-04 and T-05; supplied issue register V889-05",
+      "root_cause": "The trace does not establish that tactical selections reached physical dispatch or produced attributable outcomes.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Why were selected tactical recommendations not dispatched, and can a later trace connect recommendation, dispatch, and outcome?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9",
+        "V8.7",
+        "V8.8.8"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 reports 139 recommendations, 42 changed CPU decisions, but zero dispatched recommendations and zero attributed outcomes. T-04 reports 141/141 successful requests and capture-to-arbitration p95 of 0.806 seconds, so request completion does not establish gameplay effect. The register tracks missing tactical outcome evidence as V889-05.",
+      "classification_source": "Run 20261207_0608, checks T-04 and T-05; supplied issue register V889-05",
+      "classification_root_cause": "The trace does not establish that tactical selections reached physical dispatch or produced attributable outcomes.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "Lifecycle telemetry remains incomplete for recorded decisions",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Off Line",
+      "evidence": "R-11 reports zero lifecycle samples across 298 decisions. E-01 and E-02 also lack evidence to assess lifecycle uncertainty or recovery exhaustion. The supplied register identifies incomplete lifecycle and action-accounting evidence under V889-04; current R-12 action accounting passes, but that does not fill the lifecycle telemetry gap.",
+      "source": "Run 20261207_0608, checks R-11, R-12, E-01, and E-02; supplied issue register V889-04",
+      "root_cause": "Lifecycle state evidence is absent from the decisions assessed by ABTI.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Why are lifecycle samples absent, and can a compatible run provide state coverage across decisions?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "R-11 reports zero lifecycle samples across 298 decisions. E-01 and E-02 also lack evidence to assess lifecycle uncertainty or recovery exhaustion. The supplied register identifies incomplete lifecycle and action-accounting evidence under V889-04; current R-12 action accounting passes, but that does not fill the lifecycle telemetry gap.",
+      "classification_source": "Run 20261207_0608, checks R-11, R-12, E-01, and E-02; supplied issue register V889-04",
+      "classification_root_cause": "Lifecycle state evidence is absent from the decisions assessed by ABTI.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}
