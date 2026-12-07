@@ -10,6 +10,7 @@
 - Artifact profile: `lean`
 - Model: `gpt-6-luna` / `medium`; backend `codex_cli`
 - Source revision: `93d4b2071ceab1a497c2e496e3dddee0e632042e`
+- Tactical inference: enabled; model `Qwen/Qwen3.5-4B`; backend `http_chat`; precision `bfloat16`; thinking `off`; timeout=2.5s; TTL=2.0s; response `structured`; warm-up `pending`
 
 ## Scores
 

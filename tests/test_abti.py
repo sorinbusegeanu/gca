@@ -1288,7 +1288,9 @@ def test_abti_benchmark_report_includes_artifacts_tactical_and_request_counts():
             "strategic_request_outcomes": {"objective_understanding": {"completed": 1}}}},
         "benchmark": {"config": {"benchmark_version": "V8.8.3", "tactical_vlm": {
                 "enabled": True, "server_ownership": "managed_local",
-                "warmup": {"status": "complete"}, "model": "Qwen/Qwen3.5-0.8B"}},
+                "warmup": {"status": "complete"}, "model": "Qwen/Qwen3.5-0.8B",
+                "backend": "http_chat", "precision": "bfloat16", "thinking": "off",
+                "timeout_s": 2.5, "recommendation_ttl_s": 2.0, "response_mode": "structured"}},
             "games": {}, "metrics": {}, "aggregate_score": .1, "scoring_coverage": .25,
             "hybrid_metrics": {"tactical_vlm": {"requests": 1, "valid": 1, "latency_s": {},
                 "recommendation_age_s": {}, "accepted": 1, "selected": 1,
@@ -1311,7 +1313,8 @@ def test_abti_benchmark_report_includes_artifacts_tactical_and_request_counts():
         "inference_frequency_hz": {"all_model_requests": .4,
             "strategic_requests": .2, "tactical_submitted": .2, "tactical_successful": .1}}]
     report = analysis._benchmark_report(data)
-    for term in ("Qwen/Qwen3.5-0.8B", "objective_understanding", "0.001 MiB", "0.01 s",
+    for term in ("Qwen/Qwen3.5-0.8B", "Tactical inference", "http_chat", "bfloat16",
+                 "timeout=2.5s", "TTL=2.0s", "structured", "objective_understanding", "0.001 MiB", "0.01 s",
                  "19.4", "20.1", "entities", "0.1", "CPU decisions changed",
                  "insufficient_evidence", "capture_to_arbitration_s", "positive"):
         assert term in report

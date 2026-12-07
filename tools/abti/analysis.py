@@ -945,6 +945,29 @@ def _benchmark_report(data: dict[str, Any]) -> str:
         f"- Model: `{config.get('model')}` / `{config.get('reasoning_effort') or config.get('model_thinking')}`; backend `{config.get('backend')}`",
         f"- Source revision: `{config.get('source_revision') or 'N/A'}`", "", "## Scores", "",
         "| Game | Status | Raw | Normalized | Duration (s) | Model calls | Errors | Timeouts |", "|---|---|---:|---:|---:|---:|---:|---:|"]
+    tactical = config.get("tactical_vlm") or config.get("tactical_model")
+    if isinstance(tactical, dict):
+        if tactical.get("enabled"):
+            warmup = tactical.get("warmup")
+            if isinstance(warmup, dict):
+                warmup = warmup.get("status", "unknown")
+            elif warmup is None:
+                warmup = "not recorded"
+            details = [
+                f"model `{tactical.get('model', 'N/A')}`",
+                f"backend `{tactical.get('backend', 'N/A')}`",
+                f"precision `{tactical.get('precision', 'N/A')}`",
+                f"thinking `{tactical.get('thinking', 'N/A')}`",
+                f"timeout={tactical.get('timeout_s', 'N/A')}s",
+                f"TTL={tactical.get('recommendation_ttl_s', 'N/A')}s",
+                f"response `{tactical.get('response_mode', 'N/A')}`",
+                f"warm-up `{warmup}`",
+            ]
+            lines.insert(lines.index("## Scores") - 1,
+                         "- Tactical inference: enabled; " + "; ".join(details))
+        else:
+            lines.insert(lines.index("## Scores") - 1,
+                         "- Tactical inference: disabled")
     for game in (config.get("games") or OFFICIAL_GAME_ORDER):
         row = benchmark["games"].get(game,{})
         lines.append(f"| {game} | {row.get('status','missing')} | {row.get('raw_score','N/A')} | {row.get('normalized_score','N/A')} | {row.get('duration_s','N/A')} | {row.get('model_calls','N/A')} | {row.get('execution_errors',0)} | {row.get('decision_timeouts',0)} |")
