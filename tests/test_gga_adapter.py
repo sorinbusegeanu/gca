@@ -347,13 +347,16 @@ def test_adapter_trace_records_official_input_teardown(tmp_path, monkeypatch):
     adapter.close()
 
 
-def test_agent_sigterm_persists_trace_before_slow_adapter_cleanup():
+def test_agent_sigterm_terminalizes_pending_requests_before_trace_flush():
     import signal
     from agents.gga_adapter import Agent
 
     events = []
 
     class Adapter:
+        def terminalize_pending_inference(self):
+            events.append(("terminal", None))
+
         def _close_trace(self, *, timeout_s):
             events.append(("flush", timeout_s))
 
@@ -365,7 +368,46 @@ def test_agent_sigterm_persists_trace_before_slow_adapter_cleanup():
     agent._signal_handler_installed = False
     with pytest.raises(SystemExit):
         agent._handle_sigterm(signal.SIGTERM, None)
-    assert events == [("flush", 0.1), ("cleanup", None)]
+    assert events == [("terminal", None), ("flush", 0.1), ("cleanup", None)]
+
+
+def test_adapter_terminalizes_only_unfinished_inference_before_exit():
+    from agents.gga_adapter import GGAAgentAdapter
+
+    class Loop:
+        def is_running(self):
+            return True
+
+        def call_soon_threadsafe(self, callback):
+            callback()
+
+    class PendingTask:
+        cancelled = False
+        def done(self):
+            return False
+        def cancel(self):
+            self.cancelled = True
+
+    class Harness:
+        metrics = {"inference_events": [
+            {"request_id": "done", "state": "completed"},
+            {"request_id": "pending", "state": "scheduled"},
+            {"request_id": "pending", "state": "submitted"},
+        ]}
+        _task = PendingTask()
+        def __init__(self):
+            self.marked = []
+        def _mark_inference_cancelled(self, request_id, reason):
+            self.marked.append((request_id, reason))
+
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    adapter.harness = Harness()
+    adapter.loop = SimpleNamespace(loop=Loop())
+    adapter.terminalize_pending_inference()
+
+    assert [request_id for request_id, _ in adapter.harness.marked] == ["pending"]
+    assert "expected episode end" in adapter.harness.marked[0][1]
+    assert adapter.harness._task.cancelled
 
 
 def test_lifecycle_observes_confirmed_official_key_dispatch(tmp_path):

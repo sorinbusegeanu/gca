@@ -22,6 +22,10 @@ from .visual import VisualPerformanceAssessor
 from .tracking import SEMANTIC_ROLES, SurvivalAssessor, VisualTrack
 
 
+DYNAMIC_CANDIDATE_PREFIXES = (
+    "click:", "approach:", "avoid:", "navigate:", "spatial-plan:")
+
+
 _OBJECTIVES = {
     "survival": ("survive", "survival", "avoid", "last as long", "health"),
     "collection": ("collect", "gather", "pick up", "coin", "item"),
@@ -789,7 +793,7 @@ class AdaptiveExplorer:
                 if len(self.candidates) >= self.config.max_actions:
                     removable = next((index for index in range(len(self.candidates)-1, -1, -1)
                         if str(self.candidates[index].get("_candidate_key", "")).startswith(
-                            ("click:", "approach:", "avoid:", "behavior:"))), None)
+                            (*DYNAMIC_CANDIDATE_PREFIXES, "behavior:"))), None)
                     if removable is None:
                         # Tactical proposals are registered before this fresh
                         # candidate rebuild. Preserve their bounded execution
@@ -860,8 +864,7 @@ class AdaptiveExplorer:
                 "movement", "obstacle", "execution", "outcome", "controls", "health", "indicators", "mechanics"}}
         self._context_dimensions["navigation"] = ("available" if navigation_direction else "unavailable")
         generated_dynamic = [row for row in self.candidates
-            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:",
-                "avoid:", "navigate:", "spatial-plan:"))]
+            if str(row.get("_candidate_key", "")).startswith(DYNAMIC_CANDIDATE_PREFIXES)]
         self.last_visual_candidate_diagnostics = {
             "episode_id": candidate_episode_id,
             "input_track_ids": input_track_ids[:32],
@@ -1534,7 +1537,7 @@ class AdaptiveExplorer:
             if removable is None:
                 removable = next((index for index in range(len(self.candidates)-1, -1, -1)
                     if str(self.candidates[index].get("_candidate_key", "")).startswith(
-                        ("click:", "approach:", "avoid:", "behavior:"))), None)
+                            (*DYNAMIC_CANDIDATE_PREFIXES, "behavior:"))), None)
             if removable is None:
                 # A validated tactical action is fresh, tied to the current
                 # observation and expires quickly. Preserve its dispatch path
@@ -1784,7 +1787,7 @@ class AdaptiveExplorer:
         # first-trial priority.
         entity_candidates = [index for index in eligible
             if str(self.candidates[index].get("_candidate_key", "")).startswith(
-                ("click:", "approach:", "avoid:", "navigate:")) and
+                DYNAMIC_CANDIDATE_PREFIXES) and
             self._action_id(index, self.candidates[index]) not in
                 self._physically_dispatched_candidate_ids]
         if entity_candidates:

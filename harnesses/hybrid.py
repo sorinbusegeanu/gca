@@ -35,6 +35,7 @@ from harnesses.actions import (ActionContract, ActionPlan, PLAYWRIGHT_KEYS,
                                normalize_key, validate_competition_actions)
 from harnesses.base import Decision, GameKnowledge, HarnessContext, HarnessObservation, KnowledgeFact
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
+from harnesses.cpu.adaptive_explorer import DYNAMIC_CANDIDATE_PREFIXES
 from harnesses.cpu.frames import VisualAlgorithmWorker, VisualFrame
 from harnesses.runtime import (ControllerProposal, StrategicGuidance,
                                StrategicProposal, StrategicRequest)
@@ -2728,14 +2729,18 @@ class HybridHarness:
         recent_outcomes = request_outcomes
         requests = (
             (candidates_due_objective, "objective_understanding", 9.0, "retry objective initialization after prior validation or inference failure"),
-            (indicator_due, "indicator_discovery", 8.0, "retry indicator discovery using current screenshot and extraction health"),
+            (indicator_due, "indicator_discovery",
+                20.0 if self._reward_discovery_attempts == 0 else 8.0,
+                "discover objective progress indicators before optional entity refinement"
+                    if self._reward_discovery_attempts == 0 else
+                    "retry indicator discovery using current screenshot and extraction health"),
             (strategy_due, "strategy_reassessment", 6.0, "strategy outcome needs reassessment"),
             (mechanics_due, "mechanics_discovery", 6.5 + min(1.0, unresolved_mechanics * .2), "unresolved mechanics affect action choice"),
             (rejection_due, "rejection_investigation", 5.5, "fresh rejection evidence needs attribution"),
             (lifecycle_due, "lifecycle_recovery", 5.0, "bounded lifecycle inspection while CPU continues"),
             (controller_due, "controller_development", 4.8, "repeated action sequence may benefit from a reusable controller"),
             (entity_due, "entity_discovery",
-                18.0 if player_definition_due or provisional_discovery_due else 7.5,
+                21.5 if player_definition_due or provisional_discovery_due else 7.5,
                 "provisional tracks need semantic enrichment" if provisional_discovery_due and
                     not player_definition_due else
                     "missing player definition" if player_definition_due else
@@ -3900,7 +3905,7 @@ class HybridHarness:
             self._update_visual_entity_candidates(observation, scene_id,
                 visual_matches=current_visual_matches)
             dynamic_rows = [row for row in self.explorer.candidates
-                if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:", "navigate:"))]
+                if str(row.get("_candidate_key", "")).startswith(DYNAMIC_CANDIDATE_PREFIXES)]
             dynamic_by_key = {str(row.get("_candidate_key")): row for row in dynamic_rows}
             previous_dynamic = getattr(self, "_traced_dynamic_candidate_keys", set())
             added_dynamic = sorted(set(dynamic_by_key) - previous_dynamic)
@@ -4183,16 +4188,33 @@ class HybridHarness:
             source_elapsed = (max(0.0, observation.t - source_age)
                 if source_age is not None else observation.t)
             source_id = source_recognition.get("source_observation_id")
-            applied_to_current = bool(
-                lifecycle_decision.state == source_recognition.get("state") and
-                any(f"ocr:{source_recognition.get('state')}:{source_id}" in item
-                    for item in lifecycle_decision.evidence))
+            if source_recognition.get("evidence_type") == "numeric_indicator":
+                numeric_value = (source_recognition.get("numeric_indicator") or {}).get("value")
+                applied_to_current = bool(lifecycle_decision.state == "active" and
+                    any(f"source-grounded numeric indicator {numeric_value}" in item
+                        for item in lifecycle_decision.evidence))
+            else:
+                applied_to_current = bool(
+                    lifecycle_decision.state == source_recognition.get("state") and
+                    any(f"ocr:{source_recognition.get('state')}:{source_id}" in item
+                        for item in lifecycle_decision.evidence))
             source_event = {**source_recognition,
                 "recognition_method": "local_ocr",
                 "applied_to_current_state": applied_to_current,
                 "current_observation_id": observation.observation_id,
                 "current_state": lifecycle_decision.state,
                 "source_age_at_processing_s": source_age}
+            if source_recognition.get("evidence_type") == "numeric_indicator":
+                source_event["lifecycle_assessment_evidence"] = list(
+                    lifecycle_decision.evidence[-4:])
+            source_screenshot = source_event.get("source_screenshot")
+            if writer is not None and source_screenshot:
+                source_path = Path(source_screenshot)
+                if source_path.is_file():
+                    try:
+                        source_event["source_screenshot"] = writer.archive_screenshot(source_path)
+                    except OSError:
+                        logger.debug("could not retain lifecycle OCR source frame: %s", source_path)
             self.metrics.setdefault("lifecycle_source_recognitions", []).append(source_event)
             if writer is not None:
                 writer.emit("lifecycle.source_recognition", source_event,
@@ -7656,7 +7678,7 @@ class HybridHarness:
         player_velocity = (player_entity.get("velocity") if player_entity else None)
         candidate_keys_before = {
             str(row.get("_candidate_key", "")) for row in self.explorer.candidates
-            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:", "avoid:", "navigate:"))
+            if str(row.get("_candidate_key", "")).startswith(DYNAMIC_CANDIDATE_PREFIXES)
         }
         self.explorer.update_visual_candidates(entities, player_position=player,
             player_velocity=player_velocity,
@@ -7691,8 +7713,7 @@ class HybridHarness:
             spatial_control=bool(getattr(self.capabilities,
                 "spatial_control_primitives", False)))
         dynamic_candidates = [row for row in self.explorer.candidates
-            if str(row.get("_candidate_key", "")).startswith(("click:", "approach:",
-                "avoid:", "navigate:", "spatial-plan:"))]
+            if str(row.get("_candidate_key", "")).startswith(DYNAMIC_CANDIDATE_PREFIXES)]
         dynamic_keys = {str(row.get("_candidate_key")) for row in dynamic_candidates}
         writer = getattr(self, "trace_writer", None)
         if self.capabilities.dynamic_cpu_candidates and writer is not None:
@@ -9766,17 +9787,21 @@ class HybridHarness:
                                   "observation_id": request.observation_id}, critical=True)
             raise
         except asyncio.CancelledError:
-            cancelled_event = {
-                "request_id": request.request_id, "observation_id": request.observation_id,
-                "state": "cancelled", "latency_s": max(0.0, time.monotonic() - started),
-                "error": "strategic request task cancelled",
-            }
-            self.metrics.setdefault("model_response_events", []).append(cancelled_event)
-            if trace_writer is not None:
-                trace_writer.append_artifact_jsonl("model_responses.jsonl", cancelled_event)
-                trace_writer.emit("model.response", cancelled_event, elapsed_s=observation.t,
-                    correlations={"request_id": request.request_id,
-                                  "observation_id": request.observation_id}, critical=True)
+            already_terminal = any(event.get("request_id") == request.request_id and
+                event.get("state") in {"completed", "parsing_failed", "timed_out", "failed", "cancelled"}
+                for event in self.metrics.get("inference_events", ()))
+            if not already_terminal:
+                cancelled_event = {
+                    "request_id": request.request_id, "observation_id": request.observation_id,
+                    "state": "cancelled", "latency_s": max(0.0, time.monotonic() - started),
+                    "error": "strategic request task cancelled",
+                }
+                self.metrics.setdefault("model_response_events", []).append(cancelled_event)
+                if trace_writer is not None:
+                    trace_writer.append_artifact_jsonl("model_responses.jsonl", cancelled_event)
+                    trace_writer.emit("model.response", cancelled_event, elapsed_s=observation.t,
+                        correlations={"request_id": request.request_id,
+                                      "observation_id": request.observation_id}, critical=True)
             raise
         except Exception as exc:
             failed_event = {

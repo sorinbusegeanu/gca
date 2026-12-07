@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import json
 import re
 import shutil
 import subprocess
@@ -586,8 +587,11 @@ def _numeric_indicator_from_frame(source: Image.Image, executable: str):
         # Separate hue bands prevent the dominant game background from joining
         # colored text into one giant component. Achromatic HUDs remain covered
         # by the labeled fast/full-frame OCR paths.
-        for hue_start in range(0, 180, 15):
-            mask = cv2.inRange(hsv, (hue_start, 65, 70), (min(179, hue_start + 14), 255, 255))
+        # Broad adjacent hue bands keep antialiased glyphs connected. Fifteen
+        # degree bins split small score digits into fragments that Tesseract
+        # could not recognize, especially when the hue varied at the edges.
+        for hue_start in range(0, 180, 30):
+            mask = cv2.inRange(hsv, (hue_start, 65, 70), (min(179, hue_start + 29), 255, 255))
             count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
             for x, y, w, h, area in stats[1:count]:
                 ratio = float(w) / max(1, h)
@@ -808,7 +812,12 @@ class VisualLifecycleManager:
     # observation periods. A slightly wider window is safe because the caller
     # also requires a same-scene, same-episode frame with a near-identical
     # perceptual hash before applying a result.
-    OCR_CURRENT_MAX_AGE_S = 0.75
+    # Tesseract's full-frame and source-glyph scans can finish about 0.8 s
+    # after capture at the official four-frame observation cadence. Results
+    # remain constrained by the two-second retention limit, frame ordering,
+    # episode/scene identity, and the source/current perceptual-hash check.
+    OCR_CURRENT_MAX_AGE_S = 1.5
+    POST_DISPATCH_GAMEPLAY_EVIDENCE_S = 8.0
     OCR_STARTUP_WINDOW_S = 5.0
     OCR_STARTUP_INTERVAL_S = 0.20
     OCR_UNRESOLVED_INTERVAL_S = 0.35
@@ -839,6 +848,7 @@ class VisualLifecycleManager:
         self._failed_attempts = 0
         self._last_dispatch_monotonic_s = None
         self._last_dispatch_game_time_s = None
+        self._last_dispatch_frame_id = None
         self._last_failed_t = None
         self._awaiting_transition = False
         self._last_dispatch_t: float | None = None
@@ -860,6 +870,12 @@ class VisualLifecycleManager:
         self._baseline_pause_decisions = 0
         self._gameplay_activity_last_dispatch_s: float | None = None
         self._gameplay_activity_dispatches: dict[str, dict[str, Any]] = {}
+        # Keep a bounded history instead of only the most recent event per key.
+        # OCR may finish after a newer input has been sent; that later input
+        # must not erase proof that the source screenshot followed an earlier
+        # confirmed dispatch.
+        self._gameplay_dispatch_history: deque[dict[str, Any]] = deque(maxlen=256)
+        self._numeric_indicator_history: deque[dict[str, Any]] = deque(maxlen=8)
         self._lifecycle_start_reference_hash: str | None = None
         self._lifecycle_start_reference_capture_s: float | None = None
         self._lifecycle_start_episode_id: str | None = None
@@ -896,6 +912,7 @@ class VisualLifecycleManager:
         self._failed_attempts = 0
         self._last_dispatch_monotonic_s = None
         self._last_dispatch_game_time_s = None
+        self._last_dispatch_frame_id = None
         self._last_failed_t = None
         self._awaiting_transition = False
         self._last_dispatch_t = None
@@ -917,6 +934,8 @@ class VisualLifecycleManager:
         self._baseline_pause_decisions = 0
         self._gameplay_activity_last_dispatch_s = None
         self._gameplay_activity_dispatches.clear()
+        self._gameplay_dispatch_history.clear()
+        self._numeric_indicator_history.clear()
         self._lifecycle_start_reference_hash = None
         self._lifecycle_start_reference_capture_s = None
         self._lifecycle_start_episode_id = None
@@ -1059,10 +1078,10 @@ class VisualLifecycleManager:
         program = self._recovery_program
         if program is None:
             return
-        capture, capture_uncertain, _ = self._capture_metadata(observation)
+        capture, capture_uncertain, frame_id = self._capture_metadata(observation)
         public_info = getattr(observation, "public_info", None)
         official_frame_order = bool(
-            getattr(observation, "frame_number", None) is not None and
+            frame_id is not None and
             isinstance(public_info, dict) and float(public_info.get("fps") or 0) > 0 and
             isinstance(observation.t, (int, float)) and math.isfinite(float(observation.t)))
         for event in _dispatch_events(observation):
@@ -1117,7 +1136,7 @@ class VisualLifecycleManager:
         capture, capture_uncertain, _ = self._capture_metadata(observation)
         public_info = getattr(observation, "public_info", None)
         official_frame_order = bool(
-            getattr(observation, "frame_number", None) is not None and
+            self._capture_metadata(observation)[2] is not None and
             isinstance(public_info, dict) and float(public_info.get("fps") or 0) > 0 and
             isinstance(observation.t, (int, float)) and math.isfinite(float(observation.t)))
         # GGA frame/game-clock ordering is authoritative even when host capture
@@ -1151,6 +1170,11 @@ class VisualLifecycleManager:
             self._awaiting_transition = True
             self._last_dispatch_monotonic_s = matched.get("input_dispatch_monotonic_s")
             self._last_dispatch_game_time_s = matched.get("input_dispatch_game_time_s")
+            try:
+                self._last_dispatch_frame_id = int(str(
+                    matched.get("source_observation_id", "")).rsplit(":", 1)[1])
+            except (IndexError, TypeError, ValueError):
+                self._last_dispatch_frame_id = None
             capture, _, _ = self._capture_metadata(observation)
             dispatch = self._last_dispatch_monotonic_s
             self._last_dispatch_t = float(observation.t)
@@ -1244,31 +1268,99 @@ class VisualLifecycleManager:
         feature_scene = getattr(features, "source_scene_id", None) or scene_id
         public_info = getattr(observation, "public_info", None)
         official_frame_order = bool(
-            getattr(observation, "frame_number", None) is not None and
+            current_frame is not None and
             isinstance(public_info, dict) and float(public_info.get("fps") or 0) > 0 and
-            feature_frame_id is not None and feature_frame_id == current_frame and
             feature_episode == observation.episode_id and feature_scene == scene_id and
-            feature_capture is not None and math.isfinite(float(feature_capture)))
+            current_capture is not None and math.isfinite(float(current_capture)))
+        official_evidence_after_dispatch = bool(official_frame_order and
+            (self._last_dispatch_game_time_s is None or
+             observation.t >= self._last_dispatch_game_time_s))
         controls = {self._canonical(str(key)) for key in allowed_keys}
         lifecycle = {self._canonical(str(key)) for key in lifecycle_keys}
         instructions = str(public_instructions)
         ocr_source = self._text_source
         ocr_capture = ocr_source.captured_at_monotonic_s if ocr_source else None
+        numeric_source_value = (ocr_source.numeric_indicator
+            if ocr_source and isinstance(ocr_source.numeric_indicator, dict) else None)
+        if numeric_source_value is not None:
+            source_key = (ocr_source.observation_id or ocr_source.frame_id)
+            previous_key = (self._numeric_indicator_history[-1].get("source_key")
+                if self._numeric_indicator_history else None)
+            try:
+                numeric_value = float(str(numeric_source_value.get("value", "")).strip())
+            except (TypeError, ValueError):
+                numeric_value = None
+            region = numeric_source_value.get("region")
+            try:
+                normalized_region = tuple(float(item) for item in region)
+            except (TypeError, ValueError):
+                normalized_region = ()
+            if (source_key is not None and source_key != previous_key and
+                    numeric_value is not None and math.isfinite(numeric_value) and
+                    len(normalized_region) == 4 and
+                    ocr_source.episode_id == observation.episode_id and
+                    ocr_source.scene_id == scene_id):
+                self._numeric_indicator_history.append({
+                    "source_key": source_key, "value": numeric_value,
+                    "region": normalized_region,
+                    "capture_s": ocr_capture,
+                    "game_time_s": ocr_source.elapsed_gameplay_s,
+                    "episode_id": ocr_source.episode_id,
+                    "scene_id": ocr_source.scene_id,
+                })
         ocr_timestamp_valid = bool(ocr_source and ocr_source.observation_id and
             ocr_capture is not None and math.isfinite(float(ocr_capture)) and
             not ocr_source.capture_timestamp_uncertain and
             ocr_source.episode_id == observation.episode_id and
             ocr_source.scene_id == scene_id)
+        ocr_frame_age = float("inf")
+        ocr_frame_ordered = False
+        if (ocr_source and isinstance(current_frame, int) and isinstance(ocr_source.frame_id, int) and
+                isinstance(public_info, dict) and float(public_info.get("fps") or 0) > 0 and
+                ocr_source.episode_id == observation.episode_id and ocr_source.scene_id == scene_id):
+            fps = float(public_info["fps"])
+            frame_delta = current_frame - ocr_source.frame_id
+            ocr_frame_age = frame_delta / fps
+            dispatch_precedes_ocr = any(
+                record.get("episode_id") == ocr_source.episode_id and
+                record.get("scene_id") == ocr_source.scene_id and
+                ((isinstance(record.get("game_time_s"), (int, float)) and
+                  isinstance(ocr_source.elapsed_gameplay_s, (int, float)) and
+                  float(record["game_time_s"]) < float(ocr_source.elapsed_gameplay_s)) or
+                 (isinstance(record.get("timestamp_s"), (int, float)) and
+                  isinstance(ocr_capture, (int, float)) and
+                  float(record["timestamp_s"]) < float(ocr_capture)))
+                for record in self._gameplay_dispatch_history)
+            if not self._gameplay_dispatch_history:
+                dispatch_precedes_ocr = bool(
+                    self._last_dispatch_game_time_s is None or
+                    isinstance(ocr_source.elapsed_gameplay_s, (int, float)) and
+                    float(self._last_dispatch_game_time_s) <
+                        float(ocr_source.elapsed_gameplay_s) and
+                    (self._last_dispatch_frame_id is None or
+                     ocr_source.frame_id > self._last_dispatch_frame_id))
+            ocr_frame_ordered = bool(0 <= frame_delta and
+                ocr_frame_age <= self.OCR_CURRENT_MAX_AGE_S and
+                isinstance(ocr_source.elapsed_gameplay_s, (int, float)) and
+                float(ocr_source.elapsed_gameplay_s) <= float(observation.t) + .001 and
+                dispatch_precedes_ocr)
+        ocr_source_current = bool(ocr_timestamp_valid or ocr_frame_ordered)
         source_recognition = None
         if completed_ocr is not None:
             source_state = self.classify_text(completed_ocr.text)
             source_capture = completed_ocr.captured_at_monotonic_s
             source_is_current_episode = (completed_ocr.episode_id is None or
                                          completed_ocr.episode_id == observation.episode_id)
-            if (source_state is not None and source_capture is not None and
+            numeric_source = completed_ocr.numeric_indicator
+            if ((source_state is not None or isinstance(numeric_source, dict)) and
+                    source_capture is not None and
                     math.isfinite(float(source_capture)) and source_is_current_episode):
                 source_recognition = {
                     "state": source_state,
+                    "evidence_type": ("text_state" if source_state is not None else
+                                      "numeric_indicator"),
+                    "recognized_text_excerpt": str(completed_ocr.text)[:200],
+                    "numeric_indicator": numeric_source,
                     "source_observation_id": completed_ocr.observation_id,
                     "source_frame_id": completed_ocr.frame_id,
                     "source_capture_monotonic_s": float(source_capture),
@@ -1280,11 +1372,13 @@ class VisualLifecycleManager:
                 }
         # OCR can finish after a newer lifecycle input was dispatched. Its
         # classification remains diagnostic, but cannot verify that dispatch.
-        ocr_after_dispatch = (self._last_dispatch_monotonic_s is None or
-            ocr_timestamp_valid and ocr_capture >= self._last_dispatch_monotonic_s)
-        ocr_age = (float(current_capture) - float(ocr_capture)
+        ocr_after_dispatch = bool(ocr_source_current and (self._last_dispatch_monotonic_s is None or
+            ocr_frame_ordered or ocr_capture >= self._last_dispatch_monotonic_s))
+        ocr_age = (ocr_frame_age if ocr_frame_ordered else
+            float(current_capture) - float(ocr_capture)
             if current_capture is not None and ocr_capture is not None else float("inf"))
-        ocr_fresh_for_current = (ocr_timestamp_valid and not capture_uncertain and
+        ocr_fresh_for_current = (ocr_source_current and
+            (ocr_frame_ordered or not capture_uncertain) and
             0.0 <= ocr_age <= self.OCR_CURRENT_MAX_AGE_S)
         # Every OCR-derived lifecycle claim, including numeric gameplay HUD,
         # must satisfy the same source-frame, episode, scene, freshness and
@@ -1392,7 +1486,7 @@ class VisualLifecycleManager:
         # states commonly preserve the score display in an overlay.
         visual_blocks_active = bool(visual and visual.get("label") in {
             "overlay", "loading", "failure", "success", "recovery"})
-        active_hud = bool(ocr_source and ocr_timestamp_valid and ocr_after_dispatch and
+        active_hud = bool(ocr_source and ocr_source_current and ocr_after_dispatch and
                           ocr_fresh_for_current and ocr_source.full_frame_scan_complete and
                           self._text and _ACTIVE_HUD.search(self._text) and
                           not _START.search(self._text) and not _FAIL.search(self._text) and
@@ -1453,30 +1547,38 @@ class VisualLifecycleManager:
                 continue
             timestamp = float(timestamp)
             key = self._canonical(str(event.get("key", "")))
-            if kind in {"keydown", "key_down", "keyboarddown"} and key in allowed_game_controls:
+            if kind in {"keydown", "key_down", "keyboarddown"}:
                 identity = "key:" + key
-                self._gameplay_activity_dispatches[identity] = {
+                dispatch_record = {
                     "control": identity, "timestamp_s": timestamp,
+                    "game_time_s": event.get("input_dispatch_game_time_s"),
                     "episode_id": event_episode, "scene_id": event_scene,
                     "held_capable": True, "released_at_s": None}
-                self._gameplay_activity_last_dispatch_s = max(
-                    timestamp, self._gameplay_activity_last_dispatch_s or timestamp)
+                self._gameplay_dispatch_history.append(dict(dispatch_record))
+                if key in allowed_game_controls:
+                    self._gameplay_activity_dispatches[identity] = dispatch_record
+                    self._gameplay_activity_last_dispatch_s = max(
+                        timestamp, self._gameplay_activity_last_dispatch_s or timestamp)
             elif kind in {"keyup", "key_up", "keyboardup"}:
                 identity = "key:" + key
                 record = self._gameplay_activity_dispatches.get(identity)
                 if record and record["episode_id"] == event_episode and record["scene_id"] == event_scene:
                     record["released_at_s"] = timestamp
-            elif kind in {"mousedown", "mouse_down"} and allow_mouse:
+            elif kind in {"mousedown", "mouse_down"}:
                 number = event.get("button", event.get("button_name", "left"))
                 names = {0: "left", 1: "middle", 2: "right",
                          "0": "left", "1": "middle", "2": "right"}
                 identity = "button:" + str(names.get(number, number)).casefold()
-                self._gameplay_activity_dispatches[identity] = {
+                dispatch_record = {
                     "control": identity, "timestamp_s": timestamp,
+                    "game_time_s": event.get("input_dispatch_game_time_s"),
                     "episode_id": event_episode, "scene_id": event_scene,
                     "held_capable": True, "released_at_s": None}
-                self._gameplay_activity_last_dispatch_s = max(
-                    timestamp, self._gameplay_activity_last_dispatch_s or timestamp)
+                self._gameplay_dispatch_history.append(dict(dispatch_record))
+                if allow_mouse:
+                    self._gameplay_activity_dispatches[identity] = dispatch_record
+                    self._gameplay_activity_last_dispatch_s = max(
+                        timestamp, self._gameplay_activity_last_dispatch_s or timestamp)
             elif kind in {"mouseup", "mouse_up"}:
                 number = event.get("button", event.get("button_name", "left"))
                 names = {0: "left", 1: "middle", 2: "right",
@@ -1514,6 +1616,12 @@ class VisualLifecycleManager:
               record.get("control") in (held_keys | held_buttons)) or
              float(feature_capture) - float(record.get("released_at_s") or record["timestamp_s"]) <= 1.0)
             for record in self._gameplay_activity_dispatches.values()))
+        confirmed_transition_interval = bool(
+            self._last_dispatch_game_time_s is not None and ocr_frame_ordered and
+            ocr_source is not None and
+            isinstance(ocr_source.elapsed_gameplay_s, (int, float)) and
+            0.0 < float(ocr_source.elapsed_gameplay_s) -
+                float(self._last_dispatch_game_time_s) <= self.POST_DISPATCH_GAMEPLAY_EVIDENCE_S)
         numeric_indicator = (ocr_source.numeric_indicator if ocr_source and
             isinstance(ocr_source.numeric_indicator, dict) else None)
         numeric_region = numeric_indicator.get("region") if numeric_indicator else None
@@ -1562,17 +1670,69 @@ class VisualLifecycleManager:
             (motion_level >= baseline_motion + .08 or
              observed_difference >= baseline_difference + .02))
         numeric_supported_by_change = bool(numeric_region_valid and ocr_source and
-            ocr_source.full_frame_scan_complete and ocr_timestamp_valid and
+            ocr_source.full_frame_scan_complete and ocr_source_current and
             ocr_after_dispatch and ocr_fresh_for_current and feature_valid and
-            confirmed_input_interval and observed_difference >= .0015 and
+            (confirmed_input_interval or confirmed_transition_interval) and
+            observed_difference >= .0015 and
             observed_changed >= .01 and not text_state and
             not (visual and visual.get("label") in {
                 "title", "loading", "overlay", "failure", "success", "recovery"}))
         numeric_supported_by_signature = bool(numeric_region_valid and ocr_source and
-            ocr_source.full_frame_scan_complete and ocr_timestamp_valid and
+            ocr_source.full_frame_scan_complete and ocr_source_current and
             ocr_after_dispatch and ocr_fresh_for_current and visual and
             visual.get("label") == "active")
-        numeric_active_hud = numeric_supported_by_change or numeric_supported_by_signature
+        numeric_progress_rows = []
+        if numeric_region_valid and ocr_source is not None:
+            current_region = tuple(float(value) for value in numeric_region)
+            numeric_progress_rows = [row for row in self._numeric_indicator_history
+                if row.get("episode_id") == observation.episode_id and
+                   row.get("scene_id") == scene_id and
+                   all(abs(float(row["region"][index]) - current_region[index]) <= .02
+                       for index in range(4))][-3:]
+        numeric_progress_dispatch = bool(numeric_progress_rows and any(
+            record.get("episode_id") == observation.episode_id and
+            record.get("scene_id") == scene_id and
+            isinstance(record.get("game_time_s"), (int, float)) and
+            isinstance(numeric_progress_rows[0].get("game_time_s"), (int, float)) and
+            float(record["game_time_s"]) < float(numeric_progress_rows[0]["game_time_s"])
+            for record in self._gameplay_dispatch_history))
+        numeric_progress_current = bool(numeric_progress_rows and ocr_source and
+            numeric_progress_rows[-1].get("source_key") ==
+                (ocr_source.observation_id or ocr_source.frame_id))
+        numeric_progress = bool(
+            len(numeric_progress_rows) == 3 and ocr_source and
+            numeric_progress_current and
+            ocr_source.full_frame_scan_complete and ocr_source_current and
+            ocr_after_dispatch and ocr_fresh_for_current and
+            all(numeric_progress_rows[index + 1]["value"] > numeric_progress_rows[index]["value"]
+                for index in range(2)) and
+            numeric_progress_rows[-1].get("capture_s") is not None and
+            numeric_progress_rows[0].get("capture_s") is not None and
+            float(numeric_progress_rows[-1]["capture_s"]) -
+                float(numeric_progress_rows[0]["capture_s"]) <= 3.0 and
+            numeric_progress_dispatch and not text_state and
+            not (visual and visual.get("label") in {
+                "title", "loading", "overlay", "failure", "success", "recovery"}))
+        numeric_active_hud = (numeric_supported_by_change or
+            numeric_supported_by_signature or numeric_progress)
+        if numeric_indicator:
+            evidence.append("numeric_hud_gate=" + json.dumps({
+                "region_valid": numeric_region_valid,
+                "source_current": ocr_source_current,
+                "official_frame_order": official_frame_order,
+                "official_after_dispatch": official_evidence_after_dispatch,
+                "post_dispatch": ocr_after_dispatch,
+                "fresh": ocr_fresh_for_current,
+                "full_scan": bool(ocr_source and ocr_source.full_frame_scan_complete),
+                "recent_increasing_samples": len(numeric_progress_rows),
+                "current_sample_matches": numeric_progress_current,
+                "prior_dispatch": numeric_progress_dispatch,
+                "text_state": text_state,
+                "visual_state": visual.get("label") if visual else None,
+                "changed_fraction": round(float(getattr(features, "changed_fraction", 0) or 0), 4),
+                "difference": round(float(getattr(features, "difference", 0) or 0), 4),
+                "active": numeric_active_hud,
+            }, separators=(",", ":")))
         explicit_title = bool(text_state == "title" or
             (visual is not None and visual.get("label") == "title"))
         public_start_instruction = bool(_KEY_START.search(instructions))
@@ -1679,18 +1839,19 @@ class VisualLifecycleManager:
                 evidence.append("specific title signature outranked numeric gameplay HUD")
             else:
                 state = "active"
-                state_evidence_capture = ocr_capture
-                state_evidence_uncertain = not ocr_timestamp_valid
+                state_evidence_capture = ocr_capture if ocr_timestamp_valid else None
+                state_evidence_uncertain = not ocr_source_current
                 state_evidence_id = ocr_source.observation_id
                 state_evidence_confidence = .82
                 evidence.append(f"fresh gameplay HUD text:{self._text_source.observation_id if self._text_source else 'unknown'}")
         if numeric_active_hud and not active_hud:
             state = "active"
-            state_evidence_capture = ocr_capture
-            state_evidence_uncertain = not ocr_timestamp_valid
+            state_evidence_capture = ocr_capture if ocr_timestamp_valid else None
+            state_evidence_uncertain = not ocr_source_current
             state_evidence_id = ocr_source.observation_id
             state_evidence_confidence = .8
             support = ("active visual signature" if numeric_supported_by_signature else
+                       "repeated increasing source-grounded indicator" if numeric_progress else
                        "observed post-input visual change")
             evidence.append(f"source-grounded numeric indicator {numeric_indicator.get('value')} at "
                 f"region={tuple(round(float(value), 4) for value in numeric_region)} supported by {support}")
@@ -1702,9 +1863,6 @@ class VisualLifecycleManager:
             event.get("input_dispatch_monotonic_s") is not None and
             event["input_dispatch_monotonic_s"] > pending_capture for event in _dispatch_events(observation)))
         positive_capture = current_capture
-        official_evidence_after_dispatch = bool(official_frame_order and
-            (self._last_dispatch_game_time_s is None or
-             observation.t >= self._last_dispatch_game_time_s))
         positive_is_current = (official_evidence_after_dispatch or
             (not capture_uncertain and
              (self._last_dispatch_monotonic_s is None or positive_capture is not None and
@@ -1899,6 +2057,7 @@ class VisualLifecycleManager:
                     max(0.0, float(observation.t) - float(self._last_dispatch_game_time_s)))
             self._last_dispatch_monotonic_s = None
             self._last_dispatch_game_time_s = None
+            self._last_dispatch_frame_id = None
             self._pending_action = None
             self._failed_attempts = 0
             self._last_failed_t = None

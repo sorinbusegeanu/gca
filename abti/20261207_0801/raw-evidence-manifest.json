@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "run_id": "20261207_0801",
+  "source_directory": "data/experiments/V10.2/20261207_0801",
+  "destination_directory": "abti/20261207_0801",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "20261207_0801_r01_01_off_line_off_line"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 7932,
+      "sha256": "c94d7d19ee32115cc7596b58cff6ad6fda16d5f99c7184f6aa56573431a86cf2",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 38045,
+      "sha256": "9a2f3830fb18e814f16ee66e5dc92d725479cc938c592b8ad94af54727d92c9a",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261207_0801_r01_01_off_line_off_line/trace.jsonl",
+      "size_bytes": 9907957,
+      "sha256": "3a9a2082377553fc8d4e49957603c649346d1735282591ad6953a51e95f4ca2d",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261207_0801_r01_01_off_line_off_line/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261207_0801_r01_01_off_line_off_line/trace_metrics.json",
+      "size_bytes": 1397796,
+      "sha256": "f3205be3bd6519eb1b1f533966ac6e1cdeb42cd3c9f38c850f3cdba133a8f6b7",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261207_0801_r01_01_off_line_off_line/trace_metrics.json.gz"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

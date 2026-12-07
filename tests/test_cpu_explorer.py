@@ -1056,6 +1056,11 @@ def test_v102_cpu_adds_short_horizon_multi_threat_spatial_candidate():
     assert plan["_entity_semantic_role"] == "spatial_control"
     assert any(str(row.get("candidate_key", "")).startswith("spatial-plan:")
         for row in explorer.last_visual_candidate_diagnostics["generated"])
+    explorer.candidates = [explorer._base_candidates[0], plan]
+    selected, rationale = explorer._select(
+        "ctx|objective=survive|lifecycle=active", force_explore=False)
+    assert str(explorer.candidates[selected].get("_candidate_key", "")).startswith("spatial-plan:")
+    assert "entity-candidate coverage" in rationale
 
 
 def test_late_candidate_boundary_hook_runs_after_context_and_can_affect_selection(tmp_path: Path):

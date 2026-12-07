@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import shutil
 from types import SimpleNamespace
 import asyncio
 import time
@@ -249,6 +250,137 @@ def test_official_frame_order_confirms_current_active_signature_after_dispatch()
     assert manager.metrics["confirmed_lifecycle_dispatches"] == 1
     assert decision.state == "active"
     assert not decision.control_required
+
+
+def test_official_frame_order_accepts_fresh_post_dispatch_ocr_hud_with_uncertain_capture():
+    from harnesses.lifecycle import _OcrResult
+
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    source = replace(_observation(1, .2), frame_number=10,
+        captured_at_monotonic_s=100.0, capture_timestamp_uncertain=True,
+        visual_frame=SimpleNamespace(frame_id=10, captured_at_monotonic_s=100.0,
+            timestamp_uncertain=True), public_info={"fps": 20}, scene_id="scene")
+    manager.track_strategic_dispatch(source,
+        {"action": "press_key", "key": "Space", "duration": .05})
+    current = replace(_observation(2, .5), frame_number=11,
+        captured_at_monotonic_s=100.3, capture_timestamp_uncertain=True,
+        visual_frame=SimpleNamespace(frame_id=11, captured_at_monotonic_s=100.3,
+            timestamp_uncertain=True), public_info={"fps": 20}, scene_id="scene",
+        action_outcome=ActionOutcome(input_events=({
+            "event": "keydown", "key": "Space", "action": "press_key",
+            "source_observation_id": source.observation_id,
+            "input_dispatch_monotonic_s": 100.1,
+            "input_dispatch_game_time_s": .25,
+        },)))
+    manager._text = "Score: 25"
+    manager._text_source = _OcrResult("Score: 25", current.observation_id, 11,
+        100.3, True, .45, "scene", "abcd", "ep", "frame-11.jpg",
+        numeric_indicator={"value": 25, "region": (.1, .1, .2, .1)},
+        full_frame_scan_complete=True)
+    features = SimpleNamespace(source_frame_id=11,
+        source_capture_monotonic_s=100.3, source_timestamp_uncertain=True,
+        source_episode_id="ep", source_scene_id="scene", perceptual_hash="abcd",
+        difference=.03, changed_fraction=.04, motion_x=.2, motion_y=0.0)
+
+    decision = manager.observe(current, features=features, scene_id="scene",
+        allowed_keys=("Space",), lifecycle_keys=("Space",))
+
+    assert manager.metrics["confirmed_lifecycle_dispatches"] == 1
+    assert decision.state == "active"
+    assert any("fresh gameplay HUD" in item or "numeric indicator" in item
+               for item in decision.evidence)
+
+
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="optional OCR executable unavailable")
+def test_numeric_hud_recognition_finds_small_score_glyph_with_blue_object_distractors():
+    from harnesses.lifecycle import _numeric_indicator_from_frame
+
+    screenshot = Image.open(Path(__file__).parent / "fixtures/lifecycle/v10_2_off_line_active.png")
+    found = _numeric_indicator_from_frame(screenshot, shutil.which("tesseract"))
+
+    assert found is not None
+    assert found["value"] == "6"
+    x, y, width, height = found["region"]
+    assert x < .2 and y < .2
+    assert width < .1 and height < .1
+
+
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="optional OCR executable unavailable")
+def test_official_frame_order_recognizes_source_ocr_score_after_confirmed_input():
+    from harnesses.lifecycle import _OcrResult, _ocr_image
+
+    screenshot_path = Path(__file__).parent / "fixtures/lifecycle/v10_2_off_line_active.png"
+    ocr = _ocr_image(screenshot_path, shutil.which("tesseract"))
+    assert ocr.numeric_indicator is not None
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "title"
+    source = replace(_observation(1, .2), observation_id="ep:10", frame_number=10,
+        captured_at_monotonic_s=100.0, capture_timestamp_uncertain=True,
+        visual_frame=SimpleNamespace(frame_id=10, captured_at_monotonic_s=100.0,
+            timestamp_uncertain=True), public_info={"fps": 20}, scene_id="scene")
+    manager.track_strategic_dispatch(source,
+        {"action": "press_key", "key": "Space", "duration": .05})
+    current = replace(_observation(2, .25), observation_id="ep:11", frame_number=11,
+        captured_at_monotonic_s=100.3, capture_timestamp_uncertain=True,
+        visual_frame=SimpleNamespace(frame_id=11, captured_at_monotonic_s=100.3,
+            timestamp_uncertain=True), public_info={"fps": 20}, scene_id="scene",
+        action_outcome=ActionOutcome(input_events=({
+            "event": "keydown", "key": "Space", "action": "press_key",
+            "source_observation_id": source.observation_id,
+            "input_dispatch_monotonic_s": 100.1,
+            "input_dispatch_game_time_s": .25,
+        },)))
+    manager._text = str(ocr)
+    manager._text_source = _OcrResult(str(ocr), current.observation_id, 11,
+        100.3, True, .45, "scene", "abcd", "ep", str(screenshot_path),
+        numeric_indicator=ocr.numeric_indicator,
+        full_frame_scan_complete=ocr.full_frame_scan_complete)
+    features = SimpleNamespace(source_frame_id=11,
+        source_capture_monotonic_s=100.3, source_timestamp_uncertain=True,
+        source_episode_id="ep", source_scene_id="scene", perceptual_hash="abcd",
+        difference=.03, changed_fraction=.04, motion_x=.2, motion_y=0.0)
+
+    decision = manager.observe(current, features=features, scene_id="scene",
+        allowed_keys=("Space",), lifecycle_keys=("Space",))
+
+    assert manager.metrics["confirmed_lifecycle_dispatches"] == 1
+    assert decision.state == "active"
+    assert any("numeric indicator" in item for item in decision.evidence)
+    assert manager.metrics["recovery_latency_s"] == [.25]
+
+
+def test_numeric_hud_can_confirm_gameplay_after_transition_grace_expires():
+    """A delayed but fresh OCR result may arrive after the input grace window."""
+    from harnesses.lifecycle import _OcrResult
+
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    manager._last_dispatch_game_time_s = 4.4
+    manager._last_dispatch_frame_id = 88
+    manager._last_dispatch_t = 4.4
+    manager._awaiting_transition = False
+    manager._gameplay_activity_scene_id = "scene"
+    now = time.monotonic()
+    current = replace(_observation(32), t=6.4, frame_number=128,
+        captured_at_monotonic_s=now, capture_timestamp_uncertain=True,
+        visual_frame=SimpleNamespace(frame_id=128, captured_at_monotonic_s=now,
+            timestamp_uncertain=True), public_info={"fps": 20}, scene_id="scene")
+    manager._text = ""
+    manager._text_source = _OcrResult("", "ep:27", 108, now - 1.0, True,
+        5.4, "scene", "abcd", "ep", "frame-108.jpg",
+        numeric_indicator={"value": "4", "region": (.13, .13, .03, .04)},
+        full_frame_scan_complete=True)
+    features = SimpleNamespace(source_frame_id=128,
+        source_capture_monotonic_s=now, source_timestamp_uncertain=True,
+        source_episode_id="ep", source_scene_id="scene", perceptual_hash="abcd",
+        difference=.03, changed_fraction=.04, motion_x=.2, motion_y=0.0)
+
+    decision = manager.observe(current, features=features, scene_id="scene",
+        public_instructions="Press Space to start.", lifecycle_keys=("Space",))
+
+    assert decision.state == "active"
+    assert any("source-grounded numeric indicator 4" in item for item in decision.evidence)
 
 
 def test_official_frame_order_counts_recovery_macro_dispatch_with_uncertain_capture():
@@ -527,7 +659,8 @@ def test_mouse_button_hold_evidence_survives_discrete_window_then_expires_on_rel
 
 @pytest.mark.parametrize("age, before_dispatch, wrong_episode, wrong_scene, expected", [
     (.1, False, False, False, True),
-    (.8, False, False, False, False),
+    (.8, False, False, False, True),
+    (1.6, False, False, False, False),
     (.1, True, False, False, False),
     (.1, False, True, False, False),
     (.1, False, False, True, False),
@@ -736,7 +869,7 @@ def test_verified_post_dispatch_activity_can_leave_confirmed_title_state():
             allowed_keys=("ArrowRight",))
 
     assert result is not None
-    assert result.state == "active"
+    assert result.state == "active", result.evidence
     assert any("activity confirmed after dispatched gameplay input" in item
         for item in result.evidence)
 
@@ -1639,6 +1772,9 @@ def test_delayed_ocr_recognizes_original_source_state_without_overwriting_curren
             features=SimpleNamespace(perceptual_hash="ffffffffffffffff"), scene_id="scene")
         assert result.source_recognition == {
             "state": "loading",
+            "evidence_type": "text_state",
+            "recognized_text_excerpt": "Loading...",
+            "numeric_indicator": None,
             "source_observation_id": "ep:1",
             "source_frame_id": 31,
             "source_capture_monotonic_s": captured,
@@ -1658,6 +1794,28 @@ def test_delayed_ocr_recognizes_original_source_state_without_overwriting_curren
             pass
 
     asyncio.run(run())
+
+
+def test_numeric_ocr_source_is_traced_even_when_not_yet_supported_as_active():
+    from concurrent.futures import Future
+    from harnesses.lifecycle import _OcrText
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    source = _OcrText("", numeric_indicator={"value": "4",
+        "region": (.13, .13, .03, .04)}, full_frame_scan_complete=True)
+    future = Future(); future.set_result(source)
+    manager._task = future
+    manager._task_source = ("ep:10", 10, now, False, 2.0, "scene", "abcd", "ep", None)
+    current = replace(_observation(11), t=2.2, episode_id="ep", observation_id="ep:11",
+        captured_at_monotonic_s=now + .2, scene_id="scene")
+
+    decision = manager.observe(current, features=_features("abcd"), scene_id="scene")
+
+    assert decision.source_recognition is not None
+    assert decision.source_recognition["evidence_type"] == "numeric_indicator"
+    assert decision.source_recognition["state"] is None
+    assert decision.source_recognition["numeric_indicator"]["value"] == "4"
 
 
 def test_scene_change_invalidates_old_dispatch_and_new_scene_input_can_qualify():
@@ -2566,3 +2724,92 @@ def test_saved_lifecycle_signatures_drive_current_state():
             assert result.action["key"] == "Space"
         classified.add(result.state)
     assert classified == {"active", "title"}
+
+
+def test_delayed_numeric_hud_uses_pre_source_dispatch_when_a_newer_input_followed_capture():
+    """A later unrelated dispatch must not invalidate a screenshot captured after input."""
+    from harnesses.lifecycle import _OcrResult
+
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    manager._gameplay_activity_scene_id = "scene"
+    now = time.monotonic()
+    manager._last_dispatch_game_time_s = 6.0
+    manager._last_dispatch_frame_id = 120
+    manager._gameplay_activity_dispatches = {
+        "key:space": {"control": "key:space", "timestamp_s": now - 1.1,
+            "game_time_s": 4.2, "source_frame_id": 80, "episode_id": "ep",
+            "scene_id": "scene", "held_capable": True, "released_at_s": now - 1.0},
+        "key:arrowdown": {"control": "key:arrowdown", "timestamp_s": now - .4,
+            "game_time_s": 6.0, "source_frame_id": 120, "episode_id": "ep",
+            "scene_id": "scene", "held_capable": True, "released_at_s": None},
+    }
+    manager._gameplay_dispatch_history.extend(manager._gameplay_activity_dispatches.values())
+    manager._text = ""
+    manager._text_source = _OcrResult("", "ep:1", 108, now - 1.0, True,
+        5.4, "scene", "abcd", "ep", "frame-108.jpg",
+        numeric_indicator={"value": "4", "region": (.13, .13, .03, .04)},
+        full_frame_scan_complete=True)
+    current = replace(_observation(32), t=6.4, frame_number=128,
+        captured_at_monotonic_s=now, capture_timestamp_uncertain=True,
+        visual_frame=SimpleNamespace(frame_id=128, captured_at_monotonic_s=now,
+            timestamp_uncertain=True), public_info={"fps": 20}, scene_id="scene")
+    features = SimpleNamespace(source_frame_id=128, source_capture_monotonic_s=now,
+        source_timestamp_uncertain=True, source_episode_id="ep", source_scene_id="scene",
+        perceptual_hash="abcd", difference=.03, changed_fraction=.04,
+        motion_x=.2, motion_y=0.0)
+
+    decision = manager.observe(current, features=features, scene_id="scene",
+        public_instructions="Press Space to start.", lifecycle_keys=("Space",))
+
+    assert decision.state == "active"
+    assert any("source-grounded numeric indicator 4" in item for item in decision.evidence)
+
+
+def test_repeated_increasing_numeric_hud_confirms_gameplay_despite_small_frame_motion():
+    from harnesses.lifecycle import _OcrResult
+
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "uncertain"
+    manager._gameplay_activity_scene_id = "scene"
+    now = time.monotonic()
+    manager._last_dispatch_monotonic_s = now - .2
+    manager._last_dispatch_game_time_s = .6
+    manager._last_dispatch_frame_id = 8
+    result = None
+    for index, (source_frame, source_time, value) in enumerate(
+            ((16, .8, "1"), (24, 1.2, "3"), (32, 1.6, "5"))):
+        current_frame = source_frame + 8
+        capture = now + index * .4
+        manager._text = ""
+        manager._text_source = _OcrResult("", f"ep:{source_frame}", source_frame, capture - .1,
+            True, source_time, "scene", "abcd", "ep", None,
+            numeric_indicator={"value": value, "region": (.13, .13, .03, .04)},
+            full_frame_scan_complete=True)
+        # The production adapter carries frame identity on visual_frame; the
+        # HarnessObservation.frame_number field is intentionally absent.
+        observation = replace(_observation(current_frame), episode_id="ep", t=source_time + .4,
+            frame_number=None, captured_at_monotonic_s=capture,
+            capture_timestamp_uncertain=True,
+            visual_frame=SimpleNamespace(frame_id=current_frame,
+                captured_at_monotonic_s=capture, timestamp_uncertain=True),
+            public_info={"fps": 20}, scene_id="scene",
+            action_outcome=(ActionOutcome(input_events=({
+                "event": "keydown", "key": "Space", "episode_id": "ep",
+                "scene_id": "scene", "input_dispatch_monotonic_s": now - .2,
+                "input_dispatch_game_time_s": .6,
+            },)) if index == 0 else ActionOutcome()))
+        feature_source_frame = current_frame - (8 if index == 2 else 0)
+        features = SimpleNamespace(source_frame_id=feature_source_frame,
+            source_capture_monotonic_s=capture - (.4 if index == 2 else 0),
+            source_timestamp_uncertain=True, source_episode_id="ep", source_scene_id="scene",
+            perceptual_hash="abcd",
+            difference=0.0, changed_fraction=0.0, motion_x=0.0, motion_y=0.0)
+        result = manager.observe(observation, features=features, scene_id="scene",
+            public_instructions="Press Space to start.", lifecycle_keys=("Space",))
+
+    assert result.state == "active", result.evidence
+    assert any("repeated increasing source-grounded indicator" in item
+        for item in result.evidence)
+    assert any("numeric_hud_gate=" in item and '"active":true' in item
+        for item in result.evidence)

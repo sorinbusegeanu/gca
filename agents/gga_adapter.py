@@ -888,10 +888,12 @@ class GGAAgentAdapter:
         # partial metrics artifact so ABTI still has useful accounting if that
         # process is killed before normal cleanup can close the writer.
         if observation.t - self._last_metrics_snapshot_elapsed >= 5.0:
-            self._persist_trace_metrics(writer, writer.metrics_snapshot(),
-                                        persistence_status="in_progress",
-                                        elapsed_s=observation.t)
-            self._last_metrics_snapshot_elapsed = observation.t
+            snapshot_metrics = getattr(writer, "metrics_snapshot", None)
+            if snapshot_metrics is not None:
+                self._persist_trace_metrics(writer, snapshot_metrics(),
+                                            persistence_status="in_progress",
+                                            elapsed_s=observation.t)
+                self._last_metrics_snapshot_elapsed = observation.t
 
     def _persist_trace_metrics(self, writer: Any, trace_metrics: Mapping[str, Any], *,
                                persistence_status: str, elapsed_s: float | None = None) -> None:
@@ -1381,6 +1383,27 @@ class GGAAgentAdapter:
         self.loop.close()
         self._screenshot_temp.cleanup()
 
+    def terminalize_pending_inference(self) -> None:
+        """Persist terminal outcomes before the official worker's short SIGTERM grace ends."""
+        harness = self.harness
+        if harness is None:
+            return
+        metrics = getattr(harness, "metrics", {})
+        events = metrics.get("inference_events", ()) if isinstance(metrics, dict) else ()
+        latest: dict[str, dict[str, Any]] = {}
+        for event in events:
+            request_id = event.get("request_id") if isinstance(event, dict) else None
+            if request_id:
+                latest[str(request_id)] = event
+        mark = getattr(harness, "_mark_inference_cancelled", None)
+        if callable(mark):
+            for request_id, event in latest.items():
+                if event.get("state") in {"scheduled", "submitted"}:
+                    mark(request_id, "expected episode end: official GGA agent process exit")
+        task = getattr(harness, "_task", None)
+        if task is not None and not task.done() and self.loop.loop.is_running():
+            self.loop.loop.call_soon_threadsafe(task.cancel)
+
     async def _close_harness(self) -> None:
         await self._finish_episode()
         close = getattr(self.harness, "close", None)
@@ -1441,9 +1464,11 @@ class Agent:
         return self.adapter.step(obs, tools)
 
     def _handle_sigterm(self, signum, _frame) -> None:
-        # The official local gateway gives agent workers a very short SIGTERM
-        # grace period. Persist trace metrics before awaiting inference or
-        # harness cleanup, which can exceed that period and lose the artifact.
+        # Record expected episode-end cancellation while the trace is still open.
+        # The official worker's grace period is too short to await model cleanup.
+        terminalize = getattr(self.adapter, "terminalize_pending_inference", None)
+        if callable(terminalize):
+            terminalize()
         self.adapter._executor_shutdown_verified = True
         self.adapter._close_trace(timeout_s=0.1)
         self.close()

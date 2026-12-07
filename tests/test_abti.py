@@ -796,6 +796,17 @@ def test_trace_schema_uniqueness_sequence_and_persistence():
     assert next(r for r in rows if r["check_id"]=="T-01")["status"]=="PASS"
     assert next(r for r in rows if r["check_id"]=="T-02")["status"]=="PASS"
     assert next(r for r in rows if r["check_id"]=="T-03")["status"]=="FAIL"
+    partial = events(("runtime.trace_metrics", {"persistence_status": "in_progress",
+        "finalized": False, "flush_complete": False, "dropped": 0,
+        "write_errors": 0, "writer_terminated": False}))
+    partial_rows = run_checks(partial, config=standard_config(),
+        results=standard_results(), references=[], malformed=[])
+    assert next(r for r in partial_rows if r["check_id"] == "T-03")["status"] == "WARNING"
+    assert next(r for r in partial_rows if r["check_id"] == "T-03")["observed"]["incomplete_count"] == 1
+    partial["episode"][0]["payload"]["dropped"] = 1
+    dropped_rows = run_checks(partial, config=standard_config(),
+        results=standard_results(), references=[], malformed=[])
+    assert next(r for r in dropped_rows if r["check_id"] == "T-03")["status"] == "FAIL"
     rows=run_checks({"bad":[{"event_id":"x","sequence":1,"event_type":"x","payload":{}}]},
         config=standard_config(),results=standard_results(),references=[],malformed=["bad:1"])
     assert next(r for r in rows if r["check_id"]=="T-01")["status"]=="FAIL"

@@ -749,10 +749,22 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
         occurrences=bad_identity, observed={"identity_errors": len(duplicate_events), "sequence_errors": len(sequence_errors)}))
 
     persistence_events = [e for e in flat if e.get("event_type") == "runtime.trace_metrics"]
-    persistence_errors = [e for e in persistence_events if _payload(e).get("dropped", 0) or _payload(e).get("write_errors", 0) or _payload(e).get("writer_terminated") is False]
-    checks.append(_result(CHECK_BY_ID["T-03"], "FAIL" if persistence_errors else "PASS" if persistence_events else "INSUFFICIENT_EVIDENCE",
-        "Trace persistence reported dropped events, write errors, or an unterminated writer." if persistence_errors else "Trace writer reported clean shutdown and no drops." if persistence_events else "Trace writer metrics were not recorded.",
-        occurrences=persistence_errors, observed=[_payload(e) for e in persistence_events]))
+    incomplete_persistence = [e for e in persistence_events
+        if _payload(e).get("persistence_status") not in (None, "complete") or
+           _payload(e).get("finalized") is False]
+    persistence_failure = [e for e in persistence_events
+        if _payload(e).get("dropped", 0) or _payload(e).get("write_errors", 0) or
+           (_payload(e).get("writer_terminated") is False and e not in incomplete_persistence)]
+    checks.append(_result(CHECK_BY_ID["T-03"], "FAIL" if persistence_failure else
+        "WARNING" if incomplete_persistence else "PASS" if persistence_events else "INSUFFICIENT_EVIDENCE",
+        ("Trace persistence reported dropped events or write errors." if persistence_failure else
+         "Only an in-progress metrics snapshot was available; final trace flush was not verified." if incomplete_persistence else
+         "Trace writer reported clean shutdown and no drops." if persistence_events else
+         "Trace writer metrics were not recorded."),
+        occurrences=persistence_failure or incomplete_persistence,
+        observed={"metrics": [_payload(e) for e in persistence_events],
+                  "failure_count": len(persistence_failure),
+                  "incomplete_count": len(incomplete_persistence)}))
     artifact_errors = list(artifact_read_errors or ())
     required_artifacts = ("trace.jsonl", "trace_metrics.json", "results.json", "config.json")
     missing_artifacts = [error for error in artifact_errors

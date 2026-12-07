@@ -589,6 +589,23 @@ def test_missing_player_entity_discovery_outranks_routine_coaching():
     assert harness._last_capability_route_reason == "missing player definition"
 
 
+def test_required_player_discovery_beats_first_indicator_when_both_due():
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    harness.lifecycle_manager.state = "active"
+    harness.objective_reward_mode = "visual"
+    harness._objective_init_attempts = 5
+    harness._entity_discovery_attempts = 0
+    harness._reward_discovery_attempts = 0
+    harness._strategic_requests_since_coaching = 0
+    harness.strategic_state["objective_model"] = {"current_id": "primary"}
+    observation = HarnessObservation(0, 12.0, episode_id="episode", observation_id="fresh",
+        screenshot_path="fresh-frame.jpg")
+
+    assert harness._select_v81c_request_type(observation) == "entity_discovery"
+    assert harness._last_capability_route_reason == "missing player definition"
+
+
 def test_missing_player_discovery_retries_promptly_after_low_yield_response():
     from harnesses.base import HarnessObservation
     from harnesses.hybrid import HybridHarness
@@ -854,6 +871,8 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
         harness._entity_worker_enabled = True
         harness.entity_worker = SimpleNamespace(is_alive=True,
             latest=lambda **_kwargs: published)
+        harness.explorer.candidates.append({"_candidate_key": "spatial-plan:right",
+            "action": "press_key", "key": "ArrowRight"})
         original_candidate_update = harness.explorer.update_visual_candidates
         def update_with_spatial_plan(*args, **kwargs):
             original_candidate_update(*args, **kwargs)
@@ -882,6 +901,8 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
         assert telemetry["explorer_candidate_diagnostics"]["episode_id"] == "episode"
         assert telemetry["explorer_candidate_diagnostics"]["accepted_track_ids"] == ["entity:hash:crystal:42"]
         assert telemetry["spatial_control_candidate_count"] == 1
+        assert "spatial-plan:right" not in telemetry["added_candidate_keys"]
+        assert "spatial-plan:right" not in telemetry["removed_candidate_keys"]
         assert any(item["candidate_key"] == "spatial-plan:right"
             for item in telemetry["candidates"])
         assert any(item["track_id"] == "entity:hash:crystal:stale" and
@@ -1941,3 +1962,32 @@ def test_scene_change_during_inference_rejects_coordinate_macro() -> None:
             await controller.close()
 
     asyncio.run(run())
+
+
+def test_required_player_discovery_precedes_first_indicator_discovery(monkeypatch):
+    import harnesses.hybrid as hybrid_module
+    from types import SimpleNamespace
+
+    now = 80_000.0
+    monkeypatch.setattr(hybrid_module.time, "monotonic", lambda: now)
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", objective_reward_mode="coach",
+        capabilities={"slow_llm": True, "entity_discovery": True,
+            "entity_tracking": True, "autonomous_object_discovery": True})
+    harness.lifecycle_manager.state = "active"
+    harness._episode_id = "episode"
+    harness.scene_id = "scene:1"
+    harness._latest_observation_capture_time = now
+    harness._objective_init_attempts = 1
+    harness.strategic_state["objective_model"] = {"primary": {"text": "survive"}}
+    harness.entity_worker = SimpleNamespace(is_alive=True,
+        latest=lambda **kwargs: SimpleNamespace(payload=[{"track_id": "cpu-provisional:1"}],
+            episode_id="episode", timestamp_s=now))
+    observation = HarnessObservation(0, 1.0, episode_id="episode",
+        observation_id="episode:1", captured_at_monotonic_s=now,
+        screenshot_path="fresh.png")
+
+    selected = harness._select_v81c_request_type(observation)
+
+    assert selected == "entity_discovery"
+    assert harness.objective_reward_engine.indicators == {}

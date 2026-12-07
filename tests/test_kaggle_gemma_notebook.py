@@ -60,13 +60,13 @@ def test_gemma_notebook_has_valid_code_cell_schema():
             assert "execution_count" in cell
 
 
-def test_gemma_preflight_avoids_starting_official_competition_server():
+def test_gemma_starts_official_server_after_runtime_preflight():
     notebook = _notebook()
-    code = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"]
-                     if cell["cell_type"] == "code")
-    assert "if RERUN:" in code
-    assert "GGAInferenceServer().run()" in code
-    assert "smoke_tactical_config = replace(tactical_config, timeout_s=180.0)" in code
+    cells = ["".join(cell.get("source", [])) for cell in notebook["cells"]
+             if cell["cell_type"] == "code"]
+    final_cell = cells[-1]
+    assert "smoke_tactical_config = replace(tactical_config, timeout_s=180.0)" in final_cell
+    assert final_cell.rstrip().endswith("GGAInferenceServer().run()")
 
 
 def test_numpy_is_imported_only_after_offline_dependency_installation():
