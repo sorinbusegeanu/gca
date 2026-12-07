@@ -1,4 +1,5 @@
 from dataclasses import replace
+from types import SimpleNamespace
 
 from PIL import Image, ImageDraw
 import pytest
@@ -36,6 +37,50 @@ def test_autonomous_tracker_discovers_and_reacquires_unlabelled_objects():
                for row in reacquired)
 
 
+def test_autonomous_tracker_uses_bitwise_quantization_not_pillow_median_cut(monkeypatch):
+    tracker = AutonomousObjectTracker(min_area=5, max_objects=12)
+    image = Image.new("RGB", (96, 64), (12, 18, 24))
+    ImageDraw.Draw(image).rectangle((15, 22, 22, 29), fill=(245, 40, 25))
+
+    def median_cut_forbidden(*args, **kwargs):
+        raise AssertionError("median-cut quantization is not real-time safe")
+
+    monkeypatch.setattr(Image.Image, "quantize", median_cut_forbidden)
+    detections = tracker._detections(image, 1.0)
+
+    assert detections
+    assert max(detections, key=lambda row: row["area"])["area"] >= 50
+
+
+def test_official_visual_observations_are_submitted_to_async_entity_worker():
+    from harnesses.hybrid import HybridHarness
+    from harnesses.cpu.frames import VisualFrame
+
+    class Worker:
+        def __init__(self):
+            self.frames = []
+        def reset_episode(self, episode_id):
+            self.reset_to = episode_id
+        def publish(self, frame):
+            self.frames.append(frame)
+
+    frame = VisualFrame(7, "episode", 1.0, 1.0, b"", b"", b"", (96, 64),
+        (0, 0, 96, 64), source_scene_id=None, source_lifecycle_state=None)
+    worker = Worker()
+    harness = SimpleNamespace(entity_worker=Worker(), lifecycle_manager=SimpleNamespace(state="active"),
+        scene_id="episode:0", _visual_worker_episode_id=None,
+        enable_visual_workers=lambda: (worker,))
+    observation = SimpleNamespace(visual_frame=frame, episode_id="episode", scene_id="episode:0")
+
+    HybridHarness._submit_visual_observation(harness, observation)
+
+    assert worker.reset_to == "episode"
+    assert len(worker.frames) == 1
+    submitted = worker.frames[0]
+    assert submitted.source_scene_id == "episode:0"
+    assert submitted.source_lifecycle_state == "active"
+
+
 def test_hybrid_visual_worker_emits_cpu_discoveries_without_llm_definitions():
     from io import BytesIO
     import threading
@@ -52,7 +97,7 @@ def test_hybrid_visual_worker_emits_cpu_discoveries_without_llm_definitions():
         _entity_worker_lock=threading.RLock(), entity_worker=None,
         visual_entity_descriptions=[], visual_entity_trackers={},
         scene_id="scene", lifecycle_manager=SimpleNamespace(state="active"),
-        capabilities=CapabilityConfig(autonomous_object_discovery=True),
+        capabilities=CapabilityConfig(autonomous_object_discovery=True, entity_tracking=True),
         autonomous_object_tracker=AutonomousObjectTracker(),
         explorer=SimpleNamespace(viewport=(96, 64)), entity_detector_budget=1,
         entity_detector_budget_s=.02, _entity_detector_cursor=0,
@@ -64,6 +109,33 @@ def test_hybrid_visual_worker_emits_cpu_discoveries_without_llm_definitions():
     assert entities[0]["provisional"] is True
     assert entities[0]["semantic_role"] == "unknown"
     assert entities[0]["source_observation_id"] == "frame:ep:1"
+
+
+def test_queued_provisional_detection_keeps_source_scene_instead_of_being_dropped():
+    from io import BytesIO
+    import threading
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.hybrid import HybridHarness
+
+    image = Image.new("RGB", (48, 32), (12, 18, 24))
+    ImageDraw.Draw(image).rectangle((16, 12, 22, 18), fill=(245, 40, 25))
+    data = BytesIO(); image.save(data, format="PNG")
+    harness = SimpleNamespace(
+        _entity_source_frame_cache={}, _entity_detection_results={},
+        _entity_worker_lock=threading.RLock(), entity_worker=None,
+        visual_entity_descriptions=[], visual_entity_trackers={},
+        scene_id="new-scene", lifecycle_manager=SimpleNamespace(state="active"),
+        capabilities=CapabilityConfig(autonomous_object_discovery=True, entity_tracking=True),
+        autonomous_object_tracker=AutonomousObjectTracker(),
+        explorer=SimpleNamespace(viewport=(48, 32)), entity_detector_budget=1,
+        entity_detector_budget_s=.02, _entity_detector_cursor=0,
+        _entity_detector_revisions={})
+    frame = preprocess_frame(CapturedFrame(9, "ep", 1.0, 1.0, data.getvalue(),
+        source_format="png", source_scene_id="captured-scene"))
+    entities, _ = HybridHarness._process_visual_entity_frame(harness, frame)
+    assert entities
+    assert all(row["scene_id"] == "captured-scene" for row in entities)
 
 
 def test_object_tracker_stable_identity_motion_and_occlusion():

@@ -61,8 +61,8 @@ def test_summary_does_not_rank_insufficient_evidence_as_a_fix():
 
 
 def test_registry_contains_stable_checks_including_v82_reward_lifecycle():
-    assert len(CHECKS)==50
-    assert [c.check_id for c in CHECKS]==["B-01","B-02","B-03","B-04","T-01","T-02","T-03","T-04","T-05",
+    assert len(CHECKS)==51
+    assert [c.check_id for c in CHECKS]==["B-01","B-02","B-03","B-04","T-01","T-02","T-03","T-04","T-05","T-06",
         "R-01","R-02","R-03","R-04","R-05","R-06","R-07","R-08","R-09","R-10","R-11","R-12","R-13",
         "F2-02","F5-03","F6-03","F7-07","F9-04","F9-05","F6-04","M-05","F2-01","F1-01","E-01","E-02","E-03","E-04","E-05","E-06",
         "S-01","S-02","V82-01","V82-02","V82-03","V82-04","V82-05","V82-06","V82-07","V82-08","V82-09","V82-10"]
@@ -168,6 +168,150 @@ def test_tactical_abti_checks_distinguish_age_decision_influence_and_attributed_
     assert found["T-05"]["status"] == "PASS"
     assert found["T-05"]["observed"]["changed_cpu_decision"] == 1
     assert found["T-05"]["observed"]["cpu_agreement"] == 1
+
+
+def test_tactical_age_check_extracts_processing_stages_from_trace_events():
+    from tools.abti.checks import run_checks
+
+    config = standard_config() | {"tactical_vlm": {"enabled": True}}
+    trace = {"episode": [
+        {"episode_id": "ep", "game_id": "asteroid_capitalist",
+         "event_type": "tactical.response", "payload": {
+             "request_id": "r1", "state": "completed", "queued_at_s": 10.0,
+                 "validation": "valid",
+             "inference_submitted_at_s": 10.1, "preprocessing_started_at_s": 10.11,
+             "preprocessing_completed_at_s": 10.13, "inference_started_at_s": 10.14,
+             "inference_completed_at_s": 10.34, "source_capture_s": 10.0}},
+        {"episode_id": "ep", "game_id": "asteroid_capitalist",
+         "event_type": "tactical.recommendation", "payload": {
+             "request_id": "r1", "recommendation_age_s": 0.42,
+             "arbitrated_at_monotonic_s": 10.42}},
+    ]}
+
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=standard_results(config), references=[])}
+
+    result = checks["T-04"]
+    assert result["status"] == "PASS"
+    assert result["observed"]["successful"] == 1
+    assert result["observed"]["stage_latency_s"]["capture_to_arbitration_s"]["p95"] == .42
+    assert result["observed"]["stage_latency_s"]["inference_s"]["p95"] == pytest.approx(.2)
+
+
+def test_tactical_check_warns_when_trace_has_an_inference_failure():
+    config = standard_config() | {"tactical_vlm": {"enabled": True}}
+    trace = {"episode": [
+        {"episode_id": "ep", "game_id": "asteroid_capitalist",
+         "event_type": "tactical.response", "payload": {
+             "request_id": "good", "state": "completed", "validation": "valid",
+             "queued_at_s": 1.0, "inference_submitted_at_s": 1.01,
+             "preprocessing_started_at_s": 1.02, "preprocessing_completed_at_s": 1.03,
+             "inference_started_at_s": 1.04, "inference_completed_at_s": 1.2}},
+        {"episode_id": "ep", "game_id": "asteroid_capitalist",
+         "event_type": "tactical.response", "payload": {
+             "request_id": "bad", "state": "failed", "validation": "error",
+             "queued_at_s": 1.1, "inference_submitted_at_s": 1.11}},
+        {"episode_id": "ep", "game_id": "asteroid_capitalist",
+         "event_type": "tactical.recommendation", "payload": {
+             "request_id": "good", "recommendation_age_s": .2}},
+    ]}
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=standard_results(config), references=[])}
+    assert checks["T-04"]["status"] == "WARNING"
+    assert checks["T-04"]["observed"]["successful"] == 1
+    assert checks["T-04"]["observed"]["submitted"] == 2
+
+
+def test_episode_boundary_requests_are_not_classified_as_inference_failures():
+    config = standard_config()
+    config["games"] = ["asteroid_capitalist"]
+    results = standard_results(config)
+    results["runs"][0]["games"] = [{"game_id": "asteroid_capitalist", "status": "complete",
+        "raw_score": 1, "normalized_score": .1, "duration_s": 300.0}]
+    trace = {"episode": [{"episode_id": "ep", "game_id": "asteroid_capitalist",
+        "elapsed_gameplay_s": 299.4, "event_type": "model.request.created",
+        "correlations": {"request_id": "late-request"}, "payload": {}}]}
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=results, references=[])}
+    assert checks["R-07"]["status"] == "PASS"
+    assert checks["R-07"]["observed"]["unmatched"] == 0
+    assert checks["R-07"]["observed"]["expected_episode_end_pending"] == 1
+
+
+def test_official_complete_episode_teardown_reconciles_final_held_input():
+    config = standard_config() | {"runtime": {"name": "official-kaggle-gga"}}
+    config["games"] = ["asteroid_capitalist"]
+    results = standard_results(config)
+    results["runs"][0]["games"] = [{"game_id": "asteroid_capitalist", "status": "complete",
+        "raw_score": 1, "normalized_score": .1}]
+    trace = {"episode": [{"episode_id": "ep", "game_id": "asteroid_capitalist",
+        "event_type": "input.dispatched", "payload": {"execution_id": "x",
+            "controller_id": "cpu", "event": "keydown", "key": "ArrowRight"}}]}
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=results, references=[])}
+    assert checks["R-08"]["status"] == "PASS"
+    assert checks["R-08"]["observed"]["held_at_end"] == {}
+    assert len(checks["R-08"]["observed"]["official_executor_teardown"]) == 1
+
+
+def test_action_accounting_does_not_compare_macro_programs_to_all_actions():
+    from tools.abti.checks import run_checks
+
+    config = standard_config()
+    config["games"] = ["asteroid_capitalist"]
+    results = standard_results(config)
+    results["runs"][0]["games"] = [{"game_id": "asteroid_capitalist",
+        "status": "complete", "raw_score": 1, "normalized_score": .1,
+        "effective_actions": 2}]
+    trace = {"episode": [
+        {"episode_id": "ep", "game_id": "asteroid_capitalist", "elapsed_gameplay_s": 0.2,
+         "event_type": "agent.decision", "payload": {"action": {"tool": "press_key"}}},
+        {"episode_id": "ep", "game_id": "asteroid_capitalist", "elapsed_gameplay_s": 0.4,
+         "event_type": "agent.decision", "payload": {"action": {"tool": "press_key"}}},
+        {"episode_id": "ep", "game_id": "asteroid_capitalist", "elapsed_gameplay_s": 0.6,
+         "event_type": "agent.decision", "payload": {"action": {"tool": "skip"}}},
+        {"episode_id": "ep", "game_id": "asteroid_capitalist", "elapsed_gameplay_s": 0.4,
+         "event_type": "action.execution", "payload": {"state": "completed", "execution_id": "macro-1"}},
+        {"episode_id": "ep", "game_id": "asteroid_capitalist", "elapsed_gameplay_s": 0.4,
+         "event_type": "action.execution_feedback", "payload": {"state": "completed", "execution_id": "a1"}},
+        {"episode_id": "ep", "game_id": "asteroid_capitalist", "elapsed_gameplay_s": 0.6,
+         "event_type": "action.execution_feedback", "payload": {"state": "completed", "execution_id": "a2"}},
+    ]}
+
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=config, results=results, references=[])}
+
+    result = checks["R-12"]
+    assert result["status"] == "PASS"
+    accounting = result["observed"]["asteroid_capitalist"]
+    assert accounting["completed_programs"] == 1
+    assert accounting["completed_actions"] == 2
+    assert accounting["effective_actions"] == 2
+    assert accounting["selected_action_decisions"] == 2
+
+
+def test_trace_read_errors_are_not_reported_as_malformed_trace_lines(tmp_path):
+    from tools.abti.analysis import _load_episode
+
+    (tmp_path / "trace.jsonl").write_text(
+        json.dumps({"schema_version": 1, "event_id": "e1", "event_type": "x",
+                    "sequence": 1, "payload": {}}) + "\n")
+    errors = []
+
+    _events, malformed = _load_episode(tmp_path, errors=errors)
+
+    assert malformed == []
+    assert any("trace_metrics.json" in error and "missing artifact" in error for error in errors)
+
+
+def test_required_artifact_gap_is_distinct_from_trace_schema_failure():
+    error = "trace_metrics.json: ArtifactReadError: missing artifact: trace_metrics.json"
+    checks = {row["check_id"]: row for row in run_checks(
+        [], config=standard_config(), results=standard_results(), references=[],
+        malformed=[], artifact_read_errors=[error])}
+    assert checks["T-01"]["status"] == "INSUFFICIENT_EVIDENCE"
+    assert checks["T-06"]["status"] == "FAIL"
+    assert "trace_metrics.json" in checks["T-06"]["observed"]["errors"][0]
 
 
 @pytest.mark.parametrize(("capture_to_arbitration_p95", "expected_status"), [
@@ -484,7 +628,7 @@ def test_codex_investigation_partial_status_records_coverage_and_limits(tmp_path
 def test_standard_configuration_and_scores_pass():
     result=standard_results()
     rows=run_checks({},config=result["config"],results=result,references=[],malformed=[])
-    assert len(rows)==50
+    assert len(rows)==51
     assert {r["check_id"]:r["status"] for r in rows}["B-01"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-02"]=="PASS"
     assert {r["check_id"]:r["status"] for r in rows}["B-03"]=="PASS"
@@ -1655,6 +1799,19 @@ def test_cleanup_check_requires_per_input_results_for_new_complete_events():
         legacy, config=standard_config(), results=standard_results(), references=[])}
     assert checks["R-08"]["status"] == "INSUFFICIENT_EVIDENCE"
     assert "unverified" in checks["R-08"]["explanation"]
+
+
+def test_cleanup_check_accepts_verified_official_gga_executor_teardown():
+    trace = events(
+        ("input.dispatched", {"execution_id": "x", "controller_id": "cpu",
+            "event": "keydown", "key": "ArrowRight"}),
+        ("runtime.input_cleanup", {"status": "complete",
+            "executor_shutdown_verified": True,
+            "source": "official_gga_stop_and_browser_teardown"}))
+    checks = {row["check_id"]: row for row in run_checks(
+        trace, config=standard_config(), results=standard_results(), references=[])}
+    assert checks["R-08"]["status"] == "PASS"
+    assert checks["R-08"]["observed"]["held_at_end"] == {}
 
 
 def test_lifecycle_uncertainty_warning_uses_its_own_threshold_description():

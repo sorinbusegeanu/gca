@@ -206,30 +206,44 @@ class AutonomousObjectTracker:
             last_changed = self._last_changed_at.copy()
             last_changed[changed] = timestamp_s
         self._previous_rgb, self._last_changed_at = rgb, last_changed
-        quantized = Image.fromarray(rgb).quantize(colors=32, method=Image.Quantize.MEDIANCUT)
-        labels = np.asarray(quantized, dtype=np.uint8)
-        palette = quantized.getpalette() or []
-        counts = np.bincount(labels.ravel(), minlength=256)
+        # Keep the detector bounded and inexpensive: five high bits per RGB
+        # channel provide a stable 32K colour vocabulary without Pillow's
+        # per-frame median-cut palette construction.
+        quantized = rgb >> 3
+        labels = ((quantized[..., 0].astype(np.uint16) << 10) |
+                  (quantized[..., 1].astype(np.uint16) << 5) |
+                  quantized[..., 2].astype(np.uint16))
+        counts = np.bincount(labels.ravel(), minlength=1 << 15)
         background = int(np.argmax(counts))
         total = labels.size
         detections = []
-        colors = [int(index) for index in np.argsort(counts)[::-1]
+        top = np.argpartition(counts, -min(32, len(counts)))[-min(32, len(counts)):]
+        colors = [int(index) for index in sorted(top, key=lambda item: int(counts[item]), reverse=True)
                   if index != background and self.min_area <= counts[index] <= .2 * total][:24]
         for color in colors:
             mask = (labels == color).astype(np.uint8)
             if cv2 is not None:
                 count, component_labels, stats, centroids = cv2.connectedComponentsWithStats(
                     mask, connectivity=8, ltype=cv2.CV_32S)
-                components = []
+                eligible = []
                 for index in range(1, count):
+                    area = int(stats[index, cv2.CC_STAT_AREA])
+                    if area < self.min_area or area > self.max_area_fraction * total:
+                        continue
                     left = int(stats[index, cv2.CC_STAT_LEFT])
                     top = int(stats[index, cv2.CC_STAT_TOP])
                     right = left + int(stats[index, cv2.CC_STAT_WIDTH])
                     bottom = top + int(stats[index, cv2.CC_STAT_HEIGHT])
-                    components.append((int(stats[index, cv2.CC_STAT_AREA]),
-                        (left, top, right, bottom),
-                        (float(centroids[index, 0]), float(centroids[index, 1])),
-                        component_labels == index))
+                    if max(right-left, bottom-top) > .45 * max(rgb.shape[:2]):
+                        continue
+                    eligible.append((area, index, (left, top, right, bottom),
+                        (float(centroids[index, 0]), float(centroids[index, 1]))))
+                # Sort/filter using the compact stats table before constructing
+                # any full-frame component masks. This avoids a large temporary
+                # boolean array for every tiny noise component.
+                eligible.sort(reverse=True, key=lambda row: row[0])
+                components = [(area, bbox, centroid, component_labels == index)
+                              for area, index, bbox, centroid in eligible[:self.max_objects]]
             else:
                 binary = Image.fromarray(mask * 255, mode="L")
                 components = [(component.area, component.bbox, component.centroid,

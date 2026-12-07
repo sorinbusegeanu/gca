@@ -39,6 +39,15 @@ def test_tactical_profile_is_sglang_bf16_and_v102_is_current_default():
     assert _version_execution_profile("V8.7")["capabilities"]["tactical_vlm"] is True
 
 
+def test_v102_structured_tactical_response_budget_covers_findings_schema():
+    profile = _version_execution_profile("V10.2")
+    assert profile["tactical_max_output_tokens"] == 256
+    assert TacticalConfig(enabled=True, response_mode="structured",
+        max_output_tokens=256).max_output_tokens == 256
+    with pytest.raises(ValueError, match="output and candidate limits"):
+        TacticalConfig(enabled=True, response_mode="structured", max_output_tokens=257)
+
+
 def test_v888_matched_profiles_keep_only_tactical_variant_different():
     a = _version_execution_profile("V8.8.8-A")
     b = _version_execution_profile("V8.8.8-B")
@@ -218,6 +227,33 @@ def test_structured_tactical_payload_uses_json_schema_and_multiple_visual_views(
     content = payload["messages"][1]["content"]
     assert sum(item["type"] == "image_url" for item in content) == 2
     assert any("player entity" in item.get("text", "") for item in content)
+
+
+@pytest.mark.parametrize("response", [
+    'Here is the decision: {"kind":"candidate","id":"1"}',
+    '```json\n{"kind":"candidate","id":"1"}\n```',
+])
+def test_structured_tactical_parser_recovers_json_object_from_model_wrappers(response):
+    parsed = parse_tactical_response(response, {"1"}, mode="structured")
+    assert parsed["kind"] == "candidate"
+    assert parsed["id"] == "1"
+
+
+def test_structured_parser_does_not_promote_nested_object_from_truncated_response():
+    truncated = ('{"kind":"action","action":{"action":"click","x":0.5,"y":0.5},'
+                 '"findings":[{"entity_id":"target","bbox":[0.1,0.2,0.3')
+    with pytest.raises(ValueError, match="valid JSON object"):
+        parse_tactical_response(truncated, {"1"}, mode="structured")
+
+
+def test_invalid_optional_tactical_finding_does_not_discard_valid_action():
+    parsed = parse_tactical_response(
+        '{"kind":"candidate","id":"1","findings":[{"semantic_role":"target",'
+        '"bbox":[0.8,0.8,0.2,0.9],"confidence":0.9}]}',
+        {"1"}, mode="structured")
+    assert parsed["kind"] == "candidate"
+    assert parsed["id"] == "1"
+    assert parsed["findings"] == []
 
 
 def test_tactical_sampling_parameters_are_configurable_independently():
@@ -435,6 +471,23 @@ def test_structured_worker_resolves_candidate_alias_and_preserves_proposal_and_a
             current_candidates=(), now_s=11)
         assert rec is not None and rec.kind == "abstain"
         assert rec.abstention_reason == "no_suitable_action"
+        await worker.close()
+    asyncio.run(scenario())
+
+
+def test_structured_parse_failures_retain_bounded_provider_response_for_diagnosis():
+    async def scenario():
+        raw = '{"decision":"press","key":"ArrowRight"}'
+        worker = TacticalWorker(TacticalConfig(enabled=True, response_mode="structured"),
+            _FakeClient(response=raw))
+        events = []
+        worker.event_sink = lambda kind, payload: events.append((kind, payload))
+        worker.submit(_observation(), objective="move", candidates=())
+        await worker._task
+        failure = next(payload for kind, payload in events
+            if kind == "tactical.response" and payload.get("state") == "failed")
+        assert failure["raw_response"] == raw
+        assert worker.metrics["errors"] == 1
         await worker.close()
     asyncio.run(scenario())
 

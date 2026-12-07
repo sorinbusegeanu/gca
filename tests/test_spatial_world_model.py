@@ -1,11 +1,14 @@
 import json
 from pathlib import Path
+import threading
+import time
 from PIL import Image, ImageDraw
 from types import SimpleNamespace
 import pytest
 
 from harnesses.cpu.spatial import (
     SpatialWorldModel,
+    SpatialUpdateWorker,
     estimate_interception,
     estimate_time_to_collision,
     find_grid_path,
@@ -267,3 +270,44 @@ def test_camera_follow_detection_requires_repeated_input_opposed_camera_motion(m
             held_state={"keys": ["ArrowRight"]})
     assert snapshot.camera_following is True
     assert snapshot.camera_follow_confidence >= .65
+
+
+def test_spatial_updates_run_off_decision_thread_and_coalesce_to_latest_frame(monkeypatch):
+    model = SpatialWorldModel()
+    worker = SpatialUpdateWorker(model)
+    screen = Image.new("RGB", (96, 64), "black")
+    entered = threading.Event()
+    release = threading.Event()
+    processed = []
+    update = model.update_frame
+
+    def delayed(image, **kwargs):
+        processed.append(kwargs["observation_id"])
+        if kwargs["observation_id"] == "o1":
+            entered.set()
+            assert release.wait(2)
+        return update(image, **kwargs)
+
+    monkeypatch.setattr(model, "update_frame", delayed)
+    try:
+        result, _ = worker.submit(screen, observation_id="o1", episode_id="ep",
+            scene_id="scene", timestamp_s=1.0)
+        assert result is None
+        assert entered.wait(1)
+        worker.submit(screen, observation_id="o2", episode_id="ep",
+            scene_id="scene", timestamp_s=1.2)
+        worker.submit(screen, observation_id="o3", episode_id="ep",
+            scene_id="scene", timestamp_s=1.4)
+        release.set()
+        deadline = time.monotonic() + 3
+        latest = None
+        while time.monotonic() < deadline:
+            latest, _ = worker.poll()
+            if latest is not None and latest.snapshot.observation_id == "o3":
+                break
+            time.sleep(.01)
+        assert latest is not None and latest.snapshot.observation_id == "o3"
+        assert processed == ["o1", "o3"]
+    finally:
+        release.set()
+        worker.close()

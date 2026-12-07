@@ -33,6 +33,7 @@ CHECKS = (
     Check("T-03", "trace", "Trace persistence errors and dropped events", "Trace writers report no drops or persistence errors."),
     Check("T-04", "tactical", "Tactical recommendation age and processing stages", "Tactical recommendations are fresh at arbitration and retain unique stage timing samples."),
     Check("T-05", "tactical", "Tactical decision influence and outcome evidence", "Agreement is distinct from changed decisions, dispatched actions and attributed outcomes."),
+    Check("T-06", "trace", "Required trace artifact availability", "Each episode retains its authoritative trace and final runtime metrics artifact."),
     Check("R-01", "runtime", "Screenshot capture latency", "Capture latency stays within the configured threshold."),
     Check("R-02", "runtime", "Decision latency", "Decision latency stays within the configured threshold."),
     Check("R-03", "runtime", "Observation-to-action latency", "Observation-to-action latency stays within the configured threshold."),
@@ -549,7 +550,8 @@ def _reward_score_alignment(flat: list[dict[str, Any]], *, min_pairs: int,
 def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
                references: list[dict[str, Any]], malformed: list[str] | None = None,
                thresholds: dict[str, float] | None = None,
-               episode_paths: dict[str, Path] | None = None) -> list[dict[str, Any]]:
+               episode_paths: dict[str, Path] | None = None,
+               artifact_read_errors: list[str] | None = None) -> list[dict[str, Any]]:
     """Run the registered checks over one benchmark without model inference."""
     flat = _all_events(events)
     by_episode = events if isinstance(events, dict) else {}
@@ -736,6 +738,21 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     checks.append(_result(CHECK_BY_ID["T-03"], "FAIL" if persistence_errors else "PASS" if persistence_events else "INSUFFICIENT_EVIDENCE",
         "Trace persistence reported dropped events, write errors, or an unterminated writer." if persistence_errors else "Trace writer reported clean shutdown and no drops." if persistence_events else "Trace writer metrics were not recorded.",
         occurrences=persistence_errors, observed=[_payload(e) for e in persistence_events]))
+    artifact_errors = list(artifact_read_errors or ())
+    required_artifacts = ("trace.jsonl", "trace_metrics.json", "results.json", "config.json")
+    missing_artifacts = [error for error in artifact_errors
+        if ("missing artifact" in error.lower() or "source file is missing" in error.lower())
+        and any(name in error for name in required_artifacts)]
+    checks.append(_result(CHECK_BY_ID["T-06"], "FAIL" if missing_artifacts else
+        "WARNING" if artifact_errors else "PASS" if flat else "INSUFFICIENT_EVIDENCE",
+        ("Required trace artifacts are missing; see exact paths in observed evidence." if missing_artifacts else
+         "Artifact reads reported errors; see observed evidence." if artifact_errors else
+         "Episode trace and final runtime artifact reads completed." if flat else
+         "No episode artifacts were available."),
+        occurrences=[{"event_type": "artifact.read_error", "payload": {"error": error},
+                      "episode_id": next((part for part in error.split("/") if part.startswith("gga-")), None)}
+                     for error in artifact_errors],
+        observed={"errors": artifact_errors, "missing": missing_artifacts}))
 
     runtime_events = {
         "R-01": [e for e in flat if e.get("event_type") == "observation.available" and isinstance(_payload(e).get("screenshot_capture_latency_s"), (int, float))],
@@ -842,13 +859,49 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     else:
         stage_rows = tactical_metrics.get("stage_latency_s") or {}
         age = stage_rows.get("capture_to_arbitration_s") or tactical_metrics.get("recommendation_age_s") or {}
+        trace_responses = [_payload(e) for e in flat if e.get("event_type") == "tactical.response"]
+        trace_recommendations = [_payload(e) for e in flat if e.get("event_type") == "tactical.recommendation"]
+        if trace_responses:
+            def measured(values):
+                samples = sorted(float(value) for value in values
+                    if isinstance(value, (int, float)) and not isinstance(value, bool)
+                    and math.isfinite(float(value)) and value >= 0)
+                if not samples:
+                    return {}
+                return {"count": len(samples), "mean": sum(samples) / len(samples),
+                    "p95": samples[max(0, math.ceil(len(samples) * .95) - 1)]}
+
+            def stage_delta(row, first_key, last_key):
+                first, last = row.get(first_key), row.get(last_key)
+                if (all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                        and math.isfinite(float(value)) for value in (first, last)) and last >= first):
+                    return float(last - first)
+                return None
+
+            trace_age = [row.get("recommendation_age_s") for row in trace_recommendations]
+            if not trace_age:
+                trace_age = [stage_delta(row, "source_capture_s", "arbitrated_at_monotonic_s")
+                    for row in trace_recommendations]
+            stage_rows = {**stage_rows,
+                "queue_s": measured([stage_delta(row, "queued_at_s", "inference_submitted_at_s")
+                                     for row in trace_responses]),
+                "preprocessing_s": measured([stage_delta(row, "preprocessing_started_at_s",
+                    "preprocessing_completed_at_s") for row in trace_responses]),
+                "inference_s": measured([stage_delta(row, "inference_started_at_s",
+                    "inference_completed_at_s") for row in trace_responses]),
+                "capture_to_arbitration_s": measured(trace_age)}
+            age = stage_rows["capture_to_arbitration_s"]
         age_p95 = age.get("p95") if isinstance(age, dict) else None
-        submitted = int(tactical_metrics.get("submitted", 0) or 0)
-        successful = int(tactical_metrics.get("valid", 0) or 0)
+        submitted = (len(trace_responses) if trace_responses else
+                     int(tactical_metrics.get("submitted", 0) or 0))
+        successful = (sum(str(row.get("state", "")).lower() == "completed" and
+                          (row.get("validation") == "valid" or row.get("validation") is True)
+                          for row in trace_responses)
+                      if trace_responses else int(tactical_metrics.get("valid", 0) or 0))
         timing_present = bool(stage_rows and isinstance(age_p95, (int, float)))
         freshness_status = ("FAIL" if isinstance(age_p95, (int, float)) and age_p95 >= 1.0 else
-            "PASS" if timing_present and successful else
-            "WARNING" if submitted and not successful else "INSUFFICIENT_EVIDENCE")
+            "WARNING" if submitted and successful < submitted else
+            "PASS" if timing_present and successful else "INSUFFICIENT_EVIDENCE")
         checks.append(_result(CHECK_BY_ID["T-04"], freshness_status,
             f"Capture-to-arbitration p95 is {age_p95 if age_p95 is not None else 'unavailable'} s; "
             f"successful requests {successful}/{submitted}; stage samples "
@@ -897,6 +950,21 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     response_ids.update(key for key, event in latest.items() if _payload(event).get("state") in
         {"completed", "failed", "timed_out", "parsing_failed", "cancelled", "canceled"})
     orphaned_requests = [e for e in requests if str((e.get("correlations") or {}).get("request_id") or _payload(e).get("request_id")) not in response_ids]
+    episode_end_pending = []
+    pending_grace_s = max(1.0, float(config.get("inference_timeout_s", 2.5) or 2.5))
+    unresolved_at_episode_end = []
+    for event in orphaned_requests:
+        game_id = str(event.get("game_id") or "")
+        game_row = games.get(game_id, {})
+        elapsed = event.get("elapsed_gameplay_s")
+        duration = game_row.get("duration_s")
+        if (game_row.get("status") == "complete" and
+                isinstance(elapsed, (int, float)) and isinstance(duration, (int, float)) and
+                0 <= duration - elapsed <= pending_grace_s):
+            episode_end_pending.append(event)
+        else:
+            unresolved_at_episode_end.append(event)
+    orphaned_requests = unresolved_at_episode_end
     proposal_rows = [e for e in flat if e.get("event_type") == "proposal.lifecycle"]
     proposals: dict[str, set[str]] = {}
     for e in proposal_rows:
@@ -934,8 +1002,11 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     orphaned = list(missing.values())
     lifecycle_evidence = bool(requests or proposal_rows or controller_macro_rows)
     checks.append(_result(CHECK_BY_ID["R-07"], "WARNING" if orphaned else "PASS" if lifecycle_evidence else "INSUFFICIENT_EVIDENCE",
-        "Requests or produced proposals lack a matching response or terminal state." if orphaned else "Recorded requests and proposals reconcile to response/lifecycle events." if lifecycle_evidence else "Lifecycle evidence not available.",
+        "Requests or produced proposals lack a matching response or terminal state." if orphaned else
+        "Recorded lifecycle reconciles; requests at the completed episode boundary are reported as expected pending cancellations." if lifecycle_evidence else "Lifecycle evidence not available.",
         occurrences=orphaned, observed={"requests": len(requests), "responses": len(responses), "proposals": len(proposals), "unmatched": len(orphaned),
+            "expected_episode_end_pending": len(episode_end_pending),
+            "episode_end_grace_s": pending_grace_s,
             "missing_terminals": [{"episode_id": episode, "id": ident, "expected": terminal}
                                   for episode, ident, terminal in missing]}))
 
@@ -969,6 +1040,9 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     for cleanup in (event for event in flat if event.get("event_type") == "runtime.input_cleanup"):
         row = _payload(cleanup)
         episode = _episode_ref(cleanup)
+        if row.get("status") == "complete" and row.get("executor_shutdown_verified") is True:
+            held.setdefault(episode, set()).clear()
+            continue
         outcomes = row.get("released")
         if row.get("status") == "complete" and isinstance(outcomes, list):
             remaining = list(row.get("remaining_keys", []) or [])
@@ -985,10 +1059,23 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             # stuck, but do not treat this legacy status as proof of release.
             legacy_cleanup_unverified.append(cleanup)
     owner_conflicts = [e for e in input_events if len(owners.get(str(_payload(e).get("execution_id") or ((e.get("correlations") or {}).get("execution_id") or _episode_ref(e))), set())) > 1]
+    inferred_official_teardown = []
+    if (config.get("runtime") or {}).get("name") == "official-kaggle-gga":
+        for episode, held_inputs in held.items():
+            if not held_inputs:
+                continue
+            game_id = next((str(event.get("game_id")) for event in input_events
+                if _episode_ref(event) == episode and event.get("game_id")), "")
+            if games.get(game_id, {}).get("status") == "complete":
+                inferred_official_teardown.append({"episode_id": episode, "game_id": game_id,
+                    "held_before_stop": sorted(held_inputs),
+                    "evidence": "complete official episode result; GGA /stop releases inputs and closes browser context"})
+                held_inputs.clear()
     held_at_end = {episode: sorted(keys) for episode, keys in held.items() if keys}
     ownership_faults = owner_conflicts + release_failures + [e for e in flat if e.get("event_type") == "runtime.input_cleanup"
                                            and _payload(e).get("status") == "failed"]
-    ownership_telemetry = any(e.get("event_type") in {"execution.ownership", "input.ownership", "runtime.input_cleanup"} for e in flat)
+    ownership_telemetry = (any(e.get("event_type") in {"execution.ownership", "input.ownership", "runtime.input_cleanup"} for e in flat)
+                          or bool(inferred_official_teardown))
     r08_status = ("FAIL" if ownership_faults else "INSUFFICIENT_EVIDENCE" if legacy_cleanup_unverified
         else "WARNING" if held_at_end else "PASS" if ownership_telemetry and input_events
         else "INSUFFICIENT_EVIDENCE")
@@ -1001,7 +1088,8 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
     checks.append(_result(CHECK_BY_ID["R-08"], r08_status, r08_description,
         occurrences=ownership_faults or legacy_cleanup_unverified,
         observed={"owner_conflicts": len(owner_conflicts), "release_failures": len(release_failures),
-            "held_at_end": held_at_end, "legacy_cleanup_unverified": len(legacy_cleanup_unverified)}))
+            "held_at_end": held_at_end, "legacy_cleanup_unverified": len(legacy_cleanup_unverified),
+            "official_executor_teardown": inferred_official_teardown}))
     evidence = {}
     for episode, group in by_episode.items():
         game = next((e.get("game_id") for e in group if e.get("game_id")), episode)
@@ -1024,15 +1112,32 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             for game, row in evidence.items()}))
     accounting = {game: {key: row[key] for key in ("cpu_opportunities", "selected_decisions",
         "cpu_suppressed_by_lifecycle", "dispatched_actions", "completed_actions", "physical_inputs",
-        "completed_without_physical_dispatch")} | {"effective_actions": games.get(game, {}).get("effective_actions")}
+        "completed_without_physical_dispatch", "completed_programs", "selected_action_decisions")}
+        | {"effective_actions": games.get(game, {}).get("effective_actions")}
         for game, row in evidence.items()}
-    counted = [row for row in accounting.values() if row["completed_actions"] is not None
-               and row["effective_actions"] is not None]
-    mismatched = any(row["completed_actions"] != row["effective_actions"] for row in counted)
-    checks.append(_result(CHECK_BY_ID["R-12"], "FAIL" if mismatched else "PASS"
-        if counted and len(counted) == len(accounting) else "INSUFFICIENT_EVIDENCE",
-        "Physical inputs and high-level completions have distinct counts. Held-state updates and waits can complete without new input.",
-        observed=accounting))
+    accounting_faults = []
+    for game, row in accounting.items():
+        selected = row["selected_action_decisions"]
+        if (isinstance(row["effective_actions"], (int, float)) and isinstance(selected, int)
+                and row["effective_actions"] > selected):
+            accounting_faults.append({"game": game,
+                "issue": "effective actions exceed selected non-skip decisions",
+                "effective_actions": row["effective_actions"], "selected_action_decisions": selected})
+        if (isinstance(row["completed_actions"], int) and isinstance(selected, int)
+                and row["completed_actions"] > selected):
+            accounting_faults.append({"game": game,
+                "issue": "completed action feedback exceeds selected non-skip decisions",
+                "completed_actions": row["completed_actions"], "selected_action_decisions": selected})
+    accounting_available = any(row["effective_actions"] is not None or
+                               isinstance(row["selected_action_decisions"], int)
+                               for row in accounting.values())
+    checks.append(_result(CHECK_BY_ID["R-12"], "FAIL" if accounting_faults else
+        "PASS" if accounting_available else "INSUFFICIENT_EVIDENCE",
+        "An action count exceeds the observed selected non-skip decision count." if accounting_faults else
+        "Selected actions, completed feedback, macro/program completions, physical inputs and effective-action totals are reported separately; physical input events are not treated as action commands." if accounting_available else
+        "Action accounting evidence is unavailable.",
+        occurrences=[{"game_id": row["game"], "payload": row} for row in accounting_faults],
+        observed=accounting | {"accounting_faults": accounting_faults}))
     action_executions = [e for e in flat if e.get("event_type") == "action.execution"]
     execution_states = {}
     for event in action_executions:

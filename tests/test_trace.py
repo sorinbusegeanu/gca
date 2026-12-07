@@ -54,6 +54,22 @@ def test_trace_flush_makes_events_available_incrementally(tmp_path: Path):
     writer.close()
 
 
+def test_non_finite_metrics_do_not_drop_the_trace_batch(tmp_path: Path):
+    writer = TraceWriter(tmp_path, run_id="r", game_id="g", episode_id="e")
+    writer.emit("spatial.world_state", {
+        "player_confidence": float("nan"),
+        "navigation": {"cost": float("inf")},
+    }, critical=True)
+    writer.emit("episode.score", {"score": 7}, critical=True)
+    metrics = writer.close()
+    rows = [json.loads(line) for line in (tmp_path / "trace.jsonl").read_text().splitlines()]
+    assert [row["event_type"] for row in rows] == ["spatial.world_state", "episode.score"]
+    assert rows[0]["payload"]["player_confidence"] is None
+    assert rows[0]["payload"]["navigation"]["cost"] is None
+    assert metrics["write_errors"] == 0
+    assert metrics["dropped_essential"] == 0
+
+
 def test_lean_profile_uses_compact_authoritative_trace_without_sidecars(tmp_path: Path):
     writer = TraceWriter(tmp_path, run_id="r", game_id="g", episode_id="e",
                          artifact_profile="lean")

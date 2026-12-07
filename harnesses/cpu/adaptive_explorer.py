@@ -99,6 +99,7 @@ class AdaptiveExplorer:
         self.unverified_objective_outcomes: list[dict[str, Any]] = []
         self.objective_evidence_state = "unknown"
         self.last_selection_scores: list[dict[str, Any]] = []
+        self.last_decision_stages_s: dict[str, float] = {}
         self._candidate_contexts: dict[str, str] = {}
         self.last_reward_updates: list[dict[str, Any]] = []
         self.duration_levels: dict[str, int] = {}
@@ -872,7 +873,10 @@ class AdaptiveExplorer:
     ) -> ControllerProposal:
         started = time.monotonic()
         self.last_reward_updates = []
+        stage_started = time.monotonic()
         signal = await self.assessor.assess(self._last_observation, observation)
+        assessor_completed = time.monotonic()
+        stages = {"visual_assessment": assessor_completed - stage_started}
         features = self.assessor.last_features
         if not signal.new_evidence:
             features = None
@@ -893,7 +897,9 @@ class AdaptiveExplorer:
             self._scene_generation += 1
         self.scene_id = f"{observation.episode_id or self._episode_id or 'episode'}:{self._scene_generation}"
         if before_select is not None:
+            stage_started = time.monotonic()
             before_select(signal, self.scene_id)
+            stages["context_and_guidance"] = time.monotonic() - stage_started
         if meaningful_scene_change and self._guidance and self._guidance.scene_dependent:
             self.set_guidance(None)
         has_outcome = outcome is not None and bool(outcome.input_events or outcome.execution_events)
@@ -1021,10 +1027,17 @@ class AdaptiveExplorer:
                 max_observation_age_s=1.0,
             )
         if before_action_selection is not None:
+            stage_started = time.monotonic()
             before_action_selection(signal, self.scene_id)
-        return self._select_from_assessment(
+            stages["candidate_refresh"] = time.monotonic() - stage_started
+        stage_started = time.monotonic()
+        proposal = self._select_from_assessment(
             observation, signal, features, context_key, recovering, started,
             count_decision=True)
+        stages["action_selection"] = time.monotonic() - stage_started
+        stages["total"] = time.monotonic() - started
+        self.last_decision_stages_s = stages
+        return proposal
 
     def apply_objective_reward(self, *, event_id: str, candidate_id: str | None,
                                context_key: str | None, reward: float,
@@ -1157,12 +1170,13 @@ class AdaptiveExplorer:
                 total = max(1.0, sum(self._trial_stat(context_key,
                     self._action_id(index, candidate))[1]
                     for index, candidate in enumerate(self.candidates)))
-                current_score = self._score_candidate(active_index, context_key,
-                    total_trials=total, force_explore=False)["final_score"]
-                tactical_score = self._score_candidate(tactical_index_for_compare, context_key,
-                    total_trials=total, force_explore=False)["final_score"]
-                if tactical_score - current_score < .05:
-                    interrupt_reason = None
+                if self._tactical_preference_weight < .25:
+                    current_score = self._score_candidate(active_index, context_key,
+                        total_trials=total, force_explore=False)["final_score"]
+                    tactical_score = self._score_candidate(tactical_index_for_compare, context_key,
+                        total_trials=total, force_explore=False)["final_score"]
+                    if tactical_score - current_score < .05:
+                        interrupt_reason = None
         if active_index is None and self._active_trial_candidate_id is not None:
             interrupt_reason = "candidate_unavailable"
         elif recovering:
@@ -1513,8 +1527,12 @@ class AdaptiveExplorer:
                     if str(self.candidates[index].get("_candidate_key", "")).startswith(
                         ("click:", "approach:", "avoid:", "behavior:"))), None)
             if removable is None:
-                self.last_candidate_registration_error = "candidate_pool_full_no_replaceable_slot"
-                return None
+                # A validated tactical action is fresh, tied to the current
+                # observation and expires quickly. Preserve its dispatch path
+                # when a full CPU pool contains only base actions by replacing
+                # the final (lowest-priority generated) slot in place. Keeping
+                # the index stable avoids shifting the remaining candidate IDs.
+                removable = len(self.candidates) - 1
             evicted = self.candidates.pop(removable)
             evicted_key = evicted.get("_candidate_key")
             if evicted_key and str(evicted_key).startswith("tactical:"):

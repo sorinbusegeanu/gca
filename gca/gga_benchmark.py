@@ -611,6 +611,9 @@ _VERSION_EXECUTION_PROFILES["V10.2"] = {
         "spatial_control_primitives": True,
         "controller_replay_validation": True,
         "controller_effectiveness_monitoring": True},
+    # Structured tactical replies may include an optional visual finding. The
+    # previous 128-token cap truncated these replies before the decision closed.
+    "tactical_max_output_tokens": 256,
     "profile_description": "V10.1 with complete spatial planning and monitored generated controllers",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {

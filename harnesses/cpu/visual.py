@@ -193,12 +193,18 @@ class VisualPerformanceAssessor:
                 result = (self.worker.latest(episode_id=current.episode_id, max_age_s=.25,
                     not_after_monotonic_s=current.visual_frame.captured_at_monotonic_s)
                     if self.worker else None)
-                # An older worker result is not the assessment for this
-                # observation. Do bounded low-resolution extraction from the
-                # already prepared in-memory frame instead of dropping the CPU
-                # assessment opportunity while the worker catches up.
-                if result is not None and result.frame_id != current.visual_frame.frame_id:
-                    result = None
+                if result is None:
+                    # Never decode and compare a full gameplay frame on the
+                    # decision thread while the bounded visual worker is still
+                    # processing. CPU action selection continues without new
+                    # visual evidence until source-grounded features are ready.
+                    self.last_features = None
+                    capture = current.visual_frame.captured_at_monotonic_s
+                    return AssessmentSignal(current.observation_id or str(current.step_index),
+                        capture, stagnated=None,
+                        evidence=("visual assessment pending in background worker",),
+                        confidence=0.0, source_frame_id=current.visual_frame.frame_id,
+                        new_evidence=False)
             if current.visual_frame is not None and result is None:
                 extraction_started = time.perf_counter()
                 features = self.extractor.extract_image(current.visual_frame.grayscale_image())
@@ -233,27 +239,30 @@ class VisualPerformanceAssessor:
                                     stagnated=None,
                                     evidence=("screenshot missing or invalid; no visual evidence",),
                                     confidence=0.0)
-        source_frame_key = ((current.visual_frame.episode_id, current.visual_frame.frame_id)
-            if current.visual_frame is not None else None)
+        source_episode = features.source_episode_id or current.episode_id
+        source_frame_id = features.source_frame_id
+        source_capture_s = features.source_capture_monotonic_s
+        source_frame_key = ((source_episode, source_frame_id)
+            if source_episode is not None and source_frame_id is not None else None)
         if source_frame_key is not None and source_frame_key == self._last_assessed_frame:
             self.last_features = None
             return AssessmentSignal(
                 observation_id=f"{source_frame_key[0]}:{source_frame_key[1]}",
-                measured_at_monotonic_s=current.visual_frame.captured_at_monotonic_s,
+                measured_at_monotonic_s=float(source_capture_s or 0.0),
                 stagnated=None, evidence=("duplicate visual result",), confidence=0.0,
-                source_frame_id=current.visual_frame.frame_id, new_evidence=False)
+                source_frame_id=source_frame_id, new_evidence=False)
         if (source_frame_key is not None and self._last_assessed_capture_s is not None and
-                current.visual_frame.captured_at_monotonic_s <= self._last_assessed_capture_s):
+                source_capture_s is not None and source_capture_s <= self._last_assessed_capture_s):
             self.last_features = None
             return AssessmentSignal(current.observation_id or str(current.step_index),
-                current.visual_frame.captured_at_monotonic_s, stagnated=None,
+                float(source_capture_s or 0.0), stagnated=None,
                 evidence=("out-of-order visual frame",), confidence=0.0,
-                source_frame_id=current.visual_frame.frame_id, new_evidence=False)
+                source_frame_id=source_frame_id, new_evidence=False)
         self.last_features = features
         self._low_change.append(features.static)
         if source_frame_key is not None:
             self._last_assessed_frame = source_frame_key
-            self._last_assessed_capture_s = current.visual_frame.captured_at_monotonic_s
+            self._last_assessed_capture_s = source_capture_s
             if result is not None:
                 self._last_worker_frame_id = source_frame_key
         stagnant = len(self._low_change) == self.stagnation_window and all(self._low_change)
@@ -265,11 +274,10 @@ class VisualPerformanceAssessor:
             evidence.append("scene_change")
         if features.repetitive:
             evidence.append("repetitive_screen")
-        source_id = (f"{current.episode_id}:{current.visual_frame.frame_id}"
-            if current.visual_frame is not None
+        source_id = (f"{source_episode}:{source_frame_id}"
+            if source_frame_id is not None
             else current.observation_id or str(current.step_index))
-        measured_at = (current.visual_frame.captured_at_monotonic_s
-            if current.visual_frame is not None
+        measured_at = (source_capture_s if source_capture_s is not None
             else current.captured_at_monotonic_s or 0.0)
         return AssessmentSignal(
             observation_id=source_id,
@@ -278,6 +286,6 @@ class VisualPerformanceAssessor:
             stagnated=stagnant or features.repetitive,
             evidence=tuple(evidence),
             confidence=0.8 if previous is not None else 0.4,
-            source_frame_id=(current.visual_frame.frame_id if current.visual_frame else None),
+            source_frame_id=source_frame_id,
             new_evidence=True,
         )

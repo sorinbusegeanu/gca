@@ -139,6 +139,43 @@ def test_official_dispatches_use_shared_abti_event_name(tmp_path, monkeypatch):
     adapter.close()
 
 
+def test_pending_decision_reissues_last_cpu_action_until_slow_decision_finishes(monkeypatch):
+    from concurrent.futures import Future
+    import agents.gga_adapter as adapter_module
+
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=SimpleNamespace())
+    adapter.episode_id = "episode-pending"
+    adapter.current_game_id = "asteroid_capitalist"
+    adapter._previous_game_id = adapter.current_game_id
+    adapter._previous_observation = SimpleNamespace()
+    adapter._pending_future = Future()
+    adapter._pending_kind = "decision"
+    adapter._confirm_previous = lambda _obs: None
+    monkeypatch.setattr(adapter_module, "_episode_is_new", lambda *args: False)
+    adapter._previous_execution = {
+        "mode": "cpu", "tool": "press_key",
+        "canonical_action": {"action": "press_key", "key": "ArrowRight", "duration": .2},
+        "canonical_actions": [{"action": "press_key", "key": "ArrowRight", "duration": .2}],
+        "execution_id": "prior-exec", "controller_id": "hybrid-cpu-explorer-async-vlm-v3",
+        "candidate_id": "cpu-right", "candidate_trial_id": "trial-right",
+        "observation_id": "episode-pending:4", "submitted_at_monotonic_s": 1.0,
+    }
+    obs = runtime.protocol.Observation(image=_jpeg(), elapsed_s=.25,
+        info={"game_id": adapter.current_game_id, "width": 320, "height": 200},
+        frame=5)
+
+    action = adapter.step(obs, runtime.protocol.tools(320, 200))
+
+    assert action.tool == "press_key"
+    assert action.meta["owner"] == "cpu"
+    assert action.meta["reason"] == "decision_pending_cpu_fallback"
+    assert adapter._previous_execution["mode"] == "cpu"
+    assert adapter._previous_execution["candidate_id"] == "cpu-right"
+    adapter._pending_future = None
+    adapter.close()
+
+
 def test_adapter_trace_metrics_include_final_harness_and_tactical_counters(tmp_path, monkeypatch):
     import json
     monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
@@ -158,6 +195,54 @@ def test_adapter_trace_metrics_include_final_harness_and_tactical_counters(tmp_p
     saved = json.loads(metrics_path.read_text())
     assert saved["agent_metrics"]["model_calls"] == 3
     assert saved["agent_metrics"]["tactical"]["requests"] == 2
+    adapter.close()
+
+
+def test_adapter_trace_metrics_sanitize_non_finite_final_counters(tmp_path, monkeypatch):
+    import json
+    import math
+    import agents.gga_adapter as adapter_module
+
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "nonfinite-metrics")
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=SimpleNamespace(metrics={}))
+    adapter.episode_id = "ep"
+    adapter.current_game_id = "game"
+    adapter._open_trace("game")
+    monkeypatch.setattr(adapter_module, "_agent_metric_snapshot",
+        lambda _harness: {"spatial": {"latency_s": math.nan}})
+
+    adapter._close_trace()
+
+    path = tmp_path / "traces" / "episodes" / "nonfinite-metrics_game" / "trace_metrics.json"
+    assert json.loads(path.read_text())["agent_metrics"]["spatial"]["latency_s"] is None
+    adapter.close()
+
+
+def test_adapter_trace_records_official_input_teardown(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "input-teardown")
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=SimpleNamespace(metrics={}))
+    adapter.episode_id = "ep"
+    adapter.current_game_id = "game"
+    adapter._previous_observation = SimpleNamespace(held={"keys": ["ArrowRight"], "buttons": ["left"]})
+    adapter._executor_shutdown_verified = True
+    adapter._open_trace("game")
+
+    adapter._close_trace()
+
+    trace = [json.loads(line) for line in (tmp_path / "traces" / "episodes" /
+        "input-teardown_game" / "trace.jsonl").read_text().splitlines()]
+    cleanup = next(event["payload"] for event in trace
+        if event["event_type"] == "runtime.input_cleanup")
+    assert cleanup["executor_shutdown_verified"] is True
+    assert cleanup["held_before_teardown"] == {"keys": ["ArrowRight"], "buttons": ["left"]}
+    assert {tuple((item["input_type"], item.get("key", item.get("button")), item["success"]))
+        for item in cleanup["released"]} == {
+            ("keyboard", "ArrowRight", True), ("mouse", "left", True)}
     adapter.close()
 
 

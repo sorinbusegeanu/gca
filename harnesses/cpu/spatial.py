@@ -7,9 +7,12 @@ part of its API.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from concurrent.futures import Future, ThreadPoolExecutor
+import copy
 import heapq
 import itertools
 import math
+import threading
 from collections import deque
 from typing import Any, Iterable, Mapping
 
@@ -878,6 +881,150 @@ class SpatialWorldModel:
         if include_difference and len(rows) >= 1:
             selected[-1]["difference_from_current"] = True
         return tuple(selected)
+
+
+@dataclass(frozen=True, slots=True)
+class SpatialUpdateResult:
+    """Immutable, source-grounded output of one background spatial update."""
+    snapshot: SpatialSnapshot
+    navigation: Mapping[str, Any] | None
+    context: Mapping[str, Any]
+    grid: Mapping[str, Any]
+    movement_cost_samples: Mapping[str, int]
+    elapsed_gameplay_s: float | None = None
+
+
+class SpatialUpdateWorker:
+    """Serialize expensive visual world-model updates away from agent.step().
+
+    The worker retains at most one in-flight update and one replaceable latest
+    frame. If it falls behind, it processes the newest image with the complete
+    bounded dispatch history instead of building an unbounded frame queue.
+    """
+
+    def __init__(self, model: SpatialWorldModel):
+        self.model = model
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gca-spatial")
+        self._future: Future[SpatialUpdateResult | None] | None = None
+        self._pending: dict[str, Any] | None = None
+        self._latest: SpatialUpdateResult | None = None
+        self._generation = 0
+        self._lock = threading.RLock()
+        self._closed = False
+        self.errors = 0
+        self.last_error: str | None = None
+
+    def reset(self, *, episode_id: str | None = None) -> None:
+        # Episode activation is outside the 200 ms gameplay path. Drain the
+        # prior episode before resetting the stateful model to prevent races.
+        with self._lock:
+            future = self._future
+            self._pending = None
+        if future is not None:
+            try:
+                future.result()
+            except Exception:
+                pass
+        with self._lock:
+            self._future = None
+            self._latest = None
+            self.model.reset(episode_id=episode_id)
+            self._generation += 1
+
+    def submit(self, image: Any, *, observation_id: str, episode_id: str,
+               scene_id: str | None, timestamp_s: float,
+               entities: Iterable[Mapping[str, Any]] = (),
+               input_events: Iterable[Mapping[str, Any]] = (),
+               held_state: Mapping[str, Any] | None = None,
+               elapsed_gameplay_s: float | None = None,
+               target_roles: tuple[str, ...] = ("objective", "resource", "target"),
+               resource_budgets: Mapping[str, float] | None = None
+               ) -> tuple[SpatialUpdateResult | None, int]:
+        frame = image.copy() if isinstance(image, Image.Image) else image
+        job = {"image": frame, "observation_id": observation_id,
+            "episode_id": episode_id, "scene_id": scene_id,
+            "timestamp_s": float(timestamp_s), "entities": tuple(dict(row) for row in entities),
+            "input_events": tuple(dict(row) for row in input_events),
+            "held_state": dict(held_state or {}), "target_roles": tuple(target_roles),
+            "resource_budgets": dict(resource_budgets or {}),
+            "elapsed_gameplay_s": elapsed_gameplay_s}
+        with self._lock:
+            if self._closed:
+                return self._latest, self._generation
+            self._harvest_locked()
+            self._pending = job
+            if self._future is None:
+                self._launch_locked()
+            return self._latest, self._generation
+
+    def poll(self) -> tuple[SpatialUpdateResult | None, int]:
+        with self._lock:
+            self._harvest_locked()
+            return self._latest, self._generation
+
+    def _harvest_locked(self) -> None:
+        future = self._future
+        if future is None or not future.done():
+            return
+        try:
+            result = future.result()
+        except Exception as exc:
+            self.errors += 1
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            result = None
+        self._future = None
+        if result is not None:
+            self._latest = result
+            self._generation += 1
+        if self._pending is not None:
+            self._launch_locked()
+
+    def _launch_locked(self) -> None:
+        job = self._pending
+        if job is None or self._closed:
+            return
+        self._pending = None
+        self._future = self._executor.submit(self._update, job)
+
+    def _update(self, job: Mapping[str, Any]) -> SpatialUpdateResult:
+        snapshot = self.model.update_frame(job["image"],
+            observation_id=job["observation_id"], episode_id=job["episode_id"],
+            scene_id=job["scene_id"], timestamp_s=job["timestamp_s"],
+            entities=job["entities"], input_events=job["input_events"],
+            held_state=job["held_state"])
+        navigation = self.model.navigation_suggestion(
+            target_roles=job["target_roles"], resource_budgets=job["resource_budgets"])
+        return SpatialUpdateResult(snapshot=snapshot, navigation=navigation,
+            context=self.model.strategic_context(), grid=copy.deepcopy(self.model.last_grid),
+            movement_cost_samples=dict(self.model.movement_cost_samples),
+            elapsed_gameplay_s=job.get("elapsed_gameplay_s"))
+
+    def flush(self) -> SpatialUpdateResult | None:
+        """Wait for bounded outstanding work at an episode boundary."""
+        while True:
+            with self._lock:
+                future = self._future
+                pending = self._pending is not None
+            if future is None and not pending:
+                return self.poll()[0]
+            if future is not None:
+                try:
+                    future.result()
+                except Exception:
+                    pass
+            self.poll()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._pending = None
+            future = self._future
+        if future is not None:
+            try:
+                future.result()
+            except Exception:
+                pass
+        self._executor.shutdown(wait=True, cancel_futures=True)
 
 
 def estimate_interception(shooter: tuple[float, float], target: tuple[float, float],

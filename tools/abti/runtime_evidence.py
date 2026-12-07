@@ -6,6 +6,7 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
     decisions = []
     inputs = []
     actions = []
+    action_feedback = []
     score_samples = []
     reward_by_execution_type = {}
     for event in events:
@@ -18,6 +19,8 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
             inputs.append((elapsed, payload))
         elif kind in {"action.execution", "legacy.actions"}:
             actions.append(payload)
+        elif kind == "action.execution_feedback":
+            action_feedback.append(payload)
         elif kind == "evaluator.score":
             reading = payload.get("reading") if isinstance(payload.get("reading"), dict) else {}
             value = reading.get("value", payload.get("best"))
@@ -35,6 +38,10 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
             if isinstance(reward_value, (int, float)):
                 bucket["reward_sum"] += float(reward_value)
     decisions.sort(key=lambda row: row[0])
+    selected_action_decisions = sum(
+        1 for _elapsed, payload, _event in decisions
+        if isinstance(payload.get("action"), dict) and
+        payload["action"].get("tool", payload["action"].get("action")) not in {None, "skip"})
     timed_inputs = sorted((t, i) for i, (t, _) in enumerate(inputs) if isinstance(t, (int, float)))
     state_seconds = Counter()
     transitions = owned = suppressed = opportunities = samples = selected = recognized = 0
@@ -111,8 +118,9 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
             start = None
     finish()
     duration = sum(state_seconds.values())
-    completed = [a for a in actions if a.get("state") == "completed" or a.get("status") == "complete"]
-    cancelled = [a for a in actions if a.get("state") in {"cancelled", "canceled"}]
+    completed_programs = [a for a in actions if a.get("state") == "completed" or a.get("status") == "complete"]
+    completed_feedback = [a for a in action_feedback if a.get("state") in {"completed", "complete"}]
+    cancelled = [a for a in action_feedback if a.get("state") in {"cancelled", "canceled", "interrupted"}]
     held_since = {}
     held_input_seconds = 0.0
     final_elapsed = max((row[0] for row in decisions), default=0.0)
@@ -167,10 +175,14 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
         "held_input_control_s": held_input_seconds if inputs else None,
         "dispatch_rate_hz": len(inputs) / duration if duration and inputs else None,
         "dispatched_actions": len(dispatched) if inputs else None,
-        "completed_actions": len(completed) if actions else None,
-        "cancelled_actions": len(cancelled) if actions else None,
+        "selected_action_decisions": selected_action_decisions if decisions else None,
+        "completed_actions": (len(completed_feedback) if action_feedback else
+                              len(completed_programs) if actions else None),
+        "completed_programs": len(completed_programs) if actions else None,
+        "cancelled_actions": len(cancelled) if action_feedback else
+                             sum(a.get("state") in {"cancelled", "canceled"} for a in actions) if actions else None,
         "completed_without_physical_dispatch": sum(
-            a.get("execution_id") not in dispatched for a in completed if a.get("execution_id")) if inputs else None,
+            a.get("execution_id") not in dispatched for a in completed_programs if a.get("execution_id")) if inputs else None,
         "time_to_first_active_s": first_active,
         "death_count": death_count if samples else None,
         "restart_latency_mean_s": sum(restart_delays) / len(restart_delays) if restart_delays else None,

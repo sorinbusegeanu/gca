@@ -1605,8 +1605,9 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
         events_by_episode[episode.name]=events
         malformed.extend(f"{episode.name}/{item}" for item in bad)
     refs=_reference_info(results,config,references or [], errors=artifact_read_errors)
-    malformed.extend(f"artifact read: {error}" for error in artifact_read_errors)
-    checks=run_checks(events_by_episode,config=config,results=results,references=refs,malformed=malformed,thresholds=thresholds,episode_paths=episode_paths)
+    checks=run_checks(events_by_episode, config=config, results=results, references=refs,
+        malformed=malformed, thresholds=thresholds, episode_paths=episode_paths,
+        artifact_read_errors=artifact_read_errors)
     capability_health = build_capability_health(events_by_episode, config, results)
     trace_summary, per_game = _summarize_trace(events_by_episode, malformed)
     games=_result_games(results)

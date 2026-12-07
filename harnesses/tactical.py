@@ -151,7 +151,7 @@ class TacticalConfig:
             raise ValueError("tactical response mode must be numeric or structured")
         if not 0 <= self.max_visual_crops <= 6:
             raise ValueError("tactical visual crops must be in 0..6")
-        if not 1 <= self.max_output_tokens <= (128 if self.response_mode == "structured" else 16) or not 1 <= self.max_candidates <= 12:
+        if not 1 <= self.max_output_tokens <= (256 if self.response_mode == "structured" else 16) or not 1 <= self.max_candidates <= 12:
             raise ValueError("tactical output and candidate limits exceed supported budgets")
         if not 0 <= self.max_recent_actions <= 5 or not 0 <= self.max_mechanics <= 3:
             raise ValueError("tactical recent actions/mechanics exceed prompt limits")
@@ -266,7 +266,32 @@ def parse_tactical_response(text: str, candidate_ids: set[str], *,
     try:
         value = json.loads(text)
     except (TypeError, json.JSONDecodeError) as exc:
-        raise ValueError("tactical response must be a JSON object") from exc
+        # Some constrained-decoding backends wrap otherwise valid JSON in a
+        # short explanation or a markdown fence. Recover only a JSON object;
+        # the normal contract validation below remains authoritative.
+        value = None
+        if isinstance(text, str):
+            decoder = json.JSONDecoder()
+            # Permit prose or a markdown fence before the response object, but
+            # never promote an inner object from a truncated outer response.
+            index = text.find("{")
+            if index >= 0:
+                try:
+                    candidate, _ = decoder.raw_decode(text[index:])
+                except json.JSONDecodeError:
+                    candidate = None
+                if isinstance(candidate, dict):
+                    value = candidate
+            if value is None and re.fullmatch(r"(?:0|[1-9][0-9]*)", text.strip()):
+                # A model may return the legacy alias despite a structured
+                # request. Aliases are still bounded by the supplied candidates.
+                alias = int(text.strip())
+                if alias == 0:
+                    value = {"kind": "abstain", "reason": "no_useful_intervention"}
+                elif str(alias) in candidate_ids:
+                    value = {"kind": "candidate", "id": str(alias)}
+        if value is None:
+            raise ValueError("tactical response must contain a valid JSON object") from exc
     if not isinstance(value, dict) or value.get("kind") not in {
             "candidate", "action", "entity", "target", "move", "abstain"}:
         raise ValueError("tactical response has an unsupported decision kind")
@@ -306,11 +331,12 @@ def parse_tactical_response(text: str, candidate_ids: set[str], *,
             "no_suitable_action", "model_uncertain"}:
         raise ValueError("tactical abstention reason is invalid")
     findings = value.get("findings", [])
-    if not isinstance(findings, list) or len(findings) > 4:
-        raise ValueError("tactical visual findings must be a list of at most four items")
-    for finding in findings:
+    if not isinstance(findings, list):
+        findings = []
+    valid_findings = []
+    for finding in findings[:4]:
         if not isinstance(finding, dict) or set(finding) - {"entity_id", "semantic_role", "bbox", "confidence"}:
-            raise ValueError("tactical visual finding has an invalid schema")
+            continue
         box = finding.get("bbox")
         confidence = finding.get("confidence")
         if (not isinstance(finding.get("semantic_role"), str) or not finding["semantic_role"].strip() or
@@ -319,7 +345,11 @@ def parse_tactical_response(text: str, candidate_ids: set[str], *,
                     for part in box) or box[2] <= box[0] or box[3] <= box[1] or
                 not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or
                 not 0 <= float(confidence) <= 1):
-            raise ValueError("tactical visual finding has invalid bounds or confidence")
+            # Findings are optional enrichment. A malformed finding must not
+            # discard an otherwise valid action recommendation.
+            continue
+        valid_findings.append(finding)
+    value["findings"] = valid_findings
     value.setdefault("reason", "no_useful_intervention" if kind == "abstain" else None)
     return value
 
@@ -704,6 +734,7 @@ class TacticalWorker:
             started = time.monotonic()
             recovery_pending = False
             http_task: asyncio.Task | None = None
+            response: str | None = None
             event_record = {
                 "request_id": request_id, "state": "sent", "episode_id": episode_id,
                 "observation_id": observation_id, "source_frame_id": frame_id,
@@ -812,6 +843,7 @@ class TacticalWorker:
                     with contextlib.suppress(Exception):
                         await http_task
                     raise
+                event_record["raw_response"] = str(response)[:4000]
                 parsed = parse_tactical_response(response,
                     {str(alias) for alias, _, _ in mapping},
                     mode=self.config.response_mode)
@@ -903,9 +935,11 @@ class TacticalWorker:
                 self.metrics["errors"] += 1
                 self.metrics["invalid"] += 1
                 self.metrics.setdefault("error_details", []).append({
-                    "request_id": request_id, "error": f"{type(exc).__name__}: {exc}"[:300]})
+                    "request_id": request_id, "error": f"{type(exc).__name__}: {exc}"[:300],
+                    **({"raw_response": str(response)[:4000]} if response is not None else {})})
                 event_record.update({"state": "failed",
                     "error": f"{type(exc).__name__}: {exc}"[:300],
+                    **({"raw_response": str(response)[:4000]} if response is not None else {}),
                     "latency_s": time.monotonic() - started})
                 if request_id in self._recorded_request_ids and request_id not in self._recorded_response_ids:
                     self._recorded_response_ids.add(request_id)

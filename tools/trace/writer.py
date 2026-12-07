@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 import json
+import math
 import os
 import copy
 import threading
@@ -36,6 +37,17 @@ def redact_multimodal_request(serialized: str | None) -> tuple[Any, list[dict[st
                              "data_url_characters": len(url)})
                 image["url"] = f"[screenshot reference {len(refs) - 1}]"
     return payload, refs
+
+
+def _json_safe(value: Any) -> Any:
+    """Replace non-finite numbers before they can poison an asynchronous batch."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
 
 
 class TraceWriter:
@@ -97,6 +109,7 @@ class TraceWriter:
             clean_payload = copy.deepcopy(clean_payload)
         else:
             clean_payload = copy.deepcopy(source_payload)
+        clean_payload = _json_safe(clean_payload)
         correlation_snapshot = copy.deepcopy(correlations or {})
         if self.artifact_profile == "lean" and event_type in {"model.request", "model.response"}:
             request_id = correlation_snapshot.get("request_id") or clean_payload.get("request_id")

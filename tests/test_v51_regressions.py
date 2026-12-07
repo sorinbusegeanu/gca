@@ -396,7 +396,7 @@ def test_finish_episode_cancels_pending_request_and_reconciles_without_waiting()
         assert orphan.metrics["telemetry_reconciliation"]["macros"]["reconciled"]
         assert orphan.metrics["macros_rejected"] == 1
         assert orphan.metrics["inference_events"][-1]["reason"] == (
-            "episode cleanup discarded an untracked request")
+            "episode cleanup discarded an unfinished request")
 
     asyncio.run(run())
 

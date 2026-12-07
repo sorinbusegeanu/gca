@@ -63,7 +63,8 @@ from harnesses.capabilities import CapabilityConfig
 from harnesses.tactical import TacticalConfig, TacticalWorker
 from harnesses.cpu.tracking import (AutonomousObjectTracker, ObjectTracker,
                                     VisualEntityDescription)
-from harnesses.cpu.spatial import SpatialWorldModel, capability_evidence as spatial_capability_evidence
+from harnesses.cpu.spatial import (SpatialWorldModel, SpatialUpdateWorker,
+    capability_evidence as spatial_capability_evidence)
 from harnesses.lifecycle import (VisualLifecycleManager, RejectionFeedback,
     VisualKnowledgeMemory, causal_dispatched_actions, collect_eligible_dispatches,
     select_causal_dispatch, normalize_lifecycle_label, LIFECYCLE_LABELS)
@@ -1912,6 +1913,11 @@ class HybridHarness:
             reconstruct_visual_grid=self.capabilities.visual_navigation_reconstruction,
             smooth_motion=self.capabilities.robust_spatial_correlation)
             if self.capabilities.spatial_world_model else None)
+        self.spatial_worker = (SpatialUpdateWorker(self.spatial_world_model)
+            if self.spatial_world_model is not None else None)
+        self._spatial_latest_result = None
+        self._spatial_worker_generation = 0
+        self._spatial_trace_generation = 0
         self._spatial_input_history: list[dict[str, Any]] = []
         self._spatial_entities_current: list[dict[str, Any]] = []
         self._spatial_snapshot_observation_id: str | None = None
@@ -2070,6 +2076,7 @@ class HybridHarness:
         self._entity_worker_enabled = False
         self._entity_worker_lock = threading.RLock()
         self.entity_worker: VisualAlgorithmWorker | None = None
+        self._visual_worker_episode_id: str | None = None
         self.action_contract = self.explorer.action_contract
         self._task: asyncio.Task | None = None
         self._task_request_id: str | None = None
@@ -2883,12 +2890,28 @@ class HybridHarness:
         if self._last_minimal_coaching:
             entries.append(ContextEntry(type="text", role="user", field="previous_coaching",
                 text="Previous accepted coaching recommendation: " + json.dumps(self._last_minimal_coaching, ensure_ascii=False, separators=(",", ":"))))
-        if self.capabilities.spatial_world_model and self.spatial_world_model is not None:
-            spatial_context = self.spatial_world_model.strategic_context()
+        spatial_result = getattr(self, "_spatial_latest_result", None)
+        if self.capabilities.spatial_world_model:
+            spatial_context = {"status": "unavailable"}
+            if (spatial_result is not None and
+                    spatial_result.snapshot.episode_id == observation.episode_id and
+                    spatial_result.snapshot.scene_id == self.scene_id and
+                    -.001 <= (observation.captured_at_monotonic_s or observation.t) -
+                        spatial_result.snapshot.timestamp_s <= .6):
+                spatial_context = dict(spatial_result.context)
             spatial_context["physical_inputs_between_observations"] = self._spatial_input_history[-12:]
+            def json_safe_context(value: Any) -> Any:
+                if isinstance(value, dict):
+                    return {str(key): json_safe_context(item) for key, item in value.items()}
+                if isinstance(value, (list, tuple)):
+                    return [json_safe_context(item) for item in value]
+                if isinstance(value, float) and not math.isfinite(value):
+                    return None
+                return value
             entries.append(ContextEntry(type="text", role="user", field="spatial_world_model",
                 text="Screenshot-derived world model with source provenance: " +
-                    json.dumps(spatial_context, ensure_ascii=False, default=str, separators=(",", ":"))))
+                    json.dumps(json_safe_context(spatial_context), ensure_ascii=False,
+                        default=str, separators=(",", ":"))))
         if request_type == "indicator_discovery":
             retry_evidence = {
                 "previous_validation_failures": list(
@@ -3116,8 +3139,11 @@ class HybridHarness:
         self._task = None
         self._task_request_id = None
         self.metrics = self._new_metrics()
-        if self.spatial_world_model is not None:
-            self.spatial_world_model.reset()
+        if self.spatial_worker is not None:
+            self.spatial_worker.reset()
+            self._spatial_latest_result = None
+            self._spatial_worker_generation = 0
+            self._spatial_trace_generation = 0
             self._spatial_input_history = []
             self._spatial_entities_current = []
             self._spatial_snapshot_observation_id = None
@@ -3208,6 +3234,8 @@ class HybridHarness:
         self._active_generated_proposal = None
         self._pending_runtime_cleanup.clear()
         self._cleanup_runtimes.clear()
+        self._visual_worker_episode_id = None
+        self.enable_visual_workers()
 
     async def prepare_runtime(self) -> bool:
         """Verify/build the isolated worker image once before launching a game."""
@@ -3249,6 +3277,7 @@ class HybridHarness:
 
     async def decide(self, observation: HarnessObservation) -> ControllerProposal:
         decision_started = time.monotonic()
+        self._submit_visual_observation(observation)
         self._tactical_event_game_time_s = observation.t
         if self._closed:
             raise RuntimeError("hybrid harness is closed")
@@ -3761,7 +3790,10 @@ class HybridHarness:
             self.explorer.set_guidance(
                 guidance if self.strategic_guidance_enabled else None)
 
+        visual_tracking_latency_s = 0.0
         def refresh_entity_candidates(_signal, scene_id: str) -> None:
+            nonlocal visual_tracking_latency_s
+            tracking_started = time.monotonic()
             self._update_visual_entity_candidates(observation, scene_id,
                 visual_matches=current_visual_matches)
             dynamic_rows = [row for row in self.explorer.candidates
@@ -3792,6 +3824,7 @@ class HybridHarness:
                     correlations={"observation_id": observation.observation_id,
                                   "scene_id": scene_id})
             self._traced_dynamic_candidate_keys = set(dynamic_by_key)
+            visual_tracking_latency_s = max(0.0, time.monotonic() - tracking_started)
 
         cpu_started = time.monotonic()
         controller_owned_at_observation = bool(
@@ -4978,8 +5011,26 @@ class HybridHarness:
         }
         self._observe_strategic_events(observation, current_scene_id, new_effects)
         self._refresh_strategic_request_eligibility(observation)
-        if self._task is None and (self.response_mode not in V7_RESPONSE_MODES or
-                                   self.strategic_event_detector.can_request()):
+        task_busy = self._task is not None and not self._task.done()
+        detector_required = self.response_mode in V7_RESPONSE_MODES
+        request_eligible = (not detector_required or
+                            self.strategic_event_detector.can_request())
+        if self.response_mode in V7_RESPONSE_MODES:
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("strategic.scheduler", {
+                    "response_mode": self.response_mode,
+                    "slow_llm_enabled": bool(self.capabilities.slow_llm),
+                    "task_busy": task_busy,
+                    "pending_event_count": len(self.strategic_event_detector.pending),
+                    "request_eligible": request_eligible,
+                    "decision": ("task_pending" if task_busy else
+                        "scheduled" if request_eligible else "waiting_for_trigger_or_cooldown"),
+                    "episode_id": observation.episode_id,
+                    "observation_id": observation.observation_id,
+                }, elapsed_s=observation.t,
+                    correlations={"observation_id": observation.observation_id})
+        if not task_busy and request_eligible:
             if self.response_mode in V7_RESPONSE_MODES:
                 queued = self.strategic_event_detector.take_for_request()
                 self._v7_trigger_events = tuple({
@@ -4988,7 +5039,27 @@ class HybridHarness:
                     "scene_id": event.scene_id, "evidence": event.evidence,
                     "monotonic_s": event.monotonic_s,
                 } for event in queued)
-            self._schedule(observation)
+            try:
+                self._schedule(observation)
+            except Exception as exc:
+                # A malformed optional strategic context must not abort the
+                # synchronous CPU decision. Keep the failure visible so the
+                # scheduler can be repaired from production evidence.
+                failure = f"{type(exc).__name__}: {exc}"[:400]
+                self.metrics.setdefault("strategic_schedule_errors", []).append({
+                    "observation_id": observation.observation_id,
+                    "error": failure,
+                })
+                del self.metrics["strategic_schedule_errors"][:-32]
+                writer = getattr(self, "trace_writer", None)
+                if writer is not None:
+                    writer.emit("strategic.schedule_failed", {
+                        "observation_id": observation.observation_id,
+                        "response_mode": self.response_mode,
+                        "error": failure,
+                    }, elapsed_s=observation.t,
+                        correlations={"observation_id": observation.observation_id},
+                        critical=True)
         self.last_trace["decision_phase_monotonic_s"] = {
             "cpu": [cpu_started, cpu_completed],
             "recognition": [recognition_started, recognition_completed],
@@ -5000,6 +5071,7 @@ class HybridHarness:
         }
         self.last_trace["decision_phase_latency_s"] = {
             "cpu_assessment_and_selection": round(cpu_decision_latency_s, 6),
+            "visual_tracking_and_candidates": round(visual_tracking_latency_s, 6),
             "action_effect_processing": round(action_effect_processing_completed -
                 action_effect_processing_started, 6),
             "visual_signature_recognition": round(recognition_completed - recognition_started, 6),
@@ -5009,6 +5081,8 @@ class HybridHarness:
             "generated_controller_call": round(generated_decision_latency_s, 6),
             "hybrid_total": round(time.monotonic() - decision_started, 6),
         }
+        self.last_trace["cpu_internal_stage_latency_s"] = dict(
+            getattr(self.explorer, "last_decision_stages_s", {}) or {})
         return result
 
     def _stored_tactical_guidance(self, scene_id: str) -> StrategicGuidance | None:
@@ -5112,17 +5186,23 @@ class HybridHarness:
         mechanics = tuple(mechanic_text(item) for item in relevant_mechanics[:3])
         tracks = self._current_entity_evidence()
         spatial_summary = ""
-        if (self.capabilities.spatial_world_model and
-                self._spatial_snapshot_observation_id == observation.observation_id):
-            tracks = [dict(item) for item in self._spatial_entities_current]
-            snapshot = self.spatial_world_model._latest_snapshot
-            if snapshot is not None:
+        spatial_result = getattr(self, "_spatial_latest_result", None)
+        if (self.capabilities.spatial_world_model and spatial_result is not None and
+                spatial_result.snapshot.episode_id == observation.episode_id and
+                spatial_result.snapshot.scene_id == self.scene_id and
+                -.001 <= (observation.captured_at_monotonic_s or observation.t) -
+                    spatial_result.snapshot.timestamp_s <= .6):
+            snapshot = spatial_result.snapshot
+            observation_capture = observation.captured_at_monotonic_s or observation.t
+            if (snapshot.episode_id == observation.episode_id and
+                    snapshot.scene_id == self.scene_id and
+                    -.001 <= observation_capture - snapshot.timestamp_s <= .6):
                 spatial_summary = json.dumps({
                     "camera_displacement": snapshot.camera_motion,
                     "camera_confidence": snapshot.camera_confidence,
                     "player_track_id": snapshot.player_track_id,
                     "player_identity_confidence": snapshot.player_identity_confidence,
-                    "navigation": self.spatial_world_model.navigation_suggestion(),
+                    "navigation": spatial_result.navigation,
                     "provenance": "current agent screenshot and confirmed dispatches",
                 }, ensure_ascii=False, separators=(",", ":"))
         player = next((item for item in tracks if str(item.get("semantic_role", "")).casefold()
@@ -5428,13 +5508,18 @@ class HybridHarness:
         if urgent and ("avoid" in str(candidate_id) or "avoid_threat" in str(candidate_id)):
             return "intervention", .5, "urgent_survival_evidence"
         age = max(0.0, time.monotonic() - recommendation.source_capture_s)
-        if total >= 3 and reliability >= .7 and age <= .3:
+        expiry = getattr(recommendation, "expires_at_s", None)
+        tactical_config = getattr(getattr(self, "tactical_worker", None), "config", None)
+        freshness_ttl_s = float(getattr(tactical_config, "recommendation_ttl_s", 2.0))
+        fresh = (float(expiry) > time.monotonic() if isinstance(expiry, (int, float))
+                 else age <= freshness_ttl_s)
+        if total >= 3 and reliability >= .7 and fresh:
             return "preferred", min(.45, .25 + (reliability - .7)), "confirmed_contextual_effectiveness"
         if total >= 2 and reliability <= .35:
             return "advisory", .08, "negative_contextual_effectiveness"
         self._tactical_recommendations_seen = getattr(
             self, "_tactical_recommendations_seen", 0) + 1
-        if self._tactical_recommendations_seen % 5 == 0 and age <= .35:
+        if self._tactical_recommendations_seen % 5 == 0 and fresh:
             # Bounded exploration is needed to collect causal outcome evidence;
             # otherwise authority remains advisory forever because no tactical
             # recommendation is allowed to reach the executor.
@@ -7136,7 +7221,11 @@ class HybridHarness:
             if not item.applicable_lifecycle_states or lifecycle in item.applicable_lifecycle_states}
         applicable_entities = []
         for item in entities:
-            if item.get("entity_type") in valid_types:
+            # Unlabelled CPU discoveries are visual evidence, not action
+            # permissions. Retain them for spatial modelling in every scene;
+            # lifecycle arbitration still owns which actions may be executed.
+            provisional_applicable = bool(item.get("provisional"))
+            if item.get("entity_type") in valid_types or provisional_applicable:
                 applicable_entities.append(item)
             else:
                 boundary_rejections.append({"track_id": item.get("track_id"),
@@ -7302,7 +7391,8 @@ class HybridHarness:
         spatial_snapshot = None
         navigation_suggestion = None
         spatial = getattr(self, "spatial_world_model", None)
-        if spatial is not None and observation.episode_id and observation.observation_id:
+        spatial_worker = getattr(self, "spatial_worker", None)
+        if spatial is not None and spatial_worker is not None and observation.episode_id and observation.observation_id:
             spatial_frame = observation.visual_frame
             if spatial_frame is None and observation.screenshot_path:
                 try:
@@ -7320,20 +7410,80 @@ class HybridHarness:
                             "input_dispatch_confirmed_at_monotonic_s")
                         self._spatial_input_history.append({key: event.get(key) for key in keys if key in event})
                 del self._spatial_input_history[:-48]
-                spatial_snapshot = spatial.update_frame(spatial_frame,
+                objective_text = " ".join((str(primary_text or ""),
+                    str(intermediate_claim.get("text") if isinstance(intermediate_claim, dict) else ""))).casefold()
+                target_roles = ( ("resource", "objective", "target")
+                    if any(word in objective_text for word in ("collect", "resource", "coin", "battery", "fuel"))
+                    else ("objective", "target", "resource"))
+                resource_budgets = {indicator_id: float(state["value"])
+                    for indicator_id, state in indicator_states.items()
+                    if state.get("category") in {"resource", "health"} and
+                       isinstance(state.get("value"), (int, float)) and
+                       not isinstance(state.get("value"), bool) and
+                       math.isfinite(float(state["value"])) and float(state["value"]) >= 0}
+                spatial_result, spatial_generation = spatial_worker.submit(spatial_frame,
                     observation_id=observation.observation_id,
                     episode_id=observation.episode_id, scene_id=scene_id,
                     timestamp_s=float(observation.captured_at_monotonic_s or observation.t),
-                    entities=entities, input_events=physical_inputs,
-                    held_state=observation.held_state or {})
-                self.metrics.setdefault("spatial_updates_ms", []).append(
-                    spatial_snapshot.processing_ms)
-                self.metrics.setdefault("spatial_player_identity", []).append({
-                    "observation_id": observation.observation_id,
-                    "track_id": spatial_snapshot.player_track_id,
-                    "confidence": spatial_snapshot.player_identity_confidence,
-                    "provenance": spatial_snapshot.player_identity_provenance})
+                    entities=entities, input_events=self._spatial_input_history,
+                    held_state=observation.held_state or {},
+                    elapsed_gameplay_s=observation.t,
+                    target_roles=target_roles, resource_budgets=resource_budgets)
+                self._spatial_latest_result = spatial_result
+                self._spatial_worker_generation = spatial_generation
+                if spatial_result is not None:
+                    candidate_snapshot = spatial_result.snapshot
+                    result_age = decision_time - candidate_snapshot.timestamp_s
+                    if (candidate_snapshot.episode_id == observation.episode_id and
+                            candidate_snapshot.scene_id == scene_id and
+                            -.001 <= result_age <= .6 and
+                            candidate_snapshot.timestamp_s <= float(observation_capture) + .001):
+                        spatial_snapshot = candidate_snapshot
+                        navigation_suggestion = spatial_result.navigation
+                if (spatial_snapshot is not None and
+                        spatial_generation != getattr(self, "_spatial_trace_generation", 0)):
+                    self._spatial_trace_generation = spatial_generation
+                    self.metrics.setdefault("spatial_updates_ms", []).append(
+                        spatial_snapshot.processing_ms)
+                    self.metrics.setdefault("spatial_player_identity", []).append({
+                        "observation_id": spatial_snapshot.observation_id,
+                        "track_id": spatial_snapshot.player_track_id,
+                        "confidence": spatial_snapshot.player_identity_confidence,
+                        "provenance": spatial_snapshot.player_identity_provenance})
+                    writer = getattr(self, "trace_writer", None)
+                    if writer is not None:
+                        writer.emit("spatial.world_state", {
+                            "camera_displacement": spatial_snapshot.camera_motion,
+                            "camera_confidence": spatial_snapshot.camera_confidence,
+                            "camera_following": spatial_snapshot.camera_following,
+                            "camera_follow_confidence": spatial_snapshot.camera_follow_confidence,
+                            "entity_count": len(spatial_snapshot.entities),
+                            "provisional_entity_count": sum(bool(row.get("provisional"))
+                                for row in entities),
+                            "motion_profile_count": sum(row.estimated_speed_px_s > 0 or
+                                row.estimated_inertia_s is not None
+                                for row in spatial_snapshot.entities.values()),
+                            "visual_grid_reconstructed": bool(spatial_result.grid.get(
+                                "geometry_confidence", 0) >= .35),
+                            "player_track_id": spatial_snapshot.player_track_id,
+                            "player_identity_confidence": spatial_snapshot.player_identity_confidence,
+                            "player_identity_provenance": spatial_snapshot.player_identity_provenance,
+                            **spatial_capability_evidence(spatial_snapshot,
+                                navigation_suggestion=spatial_result.navigation,
+                                movement_cost_samples=spatial_result.movement_cost_samples),
+                            "scene_changed": spatial_snapshot.scene_changed,
+                            "navigation_grid": spatial_result.grid,
+                            "processing_ms": spatial_snapshot.processing_ms,
+                            "source_observation_id": spatial_snapshot.observation_id,
+                            "source_capture_monotonic_s": spatial_snapshot.timestamp_s,
+                            "evaluator_data_used": False,
+                        }, elapsed_s=spatial_result.elapsed_gameplay_s,
+                            correlations={"observation_id": spatial_snapshot.observation_id,
+                                "episode_id": spatial_snapshot.episode_id}, critical=False)
+                    self._spatial_snapshot_observation_id = spatial_snapshot.observation_id
                 for entity in entities:
+                    if spatial_snapshot is None:
+                        break
                     state = spatial_snapshot.entities.get(str(entity.get("track_id")))
                     if state is None:
                         continue
@@ -7343,7 +7493,7 @@ class HybridHarness:
                         "predicted_positions": state.predicted_positions,
                         "spatial_source_observation_id": state.source_observation_id,
                         "spatial_provenance": state.provenance})
-                identified = spatial_snapshot.player_track_id
+                identified = spatial_snapshot.player_track_id if spatial_snapshot else None
                 if identified and spatial_snapshot.player_identity_confidence >= .6:
                     for entity in entities:
                         if str(entity.get("track_id")) != identified:
@@ -7358,49 +7508,7 @@ class HybridHarness:
                                 "player_identity_confidence": spatial_snapshot.player_identity_confidence,
                                 "player_identity_provenance": spatial_snapshot.player_identity_provenance,
                                 "spatial_source_observation_id": observation.observation_id})
-                objective_text = " ".join((str(primary_text or ""),
-                    str(intermediate_claim.get("text") if isinstance(intermediate_claim, dict) else ""))).casefold()
-                target_roles = (("resource", "objective", "target")
-                    if any(word in objective_text for word in ("collect", "resource", "coin", "battery", "fuel"))
-                    else ("objective", "target", "resource"))
-                resource_budgets = {indicator_id: float(state["value"])
-                    for indicator_id, state in indicator_states.items()
-                    if state.get("category") in {"resource", "health"} and
-                       isinstance(state.get("value"), (int, float)) and
-                       not isinstance(state.get("value"), bool) and
-                       math.isfinite(float(state["value"])) and float(state["value"]) >= 0}
-                navigation_suggestion = spatial.navigation_suggestion(
-                    target_roles=target_roles, resource_budgets=resource_budgets)
                 self._spatial_entities_current = [dict(entity) for entity in entities]
-                self._spatial_snapshot_observation_id = observation.observation_id
-                writer = getattr(self, "trace_writer", None)
-                if writer is not None:
-                    writer.emit("spatial.world_state", {
-                        "camera_displacement": spatial_snapshot.camera_motion,
-                        "camera_confidence": spatial_snapshot.camera_confidence,
-                        "camera_following": spatial_snapshot.camera_following,
-                        "camera_follow_confidence": spatial_snapshot.camera_follow_confidence,
-                        "entity_count": len(spatial_snapshot.entities),
-                        "provisional_entity_count": sum(bool(row.get("provisional"))
-                            for row in entities),
-                        "motion_profile_count": sum(row.estimated_speed_px_s > 0 or
-                            row.estimated_inertia_s is not None
-                            for row in spatial_snapshot.entities.values()),
-                        "visual_grid_reconstructed": bool(spatial.last_grid.get("geometry_confidence", 0) >= .35),
-                        "player_track_id": spatial_snapshot.player_track_id,
-                        "player_identity_confidence": spatial_snapshot.player_identity_confidence,
-                        "player_identity_provenance": spatial_snapshot.player_identity_provenance,
-                        **spatial_capability_evidence(spatial_snapshot,
-                            navigation_suggestion=navigation_suggestion,
-                            movement_cost_samples=spatial.movement_cost_samples),
-                        "scene_changed": spatial_snapshot.scene_changed,
-                        "navigation_grid": spatial.last_grid,
-                        "processing_ms": spatial_snapshot.processing_ms,
-                        "source_observation_id": observation.observation_id,
-                        "evaluator_data_used": False,
-                    }, elapsed_s=observation.t,
-                        correlations={"observation_id": observation.observation_id,
-                            "episode_id": observation.episode_id}, critical=False)
         player_entity = (max(player_candidates, key=lambda row: (row[0], row[1]))[2]
                          if player_candidates else None)
         if spatial is not None:
@@ -7587,17 +7695,24 @@ class HybridHarness:
                 return [], 0.0
             current_scene_id = getattr(self, "scene_id", None) or frame.source_scene_id
             scene_id = getattr(frame, "source_scene_id", None) or current_scene_id
-            # Queued work from a prior scene must never be relabelled with the
-            # scene that happens to be current when the worker gets to it.
-            if (getattr(frame, "source_scene_id", None) is not None and
-                    frame.source_scene_id != current_scene_id):
-                return [], .5
+            # Process against the immutable source scene, even if the main loop
+            # has since advanced. The result remains tagged with that source
+            # scene and the CPU consumer applies its freshness/applicability
+            # gate; dropping it here starved discovery whenever queued work
+            # crossed a scene update.
             lifecycle_state = (getattr(frame, "source_lifecycle_state", None) or
                 getattr(getattr(self, "lifecycle_manager", None), "state", None))
             descriptions = tuple(item for item in getattr(self, "visual_entity_descriptions", ())
                 if (not item.applicable_scenes or scene_id in item.applicable_scenes) and
                    (not item.applicable_lifecycle_states or
                     lifecycle_state in item.applicable_lifecycle_states))
+            if current_scene_id and scene_id != current_scene_id:
+                # VLM-defined semantic templates are scene-specific evidence.
+                # Do not learn from or publish a stale semantic detector result
+                # after the live scene has changed. The independent CPU
+                # provisional tracker below still consumes the source frame,
+                # tagged with its original scene provenance.
+                descriptions = ()
             detector_budget_s = max(.001, float(getattr(self, "entity_detector_budget_s", .012)))
             processing_deadline = time.perf_counter() + detector_budget_s
             detector_start = 0
@@ -8181,6 +8296,25 @@ class HybridHarness:
         else:
             self._entity_worker_enabled = False
         return tuple(workers)
+
+    def _submit_visual_observation(self, observation: HarnessObservation) -> None:
+        """Feed the current immutable frame to CPU perception workers."""
+        frame = observation.visual_frame
+        if frame is None:
+            return
+        workers = self.enable_visual_workers()
+        episode_id = str(observation.episode_id or frame.episode_id)
+        if self._visual_worker_episode_id != episode_id:
+            for worker in workers:
+                worker.reset_episode(episode_id)
+            self._visual_worker_episode_id = episode_id
+        # Attach source-time context before queueing; workers may process this
+        # frame after the harness has advanced to another lifecycle state.
+        source_frame = replace(frame,
+            source_scene_id=observation.scene_id or self.scene_id,
+            source_lifecycle_state=normalize_lifecycle_label(self.lifecycle_manager.state))
+        for worker in workers:
+            worker.publish(source_frame)
 
     def _current_entity_evidence(self) -> list[dict[str, Any]]:
         worker = self.entity_worker
@@ -8997,8 +9131,13 @@ class HybridHarness:
         facts = list(observation.game_knowledge.facts if observation.game_knowledge else ())
         facts.append(KnowledgeFact("cpu_action_candidates", json.dumps(candidates), 1.0,
                                    observation.observation_id))
-        if self.capabilities.spatial_world_model and self.spatial_world_model is not None:
-            spatial_context = self.spatial_world_model.strategic_context()
+        spatial_result = getattr(self, "_spatial_latest_result", None)
+        if (self.capabilities.spatial_world_model and spatial_result is not None and
+                spatial_result.snapshot.episode_id == observation.episode_id and
+                spatial_result.snapshot.scene_id == self.scene_id and
+                -.001 <= (observation.captured_at_monotonic_s or observation.t) -
+                    spatial_result.snapshot.timestamp_s <= .6):
+            spatial_context = dict(spatial_result.context)
             spatial_context["physical_inputs_between_observations"] = self._spatial_input_history[-12:]
             facts.append(KnowledgeFact("spatial_world_model",
                 json.dumps(spatial_context, ensure_ascii=False, default=str), .8,
@@ -10695,13 +10834,25 @@ class HybridHarness:
                 for event in self.metrics["inference_events"]):
             return
         self.metrics["inference_requests_cancelled"] += 1
-        self.metrics["inference_events"].append({
+        request = next((event for event in reversed(self.metrics.get("inference_events", ()))
+            if event.get("request_id") == request_id and event.get("request_type")), None)
+        cancelled = {
             "request_id": request_id, "state": "cancelled", "reason": reason,
             "failure_class": classify_inference_failure(state="cancelled", reason=reason),
             "at_monotonic_s": time.monotonic(),
-        })
-        request = next((event for event in reversed(self.metrics.get("inference_events", ()))
-            if event.get("request_id") == request_id and event.get("request_type")), None)
+        }
+        if request:
+            for key in ("episode_id", "observation_id", "scene_id", "request_type"):
+                if request.get(key) is not None:
+                    cancelled[key] = request[key]
+        self.metrics["inference_events"].append(cancelled)
+        self.metrics.setdefault("model_response_events", []).append(dict(cancelled))
+        writer = getattr(self, "trace_writer", None)
+        if writer is not None:
+            writer.emit("model.response", cancelled,
+                elapsed_s=None, correlations={"request_id": request_id,
+                    **({"observation_id": request["observation_id"]} if request and request.get("observation_id") else {})},
+                critical=True)
         self._record_capability_request_outcome(request_id,
             request.get("request_type") if request else None,
             "cancelled", reason)
@@ -10754,12 +10905,15 @@ class HybridHarness:
         # A request without a retained task can no longer be consumed. Give it an
         # explicit terminal state so it cannot be mistaken for a live next-episode result.
         terminal = {"completed", "parsing_failed", "timed_out", "failed", "cancelled"}
-        terminal_ids = {event.get("request_id") for event in self.metrics["inference_events"]
-                        if event.get("state") in terminal}
-        scheduled_ids = {event.get("request_id") for event in self.metrics["inference_events"]
-                         if event.get("state") == "scheduled" and event.get("request_id")}
-        for rid in scheduled_ids - terminal_ids:
-            self._mark_inference_cancelled(rid, "episode cleanup discarded an untracked request")
+        latest_by_id = {}
+        for event in self.metrics["inference_events"]:
+            rid = event.get("request_id")
+            if rid:
+                latest_by_id[rid] = event
+        for rid, event in latest_by_id.items():
+            if event.get("state") in {"scheduled", "submitted"} and event.get("state") not in terminal:
+                self._mark_inference_cancelled(rid,
+                    "episode cleanup discarded an unfinished request")
 
         self._task = None
         self._task_request_id = None
@@ -10800,6 +10954,8 @@ class HybridHarness:
         await self.explorer.close()
         if self.entity_worker is not None:
             self.entity_worker.close()
+        if self.spatial_worker is not None:
+            await asyncio.to_thread(self.spatial_worker.close)
         await self.tactical_worker.close()
 
 

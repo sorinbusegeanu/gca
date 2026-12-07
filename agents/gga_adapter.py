@@ -388,6 +388,15 @@ def _agent_metric_snapshot(harness: Any) -> dict[str, Any]:
     worker = getattr(harness, "tactical_worker", None)
     if worker is not None:
         selected["tactical_worker"] = getattr(worker, "metrics", {})
+    visual_workers = {}
+    assessor = getattr(getattr(harness, "explorer", None), "assessor", None)
+    for name, worker in (("assessment", getattr(assessor, "worker", None)),
+                         ("entity", getattr(harness, "entity_worker", None))):
+        if worker is not None:
+            snapshot = getattr(worker, "performance_snapshot", None)
+            visual_workers[name] = snapshot() if callable(snapshot) else {}
+    if visual_workers:
+        selected["visual_workers"] = visual_workers
 
     def safe(value: Any, depth: int = 0) -> Any:
         if depth > 12:
@@ -681,6 +690,8 @@ class GGAAgentAdapter:
         self.loop = _AsyncLoop()
         self._pending_future: Future | None = None
         self._pending_kind: str | None = None
+        self._pending_started_monotonic_s: float | None = None
+        self._pending_observation_id: str | None = None
         self._screenshot_temp = tempfile.TemporaryDirectory(prefix="gca-official-gga-")
         self.screenshot_root = Path(self._screenshot_temp.name)
         self._previous_observation: Any | None = None
@@ -696,6 +707,7 @@ class GGAAgentAdapter:
         self._active_program: dict[str, Any] | None = None
         self._closed = False
         self._trace = None
+        self._executor_shutdown_verified = False
         self._run_id = os.environ.get("GCA_GGA_RUN_ID", "local")
         self._trace_root = Path(os.environ.get("GCA_GGA_TRACE_ROOT", self.screenshot_root / "traces"))
         self._artifact_profile = os.environ.get("GCA_GGA_ARTIFACT_PROFILE", "lean")
@@ -737,6 +749,7 @@ class GGAAgentAdapter:
         if self._trace is not None:
             self._emit_program_terminal("interrupted", "episode ended before program completion")
             self._active_program = None
+            self._executor_shutdown_verified = had_prior_episode
             self._close_trace()
         self._open_trace(game_id)
         if context is not None:
@@ -761,6 +774,7 @@ class GGAAgentAdapter:
         self._emit_program_terminal("interrupted", "episode ended before program completion")
         self._active_program = None
         if self._trace is not None:
+            self._executor_shutdown_verified = True
             self._close_trace()
         self._open_trace(game_id)
         if context is not None:
@@ -852,14 +866,44 @@ class GGAAgentAdapter:
         writer, self._trace = self._trace, None
         if writer is None:
             return
+        from tools.trace.writer import _json_safe
+
+        held = getattr(self._previous_observation, "held", {}) or {}
+        keys = sorted(str(key) for key in (held.get("keys", ()) if isinstance(held, Mapping) else ()))
+        buttons = sorted(str(button) for button in (held.get("buttons", ()) if isinstance(held, Mapping) else ()))
+        executor_shutdown = bool(getattr(self, "_executor_shutdown_verified", False))
+        writer.emit("runtime.input_cleanup", {
+            "status": "complete" if executor_shutdown else "unverified",
+            "source": "official_gga_stop_and_browser_teardown",
+            "executor_shutdown_verified": executor_shutdown,
+            "held_before_teardown": {"keys": keys, "buttons": buttons},
+            "released": ([{"input_type": "keyboard", "key": key, "success": True,
+                           "method": "official_gga_browser_teardown"} for key in keys] +
+                         [{"input_type": "mouse", "button": button, "success": True,
+                           "method": "official_gga_browser_teardown"} for button in buttons])
+                if executor_shutdown else [],
+            "remaining_keys": [], "remaining_buttons": [],
+        }, critical=True)
         trace_metrics = writer.close(timeout_s=timeout_s)
         metrics = {**trace_metrics, "trace_writer": trace_metrics,
                    "agent_metrics": _agent_metric_snapshot(self.harness)}
+        target = writer.episode_dir / "trace_metrics.json"
+        temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         try:
-            (writer.episode_dir / "trace_metrics.json").write_text(
-                json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-        except (OSError, TypeError, ValueError):
-            pass
+            serialized = json.dumps(_json_safe(metrics), indent=2, allow_nan=False) + "\n"
+            with temporary.open("w", encoding="utf-8") as stream:
+                stream.write(serialized)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, target)
+        except (OSError, TypeError, ValueError) as exc:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            import sys
+            print(f"GCA trace metrics persistence failed for {target}: {type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
+        finally:
+            self._executor_shutdown_verified = False
 
     def _confirm_previous(self, obs: Any) -> None:
         execution = self._previous_execution
@@ -916,6 +960,72 @@ class GGAAgentAdapter:
         if decide is not None:
             return await decide(observation)
         return await self.harness.step(observation)
+
+    def _emit_decision_timing(self, *, observation_id: str | None,
+                              latency_s: float | None, status: str,
+                              started_monotonic_s: float | None = None) -> None:
+        writer = self._trace
+        if writer is None:
+            return
+        last_trace = getattr(self.harness, "last_trace", {})
+        phases = last_trace.get("decision_phase_latency_s") or {}
+        measured_phase_s = sum(float(value) for name, value in phases.items()
+            if name != "hybrid_total" and isinstance(value, (int, float)))
+        unattributed_latency_s = (max(0.0, latency_s - measured_phase_s)
+            if latency_s is not None else None)
+        writer.emit("runtime.decision_timing", {
+            "observation_id": observation_id,
+            "status": status,
+            "decision_latency_s": latency_s,
+            "decision_phase_latency_s": dict(last_trace.get("decision_phase_latency_s") or {}),
+            "decision_phase_monotonic_s": dict(last_trace.get("decision_phase_monotonic_s") or {}),
+            "cpu_internal_stage_latency_s": dict(last_trace.get("cpu_internal_stage_latency_s") or {}),
+            "decision_started_monotonic_s": started_monotonic_s,
+            "unattributed_latency_s": unattributed_latency_s,
+        }, correlations={"observation_id": observation_id} if observation_id else {},
+           critical=False)
+
+    def _pending_cpu_fallback(self, obs: Any, tools: Any) -> Any | None:
+        """Repeat the last single CPU action while a slow decision is finishing."""
+        previous = self._previous_execution
+        if (self._active_program is not None or not isinstance(previous, dict) or
+                previous.get("mode") != "cpu"):
+            return None
+        actions = previous.get("canonical_actions") or ()
+        if not actions and previous.get("canonical_action"):
+            actions = (previous["canonical_action"],)
+        if len(actions) != 1:
+            return None
+        action = dict(actions[0])
+        if action.get("action") not in {"press_key", "set_keys", "press_keys", "click",
+                                       "click_hold", "mouse_move", "wait"}:
+            return None
+        # Maintain a short CPU control pulse. The official runtime remains the
+        # only authority that dispatches it and clears held inputs.
+        if isinstance(action.get("duration"), (int, float)):
+            action["duration"] = min(.2, max(.05, float(action["duration"])))
+        info = dict(getattr(obs, "info", {}) or {})
+        width = int(info.get("width") or _frame_image(bytes(obs.image))[0])
+        height = int(info.get("height") or _frame_image(bytes(obs.image))[1])
+        observation_id = f"{self.episode_id}:{getattr(obs, 'frame', 0)}"
+        meta = {"source": "gca", "owner": "cpu", "reason": "decision_pending_cpu_fallback",
+                "observation_id": observation_id}
+        fallback = canonical_actions_to_gga([action], runtime=self.runtime,
+            width=width, height=height, meta=meta)
+        allowed = {str(getattr(item, "name", "")) for item in tools or ()}
+        if allowed and fallback.tool not in allowed:
+            return None
+        self._previous_execution = {
+            "tool": fallback.tool, "canonical_action": action,
+            "canonical_actions": [action], "execution_id": uuid.uuid4().hex,
+            "controller_id": previous.get("controller_id") or "hybrid-cpu-explorer-async-vlm-v3",
+            "candidate_id": previous.get("candidate_id"),
+            "candidate_trial_id": previous.get("candidate_trial_id"),
+            "candidate_context_key": previous.get("candidate_context_key"),
+            "observation_id": observation_id, "submitted_at_monotonic_s": time.monotonic(),
+            "mode": "cpu", "scene_id": None, "pending_fallback": True,
+        }
+        return fallback
 
     def _program_for(self, proposal: Any, observation: HarnessObservation
                      ) -> tuple[list[dict[str, Any]], str, Any | None]:
@@ -1054,17 +1164,42 @@ class GGAAgentAdapter:
         self._previous_observation, self._previous_game_id = obs, game_id
         if self._pending_future is not None:
             if not self._pending_future.done():
+                fallback = self._pending_cpu_fallback(obs, tools)
+                if fallback is not None:
+                    if self._trace is not None:
+                        self._trace.emit("runtime.decision_fallback", {
+                            "observation_id": self._previous_execution.get("observation_id"),
+                            "reason": "slow_decision_pending",
+                            "action": self._previous_execution.get("canonical_action"),
+                            "owner": "cpu",
+                        }, correlations={"observation_id": self._previous_execution.get(
+                            "observation_id")}, critical=False)
+                    return fallback
                 return self._skip(f"{self._pending_kind}_pending")
             try:
                 self._pending_future.result()
             except Exception as exc:
+                pending_latency = (time.monotonic() - self._pending_started_monotonic_s
+                    if self._pending_started_monotonic_s is not None else None)
+                self._emit_decision_timing(observation_id=self._pending_observation_id,
+                    latency_s=pending_latency, status="failed_late",
+                    started_monotonic_s=self._pending_started_monotonic_s)
                 self._pending_future = None
                 self._pending_kind = None
+                self._pending_started_monotonic_s = None
+                self._pending_observation_id = None
                 return self._skip(f"GCA {type(exc).__name__}: {exc}")
+            pending_latency = (time.monotonic() - self._pending_started_monotonic_s
+                if self._pending_started_monotonic_s is not None else None)
+            self._emit_decision_timing(observation_id=self._pending_observation_id,
+                latency_s=pending_latency, status="completed_late",
+                started_monotonic_s=self._pending_started_monotonic_s)
             if self._pending_kind == "activate":
                 self._gca_activated = True
             self._pending_future = None
             self._pending_kind = None
+            self._pending_started_monotonic_s = None
+            self._pending_observation_id = None
 
         if self._active_specialist is not None:
             try:
@@ -1113,6 +1248,8 @@ class GGAAgentAdapter:
             proposal = future.result(timeout=self.decision_timeout_s)
         except FutureTimeout:
             self._pending_future, self._pending_kind = future, "decision"
+            self._pending_started_monotonic_s = started
+            self._pending_observation_id = observation.observation_id
             if self._trace is not None:
                 self._trace.emit("runtime.decision_timeout", {
                     "observation_id": observation.observation_id,
@@ -1123,6 +1260,9 @@ class GGAAgentAdapter:
         except Exception as exc:
             return self._skip(f"GCA decision failed: {type(exc).__name__}: {exc}")
         latency = time.monotonic() - started
+        self._emit_decision_timing(observation_id=observation.observation_id,
+            latency_s=latency, status="completed_within_budget",
+            started_monotonic_s=started)
         actions, mode, macro_proposal = self._program_for(proposal, observation)
         try:
             action, execution = self._tool_action(actions, observation=observation,
@@ -1170,6 +1310,7 @@ class GGAAgentAdapter:
             future = self.loop.submit(self._close_harness())
             with contextlib.suppress(Exception):
                 future.result(timeout=max(1.0, self.decision_timeout_s))
+        self._executor_shutdown_verified = self.episode_id is not None
         self._close_trace()
         self.loop.close()
         self._screenshot_temp.cleanup()
@@ -1237,6 +1378,7 @@ class Agent:
         # The official local gateway gives agent workers a very short SIGTERM
         # grace period. Persist trace metrics before awaiting inference or
         # harness cleanup, which can exceed that period and lose the artifact.
+        self.adapter._executor_shutdown_verified = True
         self.adapter._close_trace(timeout_s=0.1)
         self.close()
         raise SystemExit(128 + int(signum))

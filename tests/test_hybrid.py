@@ -58,6 +58,32 @@ def test_entity_discovery_request_retains_source_pointer_after_observation_compa
     assert captured["observation"].held_state is None
 
 
+def test_episode_cancellation_emits_terminal_response_for_scheduled_request():
+    harness = HybridHarness.__new__(HybridHarness)
+    harness.metrics = {
+        "inference_events": [{"request_id": "request-1", "request_type": "minimal_coaching",
+            "episode_id": "episode-1", "observation_id": "episode-1:4", "state": "scheduled"}],
+        "inference_requests_cancelled": 0,
+    }
+
+    class Writer:
+        def __init__(self):
+            self.events = []
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, payload, kwargs))
+
+    harness.trace_writer = Writer()
+    harness._mark_inference_cancelled("request-1", "episode cleanup discarded an unfinished request")
+
+    terminal = [payload for event_type, payload, _kwargs in harness.trace_writer.events
+        if event_type == "model.response"]
+    assert len(terminal) == 1
+    assert terminal[0]["request_id"] == "request-1"
+    assert terminal[0]["state"] == "cancelled"
+    assert terminal[0]["observation_id"] == "episode-1:4"
+    assert harness.metrics["inference_requests_cancelled"] == 1
+
+
 def test_objective_understanding_context_binds_attached_image_to_source_observation(tmp_path):
     harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
         response_mode="v8.1b-coaching")
@@ -105,6 +131,57 @@ def test_v10_coaching_context_includes_bounded_spatial_state_and_agent_provenanc
     assert payload["status"] == "unavailable"
     assert payload["physical_inputs_between_observations"] == []
     assert "evaluator" not in json.dumps(payload).casefold()
+
+
+def test_minimal_context_serializes_tuple_keyed_spatial_evidence(tmp_path):
+    from harnesses.capabilities import CapabilityConfig
+    image = tmp_path / "spatial-tuple.png"
+    Image.new("RGB", (32, 32), "black").save(image)
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching",
+        capabilities=CapabilityConfig(spatial_world_model=True))
+    harness._game = SimpleNamespace(width=32, height=32, player=None)
+    harness.temporal_memory.historical_context = lambda *_args, **_kwargs: ()
+    observation = HarnessObservation(step_index=1, t=.2, screenshot_path=image,
+        episode_id="spatial-episode", observation_id="spatial-episode:1")
+    harness._spatial_latest_result = SimpleNamespace(
+        context={"grid": {(1, 2): {"status": "traversable"}}},
+        snapshot=SimpleNamespace(episode_id="spatial-episode", scene_id=harness.scene_id,
+            timestamp_s=.2))
+    entries = harness._minimal_context(observation, "minimal_coaching", ())
+    spatial_entry = next(entry for entry in entries if entry.field == "spatial_world_model")
+    payload = json.loads(spatial_entry.text.split(": ", 1)[1])
+    assert payload["grid"]["(1, 2)"]["status"] == "traversable"
+
+
+def test_strategic_request_is_registered_with_spatial_context_enabled(tmp_path):
+    from harnesses.capabilities import CapabilityConfig
+    image = tmp_path / "strategic-source.png"
+    Image.new("RGB", (32, 32), "black").save(image)
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching",
+        capabilities=CapabilityConfig(spatial_world_model=True))
+    harness._game = SimpleNamespace(width=32, height=32, player=None)
+    harness.scene_id = "scene"
+    harness.spatial_world_model.strategic_context = lambda: {"grid": {(1, 2): "open"}}
+    harness._macro_runtime_constraints = lambda: None
+    captured = {}
+
+    async def capture(request, observation):
+        captured["request"] = request
+        return None
+
+    harness.propose = capture
+    async def schedule():
+        observation = HarnessObservation(step_index=1, t=.2, screenshot_path=image,
+            episode_id="episode", observation_id="episode:1", captured_at_monotonic_s=10.0)
+        harness._schedule(observation)
+        assert harness._task is not None
+        await harness._task
+
+    asyncio.run(schedule())
+    assert captured["request"].request_type == "objective_understanding"
+    assert harness.metrics["inference_requests_started"] == 1
 
 
 def test_tactical_worker_events_are_connected_to_episode_trace():
@@ -779,6 +856,55 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
         assert telemetry["explorer_candidate_diagnostics"]["accepted_track_ids"] == ["entity:hash:crystal:42"]
         assert any(item["track_id"] == "entity:hash:crystal:stale" and
             "detector_revision_mismatch" in item["reason"]
+            for item in telemetry["filter_rejections"])
+
+    asyncio.run(run())
+
+
+def test_unlabelled_cpu_tracks_are_not_rejected_for_missing_vlm_definition():
+    from catalog.games._base import GameDefinition, PlayerRole, RoleContext, RoleControls
+    from harnesses.actions import ActionContract
+    from harnesses.base import HarnessContext
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.cpu.frames import VisualProcessingResult
+
+    async def run():
+        harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+            response_mode="v8.1b-coaching", capabilities=CapabilityConfig(
+                entity_tracking=True, autonomous_object_discovery=True,
+                dynamic_cpu_candidates=True, slow_llm=False, tactical_vlm=False))
+        controls = RoleControls(allowed_keys={"ArrowLeft", "ArrowRight"}, allow_clicks=True)
+        game = GameDefinition(game_name="fixture", game_rules="Move toward visible objects.",
+            game_roles=[PlayerRole("player", controls, RoleContext())], width=1600, height=900)
+        await harness.explorer.activate(HarnessContext("fixture-game", game, None,
+            ActionContract(), 67))
+        harness._episode_id = "episode"
+        harness.scene_id = "episode:1"
+        harness.lifecycle_manager.state = "title"
+        captured = time.monotonic()
+        row = {"track_id": "cpu-provisional:episode:1", "entity_type": "provisional_object",
+            "semantic_role": "unknown", "centroid": (800.0, 450.0),
+            "bbox": (790, 440, 810, 460), "velocity": (1.0, 0.0),
+            "confidence": .8, "missed_observations": 0, "provisional": True,
+            "captured_at_monotonic_s": captured - .01, "track_timestamp_s": captured - .01,
+            "episode_id": "episode", "scene_id": "episode:1",
+            "coordinate_space": "viewport_pixels"}
+        result = VisualProcessingResult("entities", "episode", 1, captured - .01,
+            captured, .8, [row], .002)
+        events = []
+        harness.trace_writer = SimpleNamespace(emit=lambda event_type, payload, **kwargs:
+            events.append((event_type, payload)))
+        harness._entity_worker_enabled = True
+        harness.entity_worker = SimpleNamespace(is_alive=True,
+            latest=lambda **_kwargs: result)
+        observation = HarnessObservation(step_index=1, t=.2, episode_id="episode",
+            observation_id="episode:1", captured_at_monotonic_s=captured,
+            visual_frame=SimpleNamespace(frame_id=1, original_size=(1600, 900)))
+        HybridHarness._update_visual_entity_candidates(harness, observation, "episode:1")
+        telemetry = next(payload for event_type, payload in events
+            if event_type == "cpu.dynamic_candidate_evaluation")
+        assert telemetry["entity_count"] == 1
+        assert not any(item.get("reason") == "lifecycle_or_definition_not_applicable"
             for item in telemetry["filter_rejections"])
 
     asyncio.run(run())

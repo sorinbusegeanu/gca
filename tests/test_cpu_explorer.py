@@ -263,8 +263,10 @@ def test_tactical_candidate_registration_is_selectable_or_explicitly_rejected():
 
     impossible = AdaptiveExplorer(ExplorerConfig(max_actions=1))
     impossible.candidates = [{"_candidate_key": "base:ArrowLeft", "action": "set_keys", "keys": ["ArrowLeft"]}]
-    assert impossible.register_tactical_candidate({"action": "wait"}, semantic_key="none") is None
-    assert impossible.last_candidate_registration_error == "candidate_pool_full_no_replaceable_slot"
+    tactical_id = impossible.register_tactical_candidate({"action": "wait"}, semantic_key="none")
+    assert tactical_id is not None
+    assert len(impossible.candidates) == 1
+    assert impossible.candidates[0]["_candidate_key"] == "tactical:none"
 
 
 def test_tactical_candidate_expires_with_scene_or_objective_and_preserves_base_controls():
@@ -796,7 +798,11 @@ def test_fresh_tactical_recommendation_interrupts_active_trial(tmp_path: Path):
         tactical_index = next(index for index, candidate in enumerate(controller.candidates)
             if controller._action_id(index, candidate) != active)
         tactical_id = controller._action_id(tactical_index, controller.candidates[tactical_index])
-        controller.set_tactical_recommendation(tactical_id, weight=.4)
+        # Even with equal CPU scores, a fresh, explicitly preferred tactical
+        # action must be allowed to reach execution for bounded outcome learning.
+        controller._score_candidate = lambda *_args, **_kwargs: {"final_score": 0.0}
+        controller.set_tactical_recommendation(tactical_id, weight=.28,
+            authority="preferred")
         second = await controller.decide(_observation(path, 1))
         return controller, active, tactical_id, second
 
@@ -1044,10 +1050,12 @@ def test_late_candidate_boundary_hook_runs_after_context_and_can_affect_selectio
                 "scene_id": scene}], timestamp_s=stamp, scene_id=scene, generate_candidates=True)
         proposal = await explorer.decide(_observation(path, 0), before_select=prepare,
             before_action_selection=refresh)
-        return order, proposal
-    order, proposal = asyncio.run(run())
+        return order, proposal, explorer.last_decision_stages_s
+    order, proposal, stages = asyncio.run(run())
     assert order == ["context", "candidate_boundary"]
     assert proposal.candidate_id == "action:semantic:click:resource:target:entity:late:target:1"
+    assert {"visual_assessment", "context_and_guidance", "candidate_refresh",
+            "action_selection", "total"} <= stages.keys()
 
 def test_primitive_candidates_receive_physical_execution_coverage_before_reuse():
     explorer = AdaptiveExplorer(ExplorerConfig(seed=3, max_actions=24))

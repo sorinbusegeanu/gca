@@ -1606,7 +1606,7 @@ def test_tactical_authority_grants_bounded_outcome_exploration():
     harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
         capabilities={"tactical_vlm": True})
     recommendation = SimpleNamespace(objective_id="collect", scene_id="scene",
-        source_capture_s=time.monotonic())
+        source_capture_s=time.monotonic() - .65, expires_at_s=time.monotonic() + 1.35)
     rows = [harness._tactical_authority_for(recommendation, "candidate") for _ in range(5)]
     assert rows[:4] == [("advisory", .15, "limited_outcome_evidence")] * 4
     assert rows[-1] == ("preferred", .28, "bounded_outcome_exploration")
