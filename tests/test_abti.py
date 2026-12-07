@@ -724,6 +724,36 @@ def test_strategic_startup_and_guidance_progress_checks():
     assert "no causal claim" in result["E-06"]["observed"]["interpretation"]
 
 
+def test_strategic_startup_groups_runtime_and_evaluator_episode_ids_by_artifact():
+    from tools.abti.checks import (_all_events, _strategic_effectiveness_checks,
+        DEFAULT_THRESHOLDS)
+
+    artifact_episode = "run_r01_01_off_line"
+    runtime_episode = "gga-1:off_line"
+    events_by_artifact = {artifact_episode: [
+        {"sequence": 1, "event_type": "observation.available",
+         "episode_id": runtime_episode, "timestamp_monotonic": 100.0,
+         "payload": {"observation_id": "obs-1"}},
+        {"sequence": 2, "event_type": "objective.provisional",
+         "episode_id": runtime_episode, "timestamp_monotonic": 100.1,
+         "payload": {"available_before_decision": True,
+                     "first_observation_id": "obs-1"}},
+        {"sequence": 3, "event_type": "agent.decision",
+         "episode_id": runtime_episode, "timestamp_monotonic": 100.2,
+         "payload": {}},
+        {"sequence": 4, "event_type": "evaluator.score",
+         "episode_id": artifact_episode, "timestamp_monotonic": 100.3,
+         "payload": {"score": 1}},
+    ]}
+
+    flat = _all_events(events_by_artifact)
+    result = {row["check_id"]: row for row in
+        _strategic_effectiveness_checks(flat, DEFAULT_THRESHOLDS)}
+    episodes = result["E-05"]["observed"]["episodes"]
+    assert list(episodes) == [artifact_episode]
+    assert episodes[artifact_episode]["first_observation_id"] == "obs-1"
+
+
 @pytest.mark.parametrize("duration", [600, 137])
 def test_abti_accepts_recorded_positive_duration_override(duration):
     config = standard_config() | {"duration_s_per_game": duration,

@@ -1396,10 +1396,14 @@ class GGAAgentAdapter:
             if request_id:
                 latest[str(request_id)] = event
         mark = getattr(harness, "_mark_inference_cancelled", None)
+        record_outcome = getattr(harness, "_record_capability_request_outcome", None)
         if callable(mark):
             for request_id, event in latest.items():
                 if event.get("state") in {"scheduled", "submitted"}:
-                    mark(request_id, "expected episode end: official GGA agent process exit")
+                    reason = "expected episode end: official GGA agent process exit"
+                    mark(request_id, reason)
+                    if callable(record_outcome):
+                        record_outcome(request_id, event.get("request_type"), "cancelled", reason)
         task = getattr(harness, "_task", None)
         if task is not None and not task.done() and self.loop.loop.is_running():
             self.loop.loop.call_soon_threadsafe(task.cancel)

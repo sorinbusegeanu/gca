@@ -913,6 +913,8 @@ def test_lifecycle_labels_are_canonical_and_evidence_schema_limits_match_adapter
     adapted = adapt_v81_minimal_response({"state": "Active gameplay", "evidence": evidence,
         "visual_findings": [], "macro": []}, "lifecycle_recovery", set())
     assert adapted["objective"] == "Enter or resume gameplay from active state"
+    assert len(adapted["situation"]) <= 180
+    assert adapted["situation"].startswith("visible")
     assert len(evidence) <= schema["properties"]["evidence"]["maxLength"]
     with pytest.raises(ValueError, match="300 characters"):
         adapt_v81_minimal_response({"state": "active", "evidence": "x" * 301,

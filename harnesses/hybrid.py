@@ -76,6 +76,92 @@ IMMEDIATE_MAX_AGE_S = 1.0
 REQUEST_DEADLINE_S = 90.0
 
 
+def _merge_confirmed_spatial_player(entities: list[dict[str, Any]], snapshot: Any, *,
+                                    episode_id: str | None, scene_id: str | None,
+                                    decision_timestamp_s: float) -> list[dict[str, Any]]:
+    """Expose a fresh input-correlated spatial player track to CPU candidates.
+
+    Entity recognition and spatial tracking run asynchronously and can publish
+    different track subsets. A player claim is admitted only when the spatial
+    snapshot itself validates its identity and remains applicable to this exact
+    episode and scene.
+    """
+    if snapshot is None or not snapshot.player_track_id:
+        return entities
+    if (str(snapshot.episode_id) != str(episode_id) or
+            str(snapshot.scene_id) != str(scene_id) or snapshot.scene_changed or
+            not snapshot.player_claim_valid(str(snapshot.player_track_id),
+                                            minimum_confidence=.6)):
+        return entities
+    try:
+        decision_time = float(decision_timestamp_s)
+        snapshot_time = float(snapshot.timestamp_s)
+        player = snapshot.entities[str(snapshot.player_track_id)]
+        source_time = float(player.source_timestamp_s)
+        viewport_position = tuple(float(value) for value in player.viewport_position)
+        freshness = float(player.freshness_s)
+        identity_confidence = float(snapshot.player_identity_confidence)
+        appearance_confidence = float(player.confidence)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return entities
+    if (len(viewport_position) != 2 or
+            not all(math.isfinite(value) for value in (*viewport_position,
+                decision_time, snapshot_time, source_time, freshness,
+                identity_confidence, appearance_confidence)) or
+            snapshot_time > decision_time + .001 or
+            decision_time - snapshot_time > .6 or
+            source_time > snapshot_time + .001 or
+            decision_time - source_time > .6 or freshness < 0 or freshness > .6):
+        return entities
+    player_id = str(snapshot.player_track_id)
+    if any(str(row.get("track_id")) == player_id for row in entities):
+        return entities
+    merged = [*entities, {
+        "track_id": player_id,
+        "entity_type": player.semantic_role or "player",
+        "semantic_role": "player",
+        "centroid": viewport_position,
+        "world_position": player.world_position,
+        "velocity": player.velocity,
+        "acceleration": player.acceleration,
+        "confidence": min(identity_confidence, appearance_confidence),
+        "missed_observations": 0,
+        "captured_at_monotonic_s": source_time,
+        "timestamp_s": source_time,
+        "episode_id": str(episode_id),
+        "scene_id": str(scene_id),
+        "observation_id": player.source_observation_id,
+        "spatial_source_observation_id": player.source_observation_id,
+        "spatial_provenance": player.provenance,
+        "player_identity_confidence": identity_confidence,
+        "player_identity_provenance": snapshot.player_identity_provenance,
+        "coordinate_space": "viewport_pixels",
+    }]
+    return merged
+
+
+def _tactical_selection_event(*, request_id: str | None, candidate_id: str,
+                              cpu_preferred_candidate_id: str | None,
+                              final_candidate_id: str | None, final_owner: str,
+                              has_executable_action: bool, observation_id: str,
+                              arbitrated_at_monotonic_s: float) -> dict[str, Any]:
+    """Describe tactical selection after all action owners have arbitrated."""
+    selected = bool(final_owner == "cpu" and has_executable_action and
+                    final_candidate_id == candidate_id)
+    return {
+        "request_id": request_id,
+        "candidate_id": candidate_id,
+        "selected": selected,
+        "cpu_candidate_id": final_candidate_id,
+        "cpu_preferred_candidate_id": cpu_preferred_candidate_id,
+        "changed_cpu_decision": bool(selected and
+            cpu_preferred_candidate_id != candidate_id),
+        "final_owner": final_owner,
+        "observation_id": observation_id,
+        "arbitrated_at_monotonic_s": float(arbitrated_at_monotonic_s),
+    }
+
+
 def _context_size_metrics(entries: tuple[ContextEntry, ...] | list[ContextEntry],
                           system_prompt: str, response_schema: Mapping[str, Any]
                           ) -> dict[str, Any]:
@@ -712,7 +798,10 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
         findings = raw.get("visual_findings", [])
         # Findings are validated one at a time by the visual-evidence validator;
         # a malformed optional finding must not discard otherwise valid guidance.
-        source = {"situation": raw.get("evidence", ""),
+        # The focused lifecycle schema accepts up to 300 characters, while the
+        # shared V7 situation field is limited to 180. Keep the useful prefix
+        # and satisfy the downstream contract instead of dropping the response.
+        source = {"situation": evidence[:180].rstrip(),
                   "goal": f"Enter or resume gameplay from {state} state",
                   "preferred_actions": [], "ineffective_actions": [], "macro": raw.get("macro", [])}
         source["visual_findings"] = findings
@@ -4012,43 +4101,8 @@ class HybridHarness:
             self._tactical_last_changed_decision = bool(self._tactical_candidate_id and
                 cpu.candidate_id == self._tactical_candidate_id and
                 self._tactical_last_cpu_choice != cpu.candidate_id)
-            self.metrics["tactical"]["decision_influence"] = int(
-                self.metrics["tactical"].get("decision_influence", 0)) + int(
-                self._tactical_last_changed_decision)
             self._submit_tactical_request(observation, cpu, current_scene_id,
                 cpu_preferred_candidate_id=self._tactical_last_cpu_choice)
-            if self._tactical_candidate_id:
-                selected_tactical = cpu.candidate_id == self._tactical_candidate_id
-                self.metrics["tactical"]["selected"] += int(selected_tactical)
-                selection_event = {
-                    "request_id": self._tactical_recommendation_id,
-                    "candidate_id": self._tactical_candidate_id,
-                    "selected": selected_tactical,
-                    "cpu_candidate_id": cpu.candidate_id,
-                    "cpu_preferred_candidate_id": self._tactical_last_cpu_choice,
-                    "changed_cpu_decision": self._tactical_last_changed_decision,
-                    "observation_id": observation.observation_id,
-                    "arbitrated_at_monotonic_s": time.monotonic(),
-                }
-                trial_id = getattr(cpu, "candidate_trial_id", None)
-                if selected_tactical and trial_id:
-                    self._remember_tactical_trial_selection(str(trial_id), selection_event,
-                        objective_id=self._tactical_current_objective_id,
-                        scene_id=current_scene_id, kind=self._tactical_current_kind)
-                self._tactical_arbitrated_at_s = selection_event["arbitrated_at_monotonic_s"]
-                tactical_metrics = self.metrics["tactical"]
-                tactical_metrics["selection_event_count"] = int(
-                    tactical_metrics.get("selection_event_count", 0)) + 1
-                selection_events = tactical_metrics.setdefault("selection_events", [])
-                selection_events.append(selection_event)
-                del selection_events[:-64]
-                writer = getattr(self, "trace_writer", None)
-                if writer is not None:
-                    writer.emit("tactical.recommendation_selection", selection_event,
-                        correlations={key: selection_event[key] for key in
-                            ("request_id", "observation_id") if selection_event.get(key)})
-                if selected_tactical:
-                    self._selected_execution_mechanism = "tactical_vlm"
         cpu_completed = time.monotonic()
         cpu_decision_latency_s = cpu_completed - cpu_started
         action_effect_processing_started = cpu_completed
@@ -5030,6 +5084,45 @@ class HybridHarness:
                              macro_proposal is None)),
                          decision=decision,
                          macro_proposal=macro_proposal)
+        if self._tactical_candidate_id:
+            final_owner = ("lifecycle" if lifecycle_control else
+                "macro" if macro_proposal is not None else
+                "generated_controller" if generated_controller_id is not None else
+                "model" if immediate_used else "cpu" if result.candidate_id else "none")
+            selection_event = _tactical_selection_event(
+                request_id=self._tactical_recommendation_id,
+                candidate_id=self._tactical_candidate_id,
+                cpu_preferred_candidate_id=self._tactical_last_cpu_choice,
+                final_candidate_id=result.candidate_id,
+                final_owner=final_owner,
+                has_executable_action=bool(selected_plan.actions),
+                observation_id=observation.observation_id,
+                arbitrated_at_monotonic_s=time.monotonic())
+            self._tactical_last_changed_decision = selection_event["changed_cpu_decision"]
+            self._tactical_arbitrated_at_s = selection_event["arbitrated_at_monotonic_s"]
+            tactical_metrics = self.metrics.setdefault("tactical", self.tactical_worker.metrics)
+            tactical_metrics["selected"] = int(tactical_metrics.get("selected", 0)) + int(
+                selection_event["selected"])
+            tactical_metrics["decision_influence"] = int(
+                tactical_metrics.get("decision_influence", 0)) + int(
+                selection_event["changed_cpu_decision"])
+            tactical_metrics["selection_event_count"] = int(
+                tactical_metrics.get("selection_event_count", 0)) + 1
+            selection_events = tactical_metrics.setdefault("selection_events", [])
+            selection_events.append(selection_event)
+            del selection_events[:-64]
+            if selection_event["selected"]:
+                trial_id = getattr(cpu, "candidate_trial_id", None)
+                if trial_id:
+                    self._remember_tactical_trial_selection(str(trial_id), selection_event,
+                        objective_id=self._tactical_current_objective_id,
+                        scene_id=current_scene_id, kind=self._tactical_current_kind)
+                self._selected_execution_mechanism = "tactical_vlm"
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("tactical.recommendation_selection", selection_event,
+                    correlations={key: selection_event[key] for key in
+                        ("request_id", "observation_id") if selection_event.get(key)})
         arbitration_completed = time.monotonic()
         lean_artifacts = bool(getattr(self, "_lean_artifacts", False))
         tactical_trace = None
@@ -7674,6 +7767,14 @@ class HybridHarness:
                 spatial_snapshot.player_identity_confidence >= .6), None)
             if identified_player is not None:
                 player_entity = identified_player
+        if (player_entity is None and spatial_snapshot is not None and
+                spatial_snapshot.player_identity_confidence >= .6):
+            entities = _merge_confirmed_spatial_player(entities, spatial_snapshot,
+                episode_id=observation.episode_id, scene_id=scene_id,
+                decision_timestamp_s=decision_time)
+            player_entity = next((entity for entity in entities
+                if str(entity.get("track_id")) == spatial_snapshot.player_track_id and
+                entity.get("semantic_role") == "player"), None)
         player = tuple(player_entity["centroid"]) if player_entity else None
         player_velocity = (player_entity.get("velocity") if player_entity else None)
         candidate_keys_before = {

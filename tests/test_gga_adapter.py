@@ -391,14 +391,17 @@ def test_adapter_terminalizes_only_unfinished_inference_before_exit():
     class Harness:
         metrics = {"inference_events": [
             {"request_id": "done", "state": "completed"},
-            {"request_id": "pending", "state": "scheduled"},
-            {"request_id": "pending", "state": "submitted"},
+            {"request_id": "pending", "request_type": "minimal_coaching", "state": "scheduled"},
+            {"request_id": "pending", "request_type": "minimal_coaching", "state": "submitted"},
         ]}
         _task = PendingTask()
         def __init__(self):
             self.marked = []
+            self.outcomes = []
         def _mark_inference_cancelled(self, request_id, reason):
             self.marked.append((request_id, reason))
+        def _record_capability_request_outcome(self, request_id, request_type, outcome, reason):
+            self.outcomes.append((request_id, request_type, outcome, reason))
 
     adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
     adapter.harness = Harness()
@@ -407,6 +410,7 @@ def test_adapter_terminalizes_only_unfinished_inference_before_exit():
 
     assert [request_id for request_id, _ in adapter.harness.marked] == ["pending"]
     assert "expected episode end" in adapter.harness.marked[0][1]
+    assert adapter.harness.outcomes[0][:3] == ("pending", "minimal_coaching", "cancelled")
     assert adapter.harness._task.cancelled
 
 

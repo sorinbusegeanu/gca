@@ -912,6 +912,105 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
     asyncio.run(run())
 
 
+def test_confirmed_spatial_player_identity_reaches_semantic_candidate_generation():
+    from harnesses.cpu.spatial import SpatialEntity, SpatialSnapshot
+    from harnesses.hybrid import _merge_confirmed_spatial_player
+
+    now = 50.0
+    episode_id, scene_id, observation_id = "episode", "scene:active", "obs:12"
+    player_state = SpatialEntity(track_id="cpu-provisional:player-7",
+        semantic_role="unknown", viewport_position=(100.0, 120.0),
+        world_position=(100.0, 120.0), velocity=(0.0, 0.0),
+        acceleration=(0.0, 0.0), direction=(0.0, 0.0),
+        predicted_positions=((100.0, 120.0),), confidence=.9, freshness_s=.05,
+        source_observation_id=observation_id, source_timestamp_s=now-.05,
+        previous_position=(100.0, 120.0))
+    snapshot = SpatialSnapshot(episode_id=episode_id, scene_id=scene_id,
+        observation_id=observation_id, timestamp_s=now-.05,
+        camera_motion=(0.0, 0.0), camera_confidence=.9,
+        entities={player_state.track_id: player_state},
+        player_track_id=player_state.track_id, player_identity_confidence=.82,
+        player_identity_provenance="confirmed_input_motion_correlation",
+        scene_changed=False, processing_ms=2.0)
+
+    # Semantic VLM tracks are fresh, but asynchronous entity filtering has
+    # omitted the visual track selected by input-motion correlation.
+    entities = [{"track_id": "resource-1", "entity_type": "resource",
+        "semantic_role": "resource", "centroid": (700.0, 120.0),
+        "confidence": .9, "missed_observations": 0,
+        "captured_at_monotonic_s": now-.02, "episode_id": episode_id,
+        "scene_id": scene_id},
+        {"track_id": "target-1", "entity_type": "target",
+         "semantic_role": "target", "centroid": (650.0, 200.0),
+         "velocity": (0.0, 20.0), "confidence": .9, "missed_observations": 0,
+         "captured_at_monotonic_s": now-.02, "episode_id": episode_id,
+         "scene_id": scene_id},
+        {"track_id": "threat-1", "entity_type": "hazard",
+         "semantic_role": "threat", "centroid": (400.0, 120.0),
+         "velocity": (-15.0, 0.0), "confidence": .9, "missed_observations": 0,
+         "captured_at_monotonic_s": now-.02, "episode_id": episode_id,
+         "scene_id": scene_id}]
+    merged = _merge_confirmed_spatial_player(entities, snapshot,
+        episode_id=episode_id, scene_id=scene_id, decision_timestamp_s=now)
+
+    explorer = AdaptiveExplorer()
+    explorer.viewport = (800, 600)
+    explorer._allowed_keys = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"}
+    explorer._allow_mouse = True
+    explorer.update_visual_candidates(merged, timestamp_s=now, episode_id=episode_id,
+        scene_id=scene_id, spatial_control=True)
+    keys = {str(row.get("_candidate_key", "")) for row in explorer.candidates}
+    assert any(key.startswith("approach:resource:") for key in keys)
+    assert any(key.startswith("approach:target:") for key in keys)
+    assert any(key.startswith("avoid:threat:") for key in keys)
+    assert any(key.startswith("spatial-plan:") for key in keys)
+    assert any(row.get("semantic_role") == "player" and
+        row.get("track_id") == player_state.track_id for row in merged)
+    selected_index, _ = explorer._select("spatial-fixture", force_explore=True)
+    assert 0 <= selected_index < len(explorer.candidates)
+
+
+def test_spatial_player_identity_is_not_merged_across_scene_or_when_stale():
+    from harnesses.cpu.spatial import SpatialEntity, SpatialSnapshot
+    from harnesses.hybrid import _merge_confirmed_spatial_player
+
+    state = SpatialEntity(track_id="player", semantic_role="unknown",
+        viewport_position=(20.0, 30.0), world_position=(20.0, 30.0),
+        velocity=(0.0, 0.0), acceleration=(0.0, 0.0), direction=(0.0, 0.0),
+        predicted_positions=(), confidence=.9, freshness_s=.1,
+        source_observation_id="obs", source_timestamp_s=10.0)
+    snapshot = SpatialSnapshot("episode", "old-scene", "obs", 10.0,
+        (0.0, 0.0), .9, {"player": state}, "player", .9,
+        "confirmed_input_motion_correlation", False, 1.0)
+    entities = []
+    assert _merge_confirmed_spatial_player(entities, snapshot,
+        episode_id="episode", scene_id="new-scene",
+        decision_timestamp_s=10.1) == []
+    assert _merge_confirmed_spatial_player(entities, snapshot,
+        episode_id="episode", scene_id="old-scene",
+        decision_timestamp_s=10.8) == []
+
+
+def test_tactical_selection_event_reflects_final_lifecycle_arbitration():
+    from harnesses.hybrid import _tactical_selection_event
+
+    suppressed = _tactical_selection_event(request_id="request-1",
+        candidate_id="tactical-action", cpu_preferred_candidate_id="cpu-action",
+        final_candidate_id=None, final_owner="lifecycle", has_executable_action=False,
+        observation_id="obs-9", arbitrated_at_monotonic_s=123.0)
+    assert suppressed["selected"] is False
+    assert suppressed["changed_cpu_decision"] is False
+    assert suppressed["final_owner"] == "lifecycle"
+
+    selected = _tactical_selection_event(request_id="request-1",
+        candidate_id="tactical-action", cpu_preferred_candidate_id="cpu-action",
+        final_candidate_id="tactical-action", final_owner="cpu", has_executable_action=True,
+        observation_id="obs-10", arbitrated_at_monotonic_s=124.0)
+    assert selected["selected"] is True
+    assert selected["changed_cpu_decision"] is True
+    assert selected["observation_id"] == "obs-10"
+
+
 def test_uncertain_lifecycle_with_fresh_cpu_tracks_schedules_semantic_discovery(monkeypatch):
     import harnesses.hybrid as hybrid_module
     from types import SimpleNamespace

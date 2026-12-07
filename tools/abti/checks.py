@@ -83,7 +83,13 @@ DEFAULT_THRESHOLDS = {"R-01": 0.5, "R-02": 2.0, "R-03": 2.0, "R-09": 8.0, "R-10"
 
 def _all_events(events: Any) -> list[dict[str, Any]]:
     if isinstance(events, dict):
-        return [event for group in events.values() for event in group]
+        # The enclosing trace artifact is the authoritative episode boundary.
+        # Official GGA runtime events use an episode ID such as
+        # ``gga-1:off_line`` while evaluator-only records use the run's episode
+        # directory name. Preserve the container identity so checks can join
+        # both streams without treating them as separate gameplay episodes.
+        return [{**event, "_artifact_episode_id": str(episode_id)}
+                for episode_id, group in events.items() for event in group]
     return list(events or [])
 
 
@@ -93,7 +99,8 @@ def _payload(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def _episode_ref(event: dict[str, Any]) -> str:
-    return str(event.get("episode_id") or event.get("game_id") or "trace")
+    return str(event.get("_artifact_episode_id") or event.get("episode_id") or
+               event.get("game_id") or "trace")
 
 
 def _result(check: Check, status: str, explanation: str, *, occurrences: list[dict[str, Any]] = (),
