@@ -4248,9 +4248,6 @@ async def _sample_gpu(stop: asyncio.Event, samples: list[dict[str, Any]],
 
 
 async def run_gga_benchmark(args) -> int:
-    if (getattr(args, "runtime", "official") != "official" and
-            getattr(args, "routing_mode", "gca-only") != "gca-only"):
-        raise SystemExit("submission routing requires the official runtime")
     games = load_practice_games()
     ds_games = load_ds01_games()
     games.update(ds_games)
@@ -4527,7 +4524,6 @@ async def run_gga_benchmark(args) -> int:
             _version_execution_profile(benchmark_version).get("repeat_same_seed") else
             "increment base seed per repetition"),
         "agent": agent_kind,
-        "routing_mode": getattr(args, "routing_mode", "gca-only"),
         "model": args.model if agent_kind in {"vlm", "hybrid"} else None,
         "backend": (resolved_profile.backend if resolved_profile else
                     "authenticated Codex CLI" if agent_kind == "vlm" else "CPU-only"),
@@ -4691,7 +4687,6 @@ async def run_gga_benchmark(args) -> int:
         v81_features = config["v81_features"]
         agent_config = {
             "agent_kind": agent_kind,
-            "routing_mode": getattr(args, "routing_mode", "gca-only"),
             "seed": base_seed,
             "model_id": str(model_profile_path),
             "thinking": selected_thinking,

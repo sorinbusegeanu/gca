@@ -905,8 +905,7 @@ def test_standard_results_table_appends_once_without_rewriting_history(tmp_path:
         encoding="utf-8",
     )
     results = {
-        "config": {"model": "test-model", "reasoning_effort": "medium", "games": ["asteroid_capitalist", "cavebots"],
-                   "routing_mode": "submission"},
+        "config": {"model": "test-model", "reasoning_effort": "medium", "games": ["asteroid_capitalist", "cavebots"]},
         "aggregate_score": 0.5,
         "runs": [{"games": [
             {"game_id": "asteroid_capitalist", "raw_score": 5, "normalized_score": 1,
@@ -919,7 +918,7 @@ def test_standard_results_table_appends_once_without_rewriting_history(tmp_path:
     }
     append_gga_result_row(results, "V1.1", table)
     text = table.read_text(encoding="utf-8")
-    assert "submission routing" in text
+    assert "submission routing" not in text
     assert text.count("| V1.1 |") == 1
     assert "N/A / 0.000000" in text
     assert "0.500000 | 1.000000 | 1/2" in text

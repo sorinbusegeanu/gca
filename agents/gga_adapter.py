@@ -729,18 +729,13 @@ class GGAAgentAdapter:
     def __init__(self, *, runtime: OfficialGGARuntime | None = None,
                  harness: Any | None = None,
                  harness_factory: Callable[[], Any] | None = None,
-                 specialist_factories: Mapping[str, Callable[[], Any]] | None = None,
-                 routing_mode: str = "gca-only", decision_timeout_s: float = 0.15,
+                 decision_timeout_s: float = 0.15,
                  config: Mapping[str, Any] | None = None):
-        if routing_mode not in {"gca-only", "submission"}:
-            raise ValueError("routing_mode must be 'gca-only' or 'submission'")
         if not 0 < decision_timeout_s <= 0.2:
             raise ValueError("decision_timeout_s must be in (0, 200 ms]")
         self.runtime = (runtime or discover_official_gga_runtime()).activate()
         self.config = dict(config or {})
-        self.routing_mode = routing_mode
         self.decision_timeout_s = decision_timeout_s
-        self.specialist_factories = dict(specialist_factories or {})
         self.harness_factory = harness_factory or (lambda: _default_harness_factory(self.config))
         self.harness = harness if harness is not None else self.harness_factory()
         self.loop = _AsyncLoop()
@@ -757,8 +752,6 @@ class GGAAgentAdapter:
         self.episode_id: str | None = None
         self.current_game_id: str | None = None
         self._scene_generation = 0
-        self._active_specialist: Any | None = None
-        self._pending_specialist_error: Exception | None = None
         self._gca_activated = False
         self._prepared = False
         self._active_program: dict[str, Any] | None = None
@@ -800,21 +793,10 @@ class GGAAgentAdapter:
         self.episode_id = f"gga-{self._episode_counter}:{game_id}"
         self._scene_generation = 0
         self._previous_execution = None
-        self._active_specialist = None
-        self._pending_specialist_error = None
-        if self.routing_mode == "submission" and game_id in self.specialist_factories:
-            try:
-                self._active_specialist = self.specialist_factories[game_id]()
-            except Exception as exc:
-                # A missing specialist dependency must be visible even when the
-                # general GCA runtime successfully takes over this episode.
-                self._pending_specialist_error = exc
-        context = None
-        if self._active_specialist is None:
-            context = _build_context(obs, episode_id=self.episode_id, runtime=self.runtime,
-                                     tools=self.runtime.protocol.tools(
-                                         int(obs.info.get("width") or _frame_image(bytes(obs.image))[0]),
-                                         int(obs.info.get("height") or _frame_image(bytes(obs.image))[1])))
+        context = _build_context(obs, episode_id=self.episode_id, runtime=self.runtime,
+                                 tools=self.runtime.protocol.tools(
+                                     int(obs.info.get("width") or _frame_image(bytes(obs.image))[0]),
+                                     int(obs.info.get("height") or _frame_image(bytes(obs.image))[1])))
 
         # Episode cleanup can take longer than the 200 ms gameplay interval. Do
         # it asynchronously and return official skip actions while the new
@@ -832,15 +814,10 @@ class GGAAgentAdapter:
             self._executor_shutdown_verified = had_prior_episode
             self._close_trace()
         self._open_trace(game_id)
-        if self._pending_specialist_error is not None:
-            self._report_runtime_failure(f"specialist_initialization:{game_id}",
-                self._pending_specialist_error, fallback="activate general GCA harness")
-            self._pending_specialist_error = None
-        if context is not None:
-            self._pending_future = self.loop.submit(self._activate_episode(context))
-            self._pending_kind = "activate"
+        self._pending_future = self.loop.submit(self._activate_episode(context))
+        self._pending_kind = "activate"
 
-    async def _finish_and_start_episode(self, game_id: str, context: HarnessContext | None,
+    async def _finish_and_start_episode(self, game_id: str, context: HarnessContext,
                                         previous_future: Future | None,
                                         previous_kind: str | None) -> None:
         if previous_future is not None:
@@ -862,13 +839,8 @@ class GGAAgentAdapter:
             self._executor_shutdown_verified = True
             self._close_trace()
         self._open_trace(game_id)
-        if self._pending_specialist_error is not None:
-            self._report_runtime_failure(f"specialist_initialization:{game_id}",
-                self._pending_specialist_error, fallback="activate general GCA harness")
-            self._pending_specialist_error = None
-        if context is not None:
-            await self._activate_episode(context)
-            self._gca_activated = True
+        await self._activate_episode(context)
+        self._gca_activated = True
 
     async def _activate_episode(self, context: HarnessContext) -> None:
         prepare = getattr(self.harness, "prepare_runtime", None)
@@ -904,7 +876,7 @@ class GGAAgentAdapter:
                 artifact_profile=self._artifact_profile,
             )
             setattr(self.harness, "trace_writer", self._trace)
-            self._trace.emit("episode.started", {"routing_mode": self.routing_mode,
+            self._trace.emit("episode.started", {"agent": "gca",
                 "runtime": self.runtime.identity}, critical=True)
             self._last_metrics_snapshot_elapsed = float("-inf")
             self._trace_error = None
@@ -1335,40 +1307,6 @@ class GGAAgentAdapter:
             self._pending_started_monotonic_s = None
             self._pending_observation_id = None
 
-        if self._active_specialist is not None:
-            try:
-                action = self._active_specialist.step(obs, tools)
-                self.runtime.protocol.validate(action.tool, action.params,
-                    int(info.get("width") or _frame_image(bytes(obs.image))[0]),
-                    int(info.get("height") or _frame_image(bytes(obs.image))[1]))
-                execution_id = uuid.uuid4().hex
-                action.meta.update({"source": "starter-specialist", "owner": "starter-specialist",
-                                    "observation_id": f"{self.episode_id}:{getattr(obs, 'frame', 0)}"})
-                self._previous_execution = {"tool": action.tool,
-                    "canonical_action": {"action": action.tool, **dict(action.params)},
-                    "canonical_actions": [{"action": action.tool, **dict(action.params)}],
-                    "execution_id": execution_id, "controller_id": "starter-specialist",
-                    "observation_id": f"{self.episode_id}:{getattr(obs, 'frame', 0)}",
-                    "submitted_at_monotonic_s": time.monotonic()}
-                if self._trace is not None:
-                    self._trace.emit("agent.decision", {
-                        "observation_id": self._previous_execution["observation_id"],
-                        "selected_execution_mode": "starter-specialist",
-                        "action": {"tool": action.tool, "params": action.params},
-                        "controller_id": "starter-specialist",
-                    }, elapsed_s=float(getattr(obs, "elapsed_s", 0.0)),
-                        correlations={"observation_id": self._previous_execution["observation_id"]})
-                return action
-            except Exception as exc:
-                self._report_runtime_failure(f"specialist_execution:{game_id}", exc,
-                    fallback="activate general GCA harness")
-                self._active_specialist = None
-                context = _build_context(obs, episode_id=str(self.episode_id),
-                                         runtime=self.runtime, tools=tools)
-                self._pending_future = self.loop.submit(self._activate_episode(context))
-                self._pending_kind = "activate"
-                return self._skip("specialist_failed; GCA activation pending")
-
         screenshot_root = self.screenshot_root / "observations"
         observation = observation_to_harness(obs, runtime=self.runtime,
             episode_id=str(self.episode_id), screenshot_root=screenshot_root,
@@ -1522,29 +1460,15 @@ def _load_agent_config() -> dict[str, Any]:
     return value
 
 
-def _starter_specialist_factories() -> dict[str, Callable[[], Any]]:
-    from agents.gga_starter_specialists import factory
-    return {
-        "off_line": lambda: factory("OffLineController")(),
-        "blarglike": lambda: factory("BlarglikeController")(),
-        "asteroid_capitalist": lambda: factory("ArcadeTracker")(),
-        "cavebots": lambda: factory("CaveBuilder")(),
-    }
-
-
 class Agent:
     """Official GGA Agent class used by both local evaluation and Kaggle."""
 
     def __init__(self) -> None:
         config = _load_agent_config()
         runtime = discover_official_gga_runtime().activate()
-        routing = str(config.get("routing_mode", os.environ.get("GCA_GGA_ROUTING", "gca-only")))
-        specialists = _starter_specialist_factories() if routing == "submission" else {}
         self.adapter = GGAAgentAdapter(runtime=runtime,
             harness_factory=lambda: _default_harness_factory(config),
-            routing_mode=routing,
             decision_timeout_s=float(config.get("decision_timeout_s", 0.15)),
-            specialist_factories=specialists,
             config=config)
         atexit.register(self.close)
         self._previous_sigterm_handler = None

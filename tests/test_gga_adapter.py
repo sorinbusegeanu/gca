@@ -14,7 +14,7 @@ from agents.gga_adapter import (GGAAgentAdapter, canonical_actions_to_gga,
                                 observation_to_harness, _hybrid_decision_trace,
                                 _build_context)
 from gca.benchmark import parser as benchmark_parser
-from gca.gga_benchmark import _version_execution_profile, run_gga_benchmark
+from gca.gga_benchmark import _version_execution_profile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -438,11 +438,13 @@ def test_async_loop_reports_task_failure_during_shutdown(caplog):
     assert "background shutdown fixture failure" in caplog.text
 
 
-def test_starter_specialist_lazy_imports_resolve_all_transitive_dependencies():
-    from agents.gga_starter_specialists import factory
+def test_official_adapter_has_no_per_game_routing_api():
+    import inspect
+    from agents.gga_adapter import GGAAgentAdapter
 
-    for name in ("ArcadeTracker", "BlarglikeController", "CaveBuilder", "OffLineController"):
-        assert callable(factory(name))
+    parameters = inspect.signature(GGAAgentAdapter).parameters
+    assert "routing_mode" not in parameters
+    assert "specialist_factories" not in parameters
 
 
 def test_client_serializer_logs_errors_when_falling_back_to_object_dict(caplog):
@@ -642,21 +644,28 @@ def test_scroll_inside_program_is_rejected_instead_of_silently_dropped():
             runtime=runtime, width=320, height=200)
 
 
-def test_submission_routing_uses_official_starter_solver_source():
+@pytest.mark.parametrize("game_id", ("asteroid_capitalist", "blarglike", "cavebots", "off_line"))
+def test_known_practice_games_initialize_the_gca_harness(game_id, tmp_path, monkeypatch):
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
     runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-    from agents.gga_starter_specialists import factory
+    activated = []
 
-    # This imports the actual public starter solver and verifies it returns the
-    # official runtime's Action type without launching a game.
-    solver = factory("OffLineController")()
-    image = _jpeg(size=(512, 512))
+    class Harness:
+        async def activate(self, context):
+            activated.append(context.game_id)
+
+    adapter = GGAAgentAdapter(runtime=runtime, harness=Harness())
     obs = runtime.protocol.Observation(
-        image=image, elapsed_s=0.0,
-        info={"game_id": "off_line", "description": "", "controls": "",
-              "width": 512, "height": 512}, frame=0)
-    action = solver.step(obs, runtime.protocol.tools(512, 512))
-    assert isinstance(action, runtime.protocol.Action)
-    runtime.protocol.validate(action.tool, action.params, 512, 512)
+        image=_jpeg(), elapsed_s=0.0,
+        info={"game_id": game_id, "description": "Play the game.", "controls": "Use arrows.",
+              "width": 320, "height": 200}, frame=0)
+    try:
+        adapter._new_episode(obs, game_id)
+        assert adapter._pending_future is not None
+        adapter._pending_future.result(timeout=2)
+        assert activated == [game_id]
+    finally:
+        adapter.close()
 
 
 def test_official_agent_loader_imports_and_invokes_shared_adapter(tmp_path, monkeypatch):
@@ -690,21 +699,12 @@ def test_v9_profile_and_benchmark_default_select_the_pinned_official_runtime():
     assert profile["runtime"] == "official-kaggle-gga"
     assert profile["model"] == "gpt-6-luna"
     assert args.runtime == "official"
-    assert args.routing_mode == "gca-only"
 
 
-def test_benchmark_can_select_submission_routing_explicitly():
-    args = benchmark_parser().parse_args([
-        "--suite", "gga-practice", "--benchmark-version", "V10.2",
-        "--routing-mode", "submission",
-    ])
-
-    assert args.routing_mode == "submission"
-
-
-def test_submission_routing_is_rejected_by_legacy_runner():
-    with pytest.raises(SystemExit, match="submission routing requires the official runtime"):
-        asyncio.run(run_gga_benchmark(SimpleNamespace(runtime="legacy", routing_mode="submission")))
+def test_benchmark_does_not_expose_a_game_routing_option():
+    with pytest.raises(SystemExit) as error:
+        benchmark_parser().parse_args(["--suite", "gga-practice", "--routing-mode", "submission"])
+    assert error.value.code == 2
 
 
 def test_v10_profile_enables_spatial_model_without_mutating_v9():

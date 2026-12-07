@@ -38,7 +38,7 @@ def test_source_archive_contains_runtime_assets_and_verifiable_manifest(tmp_path
     with zipfile.ZipFile(archive) as bundle:
         names = set(bundle.namelist())
         assert "gca_source/agents/gga_adapter.py" in names
-        assert "gca_source/agents/gga_starter_specialists/README.md" in names
+        assert not any("gga_starter_specialists" in name for name in names)
         assert "gca_source/catalog/models/_base.py" in names
         assert "gca_source/env/browser_scripts/offline_network.js" in names
         assert "gca_source/docs/qwen-you-have-10-minutes-gga.ipynb" not in names
@@ -111,7 +111,7 @@ def test_model_readiness_requires_expected_served_identity():
         validate_served_model({"data": [{"id": "other-model"}]}, "flashnext")
 
 
-def test_kaggle_bundle_keeps_official_runner_playwright_and_adds_specialist_scipy():
+def test_kaggle_bundle_keeps_official_runner_playwright():
     requirements = kaggle_runtime_requirements(ROOT / "pyproject.toml")
     assert "scipy==1.18.1" in requirements
     assert not any(item.lower().startswith("playwright==") for item in requirements)
@@ -123,7 +123,7 @@ def test_unity_asset_reader_dependency_is_declared_as_an_installable_extra():
     assert metadata["project"]["optional-dependencies"]["unity-assets"] == ["UnityPy==1.25.4"]
 
 
-def test_deployment_config_routes_submission_and_shares_model_endpoint():
+def test_deployment_config_uses_gca_and_shares_model_endpoint():
     from gca.gga_benchmark import _version_execution_profile
 
     config = deployment_agent_config(
@@ -134,7 +134,7 @@ def test_deployment_config_routes_submission_and_shares_model_endpoint():
         tactical_options={"response_mode": "numeric", "temperature": 0.0},
     )
 
-    assert config["routing_mode"] == "submission"
+    assert "routing_mode" not in config
     assert config["model_id"] == "/kaggle/working/gca-qwen.yaml"
     assert config["vlm_sampling"] == {"temperature": 0.2, "max_tokens": 1400}
     assert config["capabilities"]["tactical_vlm"] is True
@@ -195,56 +195,13 @@ def test_agent_factory_passes_independent_strategic_sampling(monkeypatch, tmp_pa
     }
 
 
-def test_submission_adapter_routes_four_games_to_specialists_and_other_games_to_gca(tmp_path, monkeypatch):
-    from agents.gga_adapter import GGAAgentAdapter, _starter_specialist_factories
-    from tools.gga_runtime import discover_official_gga_runtime
-
-    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
-    monkeypatch.setenv("GCA_GGA_RUN_ID", "kaggle-route-test")
-    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
-    protocol = runtime.protocol
-    seen: list[str] = []
-
-    class Specialist:
-        def __init__(self, game_id: str):
-            self.game_id = game_id
-
-        def step(self, obs, tools):
-            seen.append(self.game_id)
-            return protocol.Action("skip", {}, {"route": self.game_id})
-
-    class FallbackHarness:
-        async def reset(self, context, *, preserve_history=False):
-            return None
-
-    game_ids = ("asteroid_capitalist", "blarglike", "cavebots", "off_line")
-    assert set(_starter_specialist_factories()) == set(game_ids)
-    adapter = GGAAgentAdapter(
-        runtime=runtime,
-        harness=FallbackHarness(),
-        routing_mode="submission",
-        specialist_factories={game: lambda game=game: Specialist(game) for game in game_ids},
-        decision_timeout_s=0.15,
-    )
-    try:
-        for frame, game_id in enumerate(game_ids):
-            obs = protocol.Observation(
-                image=_jpeg(), elapsed_s=0.0,
-                info={"game_id": game_id, "description": "", "controls": "",
-                      "width": 320, "height": 200}, frame=frame)
-            result = adapter.step(obs, protocol.tools(320, 200))
-            assert result.meta["route"] == game_id
-        unknown = protocol.Observation(
-            image=_jpeg(), elapsed_s=0.0,
-            info={"game_id": "unfamiliar", "description": "Use arrows.",
-                  "controls": "Arrow keys", "width": 320, "height": 200}, frame=10)
-        result = adapter.step(unknown, protocol.tools(320, 200))
-        assert result.tool == "skip"  # GCA harness activation is asynchronous.
-        assert adapter._active_specialist is None
-        assert adapter.harness.__class__.__name__ == "FallbackHarness"
-        assert tuple(seen) == game_ids
-    finally:
-        adapter.close()
+def test_agent_configuration_does_not_select_game_specific_controllers():
+    config = deployment_agent_config(
+        strategic_profile="profile.yaml", model_alias="flashnext",
+        endpoint="http://127.0.0.1:8001/v1")
+    assert config["agent_kind"] == "hybrid"
+    assert "routing_mode" not in config
+    assert "specialist_factories" not in config
 
 
 def test_notebook_uses_repository_agent_and_shared_server_without_source_duplication():
@@ -253,7 +210,7 @@ def test_notebook_uses_repository_agent_and_shared_server_without_source_duplica
     sources = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
 
     assert "agents.gga_adapter import Agent" in sources
-    assert "submission" in sources
+    assert "GCA_GGA_ROUTING" not in sources
     assert "GGAInferenceServer" in sources
     assert "GCA_SHARED_ENDPOINT" in sources
     assert "BUNDLE-MANIFEST.json" in sources
@@ -261,6 +218,6 @@ def test_notebook_uses_repository_agent_and_shared_server_without_source_duplica
     assert "Expanded GCA source checksum mismatch" in sources
     assert "from agents.gga_adapter import Agent" in sources
     assert "class Agent" not in sources
-    assert '"routing_mode": "submission"' in Path(
+    assert '"routing_mode"' not in Path(
         ROOT / "tools/kaggle_bundle.py").read_text(encoding="utf-8")
 

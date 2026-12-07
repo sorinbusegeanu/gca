@@ -8,6 +8,14 @@ The project targets the Generalist Gaming Agent competition and uses Game2Player
 
 The primary objective is to maximize gameplay performance and generalization across unseen games through incremental harness improvements.
 
+### Generalist ownership and Kaggle boundary
+
+- GCA is the generalist gaming agent for known and previously unseen games. Gameplay decisions made by GCA must originate from GCA's own decision-making mechanisms, with skills operating as reusable capabilities under GCA's control.
+- Local development and benchmark runs use GCA alone as the gameplay agent. Do not use the Kaggle specialist solvers locally.
+- Kaggle notebooks and competition submissions retain their four existing specialist game solvers for their designated games and use GCA for all other games. Do not modify, replace, remove, or run those specialists locally unless the project owner explicitly changes this rule.
+- Improve gameplay scores by improving GCA's generalist capabilities and skills. Do not add game-specific specialists, hardcoded gameplay strategies, or scripted solutions to GCA.
+- Keep local benchmarks and Kaggle submissions on their respective established agent configurations; local benchmark changes must not silently alter Kaggle specialist routing.
+
 ## 2. Architectural direction
 
 The architecture should progressively combine:

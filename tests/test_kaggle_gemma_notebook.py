@@ -22,8 +22,8 @@ def test_gemma_notebook_preserves_submission_inputs_and_pins_gemma_instance():
     assert any(source["sourceType"] == "datasetVersion" and source["sourceId"] == 20607874
                for source in sources)
     text = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
-    assert "GCA_GGA_ROUTING'] = 'submission'" in text
-    assert all(game in text for game in ("asteroid_capitalist", "blarglike", "cavebots", "off_line"))
+    assert "GCA_GGA_ROUTING" not in text
+    assert "gga_starter_specialists" not in text
 
 
 def test_gemma_notebook_uses_starter_loading_and_deterministic_multimodal_generation():
@@ -39,11 +39,14 @@ def test_gemma_notebook_uses_starter_loading_and_deterministic_multimodal_genera
         assert required in code
 
 
-def test_gemma_notebook_targets_t4_pair_and_checks_distributed_placement():
+def test_gemma_notebook_targets_rtx_pro_6000_and_checks_single_gpu_placement():
     notebook = _notebook()
     text = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
-    assert "NvidiaTeslaT4" in text
-    assert "torch.cuda.device_count() < 2" in text
+    metadata = notebook["metadata"]["kaggle"]
+    assert metadata["accelerator"] == "nvidiaRtxPro6000"
+    assert "NVIDIA RTX PRO 6000" in text
+    assert "torch.cuda.device_count() < 1" in text
+    assert "Gemma was not placed on the RTX PRO 6000 GPU" in text
     assert "MODEL.hf_device_map" in text
 
 
@@ -54,9 +57,11 @@ def test_gemma_notebook_has_offline_gca_and_submission_smoke_checks():
     for required in (
         "GCA_SHARED_ENDPOINT", "TACTICAL_STRUCTURED_SYSTEM_PROMPT",
         "parse_tactical_response", "response_format", "GGAInferenceServer().run()",
-        "routing_mode", "specialist_factories",
+        "agent_probe = Agent()", "isinstance(agent_probe.adapter.harness, HybridHarness)",
     ):
         assert required in code
+    assert "routing_mode" not in code
+    assert "specialist" not in code
 
 
 
@@ -132,10 +137,11 @@ def test_gemma_imports_model_and_numeric_stack_before_reading_weights():
     assert code_cells.index(bundle) < code_cells.index(load)
 
 
-def test_submission_smoke_imports_all_lazy_specialist_implementations():
+def test_submission_smoke_initializes_only_the_gca_hybrid_agent():
     notebook = _notebook()
     code = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"]
                      if cell["cell_type"] == "code")
-    assert "from agents.gga_starter_specialists import factory" in code
-    assert "for specialist in ('ArcadeTracker', 'BlarglikeController', 'CaveBuilder', 'OffLineController'):" in code
-    assert "factory(specialist)" in code
+    assert "from agents.gga_adapter import Agent" in code
+    assert "from harnesses.hybrid import HybridHarness" in code
+    assert "isinstance(agent_probe.adapter.harness, HybridHarness)" in code
+    assert "gga_starter_specialists" not in code

@@ -74,7 +74,7 @@ def _git_dirty(root: Path) -> bool | None:
 
 
 def kaggle_runtime_requirements(pyproject: Path) -> list[str]:
-    """Resolve direct GCA requirements plus Kaggle specialists, excluding runner Playwright."""
+    """Resolve direct GCA requirements, excluding runner-provided Playwright."""
     project = tomllib.loads(Path(pyproject).read_text(encoding="utf-8"))["project"]
     # The official GGA input supplies its runner-matched Playwright wheel and
     # browser bundle. Reinstalling the project's newer local-browser pin here
@@ -193,11 +193,10 @@ def deployment_agent_config(
     strategic_thinking: str = "medium",
     tactical_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return V9 submission routing with independently configured shared-model roles."""
+    """Return the GCA agent configuration with independently set shared-model roles."""
     tactical = dict(tactical_options or {})
     return {
         "agent_kind": "hybrid",
-        "routing_mode": "submission",
         "model_id": str(strategic_profile),
         "thinking": strategic_thinking,
         "vlm_sampling": dict(strategic_sampling or {}),

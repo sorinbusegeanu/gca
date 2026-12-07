@@ -486,8 +486,6 @@ def parser() -> argparse.ArgumentParser:
                         help="GGA agent implementation (only applies to --suite gga-practice)")
     result.add_argument("--runtime", choices=("official", "legacy"), default="official",
                         help="GGA execution runtime; official Kaggle runtime is the default")
-    result.add_argument("--routing-mode", choices=("gca-only", "submission"), default="gca-only",
-                        help="official adapter routing; submission uses the packaged starter solvers for known games")
     result.add_argument("--hybrid-config", choices=("V3-A", "V3-B", "V3-C", "V5.1", "V6", "V6.3-4B", "V6.3-4B-Native", "V6.4-4B-Native", "V6.4-4B-Structured", "V6.4-4B-Native-64K", "V6.4-4B-Structured-64K", "V7", "V7.1", "V8.0", "V8.1"),
                         help="named hybrid experiment profile; V6.3-4B-Native uses the native Qwen action format")
     result.add_argument("--games", help="comma-separated game ids; defaults to the selected suite")

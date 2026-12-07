@@ -99,8 +99,6 @@ def _parser() -> argparse.ArgumentParser:
                            help="artifact volume and screenshot retention policy (default: lean)")
     benchmark.add_argument("--runtime", choices=("official", "legacy"), default="official",
                            help="game execution runtime (official Kaggle runtime is the default)")
-    benchmark.add_argument("--routing-mode", choices=("gca-only", "submission"), default="gca-only",
-                           help="official adapter routing (default: GCA generalist only)")
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
     benchmark.add_argument("--output", type=Path, help="explicit artifact directory")
     benchmark.add_argument("--hybrid-config", help="execution profile override, if supported by the runner")
@@ -290,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
             "--model", "gpt-6-luna", "--reasoning-effort", reasoning_effort, "--seed", "67", "--runs", str(args.runs),
             "--duration-s", str(args.duration), "--benchmark-version", args.version, "--output", str(official_output),
             "--run-id", run_id, "--artifact-profile", args.artifact_profile,
-            "--runtime", args.runtime, "--routing-mode", args.routing_mode]
+            "--runtime", args.runtime]
         if args.extended:
             selected_games = (*OFFICIAL_GAME_ORDER, *load_ds01_games().keys())
             command.extend(["--games", ",".join(selected_games)])
