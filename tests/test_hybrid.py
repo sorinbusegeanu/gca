@@ -1975,6 +1975,9 @@ def test_cpu_decision_does_not_wait_for_background_inference() -> None:
         controller.vlm = waiting
         context = HarnessContext("game", game, None, ActionContract(), seed=67)
         await controller.activate(context)
+        trace_events = []
+        controller.trace_writer = SimpleNamespace(emit=lambda event_type, payload, **kwargs:
+            trace_events.append((event_type, payload, kwargs)))
         with TemporaryDirectory() as temporary:
             frame = Path(temporary) / "frame.png"
             Image.new("RGB", (64, 64), "black").save(frame)
@@ -1988,6 +1991,13 @@ def test_cpu_decision_does_not_wait_for_background_inference() -> None:
             elapsed = time.monotonic() - started
             assert elapsed < 0.5
             assert proposal.decision.plan.actions
+            selection = next(payload for kind, payload, _ in trace_events
+                             if kind == "cpu.action_selection")
+            assert selection["observation_id"] == "episode:0"
+            assert selection["candidate_scores"]
+            assert all("action" in row and "score" in row and "expected_effect" in row
+                       for row in selection["candidate_scores"])
+            assert selection["candidate_id"] == proposal.candidate_id
             assert controller.last_trace["entity_tracking"]["track_count"] == 0
             assert controller._task is not None and not controller._task.done()
             await controller.close()

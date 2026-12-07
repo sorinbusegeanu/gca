@@ -67,7 +67,8 @@ TACTICAL_ACTION_SCHEMA: dict[str, Any] = {
 }
 
 
-def _structured_decoding_schema(candidate_ids: tuple[str, ...]) -> dict[str, Any]:
+def _structured_decoding_schema(candidate_ids: tuple[str, ...], *,
+                                allow_mouse: bool = True) -> dict[str, Any]:
     """A discriminated schema avoids asking the model for unrelated fields."""
     findings = TACTICAL_ACTION_SCHEMA["properties"]["findings"]
     normalized_coordinate = {"type": "number", "minimum": 0, "maximum": 1}
@@ -93,6 +94,11 @@ def _structured_decoding_schema(candidate_ids: tuple[str, ...]) -> dict[str, Any
          "properties": {"action": {"const": "mouse_move"}, "x": normalized_coordinate,
                         "y": normalized_coordinate}, "required": ["action", "x", "y"]},
     ]}
+    if not allow_mouse:
+        action_schema["oneOf"] = [variant for variant in action_schema["oneOf"]
+            if variant["properties"]["action"].get("const") not in {
+                "click", "click_hold", "mouse_move"}]
+    interaction_modes = ["approach", "avoid", "interact"] if allow_mouse else ["approach", "avoid"]
     branches = [
         {"type": "object", "additionalProperties": False,
          "properties": {"kind": {"const": "candidate"},
@@ -103,14 +109,15 @@ def _structured_decoding_schema(candidate_ids: tuple[str, ...]) -> dict[str, Any
                         "findings": findings}, "required": ["kind", "action"]},
         {"type": "object", "additionalProperties": False,
          "properties": {"kind": {"const": "entity"}, "entity_id": {"type": "string"},
-                        "mode": {"type": "string", "enum": ["approach", "avoid", "interact"]},
+                        "mode": {"type": "string", "enum": interaction_modes},
                         "findings": findings}, "required": ["kind", "entity_id", "mode"]},
         {"type": "object", "additionalProperties": False,
          "properties": {"kind": {"const": "target"},
                         "x": {"type": "number", "minimum": 0, "maximum": 1},
                         "y": {"type": "number", "minimum": 0, "maximum": 1},
-                        "mode": {"type": "string", "enum": ["approach", "avoid", "interact"]},
-                        "findings": findings}, "required": ["kind", "x", "y"]},
+                        "mode": {"type": "string", "enum": interaction_modes},
+                        "findings": findings}, "required": ["kind", "x", "y"] +
+                            (["mode"] if not allow_mouse else [])},
         {"type": "object", "additionalProperties": False,
          "properties": {"kind": {"const": "move"},
                         "direction": {"type": "string", "enum": ["left", "right", "up", "down"]},
@@ -260,7 +267,7 @@ def parse_tactical_alias(text: str, candidate_count: int) -> int:
 
 
 def parse_tactical_response(text: str, candidate_ids: set[str], *,
-                            mode: str = "numeric") -> dict[str, Any]:
+                            mode: str = "numeric", allow_mouse: bool = True) -> dict[str, Any]:
     """Parse the bounded tactical response; semantic action validation happens at runtime."""
     if mode == "numeric":
         alias = parse_tactical_alias(text, len(candidate_ids))
@@ -312,6 +319,9 @@ def parse_tactical_response(text: str, candidate_ids: set[str], *,
     if kind == "action" and not isinstance(value.get("action"), dict):
         raise ValueError("tactical action proposal must be an action object")
     if kind == "action":
+        if not allow_mouse and value["action"].get("action") in {
+                "click", "click_hold", "mouse_move", "drag", "scroll"}:
+            raise ValueError("mouse interactions are not available in this game")
         try:
             normalized = validate_competition_actions([value["action"]],
                 viewport=(100000, 100000), max_actions=1).actions[0]
@@ -321,12 +331,18 @@ def parse_tactical_response(text: str, candidate_ids: set[str], *,
     if kind == "entity" and (not isinstance(value.get("entity_id"), str) or
                               value.get("mode") not in {"approach", "avoid", "interact"}):
         raise ValueError("tactical entity proposal is incomplete")
+    if kind == "entity" and value.get("mode") == "interact" and not allow_mouse:
+        raise ValueError("mouse interactions are not available in this game")
     if kind == "target":
         if any(not isinstance(value.get(key), (int, float)) or isinstance(value.get(key), bool)
                or not 0 <= float(value[key]) <= 1 for key in ("x", "y")):
             raise ValueError("tactical target coordinates must be normalized to [0,1]")
-        if value.get("mode", "interact") not in {"approach", "avoid", "interact"}:
+        target_mode = value.get("mode", "approach" if not allow_mouse else "interact")
+        if target_mode not in {"approach", "avoid", "interact"}:
             raise ValueError("tactical target mode is invalid")
+        if target_mode == "interact" and not allow_mouse:
+            raise ValueError("mouse interactions are not available in this game")
+        value["mode"] = target_mode
     if kind == "move" and value.get("direction") not in {"left", "right", "up", "down"}:
         raise ValueError("tactical movement direction is invalid")
     if kind == "abstain" and value.get("reason") not in {
@@ -421,7 +437,8 @@ class TacticalHTTPClient:
     def request(self, *, text: str, image_data_url: str | None = None,
                 image_views: tuple[tuple[str, str], ...] = (),
                 candidate_count: int, candidate_ids: tuple[str, ...] = (),
-                response_mode: str | None = None) -> tuple[str, dict[str, Any]]:
+                response_mode: str | None = None,
+                allow_mouse: bool = True) -> tuple[str, dict[str, Any]]:
         mode = response_mode or self.config.response_mode
         images = tuple(image_views)
         if not images and image_data_url:
@@ -432,11 +449,14 @@ class TacticalHTTPClient:
                 content.append({"type": "text", "text": f"Visual: {label}."})
                 content.append({"type": "image_url", "image_url": {"url": data_url}})
         aliases = "|".join(str(value) for value in range(candidate_count + 1))
+        system_prompt = (TACTICAL_STRUCTURED_SYSTEM_PROMPT
+            if mode == "structured" else TACTICAL_SYSTEM_PROMPT)
+        if not allow_mouse:
+            system_prompt += " Mouse input is unavailable; use keyboard actions or abstain."
         payload = {
             "model": self.config.model,
             "messages": [
-                {"role": "system", "content": (TACTICAL_STRUCTURED_SYSTEM_PROMPT
-                    if mode == "structured" else TACTICAL_SYSTEM_PROMPT)},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": content},
             ],
             "temperature": self.config.temperature,
@@ -453,7 +473,8 @@ class TacticalHTTPClient:
                     # SGLang treats strict=false as prompt-only for ordinary
                     # chat renderers; strict=true activates its JSON grammar.
                     "name": "tactical_action", "strict": True,
-                    "schema": _structured_decoding_schema(candidate_ids)}}
+                    "schema": _structured_decoding_schema(candidate_ids,
+                        allow_mouse=allow_mouse)}}
         url = self.config.endpoint.rstrip("/") + "/chat/completions"
         response = (self._post_override or self._session.post)(url, json=payload,
             timeout=self.config.timeout_s)
@@ -731,7 +752,8 @@ class TacticalWorker:
                cpu_candidate_id: str | None = None, scene_id: str = "",
                entities: tuple[Mapping[str, Any], ...] = (),
                ui_regions: tuple[tuple[float, float, float, float, str], ...] = (),
-               previous_image: Any | None = None) -> None:
+               previous_image: Any | None = None,
+               allow_mouse: bool = True) -> None:
         if self._closed or not self.config.enabled or observation.visual_frame is None:
             return
         limited = candidates[:self.config.max_candidates]
@@ -761,6 +783,7 @@ class TacticalWorker:
             tuple((alias, candidate_id, action) for (alias, candidate_id), (_, action)
                   in zip(aliases, actions)), frame, cpu_candidate_id,
             tuple(dict(item) for item in entities), tuple(ui_regions), previous_image,
+            bool(allow_mouse),
             time.monotonic())
         # A newer frame invalidates a completed but not-yet-consumed older answer.
         self.recommendation = None
@@ -773,7 +796,7 @@ class TacticalWorker:
             self._latest_pending = None
             (generation, request_id, episode_id, observation_id, frame_id, capture_s,
              timestamp_uncertain, scene_id, objective, text, mapping, frame, cpu_id,
-             entities, ui_regions, previous_image, queued_at) = item
+             entities, ui_regions, previous_image, allow_mouse, queued_at) = item
             started = time.monotonic()
             recovery_pending = False
             http_task: asyncio.Task | None = None
@@ -876,7 +899,8 @@ class TacticalWorker:
                     image_views=image_views, image_data_url=image_views[0][1] if image_views else None,
                     candidate_count=len(mapping),
                     candidate_ids=tuple(str(alias) for alias, _, _ in mapping),
-                    response_mode=self.config.response_mode))
+                    response_mode=self.config.response_mode,
+                    allow_mouse=allow_mouse))
                 try:
                     response, usage = await asyncio.wait_for(asyncio.shield(http_task),
                         timeout=self.config.timeout_s + .25)
@@ -893,7 +917,7 @@ class TacticalWorker:
                 event_record["raw_response"] = str(response)[:4000]
                 parsed = parse_tactical_response(response,
                     {str(alias) for alias, _, _ in mapping},
-                    mode=self.config.response_mode)
+                    mode=self.config.response_mode, allow_mouse=allow_mouse)
                 alias = int(parsed.get("alias", parsed.get("id", 0)
                     if parsed.get("kind") == "candidate" else 0))
                 completed = time.monotonic()

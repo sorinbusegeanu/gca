@@ -288,6 +288,9 @@ def test_official_decision_trace_preserves_structured_lifecycle_state():
         "cpu_action": {"action": "press_key", "key": "ArrowRight"},
         "selected_action": {"action": "press_key", "key": "ArrowRight"},
         "selected_candidate_id": "candidate-1",
+        "cpu_candidate_scores": [{"candidate_id": "candidate-1", "score": .7}],
+        "current_objective": "reach the exit",
+        "current_objective_id": "exit",
         "visual_signatures_recognized": ["active-hud-signature"],
         "entity_tracking": {"tracks": ["large payload omitted"]},
     })
@@ -297,6 +300,14 @@ def test_official_decision_trace_preserves_structured_lifecycle_state():
     assert trace["lifecycle"]["state"] == "active"
     assert trace["selected_candidate_id"] == "candidate-1"
     assert trace["execution_lifecycle_owner"] is None
+    observation = SimpleNamespace(observation_id="ep:4", frame_number=4, screenshot_path="frame.png")
+    sourced = _hybrid_decision_trace(harness, observation, "screenshots/frame-4.png")
+    assert sourced["decision_source_observation_id"] == "ep:4"
+    assert sourced["source_frame_id"] == 4
+    assert sourced["source_screenshot_ref"] == "screenshots/frame-4.png"
+    assert sourced["lifecycle"]["state"] == "active"
+    assert sourced["current_objective"] == "reach the exit"
+    assert sourced["cpu_candidate_scores"][0]["candidate_id"] == "candidate-1"
     assert "entity_tracking" not in trace
 
 

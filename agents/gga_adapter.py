@@ -79,7 +79,8 @@ def _frame_image(image_bytes: bytes) -> tuple[int, int]:
         return image.size
 
 
-def _hybrid_decision_trace(harness: Any) -> dict[str, Any]:
+def _hybrid_decision_trace(harness: Any, observation: HarnessObservation | None = None,
+                           screenshot_ref: str | None = None) -> dict[str, Any]:
     """Return bounded arbitration and lifecycle evidence for the official trace."""
     source = getattr(harness, "last_trace", None)
     if not isinstance(source, dict):
@@ -88,8 +89,17 @@ def _hybrid_decision_trace(harness: Any) -> dict[str, Any]:
         "lifecycle", "execution_lifecycle_owner", "cpu_suppressed_by_lifecycle",
         "selected_execution_mode", "cpu_action", "selected_action",
         "selected_candidate_id", "visual_signatures_recognized",
+        "cpu_candidate_scores", "cpu_counterfactual_candidate_id", "current_objective",
+        "current_objective_id", "guidance", "guidance_effect", "action_effects",
+        "internal_reward_updates", "objective_reward_events", "tactical_recommendation",
+        "action_program",
     )
-    return {key: source[key] for key in fields if key in source}
+    result = {key: source[key] for key in fields if key in source}
+    if observation is not None:
+        result.update(decision_source_observation_id=observation.observation_id,
+            source_frame_id=observation.frame_number, source_screenshot_ref=screenshot_ref,
+            screenshot_available=bool(observation.screenshot_path))
+    return result
 
 
 def _write_frame(root: Path, episode_id: str, frame_number: int, data: bytes) -> Path:
@@ -901,6 +911,7 @@ class GGAAgentAdapter:
             return None
 
     def _trace_observation(self, observation: HarnessObservation, screenshot_ref: str | None) -> None:
+        self._current_screenshot_ref = screenshot_ref
         writer = self._trace
         if writer is None:
             return
@@ -1372,8 +1383,12 @@ class GGAAgentAdapter:
                 "action": {"tool": action.tool, "params": action.params},
                 "controller_id": execution.get("controller_id"),
                 "candidate_id": execution.get("candidate_id"),
+                "source_frame_id": observation.frame_number,
+                "screenshot_ref": getattr(self, "_current_screenshot_ref", None),
+                "screenshot_available": bool(observation.screenshot_path),
                 "note": str(getattr(decision, "note", "") or "")[:300],
-                "hybrid": _hybrid_decision_trace(self.harness),
+                "hybrid": _hybrid_decision_trace(self.harness, observation,
+                    getattr(self, "_current_screenshot_ref", None)),
             }, elapsed_s=observation.t,
                 correlations={"observation_id": observation.observation_id})
         return action

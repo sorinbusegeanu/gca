@@ -202,6 +202,20 @@ def test_runtime_inference_check_accepts_official_request_and_response_events():
     assert found["R-06"]["observed"]["completed_requests"] == 1
 
 
+def test_trace_summary_uses_current_score_not_final_retained_best():
+    from tools.abti.analysis import _summarize_trace
+    trace = [{"event_id": "score-final", "event_type": "evaluator.score",
+        "game_id": "off_line",
+        "elapsed_gameplay_s": 60.0, "correlations": {"evaluator_sample_id": "stop-final"},
+        "payload": {"score": .4, "best": 100,
+            "reading": {"value": 100, "current_value": 20, "best_value": 100}}}]
+    _, games = _summarize_trace({"episode_off_line": trace}, [])
+    progression = games["off_line"]["score_progression"]
+    assert progression[0]["score"] == 20
+    assert progression[0]["best_score"] == 100
+    assert progression[0]["normalized_score"] == .4
+
+
 def test_official_decision_lifecycle_summary_counts_in_runtime_evidence():
     from tools.abti.runtime_evidence import episode_runtime
     trace = events(("agent.decision", {"observation_id": "ep:1", "action": {"tool": "press_key"},
@@ -921,7 +935,8 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     result=standard_results()
     (root/"results.json").write_text(json.dumps(result))
     rows=[{"schema_version":1,"sequence":1,"event_id":"s1","event_type":"evaluator.score","game_id":"off_line","episode_id":episode.name,"elapsed_gameplay_s":10,"payload":{"reading":{"value":5},"best":5}},
-        {"schema_version":1,"sequence":2,"event_id":"a1","event_type":"action.execution","game_id":"off_line","episode_id":episode.name,"elapsed_gameplay_s":11,"payload":{"action":{"action":"press_key","duration":0.2}}}]
+        {"schema_version":1,"sequence":2,"event_id":"c1","event_type":"cpu.action_selection","game_id":"off_line","episode_id":episode.name,"elapsed_gameplay_s":10.5,"correlations":{"observation_id":"o1","candidate_id":"cpu-a","trial_id":"trial-a"},"payload":{"observation_id":"o1","candidate_id":"cpu-a","trial_id":"trial-a","selected_action":{"action":"press_key","key":"ArrowRight"},"expected_effect":"move toward objective","candidate_scores":[{"candidate_id":"cpu-a","score":0.8}]}},
+        {"schema_version":1,"sequence":3,"event_id":"a1","event_type":"action.execution","game_id":"off_line","episode_id":episode.name,"elapsed_gameplay_s":11,"payload":{"action":{"action":"press_key","duration":0.2}}}]
     (episode/"trace.jsonl").write_text("\n".join(json.dumps(r) for r in rows)+"\n")
     calls=[]
     def fake_investigate(data,*args,**kwargs):
@@ -941,9 +956,13 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     structured=json.loads((root/"abti"/"analysis.json").read_text())
     assert structured["investigation"]["duration_s"]==2.5
     assert structured["investigation"]["token_usage"]["input_tokens"]==20
+    assert structured["component_effectiveness"]["overall"]["components"]["cpu"]["invocation_count"] == 1
+    assert structured["component_trace_windows"] == []
     report = (root/"abti"/"trace-analysis.md").read_text()
     assert "confirmed evidence" in report
     assert "Original 100-check coverage" in report
+    assert "Component Contribution and Decision Effectiveness" in report
+    assert "CPU" in report and "30-second timeline" in report
     assert len(structured["original_checklist_coverage"]) == 100
     assert any(row["check_id"] == "F2-02" for row in structured["checks"])
 

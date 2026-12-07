@@ -4066,6 +4066,51 @@ class HybridHarness:
             before_action_selection=refresh_entity_candidates,
             select_action=not controller_owned_at_observation)
         writer = getattr(self, "trace_writer", None)
+        if writer is not None:
+            candidate_rows = []
+            score_parts = ("objective_exploitation", "exploration_bonus", "exploration",
+                "controllability", "strategic_preference", "tactical_preference",
+                "mechanics_preference", "causal_effect_preference", "rejection_penalty",
+                "switching_cost")
+            for score_row in self.explorer.last_selection_scores[:16]:
+                candidate_id = str(score_row.get("candidate_id") or "")
+                candidate_index = score_row.get("index")
+                candidate_action = (self.explorer.candidates[candidate_index]
+                    if isinstance(candidate_index, int) and
+                    0 <= candidate_index < len(self.explorer.candidates) else None)
+                candidate_rows.append({
+                    "candidate_id": candidate_id,
+                    "action": candidate_action,
+                    "score": score_row.get("final_score"),
+                    "score_components": {key: score_row[key] for key in score_parts
+                        if key in score_row},
+                    "expected_effect": (self.explorer._expected_effect(candidate_action)
+                        if candidate_action is not None else None),
+                    "selected": candidate_id == cpu.candidate_id,
+                    "eligible": score_row.get("eligible"),
+                })
+            objective_model = self.strategic_state.get("objective_model") or {}
+            current_objective = next((item for item in objective_model.get("intermediate", [])
+                if item.get("id") == objective_model.get("current_id")), None)
+            writer.emit("cpu.action_selection", {
+                "observation_id": observation.observation_id,
+                "candidate_id": cpu.candidate_id,
+                "trial_id": cpu.candidate_trial_id,
+                "selected_action": cpu.decision.plan.actions[0] if cpu.decision.plan.actions else None,
+                "expected_effect": self.explorer._expected_effect(
+                    cpu.decision.plan.actions[0]) if cpu.decision.plan.actions else None,
+                "cpu_processing_latency_s": max(0.0, time.monotonic() - cpu_started),
+                "candidate_scores": candidate_rows,
+                "counterfactual_candidate_id": self.explorer.last_guidance_effect.get(
+                    "counterfactual_action_id"),
+                "objective_id": objective_model.get("current_id"),
+                "objective": (current_objective or objective_model.get("primary", {})).get("text"),
+                "scene_id": current_scene_id,
+            }, elapsed_s=observation.t,
+                correlations={"observation_id": observation.observation_id,
+                    "candidate_id": cpu.candidate_id,
+                    "trial_id": cpu.candidate_trial_id,
+                    "episode_id": observation.episode_id})
         assessment_signal = getattr(self.explorer, "_last_signal", None)
         if writer is not None and assessment_signal is not None:
             assessed_features = self.explorer.assessor.last_features
@@ -5066,6 +5111,13 @@ class HybridHarness:
             "request_id": self._proposal.request.request_id if self._proposal else None,
             "accepted": bool(self._proposal and self._proposal.guidance is not None),
             "applicable": bool(guidance),
+            "arbitration_reason": ("accepted_applicable" if guidance else
+                "stale_or_inapplicable" if self._proposal and not current_guidance_valid else
+                "proposal_without_guidance" if self._proposal else "no_current_proposal"),
+            "response_reason": getattr(self._proposal, "response_reason", None)
+                if self._proposal else None,
+            "applicability": getattr(self._proposal, "program_applicability", None)
+                if self._proposal else None,
             "candidate_scores_modified": guidance_score_modified,
             "action_selection_changed": bool(guidance_effect.get("action_selection_changed")),
             "selected_action_id": guidance_effect.get("selected_action_id"),
@@ -5074,7 +5126,7 @@ class HybridHarness:
         }
         self.metrics.setdefault("guidance_influence_events", []).append(guidance_record)
         writer = getattr(self, "trace_writer", None)
-        if writer is not None and guidance_record["accepted"]:
+        if writer is not None:
             writer.emit("strategy.guidance_influence", guidance_record,
                 elapsed_s=observation.t,
                 correlations={"observation_id": observation.observation_id,
@@ -5207,6 +5259,12 @@ class HybridHarness:
             "immediate_proposal_used": immediate_used,
             "cpu_action": cpu.decision.plan.actions[0] if cpu.decision.plan.actions else None,
             "cpu_candidate_id": cpu.candidate_id,
+            "cpu_counterfactual_candidate_id": self._tactical_last_cpu_choice,
+            "current_objective_id": current_objective_model.get("current_id"),
+            "current_objective": (next((item.get("text") for item in
+                current_objective_model.get("intermediate", [])
+                if item.get("id") == current_objective_model.get("current_id")), None) or
+                (current_objective_model.get("primary") or {}).get("text")),
             "cpu_candidate_index": self.explorer.last_selected_action_index,
             "selected_candidate_index": (next((index for index, candidate in enumerate(self.explorer.candidates)
                 if result.candidate_id and self.explorer._action_id(index, candidate) == result.candidate_id), None)),
@@ -5576,7 +5634,8 @@ class HybridHarness:
             recent=tuple(recent), candidates=selected,
             cpu_candidate_id=cpu_preferred_candidate_id or cpu.candidate_id, scene_id=scene_id,
             entities=entity_context, ui_regions=tuple(ui_regions),
-            previous_image=previous_image)
+            previous_image=previous_image,
+            allow_mouse=self.explorer._allow_mouse)
         self.metrics["tactical"] = self.tactical_worker.metrics
 
     def _resolve_tactical_recommendation(self, recommendation: Any,
@@ -5593,6 +5652,9 @@ class HybridHarness:
         tracks = self._current_entity_evidence()
         if recommendation.kind == "action":
             action = dict(proposal.get("action") or {})
+            if (not self.explorer._allow_mouse and action.get("action") in
+                    {"click", "click_hold", "mouse_move", "drag", "scroll"}):
+                return None, None, "mouse_interaction_not_available"
             if action.get("action") in {"click", "click_hold", "mouse_move"}:
                 # Tactical wire coordinates are normalized. Keep normalized
                 # coordinates in the candidate pool; convert a validation copy

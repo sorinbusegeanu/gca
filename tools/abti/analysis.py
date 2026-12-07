@@ -23,6 +23,7 @@ from .checks import run_checks, _profile_mismatches
 from .priority_checks import original_coverage
 from .runtime_evidence import episode_runtime
 from .capability_health import build_capability_health, render_capability_health
+from .effectiveness import analyze_component_effectiveness
 from . import staged
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -856,9 +857,17 @@ def _summarize_trace(events_by_episode: dict[str, list[dict[str, Any]]], malform
             kind = event.get("event_type")
             if kind == "evaluator.score":
                 reading = p.get("reading") if isinstance(p.get("reading"),dict) else {}
-                value = reading.get("value", p.get("best"))
+                value = reading.get("current_value", reading.get("value", p.get("best")))
+                best = reading.get("best_value", p.get("best"))
                 if isinstance(value,(int,float)):
-                    scores.append({"time_s": event.get("elapsed_gameplay_s"), "score": value, "best": p.get("best"), "event_id": event.get("event_id"), "visibility":"evaluator_only"})
+                    scores.append({"time_s": event.get("elapsed_gameplay_s"), "score": value,
+                        "current_score": value, "best_score": best,
+                        "normalized_score": p.get("score"),
+                        "score_delta": p.get("score_delta"),
+                        "normalized_score_delta": p.get("normalized_score_delta"),
+                        "event_id": event.get("event_id"),
+                        "observation_id": ((event.get("correlations") or {}).get("observation_id")),
+                        "visibility":"evaluator_only"})
             elif kind == "action.execution":
                 action = p.get("action") if isinstance(p.get("action"),dict) else {}
                 key = str(action.get("action",p.get("action_type","unknown")))
@@ -1080,6 +1089,175 @@ def _deterministic_report(checks: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _component_effectiveness_report(report: dict[str, Any]) -> str:
+    """Render trace-backed component and decision effectiveness statistics."""
+    components = ("cpu", "tactical_llm", "strategic_llm")
+    labels = {"cpu": "CPU", "tactical_llm": "Tactical LLM", "strategic_llm": "Strategic LLM"}
+    lines = ["# Component Contribution and Decision Effectiveness", "",
+        "Effectiveness is attributed only when an action trial or objective reward is linked to the decision. Score changes alone do not establish causality. Unlinked or ambiguous outcomes remain inconclusive.", "",
+        "## Aggregate component statistics", "",
+        "| Component | Invocations | /min | Latency mean / p95 (s) | Valid / invalid | Accepted / rejected | Influenced / changed | Actions executed | Execution mean / p95 (s) | Objective rewards | Effective / ineffective / erroneous / inconclusive |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+    overall = report.get("overall", {}).get("components", {})
+    for name in components:
+        row = overall.get(name, {})
+        quality = row.get("quality", {})
+        percentages = quality.get("percentages", {})
+        quality_text = " / ".join(f"{quality.get(key, 0)} ({percentages.get(key, 'N/A')}%)"
+            for key in ("effective", "ineffective", "erroneous", "inconclusive"))
+        lines.append(f"| {labels[name]} | {row.get('invocation_count', 0)} | {row.get('invocations_per_minute', 'N/A')} | {row.get('mean_latency_s', 'N/A')} / {row.get('p95_latency_s', 'N/A')} | {row.get('valid_outputs', 0)} / {row.get('invalid_outputs', 0)} | {row.get('recommendations_accepted', 0)} / {row.get('recommendations_rejected', 0)} | {row.get('decisions_influenced', 0)} / {row.get('decisions_changed', 0)} | {row.get('actions_executed', 0)} | {row.get('execution_duration_mean_s', 'N/A')} / {row.get('execution_duration_p95_s', 'N/A')} | {row.get('objective_progress_events', 0)} | {quality_text} |")
+    lines += ["", "Physical execution owners (from confirmed action feedback): " +
+        json.dumps(report.get("overall", {}).get("execution_owner_counts", {}), sort_keys=True) + "."]
+    for game, game_row in sorted(report.get("per_game", {}).items()):
+        lines += ["", f"## {game}", "", "| Component | Invocations | Latency mean / p95 (s) | Valid / invalid | Accepted / rejected | Influenced / changed | Executed | Effective | Ineffective | Erroneous | Inconclusive |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+        for name in components:
+            row = game_row.get("components", {}).get(name, {})
+            quality = row.get("quality", {})
+            percentages = quality.get("percentages", {})
+            q_values = [f"{quality.get(key, 0)} ({percentages.get(key, 'N/A')}%)"
+                for key in ("effective", "ineffective", "erroneous", "inconclusive")]
+            lines.append(f"| {labels[name]} | {row.get('invocation_count', 0)} | {row.get('mean_latency_s', 'N/A')} / {row.get('p95_latency_s', 'N/A')} | {row.get('valid_outputs', 0)} / {row.get('invalid_outputs', 0)} | {row.get('recommendations_accepted', 0)} / {row.get('recommendations_rejected', 0)} | {row.get('decisions_influenced', 0)} / {row.get('decisions_changed', 0)} | {row.get('actions_executed', 0)} | {q_values[0]} | {q_values[1]} | {q_values[2]} | {q_values[3]} |")
+        lines += ["", "### 30-second timeline", "", "| Interval (s) | Decisions | Tactical / strategic requests | Input dispatches | Completed actions | Evaluator score Δ | Objective progress events |", "|---:|---:|---:|---:|---:|---:|---:|"]
+        for row in game_row.get("timeline_30s", []):
+            lines.append(f"| {row.get('interval_start_s')}–{row.get('interval_end_s')} | {row.get('decision_count')} | {row.get('model_requests', {}).get('tactical', 0)} / {row.get('model_requests', {}).get('strategic', 0)} | {row.get('physical_input_dispatches')} | {row.get('completed_executions')} | {row.get('evaluator_score_delta', 'N/A')} | {row.get('objective_progress_events')} |")
+        lines += ["", "### Evaluator score progression", "", "| Time (s) | Current score | Best score | Normalized score | Δ current | Trace event |", "|---:|---:|---:|---:|---:|---|"]
+        for row in game_row.get("score_progression", []):
+            lines.append(f"| {row.get('time_s', 'N/A')} | {row.get('score')} | {row.get('best_score', 'N/A')} | {row.get('normalized_score', 'N/A')} | {row.get('delta', 'N/A')} | `{row.get('event_id')}` |")
+        representative = [row for row in game_row.get("decisions", [])
+                          if row.get("classification") in {"erroneous", "ineffective"}]
+        lines += ["", "### Representative erroneous and ineffective decisions", ""]
+        if not representative:
+            lines.append("No trace-linked erroneous or ineffective decision was established.")
+        else:
+            lines += ["| Component | Quality | Reason | Observation | Candidate / trial | Supporting events |", "|---|---|---|---|---|---|"]
+            for row in representative[:12]:
+                event_id = (row.get("decision_event") or {}).get("event_id")
+                refs = ", ".join(f"{ref.get('event_type')}:{ref.get('event_id')}" for ref in row.get("evidence", []))
+                lines.append(f"| {labels.get(row.get('component'), row.get('component'))} | {row.get('classification')} | {row.get('reason')} | `{row.get('observation_id')}` / `{event_id}` | `{row.get('candidate_id')}` / `{row.get('trial_id')}` | {refs or 'decision only'} |")
+        lines += ["", "### Recurring failure patterns", ""]
+        patterns = game_row.get("failure_patterns", [])
+        if patterns:
+            lines += ["| Category | Count | Confidence | Trace references |", "|---|---:|---|---|"]
+            for row in patterns:
+                refs = ", ".join(str(item.get("event_id")) for item in row.get("evidence", []))
+                lines.append(f"| {row.get('category')} | {row.get('count')} | {row.get('confidence')} | {refs} |")
+        else:
+            lines.append("No explicit recurring failure signal was recorded.")
+        lines += ["", "### Component failure categories", ""]
+        for name in components:
+            categories = game_row.get("components", {}).get(name, {}).get("recurring_failure_categories", {})
+            detail = ", ".join(f"{category}={count}" for category, count in categories.items())
+            lines.append(f"- **{labels[name]}:** {detail or 'no explicit component failure classification'}")
+    lines += ["", "## Evidence and attribution limits", "",
+        "Evaluator score events are appended to evaluator artifacts after gameplay and are never exposed to the agent. Positive or negative score movement is reported separately; it is not assigned to a component unless an objective reward or action-trial outcome supplies an explicit correlation. CPU candidate rankings are available only where `cpu.action_selection` was recorded. Screenshots omitted by the lean artifact profile remain unavailable and are identified as such."]
+    return "\n".join(lines) + "\n"
+
+
+def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
+                             effectiveness: dict[str, Any], *, max_windows_per_game: int = 3) -> list[dict[str, Any]]:
+    """Select bounded, correlated trace excerpts around weak decisions for Codex."""
+    episodes = {episode.get("episode_id"): episode
+                for episode in effectiveness.get("episodes", [])}
+    windows = []
+    for game, game_report in sorted(effectiveness.get("per_game", {}).items()):
+        chosen = [row for component in game_report.get("components", {}).values()
+                  for row in component.get("decision_records", [])
+                  if row.get("classification") in {"erroneous", "ineffective"}]
+        chosen = chosen[:max_windows_per_game]
+        for decision in chosen:
+            episode_id = next((episode_id for episode_id in game_report.get("episodes", [])
+                if episode_id in episodes and decision.get("decision_event", {}).get("event_id") in {
+                    event.get("event_id") for event in events_by_episode.get(episode_id, [])}), None)
+            if episode_id is None:
+                continue
+            events = events_by_episode[episode_id]
+            target_id = (decision.get("decision_event") or {}).get("event_id")
+            position = next((i for i, event in enumerate(events) if event.get("event_id") == target_id), None)
+            if position is None:
+                continue
+            selected = events[max(0, position - 5):position + 8]
+            related_ids = {decision.get("observation_id"), decision.get("candidate_id"), decision.get("trial_id")}
+            selected_ids = {event.get("event_id") for event in selected}
+            for event in events:
+                corr = event.get("correlations") if isinstance(event.get("correlations"), dict) else {}
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                if (event.get("event_id") not in selected_ids and
+                    related_ids.intersection({str(corr.get(k) or payload.get(k))
+                                             for k in ("observation_id", "candidate_id", "trial_id")})):
+                    selected.append(event)
+                    selected_ids.add(event.get("event_id"))
+                if len(selected) >= 24:
+                    break
+            compact = []
+            def bounded(value: Any, depth: int = 0) -> Any:
+                if isinstance(value, str):
+                    return value if len(value) <= 1200 else value[:1200] + "…[truncated]"
+                if depth >= 4:
+                    return "…[nested value omitted]"
+                if isinstance(value, list):
+                    return [bounded(item, depth + 1) for item in value[:24]]
+                if isinstance(value, dict):
+                    return {str(key): bounded(item, depth + 1)
+                            for key, item in list(value.items())[:40]}
+                if isinstance(value, (int, float, bool)) or value is None:
+                    return value
+                return str(value)[:1200]
+            for event in selected[:24]:
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                # Keep responses and request metadata useful but bounded; raw prompts
+                # remain available in the artifact files through read-only access.
+                clipped = {}
+                for key, value in payload.items():
+                    if key in {"system_prompt", "user_prompt", "prompt", "screenshot_bytes", "image"}:
+                        continue
+                    if isinstance(value, (str, int, float, bool, type(None), list, dict)):
+                        clipped[key] = bounded(value)
+                compact.append({"event_id": event.get("event_id"), "sequence": event.get("sequence"),
+                    "event_type": event.get("event_type"), "elapsed_gameplay_s": event.get("elapsed_gameplay_s"),
+                    "correlations": event.get("correlations", {}), "payload": clipped})
+            windows.append({"game_id": game, "episode_id": episode_id,
+                "classification": decision.get("classification"), "reason": decision.get("reason"),
+                "observation_id": decision.get("observation_id"),
+                "screenshot_ref": decision.get("screenshot_ref"), "events": compact})
+    return windows
+
+
+def _compact_component_context(report: dict[str, Any]) -> dict[str, Any]:
+    """Bound Codex context while retaining aggregate and significant evidence."""
+    def component_summary(row: dict[str, Any]) -> dict[str, Any]:
+        keys = ("invocation_count", "invocations_per_minute", "mean_latency_s",
+            "p95_latency_s", "valid_outputs", "invalid_outputs", "recommendations_accepted",
+            "recommendations_rejected", "decisions_influenced", "decisions_changed",
+            "actions_executed", "execution_completed", "execution_failed",
+            "objective_progress_events", "quality", "recurring_failure_categories")
+        return {key: row.get(key) for key in keys if key in row}
+    per_game = {}
+    for game, row in report.get("per_game", {}).items():
+        scores = row.get("score_progression", [])
+        if len(scores) > 12:
+            indices = sorted({round(index * (len(scores) - 1) / 11) for index in range(12)})
+            scores = [scores[index] for index in indices]
+        weak = []
+        for component, stats in row.get("components", {}).items():
+            for decision in stats.get("decision_records", []):
+                if decision.get("classification") not in {"erroneous", "ineffective"}:
+                    continue
+                weak.append({key: decision.get(key) for key in (
+                    "component", "classification", "reason", "decision_event",
+                    "observation_id", "request_id", "candidate_id", "trial_id", "evidence")
+                    if key in decision})
+                if len(weak) >= 6:
+                    break
+        per_game[game] = {"duration_s": row.get("duration_s"),
+            "components": {name: component_summary(value)
+                for name, value in row.get("components", {}).items()},
+            "score_progression_sampled": scores,
+            "timeline_30s": row.get("timeline_30s", []),
+            "failure_patterns": row.get("failure_patterns", []),
+            "representative_weak_decisions": weak}
+    return {"schema_version": report.get("schema_version"),
+        "overall": report.get("overall"), "per_game": per_game}
+
+
 def _path_readable(path: Path) -> bool:
     try:
         if (path.name.endswith((".json", ".jsonl")) or
@@ -1289,7 +1467,13 @@ def _investigate(data: dict[str, Any], model: str, reasoning: str, timeout_s: in
         "repository_root": str(ROOT.resolve()), "historical_reference_directories": [str(p) for p in references],
         "artifact_access": access, "configuration_validity": data["configuration_validity"],
         "benchmark": compact_benchmark, "checks": [{k: row.get(k) for k in ("check_id","status","severity","description","expected","observed","explanation","evidence")}
-            for row in data["checks"]], "references": data["references"], "trace_summary": data["trace_summary"], "per_game": compact_games}
+            for row in data["checks"]], "references": data["references"], "trace_summary": data["trace_summary"], "per_game": compact_games,
+        "component_effectiveness": _compact_component_context(
+            data.get("component_effectiveness", {})),
+        "component_trace_windows": data.get("component_trace_windows", []),
+        "relevant_source_files": ["agents/gga_adapter.py", "harnesses/hybrid.py",
+            "harnesses/cpu/adaptive_explorer.py", "harnesses/tactical.py",
+            "tools/abti/effectiveness.py", "tools/abti/analysis.py"]}
     roadmap_paths = ["AGENTS.md", "docs/roadmap.md", "docs/design/functional-mapping.md",
                      "docs/architecture.md", "docs/abti-issues.md"]
     version = str(benchmark.get("config", {}).get("hybrid_config") or "")
@@ -1357,6 +1541,7 @@ Use the repository root as the working directory. Read the artifact directory an
 Status rules: `complete` only when all listed games and required evidence classes were inspected and you can cite existing artifact files/events for findings; `limited` when some direct inspection occurred but evidence coverage is incomplete; `failed` when you cannot meaningfully inspect the source/artifacts. List exactly which games you inspected and the evidence limitations. Return an evidence_references entry for each game, using an absolute artifact_path, an actual event_id when citing a JSONL event, and a brief evidence description. Do not claim a file/event was inspected unless you read it.
 
 Interpret benchmark validity and references consistently: trust `configuration_validity` and each deterministic reference `compatible` field. A valid configuration compared with a compatible reference is a controlled comparison; an incompatible reference is contextual only. Preserve scores as recorded. F1-F9 guide investigation, but prioritize observed defects and gameplay impact. Evaluate every failed or warning check and every material per-game regression. Map each to unique issue IDs or explain why it needs no issue. Consolidate duplicate causes and preserve all supporting evidence. Read roadmap_sources before classifying issues. Use DEFECT for incorrect existing behavior, CAPABILITY_GAP for ineffective existing behavior, ROADMAP for work requiring a future milestone, OPTIMIZATION for potential efficiency improvements, and INVESTIGATION for unresolved causes. Learned rejection recognition belongs to V8.1; comprehensive mechanics discovery belongs to V9. Identify affected F1–F9 capabilities, related implementation and milestone, recommended target version and whether the issue blocks progression. Reuse registered issue IDs for recurring causes and group overlapping evidence under one ID. Propose new stable IDs only for distinct issues. Treat returned issues as proposed register updates; never edit the issue register or mark a fix benchmark-validated without a new qualifying result. For each issue, put the supporting artifact path and exact event IDs, observation IDs, or timestamps directly in its evidence field. In acceptance, specify what to run, what to measure, and the threshold or expected result. For a hypothesis, define what evidence would justify an implementation change. Preserve the concrete code change and regression test in their own fields. Return structured status, inspected_games, evidence_limitations, failure_reason, evidence_references, trace_analysis, improvements and quality_notes."""
+        prompt += "\nFor CPU, tactical LLM and strategic LLM, distinguish execution ownership from influence and assess invocation, latency, validation, acceptance, decision changes, linked action outcomes and objective progress. Use component_effectiveness and component_trace_windows; inspect cited raw trace intervals, screenshots when available, model requests/responses, and relevant source files listed in the context. Score change alone is not causal evidence. For each significant weak pattern, state responsible component, event/observation evidence, frequency, gameplay impact, root cause or uncertainty, severity and specific code correction."
         try:
             response=session.turn(prompt,schema,sandbox="read-only")
             return _investigation_result(
@@ -1513,6 +1698,8 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
                  "See `raw-evidence-manifest.json` for checksums, compression and omissions.\n")
     summary=_summary_report(data)
     trace=_deterministic_report(data["checks"])
+    if data.get("component_effectiveness"):
+        trace += "\n" + _component_effectiveness_report(data["component_effectiveness"])
     coverage = data.get("original_checklist_coverage", [])
     if coverage:
         trace += "\n## Original 100-check coverage\n\n"
@@ -1610,6 +1797,8 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
         artifact_read_errors=artifact_read_errors)
     capability_health = build_capability_health(events_by_episode, config, results)
     trace_summary, per_game = _summarize_trace(events_by_episode, malformed)
+    component_effectiveness = analyze_component_effectiveness(events_by_episode)
+    component_trace_windows = _component_trace_windows(events_by_episode, component_effectiveness)
     games=_result_games(results)
     score_distributions = _score_distributions(results, config.get("games"))
     for game,row in games.items():
@@ -1633,6 +1822,8 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
         "checks":checks,"original_checklist_coverage":original_coverage(checks),"references":refs,"trace_summary":trace_summary,"per_game":per_game}
     data["capability_health"] = capability_health
     data["score_distributions"] = score_distributions
+    data["component_effectiveness"] = component_effectiveness
+    data["component_trace_windows"] = component_trace_windows
     # Save deterministic evidence before any external investigation starts.
     evidence_dir = root / "abti"
     if report_label:

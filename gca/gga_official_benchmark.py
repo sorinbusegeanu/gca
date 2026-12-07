@@ -639,6 +639,29 @@ def append_evaluator_score_events(*, steps_path: Path, trace_path: Path, game_id
     if not records:
         return 0
 
+    records.sort(key=lambda row: row[0])
+    previous_raw = previous_normalized = None
+    best_raw = None
+    for _, payload, _ in records:
+        reading = payload.get("reading")
+        reading = dict(reading) if isinstance(reading, Mapping) else {}
+        current_raw = reading.get("current_value", reading.get("value"))
+        normalized = payload.get("score")
+        if isinstance(current_raw, (int, float)):
+            best_raw = current_raw if best_raw is None else max(best_raw, current_raw)
+            reading["current_value"] = current_raw
+            reading["best_value"] = best_raw
+            payload["current_score"] = current_raw
+            payload["best"] = best_raw
+            payload["score_delta"] = (None if previous_raw is None else current_raw - previous_raw)
+            previous_raw = current_raw
+        if isinstance(normalized, (int, float)):
+            payload["normalized_score"] = normalized
+            payload["normalized_score_delta"] = (
+                None if previous_normalized is None else normalized - previous_normalized)
+            previous_normalized = normalized
+        payload["reading"] = reading
+
     existing = _read_jsonl(trace_path)
     already_recorded = {str((event.get("correlations") or {}).get("evaluator_sample_id"))
                         for event in existing if event.get("event_type") == "evaluator.score"}

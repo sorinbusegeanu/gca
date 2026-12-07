@@ -80,6 +80,9 @@ def test_score_event_reconstruction_uses_periodic_and_final_evaluator_readings(t
     assert [event["sequence"] for event in events] == [4, 5, 6, 7]
     assert all(event["event_type"] == "evaluator.score" for event in events[1:])
     assert [event["payload"]["reading"]["value"] for event in events[1:]] == [0, 1, 2]
+    assert [event["payload"]["score_delta"] for event in events[1:]] == [None, 1, 1]
+    assert [event["payload"]["normalized_score_delta"] for event in events[1:]] == [None, .2, .2]
+    assert [event["payload"]["reading"]["current_value"] for event in events[1:]] == [0, 1, 2]
     assert all(event["payload"]["evaluation_source"] == "local_gga_reader"
                for event in events[1:])
     assert append_evaluator_score_events(

@@ -300,6 +300,68 @@ def test_structured_response_contract_rejects_invalid_candidates_and_coordinates
         parse_tactical_response(response, {"1", "2"}, mode="structured")
 
 
+def test_mouse_disabled_tactical_schema_only_offers_keyboard_or_candidate_actions():
+    from harnesses.tactical import _structured_decoding_schema
+
+    schema = _structured_decoding_schema(("1",), allow_mouse=False)
+    branches = schema["oneOf"]
+    action = next(branch for branch in branches
+                  if branch["properties"]["kind"].get("const") == "action")
+    entity = next(branch for branch in branches
+                  if branch["properties"]["kind"].get("const") == "entity")
+    target = next(branch for branch in branches
+                  if branch["properties"]["kind"].get("const") == "target")
+
+    action_types = {variant["properties"]["action"]["const"]
+                    for variant in action["properties"]["action"]["oneOf"]}
+    assert action_types == {"press_key", "press_keys"}
+    assert entity["properties"]["mode"]["enum"] == ["approach", "avoid"]
+    assert target["properties"]["mode"]["enum"] == ["approach", "avoid"]
+    assert "mode" in target["required"]
+
+
+def test_http_client_applies_game_mouse_capability_to_structured_schema():
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": '{"kind":"abstain",'
+                '"reason":"no_useful_intervention"}'}}]}
+
+    def post(_url, *, json, timeout):
+        captured.update(json)
+        return Response()
+
+    client = TacticalHTTPClient(TacticalConfig(response_mode="structured"), post=post)
+    client.request(text="choose", candidate_count=1, candidate_ids=("1",),
+                   response_mode="structured", allow_mouse=False)
+    schema = captured["response_format"]["json_schema"]["schema"]
+    action = next(branch for branch in schema["oneOf"]
+                  if branch["properties"]["kind"].get("const") == "action")
+    assert len(action["properties"]["action"]["oneOf"]) == 2
+    assert "Mouse input is unavailable" in captured["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("response", [
+    '{"kind":"action","action":{"action":"mouse_move","x":0.5,"y":0.5}}',
+    '{"kind":"entity","entity_id":"target-1","mode":"interact"}',
+    '{"kind":"target","x":0.5,"y":0.5,"mode":"interact"}',
+])
+def test_tactical_parser_rejects_mouse_proposals_when_game_disallows_mouse(response):
+    with pytest.raises(ValueError, match="mouse interactions are not available"):
+        parse_tactical_response(response, {"1"}, mode="structured", allow_mouse=False)
+
+
+def test_mouse_disabled_target_without_mode_defaults_to_keyboard_approach():
+    parsed = parse_tactical_response(
+        '{"kind":"target","x":0.4,"y":0.6}', {"1"},
+        mode="structured", allow_mouse=False)
+    assert parsed["mode"] == "approach"
+
+
 def test_tactical_overview_and_crops_keep_full_viewport_coordinates_and_scale_details():
     image = Image.new("RGB", (1280, 720), "black")
     views = build_tactical_views(image, max_size=(768, 768), entities=(
@@ -425,9 +487,10 @@ def test_worker_recommendation_is_fresh_contextual_and_consumed_once():
         candidates = (("left", {"action": "press_key", "key": "ArrowLeft"}),
                       ("right", {"action": "press_key", "key": "ArrowRight"}))
         worker.submit(observation, objective="collect", objective_id="goal-1",
-            scene_id="scene-1", candidates=candidates)
+            scene_id="scene-1", candidates=candidates, allow_mouse=False)
         await worker._task
         assert len(client.calls) == 1
+        assert client.calls[0]["allow_mouse"] is False
         assert worker.metrics["image_tokens"] == 30
         current = ({"id": "left", "action": candidates[0][1]},
                    {"id": "right", "action": candidates[1][1]})
@@ -547,6 +610,12 @@ def test_hybrid_validates_and_registers_safe_action_proposals_and_maps_target_co
     _candidate, _action, reason = harness._resolve_tactical_recommendation(invalid_rec,
         observation, "scene")
     assert reason and reason.startswith("action_validation_failed")
+    harness.explorer._allow_mouse = False
+    mouse_rec = SimpleNamespace(kind="action", candidate_id=None,
+        proposal={"kind": "action", "action": {"action": "mouse_move", "x": .5, "y": .5}},
+        entity_id=None)
+    assert harness._resolve_tactical_recommendation(mouse_rec, observation, "scene")[2] == (
+        "mouse_interaction_not_available")
 
 
 def test_entity_proposal_requires_fresh_track_and_registers_context_bound_candidate():

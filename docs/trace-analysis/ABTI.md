@@ -2,6 +2,43 @@
 
 ABTI is the post-benchmark workflow for GCA. It runs the existing GGA benchmark, performs deterministic trace and score checks, then performs bounded, staged, read-only Codex investigation to explain gameplay behaviour and recommend engineering changes. It never puts evaluator data in gameplay-agent observations.
 
+## Component contribution and decision effectiveness
+
+Post-benchmark deterministic analysis emits a `component_effectiveness` section in
+`deterministic-evidence.json` and `analysis.json`, then renders the same evidence
+in `trace-analysis.md`. It reports CPU, tactical LLM and strategic LLM invocation
+rate, latency, validation, recommendation acceptance, influence, decision
+changes, confirmed execution ownership, action duration, objective rewards and
+decision-quality counts. Per-game reports include 30-second intervals, evaluator
+score progression, representative low-quality decisions, failure patterns and
+exact event IDs.
+
+`cpu.action_selection` records the CPU candidate table before arbitration,
+including candidate IDs, actions, scores, expected effects and the selected CPU
+candidate. `agent.decision` records the final result with its observation, frame,
+optional retained screenshot, lifecycle state and current accepted objective.
+Tactical and strategic response events are correlated with recommendations,
+selection, trials and executions where those IDs are available. Confirmed
+physical execution owners are summarized separately from LLM influence; an LLM
+recommendation is not described as directly executing an action merely because it
+changed CPU arbitration.
+
+Decision quality is conservative. `effective` and `ineffective` require an
+explicitly correlated action-trial effect or objective-reward event.
+`erroneous` requires a recorded execution/dispatch error or correlated response
+validation failure. Other outcomes are `inconclusive`; an evaluator score change
+by itself is not causal evidence. Raw and normalized evaluator progression is
+reported separately and appended after gameplay, preserving evaluator isolation.
+Percentages use the classified records for that component as their denominator.
+Missing trace fields remain unavailable rather than inferred.
+
+Lean artifact runs retain selected screenshots only, so most decision rows have
+an observation/frame ID but no screenshot file. Codex investigation receives
+bounded excerpts around representative weak decisions, model request/response
+evidence and relevant source paths; it may inspect original artifacts read-only.
+Ambiguous or unlinked outcomes remain inconclusive. Quality labels describe
+supported trace evidence, not fully observable causal results for every action.
+
 ## Run
 
 From the repository root:
