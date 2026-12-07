@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "run_id": "v102_tactical_on_qwen35_4b_fourgame_60",
+  "source_directory": "data/experiments/V10.2/v102_tactical_on_qwen35_4b_fourgame_60",
+  "destination_directory": "abti/v102_tactical_on_qwen35_4b_fourgame_60",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "v102_tactical_on_qwen35_4b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist",
+    "v102_tactical_on_qwen35_4b_fourgame_60_r01_02_blarglike_blarglike",
+    "v102_tactical_on_qwen35_4b_fourgame_60_r01_03_cavebots_cavebots",
+    "v102_tactical_on_qwen35_4b_fourgame_60_r01_04_off_line_off_line"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 7525,
+      "sha256": "a8a38d349121dc5b7960eece7e9c56f090b6ec284c28568b6f1eb417c7466a0e",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 122514,
+      "sha256": "faed1024d06e918532a814aa7b31c9265f066dffd602768315ba88c68b0e62ef",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 27720585,
+      "sha256": "68c824bb9a6ba0baabe632fe472013acc643d9d0e048f004d414cfddf2d35b48",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 668683,
+      "sha256": "7a6ab937d0a8aae0420d7a74113cd8c2332cd6fd2048a00d40019d0c50896167",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_02_blarglike_blarglike/trace.jsonl",
+      "size_bytes": 13892767,
+      "sha256": "3b176bb1068fd4edcb4b43edca256cec1231e1a6a81c46ff104c555b18579de3",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_02_blarglike_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_02_blarglike_blarglike/trace_metrics.json",
+      "size_bytes": 617347,
+      "sha256": "dfc2807aa6adbd376fd005c56d1fe7e58be92b3be3b0d21beeaa715967c7cb16",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_02_blarglike_blarglike/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_03_cavebots_cavebots/trace.jsonl",
+      "size_bytes": 19555395,
+      "sha256": "903b01572270dd94dd44bb393a02b0f01fffb668bb8b67eab3f6eb609a8ab47b",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_03_cavebots_cavebots/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_03_cavebots_cavebots/trace_metrics.json",
+      "size_bytes": 684823,
+      "sha256": "59e72f64424e7747a81c8104161e7f02d072999fc97dbf58a5a1c02134b89af6",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_03_cavebots_cavebots/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_04_off_line_off_line/trace.jsonl",
+      "size_bytes": 12843941,
+      "sha256": "ca9967cc1570a7923751298a79fd195472994292703b9fc6e39d5c4d7ff4dd69",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_04_off_line_off_line/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_04_off_line_off_line/trace_metrics.json",
+      "size_bytes": 970783,
+      "sha256": "070d004bdf6e12af1e9f30ac14ad59f6157f19911496d2e2917a1db7ba93f89c",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_04_off_line_off_line/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}
