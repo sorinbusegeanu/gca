@@ -85,7 +85,9 @@ requirements install replaced Kaggle's preloaded NumPy 2.1.3 and SciPy 1.16.3
 with NumPy 2.5.5 and SciPy 1.18.1. Transformers then failed while importing
 SciPy (`ImportError: cannot import name '_slice' from numpy._core.umath`). The
 revised notebook preserves Kaggle's model/numerical stack, installs only
-Playwright and `compressed-tensors` without dependency upgrades, installs
-missing pure-Python GCA helpers only, and imports the complete model stack
-before reading the Gemma weights. This correction is validated by the local
-notebook tests; Kaggle execution and competition scoring remain pending.
+Playwright, `compressed-tensors` and its required `loguru` logger without
+dependency upgrades, installs missing pure-Python GCA helpers only, and imports
+the complete model stack before reading the Gemma weights. The first revised
+Kaggle run exposed the omitted `loguru` dependency; the next notebook revision
+adds it explicitly. Local notebook tests pass; Kaggle execution and competition
+scoring remain pending.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,7 +14,7 @@ from agents.gga_adapter import (GGAAgentAdapter, canonical_actions_to_gga,
                                 observation_to_harness, _hybrid_decision_trace,
                                 _build_context)
 from gca.benchmark import parser as benchmark_parser
-from gca.gga_benchmark import _version_execution_profile
+from gca.gga_benchmark import _version_execution_profile, run_gga_benchmark
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -602,6 +603,21 @@ def test_v9_profile_and_benchmark_default_select_the_pinned_official_runtime():
     assert profile["runtime"] == "official-kaggle-gga"
     assert profile["model"] == "gpt-6-luna"
     assert args.runtime == "official"
+    assert args.routing_mode == "gca-only"
+
+
+def test_benchmark_can_select_submission_routing_explicitly():
+    args = benchmark_parser().parse_args([
+        "--suite", "gga-practice", "--benchmark-version", "V10.2",
+        "--routing-mode", "submission",
+    ])
+
+    assert args.routing_mode == "submission"
+
+
+def test_submission_routing_is_rejected_by_legacy_runner():
+    with pytest.raises(SystemExit, match="submission routing requires the official runtime"):
+        asyncio.run(run_gga_benchmark(SimpleNamespace(runtime="legacy", routing_mode="submission")))
 
 
 def test_v10_profile_enables_spatial_model_without_mutating_v9():

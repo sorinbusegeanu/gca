@@ -1648,9 +1648,12 @@ def test_abti_cli_extended_scope_and_thread_defaults():
     defaults = abti_cli._parser().parse_args(["benchmark"])
     assert defaults.extended is False
     assert defaults.threads == 1
+    assert defaults.routing_mode == "gca-only"
     selected = abti_cli._parser().parse_args(["benchmark", "--extended", "--threads", "3"])
     assert selected.extended is True
     assert selected.threads == 3
+    routed = abti_cli._parser().parse_args(["benchmark", "--routing-mode", "submission"])
+    assert routed.routing_mode == "submission"
     with pytest.raises(SystemExit):
         abti_cli._parser().parse_args(["benchmark", "--threads", "0"])
     with pytest.raises(SystemExit):

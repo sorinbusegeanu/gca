@@ -32,11 +32,19 @@ def test_gemma_notebook_uses_starter_loading_and_deterministic_multimodal_genera
                      if cell["cell_type"] == "code")
     for required in (
         "ThreadPoolExecutor(16)", "AutoModelForImageTextToText", "AutoProcessor",
-        "config.quantization_config['dequantize'] = True", "torch.bfloat16",
-        "device_map='cuda'", "remove_dispatch(model)", "do_sample=False",
+        "config.quantization_config['dequantize'] = False", "torch.float16",
+        "device_map='auto'", "remove_dispatch(model)", "do_sample=False",
         "prompt_lookup_num_tokens=20", "images=images", "max_new_tokens=max_tokens",
     ):
         assert required in code
+
+
+def test_gemma_notebook_targets_t4_pair_and_checks_distributed_placement():
+    notebook = _notebook()
+    text = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
+    assert "NvidiaTeslaT4" in text
+    assert "torch.cuda.device_count() < 2" in text
+    assert "MODEL.hf_device_map" in text
 
 
 def test_gemma_notebook_has_offline_gca_and_submission_smoke_checks():
