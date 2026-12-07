@@ -233,6 +233,29 @@ refinements but do not authorize roadmap scope changes.
 
 ## 12. Working instructions
 
+### Skill routing
+
+Automatically apply the relevant skills under `.agents/skills/` during GCA
+development, debugging and gameplay optimization. For gameplay score work,
+[`gca-score-optimization`](.agents/skills/gca-score-optimization/SKILL.md) is the
+primary orchestrator and selects supporting workflows as needed:
+
+| Work | Skill |
+|---|---|
+| Gameplay score optimization and ABTI corrective development | [`gca-score-optimization`](.agents/skills/gca-score-optimization/SKILL.md) |
+| Root-cause investigation | [`debugging-and-error-recovery`](.agents/skills/debugging-and-error-recovery/SKILL.md) |
+| Fresh-context challenge of non-trivial assumptions and claims | [`doubt-driven-development`](.agents/skills/doubt-driven-development/SKILL.md) |
+| Defect reproduction and behavioral implementation | [`test-driven-development`](.agents/skills/test-driven-development/SKILL.md) |
+| Implementation review | [`code-review-and-quality`](.agents/skills/code-review-and-quality/SKILL.md) |
+| Measured gameplay/runtime performance work | [`performance-optimization`](.agents/skills/performance-optimization/SKILL.md) |
+
+Load only the supporting skills relevant to the assigned work. Skills supplement
+these instructions and never expand the requested initiative, benchmark scope,
+external access or mutation authority. Preserve the rule below that commits,
+pushes and uploads require explicit authorization. Keep normalized gameplay score
+as the primary optimization metric; tests and capability evidence support
+functional correctness but do not alone demonstrate score improvement.
+
 For each assigned initiative:
 
 1. Inspect the relevant existing implementation and documentation.

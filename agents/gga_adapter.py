@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from catalog.games._base import GameDefinition, PlayerRole, RoleContext, RoleControls
-from harnesses.actions import ActionContract
+from harnesses.actions import ActionContract, normalize_key
 from harnesses.base import ActionOutcome, HarnessContext, HarnessObservation, ObservationFrame
 from harnesses.cpu.adaptive_explorer import AdaptiveExplorer, ExplorerConfig
 from harnesses.cpu.frames import CapturedFrame, VisualFrame, preprocess_frame
@@ -438,6 +438,35 @@ def _agent_metric_snapshot(harness: Any) -> dict[str, Any]:
     return safe(selected)
 
 
+_LIFECYCLE_KEY_PATTERN = re.compile(
+    r"\b(?:press|tap|hit)\s+(?:the\s+)?"
+    r"(Arrow(?:Left|Right|Up|Down)|Space(?:bar)?|Enter|Return|Escape|Esc|[A-Za-z])"
+    r"(?:\s+key)?\s+(?:to\s+(?:start|begin|restart|resume|continue|play(?:\s+again)?)|"
+    r"again\s+after\s+(?:dying|death|failure|game\s+over))\b", re.I)
+
+
+def _public_control_profile(controls_text: str, tools: Any) -> tuple[set[str], bool, dict[str, str]]:
+    """Derive ordinary key, lifecycle-key and mouse permissions from public controls."""
+    lifecycle_keys = {key for match in _LIFECYCLE_KEY_PATTERN.findall(controls_text)
+                      if (key := normalize_key(match))}
+    tool_names = {str(getattr(item, "name", "")) for item in tools or ()}
+    mouse_available = bool(tool_names & {"click", "drag", "move", "sequence"})
+    mouse_described = bool(re.search(
+        r"\b(?:mouse|click(?:s|ed|ing)?|left[- ]click|right[- ]click)\b",
+        controls_text, re.I))
+    allow_mouse = mouse_available and mouse_described
+
+    discrete_controls = bool(re.search(
+        r"\b(?:one|a\s+single|single)\s+(?:grid\s+)?step\s+per\s+press\b|"
+        r"\bpresses?\s+(?:made\s+)?while\s+.{1,80}\b(?:ignored|dropped)\b",
+        controls_text, re.I))
+    semantics: dict[str, str] = {}
+    if discrete_controls and re.search(r"\barrows?\b", controls_text, re.I):
+        semantics.update({key: "discrete" for key in
+            ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight")})
+    return lifecycle_keys, allow_mouse, semantics
+
+
 def _build_context(observation: Any, *, episode_id: str, runtime: OfficialGGARuntime,
                    tools: Any) -> HarnessContext:
     info = dict(getattr(observation, "info", {}) or {})
@@ -447,16 +476,17 @@ def _build_context(observation: Any, *, episode_id: str, runtime: OfficialGGARun
     description = str(info.get("description") or "")
     controls_text = str(info.get("controls") or "")
     text = f"{description}\n{controls_text}"
-    parsed = AdaptiveExplorer.build_action_space(RoleControls(), text,
+    lifecycle_keys, allow_mouse, input_semantics = _public_control_profile(controls_text, tools)
+    control_profile = RoleControls(lifecycle_keys=lifecycle_keys, allow_clicks=allow_mouse,
+                                   input_semantics=input_semantics)
+    parsed = AdaptiveExplorer.build_action_space(control_profile, text,
         max_actions=128, max_keys_per_action=2)
-    allowed_keys = {key for item in parsed for key in item.get("keys", ())}
-    tool_names = {str(getattr(item, "name", "")) for item in tools or ()}
-    if "click" not in tool_names and "drag" not in tool_names and "sequence" not in tool_names:
-        allow_mouse = False
-    else:
-        allow_mouse = True
+    allowed_keys = {key for item in parsed
+                    for key in (*item.get("keys", ()), item.get("key")) if key}
+    allowed_keys.difference_update(lifecycle_keys)
     controls = RoleControls(allowed_keys=allowed_keys, allow_clicks=allow_mouse,
-                           hold_duration=0.2)
+                           hold_duration=0.2, input_semantics=input_semantics,
+                           lifecycle_keys=lifecycle_keys)
     definition = GameDefinition(
         game_name=str(info.get("title") or game_id),
         game_rules=description,

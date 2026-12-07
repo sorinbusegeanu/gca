@@ -222,6 +222,45 @@ def test_tactical_worker_events_are_connected_to_episode_trace():
         "request_id": "req-1", "observation_id": "ep:5", "episode_id": "ep"}
 
 
+def test_objective_initialization_context_omits_historical_action_ledger(tmp_path):
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1-coaching")
+    screenshot = tmp_path / "current.png"
+    Image.new("RGB", (32, 32), "black").save(screenshot)
+    harness._game = SimpleNamespace(width=32, height=32,
+        player=SimpleNamespace(controls=SimpleNamespace(allowed_keys={"ArrowUp"},
+            lifecycle_keys=set(), allow_clicks=False)))
+    harness.explorer.public_brief = "Collect objectives and reach the exit."
+    entries = harness._minimal_context(HarnessObservation(step_index=20, t=4,
+        screenshot_path=screenshot, episode_id="episode", observation_id="episode:20"),
+        "objective_understanding", ({"id": "up", "action": {"action": "press_key",
+            "key": "ArrowUp"}},))
+
+    fields = {entry.field for entry in entries}
+    assert "current_observation_provenance" in fields
+    assert "public_game_instructions" in fields
+    assert "allowed_controls" in fields
+    assert "cpu_candidates" in fields
+    assert "recent_actions" not in fields
+    assert all(entry.type == "text" for entry in entries)
+
+
+def test_initial_objective_pause_requires_inflight_discrete_controls():
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1-coaching")
+    harness._task = SimpleNamespace(done=lambda: False)
+    harness._task_request_type = "objective_understanding"
+    harness._game = SimpleNamespace(player=SimpleNamespace(controls=SimpleNamespace(
+        input_semantics={"ArrowUp": "discrete", "ArrowDown": "discrete"})))
+    assert harness._initial_objective_pending_for_discrete_controls()
+
+    harness._task_request_type = "lifecycle_recovery"
+    assert not harness._initial_objective_pending_for_discrete_controls()
+    harness._task_request_type = "objective_understanding"
+    harness._game.player.controls.input_semantics["ArrowUp"] = "continuous"
+    assert not harness._initial_objective_pending_for_discrete_controls()
+
+
 def test_visual_worker_caches_exact_screencast_bytes_in_ram_ring():
     from gca.gga_benchmark import _RamScreenshotStore
 

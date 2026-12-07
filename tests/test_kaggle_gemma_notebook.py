@@ -69,11 +69,45 @@ def test_gemma_starts_official_server_after_runtime_preflight():
     assert final_cell.rstrip().endswith("GGAInferenceServer().run()")
 
 
-def test_numpy_is_imported_only_after_offline_dependency_installation():
+def test_numpy_is_imported_after_bundle_verification_without_global_reinstall():
     notebook = _notebook()
     code_cells = ["".join(cell.get("source", [])) for cell in notebook["cells"]
                   if cell["cell_type"] == "code"]
     setup = code_cells[1]
     bundle = code_cells[2]
     assert "import numpy" not in setup
-    assert bundle.index("subprocess.run([") < bundle.index("import numpy as np")
+    assert "'-r', str(requirements)" not in bundle
+    assert bundle.index("import numpy as np") > bundle.index("EXPECTED_GCA_SOURCE_REVISION")
+
+
+def test_gemma_preserves_kaggle_numerical_stack_during_dependency_setup():
+    notebook = _notebook()
+    code_cells = ["".join(cell.get("source", [])) for cell in notebook["cells"]
+                  if cell["cell_type"] == "code"]
+    setup = code_cells[1]
+    bundle = code_cells[2]
+    assert "--no-deps" in setup
+    assert "pip install -q" not in setup
+    assert "'loguru'" in setup
+    assert "'-r', str(requirements)" not in bundle
+    assert "importlib.util.find_spec(module) is None" in bundle
+    assert "pure_python_missing" in bundle
+    assert "'--no-deps'" in bundle
+    assert "numpy==2.5.5" not in bundle
+    assert "scipy==1.18.1" not in bundle
+
+
+def test_gemma_imports_model_and_numeric_stack_before_reading_weights():
+    notebook = _notebook()
+    code_cells = ["".join(cell.get("source", [])) for cell in notebook["cells"]
+                  if cell["cell_type"] == "code"]
+    bundle = code_cells[2]
+    load = next(cell for cell in code_cells if "os.open(GEMMA_MODEL_FILE" in cell)
+    for required_import in (
+        "import numpy as np", "import scipy", "import torch",
+        "import loguru",
+        "from transformers import AutoConfig, AutoModelForImageTextToText, AutoProcessor",
+        "from compressed_tensors.offload import remove_dispatch",
+    ):
+        assert required_import in bundle
+    assert code_cells.index(bundle) < code_cells.index(load)

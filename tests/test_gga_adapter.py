@@ -10,7 +10,8 @@ from PIL import Image
 from harnesses.cpu.adaptive_explorer import AdaptiveExplorer, ExplorerConfig
 from tools.gga_runtime import discover_official_gga_runtime
 from agents.gga_adapter import (GGAAgentAdapter, canonical_actions_to_gga,
-                                observation_to_harness, _hybrid_decision_trace)
+                                observation_to_harness, _hybrid_decision_trace,
+                                _build_context)
 from gca.benchmark import parser as benchmark_parser
 from gca.gga_benchmark import _version_execution_profile
 
@@ -70,6 +71,34 @@ def test_official_observation_converts_with_history_timestamps_and_no_evaluator_
     assert mapped.action_outcome.input_events[0]["input_dispatch_game_time_s"] == pytest.approx(1.2)
     assert mapped.action_outcome.actions == ({"action": "set_keys", "keys": ["w"]},)
     assert mapped.action_outcome.input_events[0]["execution_id"] == "exec-7"
+
+
+@pytest.mark.parametrize("controls,expected_lifecycle,expected_mouse,expected_semantics", [
+    ("Press any key to begin; use the arrow keys for one grid step per press; "
+     "press R to play again.", {"r"}, False, "discrete"),
+    ("Press Space to start; use the arrow keys to steer.", {"Space"}, False, None),
+    ("Click PLAY; use WASD to move the mouse and left click to fire.", set(), True, None),
+])
+def test_official_context_derives_control_permissions_from_public_instructions(
+        controls, expected_lifecycle, expected_mouse, expected_semantics):
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    observation = SimpleNamespace(image=_jpeg(), info={
+        "game_id": "public-game", "title": "Public Game", "description": "Play the game.",
+        "controls": controls, "width": 320, "height": 200,
+    })
+    context = _build_context(observation, episode_id="episode-controls", runtime=runtime,
+        tools=[SimpleNamespace(name=name) for name in ("click", "press_key", "sequence")])
+    actual = context.game.player.controls
+    assert actual.lifecycle_keys == expected_lifecycle
+    assert actual.allow_clicks is expected_mouse
+    assert not (actual.allowed_keys & expected_lifecycle)
+    if expected_semantics:
+        assert set(actual.input_semantics.values()) == {expected_semantics}
+        assert actual.allowed_keys == {"ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"}
+        action_space = AdaptiveExplorer.build_action_space(actual,
+            context.task.task_prompt, max_actions=128)
+        assert all(action["action"] == "press_key" for action in action_space)
+        assert {action["key"] for action in action_space} == actual.allowed_keys
 
 
 def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record():

@@ -2211,6 +2211,7 @@ class HybridHarness:
         self.action_contract = self.explorer.action_contract
         self._task: asyncio.Task | None = None
         self._task_request_id: str | None = None
+        self._task_request_type: str | None = None
         self._proposal: StrategicProposal | None = None
         self._screenshot_lease_owners: dict[str, str] = {}
         self._last_minimal_coaching: dict[str, Any] | None = None
@@ -2951,6 +2952,20 @@ class HybridHarness:
                         "viewport": [getattr(self._game, "width", 1280), getattr(self._game, "height", 720)]}
         entries.append(ContextEntry(type="text", role="user", field="allowed_controls",
                                     text="Allowed game controls: " + json.dumps(control_text, separators=(",", ":"))))
+        if request_type == "objective_understanding":
+            entries.append(ContextEntry(type="text", role="user", field="cpu_candidates",
+                text="Current CPU candidate IDs and actions: " + json.dumps(
+                    candidates, ensure_ascii=False, separators=(",", ":"))))
+            current_model = self.strategic_state.get("objective_model") or {}
+            if current_model:
+                entries.append(ContextEntry(type="text", role="user",
+                    field="previous_objective_model",
+                    text="Previously validated objective model: " + json.dumps(
+                        current_model, ensure_ascii=False, separators=(",", ":"))))
+            # Initialization needs public rules, the current screen and legal
+            # actions. Historical frames and the growing action/effect ledger
+            # delay the first objective response without adding initial evidence.
+            return tuple(entries)
         history = self.temporal_memory.historical_context(Path(observation.screenshot_path),
             current_archive_path=observation.screenshot_archive_path,
             max_images=2 if self.capabilities.spatial_world_model else 1, max_effects=0)
@@ -3335,6 +3350,7 @@ class HybridHarness:
         self._accepted_guidance_ids.clear()
         self._task = None
         self._task_request_id = None
+        self._task_request_type = None
         self.metrics = self._new_metrics()
         if self.spatial_worker is not None:
             self.spatial_worker.reset()
@@ -3471,6 +3487,14 @@ class HybridHarness:
     @property
     def _decision_index(self):
         return self.explorer._decision_index
+
+    def _initial_objective_pending_for_discrete_controls(self) -> bool:
+        if (self._task is None or self._task.done() or
+                self._task_request_type != "objective_understanding"):
+            return False
+        controls = getattr(getattr(self._game, "player", None), "controls", None)
+        semantics = getattr(controls, "input_semantics", {}) or {}
+        return bool(semantics) and all(kind == "discrete" for kind in semantics.values())
 
     async def decide(self, observation: HarnessObservation) -> ControllerProposal:
         decision_started = time.monotonic()
@@ -4997,6 +5021,24 @@ class HybridHarness:
                     elapsed_s=observation.t,
                     correlations={"observation_id": observation.observation_id})
 
+        if (self._initial_objective_pending_for_discrete_controls() and
+                not lifecycle_control and not controller_owned_at_observation and
+                generated_controller_id is None and macro_proposal is None):
+            selected_plan = ActionPlan.empty()
+            immediate_used = False
+            controller_release_inputs = True
+            self.metrics.setdefault("objective_initialization_input_pauses", 0)
+            self.metrics["objective_initialization_input_pauses"] += 1
+            if writer is not None:
+                writer.emit("strategy.discrete_input_pause", {
+                    "request_id": self._task_request_id,
+                    "request_type": self._task_request_type,
+                    "observation_id": observation.observation_id,
+                    "reason": "preserve discrete action budget while initial objective is pending"},
+                    elapsed_s=observation.t,
+                    correlations={"request_id": self._task_request_id,
+                        "observation_id": observation.observation_id})
+
         program = self.lifecycle_manager._recovery_program
         if program is not None and not program.macro and (
                 self._active_generated_runtime is None or
@@ -5847,6 +5889,7 @@ class HybridHarness:
         request_id = self._task_request_id
         self._task = None
         self._task_request_id = None
+        self._task_request_type = None
         request_event = next((event for event in reversed(self.metrics.get("inference_events", ()))
             if event.get("request_id") == request_id), {})
         request_type = request_event.get("request_type")
@@ -9620,6 +9663,7 @@ class HybridHarness:
             "target_controller_version": request.target_controller_version,
             "state": "scheduled", "deadline_monotonic_s": request.deadline_monotonic_s})
         self._task_request_id = request.request_id
+        self._task_request_type = request.request_type
         self._task = asyncio.create_task(self.propose(request, augmented))
 
     def _schedule_minimal(self, observation: HarnessObservation,
@@ -9793,6 +9837,7 @@ class HybridHarness:
             "scene_id": request.source_scene_id, "request_type": request_type,
             "state": "scheduled", "deadline_monotonic_s": request.deadline_monotonic_s})
         self._task_request_id = request.request_id
+        self._task_request_type = request_type
         self._task = asyncio.create_task(self.propose(request, augmented))
 
     async def propose(self, request: StrategicRequest,
@@ -10854,6 +10899,7 @@ class HybridHarness:
                 pass
             self._task = None
             self._task_request_id = None
+            self._task_request_type = None
 
     def _compatible(self, action: dict[str, Any], observation: HarnessObservation) -> bool:
         try:
@@ -11167,6 +11213,7 @@ class HybridHarness:
 
         self._task = None
         self._task_request_id = None
+        self._task_request_type = None
         if self._proposal and self._proposal.generated_runtime is not None and (
                 self._proposal.generated_runtime is not self._active_generated_runtime):
             await self._close_generated_runtime(self._proposal.generated_runtime, "episode_end_before_activation")

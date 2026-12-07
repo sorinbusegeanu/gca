@@ -79,3 +79,13 @@ inside the submitted notebook runtime.
 The private notebook [`zodrak/gca-v9-gga-submission-gemma4`](https://www.kaggle.com/code/zodrak/gca-v9-gga-submission-gemma4) is a separate V9 variant. It pins Gemma model instance 897258 (`gemma-4-31b-it-qat-w4a16-ct`) and preserves the GCA V9 source revision `3b92a91479df26700916b6002a52ca20a9406653`, submission routing, four specialist routes and capability configuration. The Gemma model is loaded from the Kaggle model input using the starter notebook's 16-thread preloading, BF16 dequantization and CUDA mapping. A local OpenAI-compatible adapter preserves the existing multimodal GCA request and structured response contract. Strategic output remains capped at 2048 tokens; tactical output remains capped at 128 tokens.
 
 The notebook includes in-runtime checks for model identity, multimodal structured inference, tactical response parsing and submission-agent initialization. Its notebook source is mirrored at [`gca-v9-kaggle-submission-gemma4.ipynb`](gca-v9-kaggle-submission-gemma4.ipynb).
+
+The original Gemma notebook run failed before inference because its broad GCA
+requirements install replaced Kaggle's preloaded NumPy 2.1.3 and SciPy 1.16.3
+with NumPy 2.5.5 and SciPy 1.18.1. Transformers then failed while importing
+SciPy (`ImportError: cannot import name '_slice' from numpy._core.umath`). The
+revised notebook preserves Kaggle's model/numerical stack, installs only
+Playwright and `compressed-tensors` without dependency upgrades, installs
+missing pure-Python GCA helpers only, and imports the complete model stack
+before reading the Gemma weights. This correction is validated by the local
+notebook tests; Kaggle execution and competition scoring remain pending.

@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "run_id": "20261207_blarg_controls_fix60",
+  "source_directory": "data/experiments/V10.2/20261207_blarg_controls_fix60",
+  "destination_directory": "abti/20261207_blarg_controls_fix60",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "20261207_blarg_controls_fix60_r01_01_blarglike_blarglike"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 7684,
+      "sha256": "c3f1a2eea2ada5df9323af7dba8264c83d7fd44f1b14b677943c8590738e8f07",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 37860,
+      "sha256": "c59b121e000358b164414384f93e4ece5374765a9cef74fc60b2a9adcf347b76",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261207_blarg_controls_fix60_r01_01_blarglike_blarglike/trace.jsonl",
+      "size_bytes": 13693265,
+      "sha256": "e7565142fb7cf8d8777e21fa8de56e7fe729860d8c77e0ca8c6b0611bcd795d0",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261207_blarg_controls_fix60_r01_01_blarglike_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/20261207_blarg_controls_fix60_r01_01_blarglike_blarglike/trace_metrics.json",
+      "size_bytes": 882017,
+      "sha256": "2af6487983298e7dc4a4052aa923ec7228bd23910e402dd7a719d06841749f5d",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/20261207_blarg_controls_fix60_r01_01_blarglike_blarglike/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}
