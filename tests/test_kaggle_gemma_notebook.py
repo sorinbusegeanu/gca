@@ -99,10 +99,21 @@ def test_gemma_preserves_kaggle_numerical_stack_during_dependency_setup():
     assert "'loguru'" in setup
     assert "'-r', str(requirements)" not in bundle
     assert "importlib.util.find_spec(module) is None" in bundle
-    assert "pure_python_missing" in bundle
+    assert "missing_runtime_wheels" in bundle
     assert "'--no-deps'" in bundle
     assert "numpy==2.5.5" not in bundle
-    assert "scipy==1.18.1" not in bundle
+    assert "('scipy', 'scipy==1.18.1')" in bundle
+
+
+def test_gemma_installs_offline_scipy_when_the_runtime_image_lacks_it():
+    notebook = _notebook()
+    code_cells = ["".join(cell.get("source", [])) for cell in notebook["cells"]
+                  if cell["cell_type"] == "code"]
+    bundle = code_cells[2]
+    assert "('scipy', 'scipy==1.18.1')" in bundle
+    assert "if importlib.util.find_spec(module) is None" in bundle
+    assert "'--find-links', str(wheels), *missing_runtime_wheels" in bundle
+    assert "import scipy" in code_cells[2]
 
 
 def test_gemma_imports_model_and_numeric_stack_before_reading_weights():
@@ -119,3 +130,12 @@ def test_gemma_imports_model_and_numeric_stack_before_reading_weights():
     ):
         assert required_import in bundle
     assert code_cells.index(bundle) < code_cells.index(load)
+
+
+def test_submission_smoke_imports_all_lazy_specialist_implementations():
+    notebook = _notebook()
+    code = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"]
+                     if cell["cell_type"] == "code")
+    assert "from agents.gga_starter_specialists import factory" in code
+    assert "for specialist in ('ArcadeTracker', 'BlarglikeController', 'CaveBuilder', 'OffLineController'):" in code
+    assert "factory(specialist)" in code

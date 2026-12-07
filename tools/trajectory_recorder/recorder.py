@@ -1274,6 +1274,20 @@ class TrajectoryRecorder:
         if self._stop_event and not self._stop_event.is_set():
             self._outcome = outcome
             self._stop_reason = reason
+
+    def _report_task_results(self, tasks: list[asyncio.Task[Any]], results: list[Any],
+                             stage: str) -> None:
+        for task, result in zip(tasks, results):
+            if not isinstance(result, BaseException) or isinstance(result, asyncio.CancelledError):
+                continue
+            detail = f"{type(result).__name__}: {result}"
+            LOGGER.error("Trajectory recorder background task failed during %s (%s): %s",
+                         stage, task.get_name(), detail,
+                         exc_info=(type(result), result, result.__traceback__))
+            self._outcome = "recording_error"
+            self._stop_reason = "BackgroundTaskError"
+            if self._error is None:
+                self._error = detail
             self._stop_event.set()
 
     def _install_signal_handlers(self) -> None:
@@ -2403,7 +2417,8 @@ class TrajectoryRecorder:
             for task in (wait_task, crash_task):
                 if task in pending:
                     task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
+                    results = await asyncio.gather(task, return_exceptions=True)
+                    self._report_task_results([task], results, "stop-signal cleanup")
         except BaseException as exc:
             if isinstance(exc, GameInterfaceError):
                 pending_error = exc
@@ -2430,7 +2445,8 @@ class TrajectoryRecorder:
             self._restore_signal_handlers()
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            self._report_task_results(tasks, results, "episode shutdown")
 
             if (not isinstance(pending_error, GameInterfaceError) and self.manager
                     and self.manager.page and self._page_alive()):
@@ -2674,7 +2690,9 @@ class FreeplayTrajectoryRecorder(TrajectoryRecorder):
             self._stop_event.set()
         for task in self._recording_tasks:
             task.cancel()
-        await asyncio.gather(*self._recording_tasks, return_exceptions=True)
+        tasks = list(self._recording_tasks)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        self._report_task_results(tasks, results, "failed-episode cleanup")
         if self._extension_controller_page is not None:
             await self._stop_extension_video()
         if self._ingest_server is not None:
@@ -2689,7 +2707,9 @@ class FreeplayTrajectoryRecorder(TrajectoryRecorder):
             self._request_stop(outcome, reason)
             for task in self._recording_tasks:
                 task.cancel()
-            await asyncio.gather(*self._recording_tasks, return_exceptions=True)
+            tasks = list(self._recording_tasks)
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            self._report_task_results(tasks, results, "episode stop")
             self._recording_tasks = []
 
             if self.manager and self.manager.page:
@@ -2761,7 +2781,8 @@ class FreeplayTrajectoryRecorder(TrajectoryRecorder):
         self._restore_signal_handlers()
         if page_close_task is not None:
             page_close_task.cancel()
-            await asyncio.gather(page_close_task, return_exceptions=True)
+            results = await asyncio.gather(page_close_task, return_exceptions=True)
+            self._report_task_results([page_close_task], results, "browser close")
         try:
             if self._stop_event is not None and not self._stop_event.is_set():
                 await self.stop_episode("interrupted", "shutdown")

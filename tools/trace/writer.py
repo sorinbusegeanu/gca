@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 import json
+import logging
 import math
 import os
 import copy
@@ -12,6 +13,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+LOGGER = logging.getLogger(__name__)
 
 
 def redact_multimodal_request(serialized: str | None) -> tuple[Any, list[dict[str, Any]]]:
@@ -233,6 +236,8 @@ class TraceWriter:
                         # A failed batch may contain execution/scoring events;
                         # conservatively report all failed writes as essential loss.
                         self._counts["dropped_essential"] += len(batch)
+                    LOGGER.error("Trace writer failed to persist %d event(s) to %s",
+                                 len(batch), self.path, exc_info=True)
                 finally:
                     self._writer_busy_s += time.perf_counter() - busy_started
                     with self._condition:

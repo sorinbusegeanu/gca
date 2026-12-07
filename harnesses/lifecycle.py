@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -25,6 +26,8 @@ from PIL import Image, ImageChops, ImageEnhance, ImageOps, ImageStat
 
 from harnesses.actions import normalize_key, validate_competition_actions
 from harnesses.cpu.perception import OBSERVATION_IMAGE_CACHE
+
+LOGGER = logging.getLogger(__name__)
 
 
 _START = re.compile(r"\b(title|press .{1,18} to start|click .{1,18} to start|start game|new game)\b", re.I)
@@ -983,7 +986,9 @@ class VisualLifecycleManager:
                           getattr(observation, "episode_id", None), None)
             try:
                 text = self._task.result()
-            except Exception:
+            except Exception as exc:
+                LOGGER.warning("Optional lifecycle OCR task failed: %s: %s",
+                               type(exc).__name__, exc, exc_info=True)
                 text = ""
             completed = _OcrResult(text, *source, getattr(text, "play_region", None),
                                    getattr(text, "numeric_indicator", None),

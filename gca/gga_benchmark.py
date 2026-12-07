@@ -15,6 +15,7 @@ import csv
 import hashlib
 import heapq
 import itertools
+import logging
 import sys
 import time
 import tempfile
@@ -58,6 +59,8 @@ from harnesses.runtime import GameplayController
 from tools.trace import TraceWriter
 from tools.trace.render import render_episode, render_tree
 from tools.trace.writer import redact_multimodal_request
+
+LOGGER = logging.getLogger(__name__)
 
 from .benchmark import _model_profile, _slug
 from .benchmark_results import aggregate_gga_metrics, append_gga_run_result_row
@@ -1269,8 +1272,13 @@ async def _initialize_f02_cavebots_ui(page, *, controls: RoleControls,
         diagnostics["success"] = False
         diagnostics["error"] = f"{type(exc).__name__}: {exc}"
         if not diagnostics["screenshots"].get("after_failure"):
-            with contextlib.suppress(Exception):
+            try:
                 await screenshot("after_failure")
+            except Exception as screenshot_exc:
+                diagnostics["failure_screenshot_error"] = (
+                    f"{type(screenshot_exc).__name__}: {screenshot_exc}")
+                LOGGER.warning("Could not capture startup failure screenshot: %s",
+                               diagnostics["failure_screenshot_error"], exc_info=True)
     diagnostics["browser_errors_after"] = list(browser_errors)
     diagnostics["browser_errors_new"] = diagnostics["browser_errors_after"][
         len(diagnostics["browser_errors_before"]):]
@@ -1768,6 +1776,8 @@ async def _sample_frames(
         except Exception:
             # A missed history sample does not end gameplay; the next current image
             # remains the authoritative observation.
+            LOGGER.warning("Continuous history screenshot failed at frame %d; the current observation remains authoritative",
+                           counter[0], exc_info=True)
             continue
 
 
@@ -3937,12 +3947,18 @@ async def _run_game(
         if stop_score_sampling is not None:
             stop_score_sampling.set()
         if score_sampler is not None:
-            with contextlib.suppress(Exception):
+            try:
                 await score_sampler
+            except Exception as exc:
+                _report_cleanup_failure(trace_writer, "score_sampler", exc)
         if program is not None and not program.done():
             program.cancel("episode_cleanup")
-            with contextlib.suppress(asyncio.CancelledError, Exception):
+            try:
                 await program
+            except asyncio.CancelledError:
+                pass  # Expected after requesting episode cleanup.
+            except Exception as exc:
+                _report_cleanup_failure(trace_writer, "action_program", exc)
         if executor is not None and manager is not None:
             try:
                 cleanup = await _release_inputs(executor, context=execution_context, owner=held_execution)
@@ -3963,7 +3979,11 @@ async def _run_game(
                         queue_evidence(latest_capture_result,
                             f"{episode_id}:{max(0, observations - 1)}", "final_state")
                     if evidence_worker_task is not None:
-                        await asyncio.gather(evidence_worker_task, return_exceptions=True)
+                        results = await asyncio.gather(evidence_worker_task, return_exceptions=True)
+                        for result in results:
+                            if isinstance(result, BaseException) and not isinstance(
+                                    result, asyncio.CancelledError):
+                                _report_cleanup_failure(trace_writer, "evidence_worker", result)
                     while evidence_queue:
                         _rank, _seq, queued_capture, queued_observation, queued_reason = heapq.heappop(evidence_queue)
                         await retain_evidence(queued_capture, queued_observation, queued_reason)
@@ -3978,18 +3998,22 @@ async def _run_game(
                     "archive_latency_p95_s": _percentile(screenshotter.archive_durations_s, .95),
                 }, critical=True)
             except Exception as exc:
-                trace_writer.emit("runtime.cleanup_error", {
-                    "stage": "browser_manager_close", "error": f"{type(exc).__name__}: {exc}"},
-                    critical=True)
-        with contextlib.suppress(Exception):
+                _report_cleanup_failure(trace_writer, "browser_manager_close", exc)
+        try:
             launcher.stop()
+        except Exception as exc:
+            _report_cleanup_failure(trace_writer, "game_launcher_stop", exc)
         if video_obj is not None:
-            with contextlib.suppress(Exception):
+            try:
                 video_path = Path(await video_obj.path())
                 if video_path.is_file():
                     shutil.move(video_path, episode_dir / "video.webm")
-        with contextlib.suppress(OSError):
+            except Exception as exc:
+                _report_cleanup_failure(trace_writer, "video_finalize", exc)
+        try:
             shutil.rmtree(video_dir)
+        except OSError as exc:
+            _report_cleanup_failure(trace_writer, "video_temp_cleanup", exc)
         trace_writer.emit("episode.ended", {"elapsed_s": max(0.0, time.monotonic() - started)
                                               if started is not None else None}, critical=True)
         trace_metrics = trace_writer.close()
@@ -3998,14 +4022,19 @@ async def _run_game(
         (episode_dir / "trace_metrics.json").write_text(
             json.dumps(trace_metrics, indent=2) + "\n", encoding="utf-8")
         if artifact_profile == "diagnostic":
-            with contextlib.suppress(Exception):
+            try:
                 render_episode(episode_dir)
+            except Exception as exc:
+                _report_cleanup_failure(trace_writer, "episode_render", exc)
         if ram_store is not None:
             # finish_episode has already drained strategic/controller consumers;
             # release this episode's temporary frame storage before the next game.
             trace_writer.emit("runtime.ram_screenshot_store", dict(ram_store.metrics),
                 critical=True)
-            ram_store.close()
+            try:
+                ram_store.close()
+            except Exception as exc:
+                _report_cleanup_failure(trace_writer, "ram_screenshot_store_close", exc)
     if episode_result is not None:
         episode_result["artifact_profile"] = artifact_profile
         episode_result["trace_metrics"] = trace_metrics
@@ -4030,6 +4059,21 @@ async def _run_game(
 
 def _mean(values: list[float]) -> float | None:
     return round(sum(values) / len(values), 6) if values else None
+
+
+def _report_cleanup_failure(trace_writer: TraceWriter | None, stage: str,
+                            exc: BaseException) -> None:
+    """Make best-effort cleanup failures visible even when gameplay completed."""
+    message = f"{type(exc).__name__}: {exc}"
+    LOGGER.error("Benchmark cleanup failed at %s: %s", stage, message,
+                 exc_info=(type(exc), exc, exc.__traceback__))
+    if trace_writer is not None:
+        try:
+            trace_writer.emit("runtime.cleanup_error", {
+                "stage": stage, "error": message,
+            }, critical=True)
+        except Exception:
+            LOGGER.exception("Could not persist cleanup failure for %s", stage)
 
 
 def _json_compatible(value: Any) -> Any:
@@ -4193,8 +4237,10 @@ async def _sample_gpu(stop: asyncio.Event, samples: list[dict[str, Any]],
             if process is not None and process.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     process.kill()
-                with contextlib.suppress(Exception):
+                try:
                     await process.wait()
+                except Exception:
+                    LOGGER.exception("GPU sampler subprocess failed to terminate")
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval_s)
         except TimeoutError:
@@ -4709,8 +4755,10 @@ async def run_gga_benchmark(args) -> int:
                 gpu_stop.set()
                 await gpu_sampler
             if tactical_server_manager is not None:
-                with contextlib.suppress(Exception):
+                try:
                     await tactical_server_manager.close()
+                except Exception as exc:
+                    LOGGER.exception("Tactical server cleanup failed")
     all_runs: list[dict[str, Any]] = []
     for run_index in range(run_count):
         repeat_same_seed = bool(_version_execution_profile(benchmark_version).get("repeat_same_seed"))
@@ -4832,11 +4880,16 @@ async def run_gga_benchmark(args) -> int:
                 }
             game_results.append(result)
             print(f"[{run_index + 1}/{run_count}] {game_id}: {result.get('status')} score={result.get('normalized_score')}", flush=True)
-        with contextlib.suppress(Exception):
+        try:
             await harness.close()
+        except Exception as exc:
+            LOGGER.exception("Harness cleanup failed after benchmark run %s", current_run_id)
         for store in getattr(harness, "_abti_ram_screenshot_stores", ()):
-            with contextlib.suppress(Exception):
+            try:
                 store.close()
+            except Exception:
+                LOGGER.exception("RAM screenshot store cleanup failed after benchmark run %s",
+                                  current_run_id)
         if hasattr(harness, "_abti_ram_screenshot_stores"):
             harness._abti_ram_screenshot_stores.clear()
         run_score = aggregate_gga_scores({row["game_id"]: row.get("normalized_score") for row in game_results})

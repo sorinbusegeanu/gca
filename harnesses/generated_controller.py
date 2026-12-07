@@ -13,6 +13,7 @@ import base64
 import contextlib
 import json
 import hashlib
+import logging
 import shutil
 import time
 import uuid
@@ -23,6 +24,8 @@ from typing import Any
 from harnesses.actions import ActionContract, ActionPlan, CompiledActionProgram
 from harnesses.base import HarnessContext, HarnessObservation
 from harnesses.macros import ActionProgramError, compile_action_program
+
+LOGGER = logging.getLogger(__name__)
 
 
 RUNTIME_IMAGE = "gca-controller-runtime:py312-pillow13-numpy22-opencv412-v2"
@@ -561,6 +564,9 @@ class IsolatedControllerRuntime:
         errors = getattr(self, "cleanup_errors", None)
         if errors is not None:
             errors.append(f"{stage}: {exc}"[:300])
+        LOGGER.error("Generated controller cleanup failed at %s: %s", stage, exc,
+                     exc_info=(type(exc), exc, exc.__traceback__)
+                     if isinstance(exc, BaseException) else False)
 
     async def _container_exists(self) -> bool | None:
         """Return verified container presence; None means Docker state is unknown."""
@@ -590,8 +596,10 @@ class IsolatedControllerRuntime:
             if client is not None and client.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     client.kill()
-                with contextlib.suppress(Exception):
+                try:
                     await asyncio.wait_for(client.wait(), timeout=0.25)
+                except Exception as wait_exc:
+                    self._cleanup_error("container_inspect_process_wait", wait_exc)
             return None
 
     async def _remove_and_verify_container(self) -> bool:
@@ -619,8 +627,10 @@ class IsolatedControllerRuntime:
                 if command is not None and command.returncode is None:
                     with contextlib.suppress(ProcessLookupError):
                         command.kill()
-                    with contextlib.suppress(Exception):
+                    try:
                         await asyncio.wait_for(command.wait(), timeout=0.25)
+                    except Exception as wait_exc:
+                        self._cleanup_error("docker_rm_process_wait", wait_exc)
             present = await self._container_exists()
             if present is False:
                 return True

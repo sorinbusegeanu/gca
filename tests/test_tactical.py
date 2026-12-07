@@ -315,7 +315,7 @@ def test_tactical_overview_and_crops_keep_full_viewport_coordinates_and_scale_de
     assert "full-frame region" in views[1][0]
 
 
-def test_tactical_health_check_requires_the_configured_served_model():
+def test_tactical_health_check_requires_the_configured_served_model(caplog):
     class Response:
         status_code = 200
         def __init__(self, model_id): self.model_id = model_id
@@ -324,9 +324,25 @@ def test_tactical_health_check_requires_the_configured_served_model():
     client = TacticalHTTPClient(TacticalConfig(enabled=True, model="Qwen/Qwen3.5-0.8B"))
     client._session.get = lambda *args, **kwargs: Response("other/model")
     assert not client.health_check()
+    assert "expected model" in client.last_health_error
     client._session.get = lambda *args, **kwargs: Response("Qwen/Qwen3.5-0.8B")
     assert client.health_check()
+    assert client.last_health_error is None
+    client._session.get = lambda *args, **kwargs: (_ for _ in ()).throw(ConnectionError("offline endpoint"))
+    assert not client.health_check()
+    assert "offline endpoint" in client.last_health_error
+    assert "Tactical endpoint health check failed" in caplog.text
     client.close()
+
+
+def test_tactical_event_sink_failure_is_counted_and_logged(caplog):
+    worker = TacticalWorker(TacticalConfig(enabled=True))
+    worker.event_sink = lambda *_args: (_ for _ in ()).throw(RuntimeError("trace sink failed"))
+    worker._emit_event("tactical.request", {"request_id": "r1"})
+    assert worker.metrics["event_sink_errors"] == 1
+    assert worker.metrics["last_event_sink_error"] == "RuntimeError: trace sink failed"
+    assert "Tactical event sink failed" in caplog.text
+    asyncio.run(worker.close())
 
 
 @pytest.mark.parametrize("text, count, expected", [
@@ -641,6 +657,31 @@ def test_worker_failure_keeps_cpu_path_unblocked_and_episode_reset_isolated():
         assert worker.metrics["submitted"] == 1
         await worker.close()
     asyncio.run(scenario())
+
+
+def test_tactical_timeout_surfaces_late_http_failure(caplog):
+    import logging
+    import time
+
+    class SlowFailClient(_FakeClient):
+        def request(self, **_kwargs):
+            time.sleep(0.3)
+            raise RuntimeError("late tactical transport failure")
+
+    async def scenario():
+        client = SlowFailClient()
+        client.health_check = lambda timeout_s=1.0: True
+        worker = TacticalWorker(TacticalConfig(enabled=True, timeout_s=0.005), client)
+        worker.submit(_observation(), objective="survive", candidates=(
+            ("left", {"action": "press_key", "key": "ArrowLeft"}),))
+        await worker._task
+        assert worker.metrics["errors"] == 1
+        await worker.close()
+
+    with caplog.at_level(logging.ERROR, logger="harnesses.tactical"):
+        asyncio.run(scenario())
+    assert "failed while draining after timeout" in caplog.text
+    assert "late tactical transport failure" in caplog.text
 
 
 def test_tactical_disabled_worker_never_sends_requests():

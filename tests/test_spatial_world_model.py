@@ -326,3 +326,25 @@ def test_spatial_updates_run_off_decision_thread_and_coalesce_to_latest_frame(mo
     finally:
         release.set()
         worker.close()
+
+
+def test_spatial_worker_surfaces_pending_update_failure_during_reset(monkeypatch, caplog):
+    model = SpatialWorldModel()
+    worker = SpatialUpdateWorker(model)
+    failed = threading.Event()
+
+    def broken_update(*_args, **_kwargs):
+        failed.set()
+        raise RuntimeError("spatial fixture failure")
+
+    monkeypatch.setattr(model, "update_frame", broken_update)
+    try:
+        worker.submit(Image.new("RGB", (16, 16)), observation_id="bad",
+            episode_id="ep", scene_id="scene", timestamp_s=1.0)
+        assert failed.wait(1)
+        worker.reset(episode_id="next")
+        assert worker.errors == 1
+        assert worker.last_error == "RuntimeError: spatial fixture failure"
+        assert "spatial fixture failure" in caplog.text
+    finally:
+        worker.close()

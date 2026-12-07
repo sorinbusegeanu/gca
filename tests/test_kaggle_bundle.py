@@ -117,6 +117,12 @@ def test_kaggle_bundle_keeps_official_runner_playwright_and_adds_specialist_scip
     assert not any(item.lower().startswith("playwright==") for item in requirements)
 
 
+def test_unity_asset_reader_dependency_is_declared_as_an_installable_extra():
+    import tomllib
+    metadata = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert metadata["project"]["optional-dependencies"]["unity-assets"] == ["UnityPy==1.25.4"]
+
+
 def test_deployment_config_routes_submission_and_shares_model_endpoint():
     from gca.gga_benchmark import _version_execution_profile
 

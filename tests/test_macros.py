@@ -157,6 +157,35 @@ def test_macro_executor_enforces_wall_clock_horizon_and_releases_inputs() -> Non
     asyncio.run(run())
 
 
+def test_macro_action_failure_is_reported_as_failed_and_releases_inputs(caplog):
+    class Authority:
+        def __init__(self):
+            self.released = 0
+
+        async def execute_actions(self, _actions):
+            raise AssertionError("custom execute_step expected")
+
+        async def release_all_inputs(self):
+            self.released += 1
+
+    async def run():
+        authority = Authority()
+        runner = MacroExecutor(authority)
+
+        async def fail_step(_action):
+            raise RuntimeError("macro dispatch fixture failure")
+
+        with pytest.raises(RuntimeError, match="macro dispatch fixture failure"):
+            await runner.run(compile_action_program("tap ArrowLeft"), execute_step=fail_step)
+        assert runner.termination_reason == "execution_failed"
+        assert runner.failure_reason == "RuntimeError: macro dispatch fixture failure"
+        assert authority.released == 1
+        assert not runner.active
+
+    asyncio.run(run())
+    assert "Macro execution failed" in caplog.text
+
+
 def test_strategy_proposal_uses_actual_monotonic_age_and_scene_id() -> None:
     request = StrategicRequest(
         "r", "episode", "episode:0", 10.0, 100.0, "reach target", source_scene_id="episode:0",

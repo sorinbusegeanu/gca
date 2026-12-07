@@ -6,6 +6,7 @@ import atexit
 import asyncio
 import contextlib
 import json
+import logging
 import math
 import os
 import re
@@ -36,6 +37,7 @@ _RESTART_CODES = frozenset({"reload", "relaunch"})
 _PHYSICAL_TOOLS = frozenset({"click", "move", "drag", "scroll", "press_key",
                               "hold_keys", "key_down", "key_up", "sequence"})
 _HARNESS_CLEANUP_TIMEOUT_S = 30.0
+LOGGER = logging.getLogger(__name__)
 
 
 class _AsyncLoop:
@@ -53,7 +55,11 @@ class _AsyncLoop:
         for task in pending:
             task.cancel()
         if pending:
-            self.loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            results = self.loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            for task, result in zip(pending, results):
+                if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                    LOGGER.error("Background GCA task failed during loop shutdown (%s)",
+                                 task.get_name(), exc_info=(type(result), result, result.__traceback__))
         self.loop.close()
 
     def submit(self, coroutine) -> Future:
@@ -752,11 +758,13 @@ class GGAAgentAdapter:
         self.current_game_id: str | None = None
         self._scene_generation = 0
         self._active_specialist: Any | None = None
+        self._pending_specialist_error: Exception | None = None
         self._gca_activated = False
         self._prepared = False
         self._active_program: dict[str, Any] | None = None
         self._closed = False
         self._trace = None
+        self._trace_error: str | None = None
         self._executor_shutdown_verified = False
         self._run_id = os.environ.get("GCA_GGA_RUN_ID", "local")
         self._trace_root = Path(os.environ.get("GCA_GGA_TRACE_ROOT", self.screenshot_root / "traces"))
@@ -768,6 +776,21 @@ class GGAAgentAdapter:
         meta = {"source": "gca", "reason": reason} if reason else {}
         return self.runtime.protocol.Action("skip", {}, meta)
 
+    def _report_runtime_failure(self, stage: str, exc: BaseException, *,
+                                fallback: str | None = None) -> None:
+        detail = {"stage": stage, "error_type": type(exc).__name__, "error": str(exc)}
+        if fallback:
+            detail["fallback"] = fallback
+        LOGGER.error("GCA runtime failure at %s: %s: %s%s", stage,
+                     type(exc).__name__, exc,
+                     f"; fallback: {fallback}" if fallback else "",
+                     exc_info=(type(exc), exc, exc.__traceback__))
+        if self._trace is not None:
+            try:
+                self._trace.emit("runtime.failure", detail, critical=True)
+            except Exception:
+                LOGGER.exception("Could not persist GCA runtime failure event for %s", stage)
+
     def _new_episode(self, obs: Any, game_id: str) -> None:
         previous_future, previous_kind = self._pending_future, self._pending_kind
         had_prior_episode = self.episode_id is not None
@@ -778,8 +801,14 @@ class GGAAgentAdapter:
         self._scene_generation = 0
         self._previous_execution = None
         self._active_specialist = None
+        self._pending_specialist_error = None
         if self.routing_mode == "submission" and game_id in self.specialist_factories:
-            self._active_specialist = self.specialist_factories[game_id]()
+            try:
+                self._active_specialist = self.specialist_factories[game_id]()
+            except Exception as exc:
+                # A missing specialist dependency must be visible even when the
+                # general GCA runtime successfully takes over this episode.
+                self._pending_specialist_error = exc
         context = None
         if self._active_specialist is None:
             context = _build_context(obs, episode_id=self.episode_id, runtime=self.runtime,
@@ -803,6 +832,10 @@ class GGAAgentAdapter:
             self._executor_shutdown_verified = had_prior_episode
             self._close_trace()
         self._open_trace(game_id)
+        if self._pending_specialist_error is not None:
+            self._report_runtime_failure(f"specialist_initialization:{game_id}",
+                self._pending_specialist_error, fallback="activate general GCA harness")
+            self._pending_specialist_error = None
         if context is not None:
             self._pending_future = self.loop.submit(self._activate_episode(context))
             self._pending_kind = "activate"
@@ -815,10 +848,11 @@ class GGAAgentAdapter:
                 await asyncio.wrap_future(previous_future)
                 if previous_kind == "activate":
                     self._gca_activated = True
-            except Exception:
+            except Exception as exc:
                 # A failed stale decision/activation must not block cleanup and
                 # activation for the next official episode.
-                pass
+                self._report_runtime_failure("episode_transition_previous_operation", exc,
+                    fallback=f"continue episode transition after failed {previous_kind or 'operation'}")
         if self._gca_activated:
             await self._finish_episode()
             self._gca_activated = False
@@ -828,6 +862,10 @@ class GGAAgentAdapter:
             self._executor_shutdown_verified = True
             self._close_trace()
         self._open_trace(game_id)
+        if self._pending_specialist_error is not None:
+            self._report_runtime_failure(f"specialist_initialization:{game_id}",
+                self._pending_specialist_error, fallback="activate general GCA harness")
+            self._pending_specialist_error = None
         if context is not None:
             await self._activate_episode(context)
             self._gca_activated = True
@@ -869,8 +907,12 @@ class GGAAgentAdapter:
             self._trace.emit("episode.started", {"routing_mode": self.routing_mode,
                 "runtime": self.runtime.identity}, critical=True)
             self._last_metrics_snapshot_elapsed = float("-inf")
-        except Exception:
+            self._trace_error = None
+        except Exception as exc:
             self._trace = None
+            self._trace_error = f"{type(exc).__name__}: {exc}"
+            self._report_runtime_failure(f"trace_initialization:{game_id}", exc,
+                                         fallback="continue gameplay without trace")
 
     def _selected_screenshot(self, observation: HarnessObservation, elapsed_s: float) -> str | None:
         if elapsed_s - self._selected_screenshot_elapsed < 5.0:
@@ -883,6 +925,7 @@ class GGAAgentAdapter:
             target.write_bytes(Path(observation.screenshot_path).read_bytes())
             return str(target.relative_to(self._trace_root))
         except OSError:
+            LOGGER.exception("Unable to retain selected screenshot for game %s", self.current_game_id)
             return None
 
     def _trace_observation(self, observation: HarnessObservation, screenshot_ref: str | None) -> None:
@@ -988,10 +1031,13 @@ class GGAAgentAdapter:
                 execution.get("candidate_id") == tactical_selection.get("candidate_id")):
             record_dispatch = getattr(self.harness, "record_tactical_dispatch", None)
             if record_dispatch is not None:
-                with contextlib.suppress(Exception):
+                try:
                     record_dispatch({**dict(tactical_selection),
                         "execution_id": execution.get("execution_id"),
                         "trial_id": execution.get("candidate_trial_id")})
+                except Exception as exc:
+                    self._report_runtime_failure("tactical_dispatch_attribution", exc,
+                        fallback="continue without tactical outcome attribution")
         if accepted and execution.get("candidate_id") and execution.get("candidate_trial_id"):
             explorer = getattr(self.harness, "explorer", self.harness)
             confirm = getattr(explorer, "confirm_physical_dispatch", None)
@@ -1004,11 +1050,14 @@ class GGAAgentAdapter:
                 expected_buttons = {button.casefold() for button in _action_buttons(action)}
                 program_continues = bool(getattr(obs, "program_left_s", 0.0) and
                                          self._active_program is not None)
-                with contextlib.suppress(Exception):
+                try:
                     confirm(execution["candidate_id"], execution["candidate_trial_id"],
                             timestamp, continuing_held_input=(program_continues or
                                 bool(held_keys & expected_keys) or
                                 bool(held_buttons & expected_buttons)))
+                except Exception as exc:
+                    self._report_runtime_failure("cpu_dispatch_attribution", exc,
+                        fallback="continue gameplay without candidate dispatch confirmation")
         active_program = self._active_program
         if active_program is not None:
             replaced = last.get("replaced")
@@ -1311,7 +1360,8 @@ class GGAAgentAdapter:
                         correlations={"observation_id": self._previous_execution["observation_id"]})
                 return action
             except Exception as exc:
-                print(f"starter specialist failed for {game_id}: {type(exc).__name__}: {exc}")
+                self._report_runtime_failure(f"specialist_execution:{game_id}", exc,
+                    fallback="activate general GCA harness")
                 self._active_specialist = None
                 context = _build_context(obs, episode_id=str(self.episode_id),
                                          runtime=self.runtime, tools=tools)
@@ -1343,6 +1393,7 @@ class GGAAgentAdapter:
                     correlations={"observation_id": observation.observation_id})
             return self._skip("gca_decision_budget_exhausted")
         except Exception as exc:
+            self._report_runtime_failure("gca_decision", exc, fallback="return skip action")
             return self._skip(f"GCA decision failed: {type(exc).__name__}: {exc}")
         latency = time.monotonic() - started
         self._emit_decision_timing(observation_id=observation.observation_id,
@@ -1358,13 +1409,19 @@ class GGAAgentAdapter:
             decision = getattr(proposal, "decision", proposal)
             fallback = list(getattr(getattr(decision, "plan", None), "actions", ()) or ())
             if actions == fallback or not fallback:
+                self._report_runtime_failure("action_dispatch", exc,
+                    fallback="return skip action because no CPU action was available")
                 return self._skip(f"GCA action rejected: {type(exc).__name__}: {exc}")
             try:
                 action, execution = self._tool_action(fallback,
                     observation=observation, proposal=proposal, mode="cpu",
                     macro_proposal=None, tools=tools)
             except Exception as fallback_exc:
+                self._report_runtime_failure("action_dispatch_cpu_fallback", fallback_exc,
+                    fallback="return skip action after both selected and CPU actions failed")
                 return self._skip(f"macro and CPU action rejected: {type(fallback_exc).__name__}: {fallback_exc}")
+            self._report_runtime_failure("action_dispatch", exc,
+                fallback="execute preselected CPU action in the same decision interval")
             execution["fallback_reason"] = f"{type(exc).__name__}: {exc}"
         self._previous_execution = execution
         if self._trace is not None:
@@ -1388,8 +1445,15 @@ class GGAAgentAdapter:
             return
         self._closed = True
         if self._pending_future is not None:
-            with contextlib.suppress(Exception):
+            try:
                 self._pending_future.result(timeout=1.0)
+            except FutureTimeout as exc:
+                self._report_runtime_failure("pending_operation_shutdown", exc,
+                    fallback="cancel and close adapter with bounded wait")
+                self._pending_future.cancel()
+            except Exception as exc:
+                self._report_runtime_failure("pending_operation_shutdown", exc,
+                    fallback="continue adapter shutdown")
             self._pending_future = None
             self._pending_kind = None
         if self._gca_activated:

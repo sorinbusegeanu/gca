@@ -11,6 +11,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 import copy
 import heapq
 import itertools
+import logging
 import math
 import threading
 from collections import deque
@@ -18,11 +19,15 @@ from typing import Any, Iterable, Mapping
 
 from PIL import Image, ImageChops, ImageStat
 
+LOGGER = logging.getLogger(__name__)
+
 try:  # Optional acceleration; the PIL path keeps the core portable.
     import cv2  # type: ignore
     import numpy as np  # type: ignore
 except ImportError:  # pragma: no cover - exercised in minimal installs
     cv2 = np = None
+    LOGGER.warning("OpenCV/NumPy spatial fast path unavailable; using the PIL fallback",
+                   exc_info=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -935,7 +940,8 @@ class SpatialUpdateWorker:
             try:
                 future.result()
             except Exception:
-                pass
+                with self._lock:
+                    self._harvest_locked()
         with self._lock:
             self._future = None
             self._latest = None
@@ -982,6 +988,7 @@ class SpatialUpdateWorker:
         except Exception as exc:
             self.errors += 1
             self.last_error = f"{type(exc).__name__}: {exc}"
+            LOGGER.error("Background spatial update failed: %s", self.last_error, exc_info=True)
             result = None
         self._future = None
         if result is not None:
@@ -1022,7 +1029,8 @@ class SpatialUpdateWorker:
                 try:
                     future.result()
                 except Exception:
-                    pass
+                    with self._lock:
+                        self._harvest_locked()
             self.poll()
 
     def close(self) -> None:
@@ -1034,7 +1042,8 @@ class SpatialUpdateWorker:
             try:
                 future.result()
             except Exception:
-                pass
+                with self._lock:
+                    self._harvest_locked()
         self._executor.shutdown(wait=True, cancel_futures=True)
 
 

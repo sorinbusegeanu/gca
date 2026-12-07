@@ -377,6 +377,93 @@ def test_adapter_trace_records_official_input_teardown(tmp_path, monkeypatch):
     adapter.close()
 
 
+def test_adapter_reports_trace_initialization_failure_without_crashing_agent(tmp_path, monkeypatch, caplog):
+    import logging
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=SimpleNamespace(metrics={}))
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("block trace creation")
+    adapter._trace_root = blocker
+
+    with caplog.at_level(logging.ERROR, logger="agents.gga_adapter"):
+        adapter._open_trace("game")
+
+    assert adapter._trace is None
+    assert adapter._trace_error is not None
+    assert "NotADirectoryError" in adapter._trace_error
+    assert "trace_initialization:game" in caplog.text
+    adapter.close()
+
+
+def test_adapter_reports_pending_future_failure_during_close(tmp_path, monkeypatch, caplog):
+    import logging
+    from concurrent.futures import Future
+
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=SimpleNamespace(metrics={}))
+    failed = Future()
+    failed.set_exception(RuntimeError("pending episode fixture failure"))
+    adapter._pending_future = failed
+    adapter._pending_kind = "activate"
+
+    with caplog.at_level(logging.ERROR, logger="agents.gga_adapter"):
+        adapter.close()
+
+    assert "pending_operation_shutdown" in caplog.text
+    assert "pending episode fixture failure" in caplog.text
+
+
+def test_async_loop_reports_task_failure_during_shutdown(caplog):
+    import logging
+    import threading
+    from agents.gga_adapter import _AsyncLoop
+
+    loop = _AsyncLoop()
+    started = threading.Event()
+
+    async def fails_during_cancel():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise RuntimeError("background shutdown fixture failure")
+
+    loop.submit(fails_during_cancel())
+    assert started.wait(1)
+    with caplog.at_level(logging.ERROR, logger="agents.gga_adapter"):
+        loop.close()
+    assert "Background GCA task failed during loop shutdown" in caplog.text
+    assert "background shutdown fixture failure" in caplog.text
+
+
+def test_starter_specialist_lazy_imports_resolve_all_transitive_dependencies():
+    from agents.gga_starter_specialists import factory
+
+    for name in ("ArcadeTracker", "BlarglikeController", "CaveBuilder", "OffLineController"):
+        assert callable(factory(name))
+
+
+def test_client_serializer_logs_errors_when_falling_back_to_object_dict(caplog):
+    import logging
+    from agents.client import CUAClient
+
+    class BrokenSerializer:
+        def model_dump(self):
+            raise RuntimeError("model_dump fixture failure")
+
+        def to_dict(self):
+            raise ValueError("to_dict fixture failure")
+
+    with caplog.at_level(logging.WARNING, logger="agents.client"):
+        result = CUAClient._plain(BrokenSerializer())
+    assert result == {}
+    assert "trying the next representation" in caplog.text
+    assert "model_dump fixture failure" in caplog.text
+    assert "to_dict fixture failure" in caplog.text
+
+
 def test_agent_sigterm_terminalizes_pending_requests_before_trace_flush():
     import signal
     from agents.gga_adapter import Agent

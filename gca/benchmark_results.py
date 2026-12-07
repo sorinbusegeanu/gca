@@ -94,6 +94,8 @@ def format_gga_result_row(version: str, results: dict[str, Any]) -> str:
         if config.get("agent") == "hybrid"
         else f"{config.get('model', 'N/A')} / {config.get('reasoning_effort', 'N/A')}"
     )
+    if config.get("routing_mode") == "submission":
+        model += " (submission routing)"
 
     def latency(label: str, multiplier: float = 1.0, digits: int = 3) -> str:
         summary = metrics["latency_s"][label]

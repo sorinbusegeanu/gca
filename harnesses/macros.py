@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ast
 import json
+import logging
 import math
 import re
 import shlex
@@ -13,6 +14,8 @@ from typing import Any, Awaitable, Callable, Literal, Protocol, TypeAlias, Typed
 
 from .actions import (CompiledActionProgram, PLAYWRIGHT_KEYS, TAP_DURATION_S,
                       normalize_key, validate_competition_actions)
+
+LOGGER = logging.getLogger(__name__)
 
 
 MAX_MACRO_HORIZON_S = 5.0
@@ -464,6 +467,7 @@ class MacroExecutor:
         self.terminated_at_monotonic_s: float | None = None
         self.termination_reason: str | None = None
         self.completed_action_count = 0
+        self.failure_reason: str | None = None
 
     async def run(
         self,
@@ -478,6 +482,7 @@ class MacroExecutor:
         self.terminated_at_monotonic_s = None
         self.termination_reason = None
         self.completed_action_count = 0
+        self.failure_reason = None
         self._task = asyncio.current_task()
         try:
             budget = asyncio.timeout(self.max_horizon_s)
@@ -498,6 +503,14 @@ class MacroExecutor:
                 # next 200 ms observation boundary collected the task result.
                 self.horizon_reached = True
                 self.termination_reason = "horizon_reached"
+        except asyncio.CancelledError:
+            self.termination_reason = "interrupted"
+            raise
+        except Exception as exc:
+            self.termination_reason = "execution_failed"
+            self.failure_reason = f"{type(exc).__name__}: {exc}"
+            LOGGER.error("Macro execution failed: %s", self.failure_reason, exc_info=True)
+            raise
         finally:
             try:
                 await self.authority.release_all_inputs()
@@ -514,8 +527,13 @@ class MacroExecutor:
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, Exception):
+            except asyncio.CancelledError:
                 pass
+            except Exception as exc:
+                if self.failure_reason is None:
+                    self.failure_reason = f"{type(exc).__name__}: {exc}"
+                    LOGGER.error("Macro task failed while being interrupted: %s",
+                                 self.failure_reason, exc_info=True)
         await self.authority.release_all_inputs()
 
 

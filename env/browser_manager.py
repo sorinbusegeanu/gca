@@ -1165,7 +1165,8 @@ class BrowserGameManager:
                 options["seed"] = self.config.random_seed
             await self.page.evaluate(INIT_GAME_API_SCRIPT, options)
         except Exception as exc:  # noqa: BLE001
-            LOGGER.debug("gameAPI init failed: %s", exc)
+            LOGGER.warning("gameAPI initialization failed; evaluator-state helpers may be unavailable: %s",
+                           exc, exc_info=True)
 
     async def _maybe_configure_unity_profile(self) -> None:
         if not self.page or self.config.unity_profile is None:
@@ -1217,7 +1218,8 @@ class BrowserGameManager:
         try:
             state = await self.page.evaluate(GET_GAME_STATE_SCRIPT)
         except Exception as exc:  # noqa: BLE001
-            LOGGER.debug("Failed to read game state from gameAPI: %s", exc)
+            LOGGER.warning("Failed to read game state from gameAPI; returning unavailable state: %s",
+                           exc, exc_info=True)
             return None
         return state if isinstance(state, dict) else None
 
@@ -1297,7 +1299,7 @@ class BrowserGameManager:
             LOGGER.debug("Pause: %s", result)
             return result if isinstance(result, dict) else None
         except Exception as exc:  # noqa: BLE001
-            LOGGER.debug("Pause hook failed: %s", exc)
+            LOGGER.warning("Game pause hook failed: %s", exc, exc_info=True)
             return None
 
     async def resume_game(self) -> dict[str, object] | None:
@@ -1309,7 +1311,7 @@ class BrowserGameManager:
             LOGGER.debug("Resume: %s", result)
             return result if isinstance(result, dict) else None
         except Exception as exc:  # noqa: BLE001
-            LOGGER.debug("Resume hook failed: %s", exc)
+            LOGGER.warning("Game resume hook failed: %s", exc, exc_info=True)
             return None
 
     async def close(self) -> None:

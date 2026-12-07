@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from collections.abc import Callable
 from collections import deque
 from dataclasses import replace
@@ -25,6 +26,8 @@ from tools.trajectory_recorder.recorder import TrajectoryRecorder, RecordingConf
 from tools.trace import TraceWriter
 from tools.trace.writer import redact_multimodal_request
 from tools.trace.render import render_episode
+
+LOGGER = logging.getLogger(__name__)
 
 
 InferenceMode = Literal["realtime", "paused"]
@@ -105,7 +108,8 @@ class AutomatedTrajectoryRecorder(TrajectoryRecorder):
                 try:
                     render_episode(self.episode_dir)
                 except Exception:
-                    pass
+                    LOGGER.warning("Episode rendering failed for %s; trace metrics are preserved",
+                                   self.episode_dir, exc_info=True)
 
     def _write_executed_input(self, event: dict[str, Any]) -> None:
         if (event.get("event") in {"keydown", "mousedown"} and

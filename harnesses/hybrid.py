@@ -2962,6 +2962,13 @@ class HybridHarness:
                     field="previous_objective_model",
                     text="Previously validated objective model: " + json.dumps(
                         current_model, ensure_ascii=False, separators=(",", ":"))))
+            if self.metrics.get("objective_validation_errors"):
+                entries.append(ContextEntry(type="text", role="user", field="objective_retry_feedback",
+                    text="Objective initialization retry feedback: " + json.dumps({
+                        "previous_validation_failures": list(
+                            self.metrics.get("objective_validation_errors", ())[-3:]),
+                        "retry_instruction": "Correct every listed validation error. Screenshot claims must cite the current observation ID; public instruction claims cite public_instruction."},
+                        ensure_ascii=False, separators=(",", ":"))))
             # Initialization needs public rules, the current screen and legal
             # actions. Historical frames and the growing action/effect ledger
             # delay the first objective response without adding initial evidence.
@@ -2982,8 +2989,9 @@ class HybridHarness:
                     newer_small = newer.convert("L").resize((16, 16))
                     pixel_distance = sum(ImageStat.Stat(ImageChops.difference(
                         older_small, newer_small)).mean) / 255.0
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as exc:
+                logger.warning("Could not compare prior/current coaching frames; omitting temporal cue: %s",
+                               exc, exc_info=True)
             previous_is_relevant = (
                 self.temporal_memory.hash_distance(current_hash, previous_hash) >= 0.08 or
                 pixel_distance >= 0.05 or
@@ -3013,8 +3021,9 @@ class HybridHarness:
                     old_differences = sorted(difference_dir.glob("*.png"), key=lambda path: path.stat().st_mtime)
                     for stale in old_differences[:-8]:
                         stale.unlink(missing_ok=True)
-                except (OSError, ValueError):
-                    pass
+                except (OSError, ValueError) as exc:
+                    logger.warning("Could not build strategic visual-difference image; omitting it: %s",
+                                   exc, exc_info=True)
         effects = self.temporal_memory.summary(limit=20).get("effects", [])
         action_rows = [{"actions": effect.get("actions", []),
             "observed_effect": effect.get("assessment"), "visual_change": effect.get("visual_change"),
@@ -3129,13 +3138,6 @@ class HybridHarness:
                     "indicators": [asdict(item) for item in self.objective_reward_engine.indicators.values()],
                     **retry_evidence,
                     "retry_instruction": "Correct prior schema/evidence errors; do not repeat an invalid indicator definition."},
-                    ensure_ascii=False, separators=(",", ":"))))
-        if request_type == "objective_understanding":
-            entries.append(ContextEntry(type="text", role="user", field="objective_retry_feedback",
-                text="Objective initialization retry feedback: " + json.dumps({
-                    "previous_validation_failures": list(
-                        self.metrics.get("objective_validation_errors", ())[-3:]),
-                    "retry_instruction": "Correct every listed validation error. Screenshot claims must cite the current observation ID; public instruction claims cite public_instruction."},
                     ensure_ascii=False, separators=(",", ":"))))
         if request_type == "entity_discovery":
             evidence = self._current_entity_evidence()
@@ -3293,11 +3295,18 @@ class HybridHarness:
             if not self._task.done():
                 await self.cancel(self._task_request_id or "")
             else:
-                with contextlib.suppress(asyncio.CancelledError, Exception):
+                try:
                     pending = self._task.result()
                     if (pending.generated_runtime is not None and
                             pending.generated_runtime is not self._active_generated_runtime):
                         await self._close_generated_runtime(pending.generated_runtime, "episode_reactivated_before_activation")
+                except asyncio.CancelledError:
+                    pass  # Cancellation is the normal terminal state for replaced work.
+                except Exception as exc:
+                    logger.error("Background strategic task failed before episode activation: %s: %s",
+                                 type(exc).__name__, exc, exc_info=True)
+                    self.metrics.setdefault("background_task_failures", []).append({
+                        "stage": "episode_reactivation", "error": f"{type(exc).__name__}: {exc}"})
         if self._proposal is not None and self._proposal.generated_runtime is not None and (
                 self._proposal.generated_runtime is not self._active_generated_runtime):
             await self._close_generated_runtime(self._proposal.generated_runtime, "episode_reactivated_before_activation")
@@ -10996,7 +11005,15 @@ class HybridHarness:
         _, runtime, _, task = pending
         if not task.done():
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            results = await asyncio.gather(task, return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                    logger.error("Controller activation task failed during cancellation: %s: %s",
+                                 type(result).__name__, result,
+                                 exc_info=(type(result), result, result.__traceback__))
+                    self.metrics.setdefault("background_task_failures", []).append({
+                        "stage": "controller_activation_cancel",
+                        "error": f"{type(result).__name__}: {result}"})
         await self._close_generated_runtime(runtime, reason)
 
     async def _queue_controller_replacement(
@@ -11102,7 +11119,12 @@ class HybridHarness:
                 if still_pending:
                     for task in still_pending:
                         task.cancel()
-                    await asyncio.gather(*still_pending, return_exceptions=True)
+                    results = await asyncio.gather(*still_pending, return_exceptions=True)
+                    for task, result in zip(still_pending, results):
+                        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                            logger.error("Controller cleanup task failed after cancellation (%s): %s: %s",
+                                         task.get_name(), type(result).__name__, result,
+                                         exc_info=(type(result), result, result.__traceback__))
         for runtime in runtimes:
             status = getattr(runtime, "cleanup_status", "not_started")
             errors = list(getattr(runtime, "cleanup_errors", ()))

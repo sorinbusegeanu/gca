@@ -105,7 +105,11 @@ class CUAClient:
                 if callable(method):
                     try:
                         return cls._plain(method(), active)
-                    except Exception:
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning(
+                            "Could not serialize %s using %s; trying the next representation: %s: %s",
+                            type(value).__name__, method_name, type(exc).__name__, exc,
+                            exc_info=True)
                         pass
             raw_dict = getattr(value, "__dict__", None)
             if isinstance(raw_dict, dict):

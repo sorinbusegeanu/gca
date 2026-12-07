@@ -11,6 +11,7 @@ import atexit
 import base64
 import contextlib
 import json
+import logging
 import math
 from collections import deque
 from dataclasses import dataclass, replace
@@ -28,6 +29,8 @@ from pathlib import Path
 import requests
 from PIL import Image
 from harnesses.actions import validate_competition_actions
+
+LOGGER = logging.getLogger(__name__)
 
 
 TACTICAL_SYSTEM_PROMPT = (
@@ -413,6 +416,7 @@ class TacticalHTTPClient:
         self.config = config
         self._session = requests.Session()
         self._post_override = post
+        self.last_health_error: str | None = None
 
     def request(self, *, text: str, image_data_url: str | None = None,
                 image_views: tuple[tuple[str, str], ...] = (),
@@ -465,14 +469,28 @@ class TacticalHTTPClient:
             response = self._session.get(self.config.endpoint.rstrip("/") + "/models",
                                          timeout=timeout_s)
             if not 200 <= int(response.status_code) < 300:
+                self._report_health_error(f"HTTP {response.status_code}")
                 return False
             data = response.json()
             rows = data.get("data", []) if isinstance(data, dict) else []
             served = {str(row.get("id", "")) for row in rows if isinstance(row, dict)}
             expected = self.config.model.casefold().rstrip("/")
-            return any(model.casefold().rstrip("/") == expected for model in served)
-        except Exception:
+            if not any(model.casefold().rstrip("/") == expected for model in served):
+                self._report_health_error(
+                    f"expected model {self.config.model!r} not served; found {sorted(served)}")
+                return False
+            self.last_health_error = None
+            return True
+        except Exception as exc:
+            self._report_health_error(f"{type(exc).__name__}: {exc}")
             return False
+
+    def _report_health_error(self, reason: str) -> None:
+        if reason == self.last_health_error:
+            return
+        self.last_health_error = reason
+        LOGGER.warning("Tactical endpoint health check failed for %s: %s",
+                       self.config.endpoint, reason)
 
     def close(self) -> None:
         self._session.close()
@@ -504,13 +522,18 @@ class TacticalServerManager:
         self.process: Any | None = None
         self.log_handle: Any | None = None
         self.ownership = "not_started"
+        self.last_probe_error: str | None = None
         self._exit_callback = self._terminate_on_exit
         atexit.register(self._exit_callback)
 
     def _terminate_on_exit(self) -> None:
         if self.process is not None and getattr(self.process, "returncode", None) is None:
-            with contextlib.suppress(Exception):
+            try:
                 self.process.kill()
+            except ProcessLookupError:
+                pass
+            except Exception:
+                LOGGER.exception("Failed to terminate tactical server during process exit")
 
     def _probe(self, endpoint: str) -> bool:
         try:
@@ -527,8 +550,15 @@ class TacticalServerManager:
             served = {str(row.get("id", "")).casefold().rstrip("/")
                       for row in rows if isinstance(row, dict)}
             return self.expected_model.casefold().rstrip("/") in served
-        except Exception:
+        except Exception as exc:
+            self._report_probe_error(f"{type(exc).__name__}: {exc}")
             return False
+
+    def _report_probe_error(self, reason: str) -> None:
+        if reason == self.last_probe_error:
+            return
+        self.last_probe_error = reason
+        LOGGER.warning("Tactical server probe failed for %s: %s", self.endpoint, reason)
 
     async def ensure_ready(self) -> str:
         if await asyncio.to_thread(self._probe, self.endpoint):
@@ -572,8 +602,12 @@ class TacticalServerManager:
         raise TimeoutError(f"tactical SGLang server did not become ready in {self.startup_timeout_s:g}s")
 
     async def close(self) -> None:
-        with contextlib.suppress(Exception):
+        try:
             atexit.unregister(self._exit_callback)
+        except ValueError:
+            pass  # The callback was already unregistered by an earlier close.
+        except Exception:
+            LOGGER.exception("Could not unregister tactical server exit cleanup callback")
         process, self.process = self.process, None
         if process is not None and getattr(process, "returncode", None) is None:
             process.terminate()
@@ -603,6 +637,7 @@ class TacticalWorker:
             "cpu_agreement": 0, "accepted": 0, "selected": 0, "dispatched": 0, "events": [],
             "recommendation_event_count": 0, "selection_event_count": 0,
             "dispatch_event_count": 0,
+            "event_sink_errors": 0, "last_event_sink_error": None,
         }
         self._task: asyncio.Task | None = None
         self._latest_pending: tuple[Any, ...] | None = None
@@ -616,14 +651,21 @@ class TacticalWorker:
         self._recorded_request_ids: set[str] = set()
         self._recorded_response_ids: set[str] = set()
         self.event_sink: Callable[[str, dict[str, Any]], Any] | None = None
+        self.metrics["event_sink_errors"] = 0
+        self.metrics["last_event_sink_error"] = None
 
     def _emit_event(self, kind: str, record: dict[str, Any]) -> None:
         if self.event_sink is None:
             return
         try:
             self.event_sink(kind, dict(record))
-        except Exception:
+        except Exception as exc:
             # Instrumentation must not interrupt autonomous CPU gameplay.
+            error = f"{type(exc).__name__}: {exc}"
+            self.metrics["event_sink_errors"] = int(self.metrics.get("event_sink_errors", 0)) + 1
+            self.metrics["last_event_sink_error"] = error
+            LOGGER.error("Tactical event sink failed while emitting %s: %s", kind, error,
+                         exc_info=True)
             return
 
     def set_available(self, available: bool, reason: str | None = None) -> None:
@@ -675,6 +717,7 @@ class TacticalWorker:
             "events": [],
             "recommendation_event_count": 0, "selection_event_count": 0,
             "dispatch_event_count": 0,
+            "event_sink_errors": 0, "last_event_sink_error": None,
         }
 
     def submit(self, observation: Any, *, objective: str, objective_id: str | None = None,
@@ -840,8 +883,12 @@ class TacticalWorker:
                 except TimeoutError:
                     # Keep the one-request invariant until the bounded HTTP call
                     # itself has returned, even though the asyncio wait timed out.
-                    with contextlib.suppress(Exception):
+                    try:
                         await http_task
+                    except Exception as late_exc:
+                        event_record["late_http_error"] = f"{type(late_exc).__name__}: {late_exc}"[:300]
+                        LOGGER.error("Tactical request %s failed while draining after timeout: %s",
+                                     request_id, event_record["late_http_error"], exc_info=True)
                     raise
                 event_record["raw_response"] = str(response)[:4000]
                 parsed = parse_tactical_response(response,
@@ -920,8 +967,14 @@ class TacticalWorker:
                     self._emit_event("tactical.response", event_record)
             except asyncio.CancelledError:
                 if http_task is not None and not http_task.done():
-                    with contextlib.suppress(Exception, asyncio.CancelledError):
+                    try:
                         await asyncio.shield(http_task)
+                    except asyncio.CancelledError:
+                        pass  # The worker cancellation is the expected terminal signal.
+                    except Exception as late_exc:
+                        event_record["late_http_error"] = f"{type(late_exc).__name__}: {late_exc}"[:300]
+                        LOGGER.error("Tactical request %s failed while draining cancelled work: %s",
+                                     request_id, event_record["late_http_error"], exc_info=True)
                 if request_id in self._recorded_request_ids and request_id not in self._recorded_response_ids:
                     self._recorded_response_ids.add(request_id)
                     self._emit_event("tactical.response", {**event_record, "state": "cancelled",
