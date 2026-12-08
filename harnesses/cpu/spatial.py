@@ -658,7 +658,17 @@ class SpatialWorldModel:
                                       for event in causal_dispatches)
                 causal_dispatches = [event for event in causal_dispatches
                     if float(event["input_dispatch_monotonic_s"]) >= latest_dispatch - .03]
-            if prior and track_dt > 0 and (causal_dispatches or held_transition):
+            semantic_role = str(raw.get("semantic_role", "unknown")).casefold()
+            if (semantic_role not in {"unknown", "player", "avatar"}):
+                # Input-motion coincidence can identify a moving collectible or
+                # autonomous threat as the controlled entity. Keep their motion
+                # tracks, but never let known non-player semantics participate
+                # in player identity scoring.
+                self._identity_scores.pop(track_id, None)
+                self._identity_observations.pop(track_id, None)
+                self._identity_delays.pop(track_id, None)
+            if (semantic_role in {"unknown", "player", "avatar"} and prior and
+                    track_dt > 0 and (causal_dispatches or held_transition)):
                 observed = (world[0] - prior[0][0], world[1] - prior[0][1])
                 observed_norm = math.hypot(*observed)
                 commands = [(_key_vector(_event_action(event)), event)
@@ -711,6 +721,14 @@ class SpatialWorldModel:
                         if len(latest_delays) >= 2 else .5, entity.previous_position,
                     entity.estimated_speed_px_s, entity.estimated_acceleration_px_s2,
                     entity.estimated_inertia_s)
+        # A semantic enrichment may change a previously unknown track into a
+        # known resource, threat or other non-player. Clear that stale claim
+        # immediately so navigation cannot continue from the wrong entity.
+        if (self._player_track_id in entity_rows and
+                entity_rows[self._player_track_id].semantic_role.casefold() not in
+                {"unknown", "player", "avatar"}):
+            self._player_track_id = None
+            self._player_last_seen_s = None
         winner = max(self._identity_scores, key=self._identity_scores.get, default=None)
         winner_score = self._identity_scores.get(winner, 0.0) if winner else 0.0
         other_score = max((score for key, score in self._identity_scores.items() if key != winner), default=0.0)

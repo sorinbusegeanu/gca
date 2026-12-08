@@ -30,6 +30,22 @@ from . import staged
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ANALYSIS_MODEL = "gpt-6-luna"
 DEFAULT_ANALYSIS_REASONING = "medium"
+FUNCTIONAL_GROUP_DEFINITIONS = {
+    "G1": {"name": "Objective understanding", "functions": ["F1"],
+        "diagnostic_information": ["initial and validated objective", "timestamped refinements", "revision reasons"]},
+    "G2": {"name": "Game-state understanding", "functions": ["F2", "F3"],
+        "diagnostic_information": ["lifecycle", "player identity and position", "relevant entities and spatial relationships", "update frequency and freshness"]},
+    "G3": {"name": "Behaviour selection", "functions": ["F4", "F5", "F6"],
+        "diagnostic_information": ["selected behaviour and intended effect", "selection rationale and source", "strongest alternative", "visual appropriateness"]},
+    "G4": {"name": "Action execution", "functions": ["F7"],
+        "diagnostic_information": ["executed actions", "persistence", "execution failures", "inactivity periods"]},
+    "G5": {"name": "Objective progress", "functions": ["F8"],
+        "diagnostic_information": ["objective indicators", "measured progress", "attributed behaviour outcomes"]},
+    "G6": {"name": "Learning and adaptation", "functions": ["F9"],
+        "diagnostic_information": ["learned mechanics", "reinforced or rejected behaviours", "resulting decision changes"]},
+}
+FUNCTION_TO_GROUP = {function: group for group, definition in FUNCTIONAL_GROUP_DEFINITIONS.items()
+    for function in definition["functions"]}
 GITHUB_FILE_LIMIT_BYTES = 100 * 1024 * 1024
 PUBLISHED_FILE_CHUNK_BYTES = 90 * 1024 * 1024
 COMPRESS_THRESHOLD_BYTES = 1024 * 1024
@@ -1401,6 +1417,711 @@ def _lifecycle_confirmation_gates_report(report: dict[str, dict[str, Any]]) -> s
     return "\n".join(lines) + "\n"
 
 
+def _functional_score_rationale(candidate: dict[str, Any] | None) -> str | None:
+    """Describe recorded score terms without inferring undocumented intent."""
+    if not isinstance(candidate, dict):
+        return None
+    components = candidate.get("score_components")
+    if not isinstance(components, dict):
+        return None
+    nonzero = [(str(name), value) for name, value in components.items()
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value != 0]
+    nonzero.sort(key=lambda row: (-abs(float(row[1])), row[0]))
+    if not nonzero:
+        return "no nonzero score components recorded"
+    return "recorded score terms: " + ", ".join(
+        f"{name}={float(value):.4g}" for name, value in nonzero[:4])
+
+
+def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], *,
+                            component_trace_windows: list[dict[str, Any]],
+                            objective_reward_pipeline: dict[str, dict[str, Any]],
+                            lifecycle_confirmation_gates: dict[str, dict[str, Any]],
+                            investigation: dict[str, Any] | None = None,
+                            debug: bool = False) -> dict[str, Any]:
+    """Build trace-linked G1-G6 summaries and a compact significant-event timeline."""
+    import copy
+    from collections import Counter, defaultdict
+
+    def payload_of(event):
+        return event.get("payload") if isinstance(event.get("payload"), dict) else {}
+
+    def event_ref(event):
+        return {key: value for key, value in {
+            "event_id": event.get("event_id"), "observation_id":
+                (event.get("correlations") or {}).get("observation_id") or
+                payload_of(event).get("observation_id"),
+            "candidate_id": (event.get("correlations") or {}).get("candidate_id") or
+                payload_of(event).get("candidate_id"),
+            "trial_id": (event.get("correlations") or {}).get("trial_id") or
+                payload_of(event).get("candidate_trial_id") or payload_of(event).get("trial_id"),
+            "execution_id": (event.get("correlations") or {}).get("execution_id") or
+                payload_of(event).get("execution_id"),
+            "request_id": (event.get("correlations") or {}).get("request_id") or
+                payload_of(event).get("request_id"),
+        }.items() if value is not None}
+
+    assessments: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    investigation = investigation or {}
+    for issue in investigation.get("issues", []):
+        for assessment in issue.get("decision_assessments", []):
+            assessments[(str(assessment.get("game_id") or "unknown"),
+                         str(assessment.get("observation_id") or ""))].append(assessment)
+    for assessment in investigation.get("decision_assessments", []):
+        assessments[(str(assessment.get("game_id") or "unknown"),
+                     str(assessment.get("observation_id") or ""))].append(assessment)
+    for window in component_trace_windows:
+        for assessment in window.get("decision_assessments", []):
+            assessments[(str(assessment.get("game_id") or window.get("game_id") or "unknown"),
+                         str(assessment.get("observation_id") or window.get("observation_id") or ""))].append(assessment)
+
+    per_game: dict[str, dict[str, Any]] = {}
+    timeline: list[dict[str, Any]] = []
+    all_events = []
+    for episode_id, episode_events in events_by_episode.items():
+        if not episode_events:
+            continue
+        game = str(next((row.get("game_id") for row in episode_events if row.get("game_id")), "unknown"))
+        per_game.setdefault(game, {"episodes": [], "groups": {
+            group: {"name": definition["name"], "functions": list(definition["functions"]),
+                    "event_count": 0}
+            for group, definition in FUNCTIONAL_GROUP_DEFINITIONS.items()},
+            "evidence_limitations": []})
+        per_game[game]["episodes"].append(episode_id)
+        all_events.extend((game, episode_id, event) for event in episode_events)
+
+    all_events.sort(key=lambda item: (float(item[2].get("elapsed_gameplay_s") or 0),
+                                      int(item[2].get("sequence") or 0)))
+    group_event_counts: dict[str, Counter] = defaultdict(Counter)
+    previous_dispatch: dict[str, tuple[str, float | None]] = {}
+    previous_feedback_signature: dict[str, tuple[str, str, str]] = {}
+    previous_spatial_signature: dict[str, tuple[Any, ...]] = {}
+    for game, episode_id, event in all_events:
+        payload = payload_of(event)
+        kind = str(event.get("event_type") or "")
+        elapsed = event.get("elapsed_gameplay_s")
+        try:
+            elapsed_s = max(0.0, float(elapsed)) if elapsed is not None else None
+        except (TypeError, ValueError):
+            elapsed_s = None
+        obs = str(payload.get("observation_id") or
+                  (event.get("correlations") or {}).get("observation_id") or "")
+        refs = [str(event.get("event_id"))] if event.get("event_id") else []
+        groups: list[str] = []
+        summary = None
+        details: dict[str, Any] = {}
+
+        if kind == "abti.functional_transition":
+            groups.extend(group for group in payload.get("groups", []) if group in FUNCTIONAL_GROUP_DEFINITIONS)
+            summary = "Debug functional transition"
+            details = {"signatures": payload.get("signatures"), "action": payload.get("action"),
+                "lifecycle_state": payload.get("lifecycle_state"),
+                "objective_id": payload.get("objective_id"),
+                "selected_execution_mode": payload.get("selected_execution_mode"),
+                "controller_result": payload.get("controller_result"),
+                "objective_reward_event_count": payload.get("objective_reward_event_count"),
+                "learning_update_count": payload.get("learning_update_count")}
+
+        if kind in {"objective.provisional", "objective.initialized", "strategy.objectives",
+                    "objective.updated", "objective.revised", "objective.validated"}:
+            groups.append("G1")
+            if kind == "objective.provisional":
+                summary = "Provisional objective: " + str(payload.get("text") or "unavailable")[:180]
+                details = {"status": payload.get("status"), "confidence": payload.get("confidence"),
+                           "source": payload.get("source")}
+            elif kind == "objective.initialized":
+                summary = "Objective validated: " + str(payload.get("primary_objective") or
+                    payload.get("objective") or "unavailable")[:180]
+                details = {"objective_id": payload.get("current_objective_id"),
+                           "initialization_latency_s": payload.get("latency_s")}
+            else:
+                summary = "Objective refined: " + str(payload.get("current") or
+                    payload.get("objective") or "unavailable")[:180]
+                details = {"previous": payload.get("previous"), "reason": payload.get("reason")}
+        if kind in {"lifecycle.evidence", "lifecycle.transition", "spatial.world_state",
+                    "visual.entity_track", "observation.available", "cpu.visual_assessment"}:
+            groups.append("G2")
+            if kind in {"lifecycle.evidence", "lifecycle.transition"}:
+                state = payload.get("state")
+                transition = payload.get("transition")
+                if transition or state not in {"active", "playing"}:
+                    summary = f"Lifecycle {transition or state or 'updated'}"
+                    details = {"state": state, "transition": transition,
+                        "confirmation_gates": payload.get("confirmation_gates"),
+                        "source_frame_id": payload.get("source_frame_id"),
+                        "timestamp_uncertain": payload.get("source_timestamp_uncertain")}
+            elif kind == "spatial.world_state":
+                signature = (payload.get("player_track_id"), payload.get("player_identity_provenance"),
+                    round(float(payload.get("player_identity_confidence") or 0), 2),
+                    int(payload.get("entity_count") or 0), int(payload.get("provisional_entity_count") or 0),
+                    bool(payload.get("navigation_suggestion_available")), bool(payload.get("scene_changed")))
+                if previous_spatial_signature.get(episode_id) != signature:
+                    summary = "Spatial snapshot changed: " + (
+                        f"player={signature[0] or 'unidentified'}, identity={signature[2]:.2f}, "
+                        f"entities={signature[3]} (+{signature[4]} provisional)")
+                    details = {"player_track_id": signature[0],
+                        "player_identity_provenance": signature[1],
+                        "player_identity_confidence": signature[2],
+                        "entity_count": signature[3], "provisional_entity_count": signature[4],
+                        "navigation_suggestion_available": signature[5], "scene_changed": signature[6],
+                        "source_observation_id": payload.get("source_observation_id")}
+                    previous_spatial_signature[episode_id] = signature
+            elif kind == "visual.entity_track" and payload.get("state") in {
+                    "appeared", "disappeared", "reacquired", "lost"}:
+                summary = f"Entity {payload.get('state')}: {payload.get('semantic_role') or payload.get('entity_type') or 'unknown'}"
+                details = {"track_id": payload.get("track_id"), "entity_type": payload.get("entity_type"),
+                    "semantic_role": payload.get("semantic_role"),
+                    "centroid_viewport_px": payload.get("centroid_viewport_px"),
+                    "source_frame_id": payload.get("source_frame_id") or payload.get("event_frame_id")}
+            elif kind == "observation.available":
+                summary = None
+            elif kind == "cpu.visual_assessment" and payload.get("state") in {"stagnated", "changed", "new_evidence"}:
+                summary = f"Visual assessment: {payload.get('state')}"
+                details = {key: payload.get(key) for key in ("confidence", "new_evidence", "visual_change", "evidence")}
+        if kind in {"cpu.action_selection", "tactical.recommendation_selection", "agent.decision",
+                    "strategy.objectives", "strategy.guidance", "strategic.response"}:
+            groups.append("G3")
+        if kind in {"input.dispatched", "action.execution_feedback", "runtime.action_starvation",
+                    "runtime.action_failure", "runtime.input_cleanup"}:
+            groups.append("G4")
+        if kind.startswith("reward.") or kind in {"objective.progress", "objective.indicator_measurement"}:
+            groups.append("G5")
+        if kind.startswith("learning.") or kind in {"cpu.learning_update", "mechanics.learned"}:
+            groups.append("G6")
+        for group in set(groups):
+            group_event_counts[f"{game}:{episode_id}"][group] += 1
+            per_game[game]["groups"][group]["event_count"] += 1
+
+        if kind == "agent.decision":
+            summary = None
+        elif kind == "input.dispatched":
+            action = payload.get("action") if isinstance(payload.get("action"), dict) else {}
+            action_key = str(action.get("key") or action.get("action") or action.get("button") or action.get("event") or "unknown")
+            previous = previous_dispatch.get(episode_id)
+            dispatch_gap = (elapsed_s - previous[1] if previous and elapsed_s is not None and
+                previous[1] is not None else None)
+            if previous is None or previous[0] != action_key or (dispatch_gap is not None and dispatch_gap >= 1.0):
+                summary = f"Physical input dispatched: {action_key}"
+                details = {"action": action, "owner": payload.get("controller_id"),
+                    "candidate_id": payload.get("candidate_id"), "trial_id": payload.get("candidate_trial_id") or payload.get("trial_id"),
+                    "intended_effect": payload.get("intended_effect"), "inter_dispatch_gap_s": dispatch_gap}
+            previous_dispatch[episode_id] = (action_key, elapsed_s)
+        elif kind == "action.execution_feedback" and payload.get("state") in {"failed", "cancelled", "rejected"}:
+            summary = f"Action execution {payload.get('state')}"
+            details = {"reason": payload.get("reason"), "owner": payload.get("owner"),
+                       "intended_effect": payload.get("intended_effect")}
+        elif kind == "action.execution_feedback":
+            signature = (str(payload.get("state") or "unknown"),
+                str(payload.get("owner") or "unknown"), str(payload.get("intended_effect") or ""))
+            if signature != previous_feedback_signature.get(episode_id):
+                summary = f"Action feedback: {signature[0]} owner={signature[1]}"
+                details = {"execution_id": payload.get("execution_id"),
+                    "trial_id": payload.get("candidate_trial_id"),
+                    "candidate_id": payload.get("candidate_id"),
+                    "actual_input": payload.get("actual_input"),
+                    "intended_effect": payload.get("intended_effect")}
+            previous_feedback_signature[episode_id] = signature
+        elif kind in {"reward.indicator_measurement", "reward.measurement_skipped",
+                      "reward.objective_event", "learning.objective_reward"}:
+            summary = f"{kind}: {payload.get('indicator_id') or payload.get('reason') or payload.get('outcome') or 'recorded'}"
+            details = {key: payload.get(key) for key in ("indicator_id", "valid", "value", "reason",
+                "reward", "attributed_execution_ids", "attributed_trial_ids", "learning_applied") if key in payload}
+        elif kind.startswith("learning.") and kind != "learning.action_trial":
+            summary = f"Learning update: {kind.removeprefix('learning.')}"
+            details = {key: payload.get(key) for key in ("state", "event", "outcome", "hypothesis",
+                "candidate_id", "trial_ids", "sequence_updates", "reason") if key in payload}
+        elif kind == "learning.action_trial" and payload.get("event") in {"completed", "ended", "interrupted", "rejected"}:
+            summary = f"Action trial {payload.get('event')}: {payload.get('outcome') or payload.get('event_id') or ''}"[:200]
+            details = {key: payload.get(key) for key in ("trial_id", "candidate_id", "outcome",
+                "observed_effect", "interruption_reason", "expected_effect") if key in payload}
+
+        # Keep one chronological row per actual behaviour transition, and use
+        # selection/dispatch/reward identifiers for downstream correlation.
+        if kind == "cpu.action_selection":
+            selected = payload.get("selected_action") or {}
+            scores = [row for row in payload.get("candidate_scores", []) if isinstance(row, dict)]
+            chosen_id = payload.get("candidate_id")
+            chosen_row = next((row for row in scores if row.get("candidate_id") == chosen_id), None)
+            alternatives = [row for row in scores if row.get("candidate_id") != chosen_id]
+            alternative = max(alternatives, key=lambda row: float(row.get("score", float("-inf"))),
+                              default=None)
+            summary = f"CPU selected {selected.get('key') or selected.get('action') or selected.get('button') or 'behaviour'}"
+            details = {"candidate_id": chosen_id, "trial_id": payload.get("trial_id"),
+                "action": selected, "intended_effect": payload.get("expected_effect"),
+                "selection_rationale": payload.get("selection_rationale") or payload.get("decision_rationale") or
+                    _functional_score_rationale(chosen_row),
+                "strongest_alternative": ({"candidate_id": alternative.get("candidate_id"),
+                    "score": alternative.get("score"), "action": alternative.get("action"),
+                    "expected_effect": alternative.get("expected_effect")} if alternative else None),
+                "decision_source": "cpu"}
+            groups = ["G3"]
+        elif kind == "tactical.recommendation_selection":
+            if payload.get("selected") or payload.get("changed_cpu_decision"):
+                summary = "Tactical recommendation changed the selected behaviour" if payload.get("changed_cpu_decision") else "Tactical recommendation selected"
+                details = {key: payload.get(key) for key in ("request_id", "candidate_id",
+                    "cpu_candidate_id", "changed_cpu_decision", "final_owner")}
+        elif kind == "agent.decision":
+            action = payload.get("action")
+            summary = f"Final behaviour source={payload.get('selected_execution_mode') or 'unknown'}"
+            details = {key: payload.get(key) for key in ("selected_execution_mode", "action",
+                "candidate_id", "note", "screenshot_ref", "screenshot_available")}
+        elif kind == "spatial.world_state":
+            pass
+        if kind in {"cpu.action_selection", "tactical.recommendation_selection", "agent.decision"}:
+            component = "cpu" if kind == "cpu.action_selection" else (
+                "tactical_llm" if kind == "tactical.recommendation_selection" else
+                str(payload.get("selected_execution_mode") or "unknown"))
+            related_assessments = assessments.get((game, obs), [])
+            if related_assessments:
+                assessment = related_assessments[-1]
+                details["visual_appropriateness"] = assessment.get("visual_appropriateness", "unclear")
+                details["visual_evidence_basis"] = assessment.get("visual_evidence_basis")
+                details["visual_assessment_classification"] = assessment.get("classification")
+                details["causal_status"] = assessment.get("causal_status")
+            else:
+                details["visual_appropriateness"] = "unclear"
+                details["visual_evidence_basis"] = "no independent screenshot assessment linked to this observation"
+            details["component"] = component
+
+        if summary:
+            timeline.append({"game_id": game, "episode_id": episode_id,
+                "elapsed_s": elapsed_s, "group_ids": sorted(set(groups)),
+                "event_type": kind, "summary": summary, "details": details,
+                "event_ids": refs, "correlations": event_ref(event)})
+
+    # Construct per-game snapshots and quantitative signal summaries.
+    for game, game_row in per_game.items():
+        game_events = [(episode_id, event) for episode_id, rows in events_by_episode.items()
+            for event in rows if str(event.get("game_id") or "unknown") == game]
+        game_events.sort(key=lambda item: (float(item[1].get("elapsed_gameplay_s") or 0),
+                                           int(item[1].get("sequence") or 0)))
+        payload_events = [(episode_id, event, payload_of(event)) for episode_id, event in game_events]
+        groups = game_row["groups"]
+
+        objective_rows = [(episode, event, payload) for episode, event, payload in payload_events
+            if event.get("event_type") in {"objective.initialized", "objective.provisional", "strategy.objectives",
+                "objective.updated", "objective.revised", "objective.validated"}]
+        initial = next(((event, payload) for _, event, payload in objective_rows
+            if event.get("event_type") == "objective.initialized"), None)
+        provisional = next(((event, payload) for _, event, payload in objective_rows
+            if event.get("event_type") == "objective.provisional"), None)
+        g1 = groups["G1"]
+        g1.update({"initial_objective": (initial[1].get("primary_objective") or initial[1].get("objective")
+                if initial else provisional[1].get("text") if provisional else None),
+            "objective_status": "validated" if initial else "provisional" if provisional else "not_observed",
+            "initialization_event_id": initial[0].get("event_id") if initial else None,
+            "initialization_latency_s": initial[1].get("latency_s") if initial else None,
+            "refinement_count": sum(event.get("event_type") != "objective.provisional" for _, event, _ in objective_rows) - int(bool(initial)),
+            "refinements": [{"elapsed_s": event.get("elapsed_gameplay_s"),
+                "previous": payload.get("previous"), "current": payload.get("current") or payload.get("objective"),
+                "reason": payload.get("reason"), "event_id": event.get("event_id")}
+                for _, event, payload in objective_rows if event.get("event_type") not in {"objective.provisional", "objective.initialized"}][:20]})
+
+        spatial_rows = [(episode, event, payload) for episode, event, payload in payload_events
+            if event.get("event_type") == "spatial.world_state"]
+        lifecycle_rows = [(episode, event, payload) for episode, event, payload in payload_events
+            if event.get("event_type") in {"lifecycle.evidence", "lifecycle.transition"}]
+        lifecycle_decisions = [(episode, event, payload, (payload.get("hybrid") or {}).get("lifecycle") or {})
+            for episode, event, payload in payload_events if event.get("event_type") == "agent.decision" and
+                ((payload.get("hybrid") or {}).get("lifecycle") or {}).get("state")]
+        entity_rows = [(episode, event, payload) for episode, event, payload in payload_events
+            if event.get("event_type") == "visual.entity_track"]
+        state_counts = Counter(str(payload.get("state") or "unknown") for _, _, payload in lifecycle_rows)
+        lifecycle_time_samples = lifecycle_decisions or [(episode, event, payload, payload)
+            for episode, event, payload in lifecycle_rows]
+        state_seconds: Counter = Counter()
+        for episode_id in {sample[0] for sample in lifecycle_time_samples}:
+            samples = sorted((sample for sample in lifecycle_time_samples if sample[0] == episode_id),
+                key=lambda sample: float(sample[1].get("elapsed_gameplay_s") or 0))
+            for left, right in zip(samples, samples[1:]):
+                start_s, end_s = left[1].get("elapsed_gameplay_s"), right[1].get("elapsed_gameplay_s")
+                if isinstance(start_s, (int, float)) and isinstance(end_s, (int, float)) and end_s >= start_s:
+                    state_seconds[str(left[3].get("state") or "unknown")] += end_s - start_s
+        measured_lifecycle_s = sum(state_seconds.values())
+        uncertain_fraction = ((state_seconds.get("uncertain", 0) + state_seconds.get("unknown", 0)) /
+            measured_lifecycle_s if measured_lifecycle_s else None)
+        latest_spatial = spatial_rows[-1][2] if spatial_rows else {}
+        player = {"track_id": latest_spatial.get("player_track_id"),
+            "identity_confidence": latest_spatial.get("player_identity_confidence"),
+            "identity_provenance": latest_spatial.get("player_identity_provenance"),
+            "position": None, "position_event_id": None}
+        latest_tracks: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+        role_counts: Counter = Counter()
+        for _, event, payload in entity_rows:
+            role = str(payload.get("semantic_role") or payload.get("entity_type") or "unknown")
+            role_counts[role] += 1
+            track_id = str(payload.get("track_id") or f"{role}:{payload.get('source_frame_id')}")
+            latest_tracks[track_id] = (event, payload)
+            if role == "player":
+                player.update({"track_id": payload.get("track_id"),
+                    "position": payload.get("centroid_viewport_px"),
+                    "position_event_id": event.get("event_id")})
+        relevant_entities = {}
+        for track_id, (event, payload) in sorted(latest_tracks.items()):
+            role = str(payload.get("semantic_role") or payload.get("entity_type") or "unknown")
+            position = payload.get("centroid_viewport_px")
+            relation = None
+            if (position and player.get("position") and role != "player" and
+                    payload.get("source_frame_id") == next((row.get("source_frame_id") for _, row in
+                        ((e, p) for _, e, p in entity_rows) if row.get("track_id") == player.get("track_id")), None)):
+                relation = [round(float(position[i]) - float(player["position"][i]), 2) for i in range(2)]
+            relevant_entities[track_id] = {"role": role, "state": payload.get("state"),
+                "position": position, "relative_to_player_px": relation,
+                "source_frame_id": payload.get("source_frame_id") or payload.get("event_frame_id"),
+                "event_id": event.get("event_id")}
+        spatial_times = [float(event.get("elapsed_gameplay_s")) for _, event, _ in spatial_rows
+            if isinstance(event.get("elapsed_gameplay_s"), (int, float))]
+        intervals = [right - left for left, right in zip(spatial_times, spatial_times[1:]) if right >= left]
+        freshness_ages = []
+        for _, event, payload in spatial_rows:
+            capture = payload.get("source_capture_monotonic_s")
+            emitted = event.get("timestamp_monotonic")
+            if isinstance(capture, (int, float)) and isinstance(emitted, (int, float)) and emitted >= capture:
+                freshness_ages.append(round(emitted - capture, 4))
+        groups["G2"].update({"lifecycle_state_counts": dict(state_counts),
+            "lifecycle_state_seconds": {key: round(value, 3) for key, value in state_seconds.items()},
+            "uncertain_lifecycle_time_fraction": round(uncertain_fraction, 4) if uncertain_fraction is not None else None,
+            "lifecycle_gate_status": lifecycle_confirmation_gates.get(game, {}).get("diagnostic_status", "not_observed"),
+            "lifecycle_rejection_gates": lifecycle_confirmation_gates.get(game, {}).get("rejection_gates", {}),
+            "player_identity": player,
+            "relevant_entities": relevant_entities,
+            "entity_update_counts_by_role": dict(role_counts),
+            "spatial_snapshot_count": len(spatial_rows),
+            "spatial_update_interval_s_mean": (round(sum(intervals) / len(intervals), 4) if intervals else None),
+            "spatial_source_freshness_s_max": max(freshness_ages, default=None),
+            "latest_spatial_observation_id": latest_spatial.get("source_observation_id")})
+
+        behavior_by_observation: dict[str, dict[str, Any]] = {}
+        for _, event, payload in payload_events:
+            kind = event.get("event_type")
+            observation_id = str(payload.get("observation_id") or (event.get("correlations") or {}).get("observation_id") or "")
+            if kind == "cpu.action_selection":
+                chosen = payload.get("candidate_id")
+                candidates = [row for row in payload.get("candidate_scores", []) if isinstance(row, dict) and row.get("candidate_id") != chosen]
+                alternative = max(candidates, key=lambda row: float(row.get("score", float("-inf"))), default=None)
+                chosen_row = next((row for row in payload.get("candidate_scores", [])
+                    if isinstance(row, dict) and row.get("candidate_id") == chosen), None)
+                behavior_by_observation.setdefault(observation_id, {}).update({
+                    "selected_candidate_id": chosen, "trial_id": payload.get("trial_id"),
+                    "observation_id": observation_id,
+                    "selected_action": payload.get("selected_action"),
+                    "intended_effect": payload.get("expected_effect"),
+                    "selection_rationale": payload.get("selection_rationale") or payload.get("decision_rationale") or
+                        _functional_score_rationale(chosen_row),
+                    "decision_source": "cpu",
+                    "strongest_alternative": ({"candidate_id": alternative.get("candidate_id"),
+                        "score": alternative.get("score"), "action": alternative.get("action"),
+                        "expected_effect": alternative.get("expected_effect")} if alternative else None),
+                    "event_id": event.get("event_id"), "elapsed_s": event.get("elapsed_gameplay_s")})
+            elif kind == "tactical.recommendation_selection":
+                row = behavior_by_observation.setdefault(observation_id, {})
+                row.update({"tactical_selected": bool(payload.get("selected")),
+                    "observation_id": observation_id,
+                    "tactical_changed_decision": bool(payload.get("changed_cpu_decision")),
+                    "tactical_candidate_id": payload.get("candidate_id"),
+                    "influence_source": "tactical_llm" if payload.get("changed_cpu_decision") else row.get("influence_source"),
+                    "decision_source": "tactical_llm" if payload.get("changed_cpu_decision") else row.get("decision_source", "cpu"),
+                    "tactical_event_id": event.get("event_id")})
+            elif kind == "agent.decision":
+                row = behavior_by_observation.setdefault(observation_id, {})
+                row.update({"final_action": payload.get("action"),
+                    "observation_id": observation_id,
+                    "final_mode": payload.get("selected_execution_mode"),
+                    "execution_owner": payload.get("execution_lifecycle_owner") or payload.get("selected_execution_mode"),
+                    "decision_source": row.get("decision_source") or payload.get("selected_execution_mode"),
+                    "decision_event_id": event.get("event_id"),
+                    "candidate_id": payload.get("candidate_id") or row.get("selected_candidate_id")})
+        transition_rows = sorted(behavior_by_observation.values(), key=lambda row: float(row.get("elapsed_s") or 0))
+        for row in transition_rows:
+            linked = assessments.get((game, str(row.get("observation_id") or "")), [])
+            if linked:
+                visual = linked[-1]
+                row["visual_appropriateness"] = visual.get("visual_appropriateness", "unclear")
+                row["visual_evidence_basis"] = visual.get("visual_evidence_basis")
+                row["causal_status"] = visual.get("causal_status")
+            else:
+                row["visual_appropriateness"] = "unclear"
+                row["visual_evidence_basis"] = "no independent screenshot assessment linked to this observation"
+        groups["G3"]["behaviour_transitions"] = [row for row in transition_rows
+            if row.get("selected_action") is not None or row.get("final_action") is not None][:120]
+        groups["G3"]["independent_visual_assessments"] = dict(Counter(
+            row.get("visual_appropriateness", "unclear") for row in groups["G3"]["behaviour_transitions"]))
+
+        dispatch_rows = [(episode, event, payload) for episode, event, payload in payload_events
+            if event.get("event_type") == "input.dispatched"]
+        dispatch_rows.sort(key=lambda row: float(row[1].get("elapsed_gameplay_s") or 0))
+        dispatch_states = Counter()
+        for _, event, payload in payload_events:
+            if event.get("event_type") == "action.execution_feedback":
+                dispatch_states[str(payload.get("state") or "unknown")] += 1
+        action_counts = Counter()
+        for _, _, payload in dispatch_rows:
+            action = payload.get("action") if isinstance(payload.get("action"), dict) else {}
+            label = str(action.get("key") or action.get("action") or action.get("button") or action.get("event") or "unknown")
+            action_counts[label] += 1
+        dispatch_gaps = []
+        for left, right in zip(dispatch_rows, dispatch_rows[1:]):
+            t0, t1 = left[1].get("elapsed_gameplay_s"), right[1].get("elapsed_gameplay_s")
+            if isinstance(t0, (int, float)) and isinstance(t1, (int, float)) and t1 - t0 >= 1.0:
+                dispatch_gaps.append({"start_s": t0, "end_s": t1, "duration_s": round(t1 - t0, 3),
+                    "start_event_id": left[1].get("event_id"), "end_event_id": right[1].get("event_id"),
+                    "interpretation": "inter-dispatch gap; continued held input may mean gameplay was not idle"})
+        execution_durations = []
+        for _, _, payload in payload_events:
+            started, completed = payload.get("started_at_monotonic_s"), payload.get("completed_at_monotonic_s")
+            if isinstance(started, (int, float)) and isinstance(completed, (int, float)) and completed >= started:
+                execution_durations.append(completed - started)
+        groups["G4"].update({"confirmed_physical_actions": len(dispatch_rows),
+            "action_counts": dict(action_counts), "execution_feedback_states": dict(dispatch_states),
+            "execution_failure_count": sum(dispatch_states[state] for state in ("failed", "cancelled", "rejected")),
+            "execution_duration_s_mean": round(sum(execution_durations) / len(execution_durations), 4) if execution_durations else None,
+            "inter_dispatch_gaps_over_1s": dispatch_gaps[:40],
+            "max_inter_dispatch_gap_s": max((row["duration_s"] for row in dispatch_gaps), default=0.0)})
+
+        groups["G5"]["objective_reward_pipeline"] = copy.deepcopy(objective_reward_pipeline.get(game, {}))
+        groups["G5"].update({"indicator_measurement_count": sum(1 for _, event, _ in payload_events
+                if event.get("event_type") == "reward.indicator_measurement"),
+            "valid_measurements": sum(1 for _, event, payload in payload_events
+                if event.get("event_type") == "reward.indicator_measurement" and payload.get("valid") is True),
+            "attributed_objective_rewards": sum(1 for _, event, payload in payload_events
+                if event.get("event_type") in {"reward.objective_event", "learning.objective_reward"}
+                and (payload.get("attributed_execution_ids") or payload.get("attributed_trial_ids")))})
+
+        learning_rows = [(event, payload) for _, event, payload in payload_events
+            if str(event.get("event_type") or "").startswith("learning.") or
+                event.get("event_type") in {"cpu.learning_update", "mechanics.learned"}]
+        learning_types = Counter(str(event.get("event_type")) for event, _ in learning_rows)
+        learning_updates = [(event, payload) for event, payload in learning_rows
+            if event.get("event_type") in {"learning.objective_reward", "learning.rejection_penalty_applied",
+                "learning.action_sequence", "learning.mechanics_hypothesis", "learning.context_reused",
+                "cpu.learning_update", "mechanics.learned"} and payload.get("learning_applied", True)]
+        cpu_selections = [(event, payload) for _, event, payload in payload_events
+            if event.get("event_type") == "cpu.action_selection"]
+        resulting_changes = []
+        for learning_event, learning_payload in learning_updates:
+            candidate_ids = set()
+            if learning_payload.get("candidate_id"):
+                candidate_ids.add(str(learning_payload["candidate_id"]))
+            for update in learning_payload.get("sequence_updates", []) if isinstance(learning_payload.get("sequence_updates"), list) else []:
+                if isinstance(update, dict) and update.get("candidate_id"):
+                    candidate_ids.add(str(update["candidate_id"]))
+            if not candidate_ids:
+                continue
+            learning_time = learning_event.get("elapsed_gameplay_s")
+            for candidate_id in sorted(candidate_ids):
+                def recorded_score(selection):
+                    return next((row.get("score") for row in selection[1].get("candidate_scores", [])
+                        if isinstance(row, dict) and str(row.get("candidate_id")) == candidate_id and
+                        isinstance(row.get("score"), (int, float))), None)
+                before = next((selection for selection in reversed(cpu_selections)
+                    if (learning_time is None or (selection[0].get("elapsed_gameplay_s") is not None and
+                        selection[0].get("elapsed_gameplay_s") < learning_time)) and recorded_score(selection) is not None), None)
+                after = next((selection for selection in cpu_selections
+                    if learning_time is None or (selection[0].get("elapsed_gameplay_s") is not None and
+                        selection[0].get("elapsed_gameplay_s") > learning_time) if recorded_score(selection) is not None), None)
+                if before and after and recorded_score(before) != recorded_score(after):
+                    resulting_changes.append({"candidate_id": candidate_id,
+                        "score_before": recorded_score(before), "score_after": recorded_score(after),
+                        "delta": round(float(recorded_score(after)) - float(recorded_score(before)), 6),
+                        "learning_event_id": learning_event.get("event_id"),
+                        "decision_event_id": after[0].get("event_id"),
+                        "causal_status": "temporally_associated_not_proven"})
+        groups["G6"].update({"learning_event_counts": dict(learning_types),
+            "learning_updates": len(learning_updates),
+            "learned_mechanics": [{"hypothesis": payload.get("hypothesis") or payload.get("mechanic"),
+                "state": payload.get("state") or payload.get("outcome"), "event_id": event.get("event_id")}
+                for event, payload in learning_rows if event.get("event_type") in {
+                    "learning.mechanics_hypothesis", "mechanics.learned"}][:30],
+            "adaptation_outcomes": [{"event_type": event.get("event_type"),
+                "state": payload.get("state") or payload.get("outcome") or payload.get("event"),
+                "candidate_id": payload.get("candidate_id"), "event_id": event.get("event_id")}
+                for event, payload in learning_rows if event.get("event_type") in {
+                    "learning.action_sequence", "learning.action_trial", "learning.rejection_selection",
+                    "learning.rejection_penalty_applied"}][:60],
+            "resulting_decision_changes": resulting_changes[:40]})
+
+        # Derive actionable hypotheses from repeatedly observed barriers. These
+        # are impact priorities, not estimates of measured score gain.
+        findings = []
+        def add_finding(group, key, status, impact, evidence, recommendation, frequency=1):
+            findings.append({"group_id": group, "finding_id": f"{game}:{key}", "status": status,
+                "expected_normalized_score_impact": impact, "normalized_score_impact_measured": None,
+                "frequency": frequency, "evidence_references": [str(ref) for ref in evidence if ref],
+                "recommended_action": recommendation})
+        latency = g1.get("initialization_latency_s")
+        if isinstance(latency, (int, float)) and latency >= 15:
+            add_finding("G1", "late_objective_initialization", "observed_weakness", "high_potential",
+                [g1.get("initialization_event_id")],
+                "Reduce time to validated objective by prioritizing the mandatory objective request and keeping recovery/coaching from starving it; add a trace replay bound for initialization latency.")
+        lifecycle_events = len(lifecycle_time_samples)
+        uncertain = state_seconds.get("uncertain", 0) + state_seconds.get("unknown", 0)
+        if lifecycle_events and uncertain_fraction is not None and uncertain_fraction >= .5:
+            add_finding("G2", "lifecycle_uncertainty", "observed_weakness", "high_potential",
+                [event.get("event_id") for _, event, payload in lifecycle_rows
+                    if payload.get("state") in {"uncertain", "unknown"}][:8],
+                "Use the recorded freshness/confirmation gate timeline to identify which source-valid post-input evidence is missing; correct the rejecting gate and replay the retained transition frames. Do not bypass lifecycle confirmation.", uncertain)
+        if spatial_rows and not player.get("track_id") and latest_spatial.get("provisional_entity_count", 0):
+            add_finding("G2", "player_identity_unresolved", "evidence_backed_capability_gap", "high_potential",
+                [event.get("event_id") for _, event, _ in spatial_rows[-4:]],
+                "Improve player identity and position grounding from tracked visual/motion evidence, then verify that spatial candidates consume a fresh identity rather than provisional object counts.", len(spatial_rows))
+        bad_visual = groups["G3"]["independent_visual_assessments"].get("inappropriate", 0)
+        if bad_visual:
+            add_finding("G3", "visually_inappropriate_behaviour", "independently_assessed_failure", "high_potential",
+                [row.get("decision_event_id") for row in groups["G3"]["behaviour_transitions"]
+                    if row.get("visual_appropriateness") == "inappropriate"][:8],
+                "Correct the selection rationale or applicability gate for the visually inappropriate recommendations and replay their exact screenshot pairs.", bad_visual)
+        elif groups["G3"]["behaviour_transitions"] and not any(row.get("visual_appropriateness") != "unclear"
+                for row in groups["G3"]["behaviour_transitions"]):
+            add_finding("G3", "visual_quality_not_assessed", "insufficient_evidence", "unknown",
+                [row.get("decision_event_id") for row in groups["G3"]["behaviour_transitions"][:4]],
+                "Capture and independently assess exact pre/post screenshots for selected behaviours before recommending a policy change.", len(groups["G3"]["behaviour_transitions"]))
+        if groups["G4"]["execution_failure_count"]:
+            add_finding("G4", "physical_execution_failures", "observed_failure", "high_potential",
+                [event.get("event_id") for _, event, payload in payload_events
+                    if event.get("event_type") == "action.execution_feedback" and payload.get("state") in
+                        {"failed", "cancelled", "rejected"}][:8],
+                "Fix the executor failure path and validate that the selected command receives confirmed physical dispatch and terminal feedback.",
+                groups["G4"]["execution_failure_count"])
+        if groups["G4"]["max_inter_dispatch_gap_s"] >= 5:
+            add_finding("G4", "long_inter_dispatch_gap", "observed_gap_needs_interpretation", "high_potential",
+                [ref for gap in sorted(dispatch_gaps, key=lambda row: -row["duration_s"])[:4]
+                    for ref in (gap["start_event_id"], gap["end_event_id"])],
+                "Trace whether a confirmed held action spans the long dispatch gaps; if not, correct the decision path that returns wait or suppresses an executable action.",
+                len(dispatch_gaps))
+        pipeline = groups["G5"].get("objective_reward_pipeline", {})
+        if initial and pipeline and pipeline.get("valid_measurements", 0) == 0:
+            add_finding("G5", "no_valid_objective_measurements", "observed_evidence_gap", "medium_potential",
+                pipeline.get("evidence_event_ids", [])[:8],
+                "After objective validation, schedule indicator discovery against visible UI anchors and record measurement skips with source observation and required anchors; measure the end-to-end path to attributable reward.",
+                pipeline.get("measurement_skips", 0) or 1)
+        if not learning_updates and any(payload.get("outcome") in {"repeated_stagnation", "rejected", "ineffective"}
+                for event, payload in learning_rows):
+            add_finding("G6", "no_confirmed_adaptation_from_stagnation", "observed_weakness", "medium_potential",
+                [event.get("event_id") for event, payload in learning_rows
+                    if payload.get("outcome") in {"repeated_stagnation", "rejected", "ineffective"}][:8],
+                "Use confirmed trial outcomes to update candidate preferences and verify that later candidate rankings change; keep unobserved progress and evaluator-only scores out of learning.",
+                len(learning_rows))
+        game_row["findings"] = findings
+
+    # Significant chronological state and behaviour changes only; repetitive
+    # sample-by-sample events remain available by event reference in source traces.
+    timeline.sort(key=lambda row: (row.get("elapsed_s") is None,
+        float(row.get("elapsed_s") or 0), row.get("game_id", ""), row.get("event_ids", [""])[0]))
+    if len(timeline) > 300:
+        timeline = timeline[:300]
+    findings = [finding for game_row in per_game.values() for finding in game_row.get("findings", [])]
+    impact_rank = {"high_potential": 0, "medium_potential": 1, "low_potential": 2, "unknown": 3}
+    findings.sort(key=lambda row: (impact_rank.get(row["expected_normalized_score_impact"], 4),
+        -row.get("frequency", 0), row["game_id"] if "game_id" in row else row["finding_id"]))
+    issue_rows = []
+    for issue in investigation.get("issues", []):
+        functions = issue.get("functions") or []
+        groups = sorted({FUNCTION_TO_GROUP[function] for function in functions if function in FUNCTION_TO_GROUP})
+        affected = str(issue.get("affected_games") or "").lower()
+        related = [finding for game_row in per_game.values() for finding in game_row.get("findings", [])
+            if finding["group_id"] in groups and
+            (not affected or next((game for game in per_game if finding["finding_id"].startswith(game + ":")), "").lower() in affected)]
+        impact = min((row["expected_normalized_score_impact"] for row in related),
+            key=lambda value: impact_rank.get(value, 4), default="unknown")
+        issue_rows.append({**issue, "functional_groups": groups,
+            "expected_normalized_score_impact": impact,
+            "normalized_score_impact_measured": None})
+    issue_rows.sort(key=lambda row: (impact_rank.get(row["expected_normalized_score_impact"], 4),
+        not bool(row.get("blocks_progression")),
+        {"critical": 0, "high": 1, "medium": 2, "low": 3}.get(row.get("severity"), 4),
+        row.get("issue_id", "")))
+    return {"schema_version": 1, "debug_mode": bool(debug),
+        "group_definitions": copy.deepcopy(FUNCTIONAL_GROUP_DEFINITIONS),
+        "per_game": per_game, "timeline": timeline, "prioritized_findings": findings,
+        "prioritized_issues": issue_rows,
+        "interpretation": "Expected normalized-score impact is qualitative priority only; no numeric gain is claimed without matched benchmark evidence."}
+
+
+def _functional_summary_report(data: dict[str, Any]) -> str:
+    functional = data.get("functional_diagnostics") or {}
+    lines = ["## Functional diagnostics (G1-G6)", "",
+        "Compact trace-backed view. `Observed` is not a causal score claim; expected impact tiers are qualitative and require matched gameplay validation.", ""]
+    score = (data.get("benchmark") or {}).get("aggregate_score")
+    coverage = (data.get("benchmark") or {}).get("scoring_coverage")
+    lines.append(f"Aggregate normalized score: {score if score is not None else 'N/A'}; coverage: {coverage if coverage is not None else 'N/A'}.")
+    for game, row in sorted(functional.get("per_game", {}).items()):
+        lines.extend(["", f"### {game}", ""])
+        for group_id, definition in FUNCTIONAL_GROUP_DEFINITIONS.items():
+            group = row.get("groups", {}).get(group_id, {})
+            weak = [finding for finding in row.get("findings", []) if finding.get("group_id") == group_id]
+            status = "observed" if group.get("event_count") else "not observed"
+            result = _functional_group_compact(group_id, group)
+            priority = ", ".join(f"{finding['finding_id']} ({finding['expected_normalized_score_impact']}; {finding['status']})"
+                for finding in weak[:2]) or "no priority finding"
+            lines.append(f"- **{group_id} — {definition['name']} ({status}):** {result} Priority: {priority}.")
+    top = functional.get("prioritized_findings", [])[:6]
+    lines.extend(["", "### Highest-priority actionable findings", ""])
+    if top:
+        for finding in top:
+            refs = ", ".join(finding.get("evidence_references", [])[:5]) or "no event refs"
+            lines.append(f"- **{finding['finding_id']} [{finding['group_id']}; {finding['expected_normalized_score_impact']}]:** {finding['recommended_action']} Evidence: {refs}.")
+    else:
+        lines.append("No functional weakness was supported by the available trace evidence.")
+    return "\n".join(lines) + "\n"
+
+
+def _functional_group_compact(group_id: str, group: dict[str, Any]) -> str:
+    if group_id == "G1":
+        return (f"objective={group.get('objective_status')} {str(group.get('initial_objective') or 'unavailable')[:100]}; "
+            f"initialization={group.get('initialization_latency_s', 'N/A')}s; refinements={group.get('refinement_count', 0)}")
+    if group_id == "G2":
+        return (f"lifecycle={group.get('lifecycle_state_counts', {})}; player={group.get('player_identity', {}).get('track_id') or 'unidentified'}; "
+            f"uncertain time={group.get('uncertain_lifecycle_time_fraction', 'N/A')}; "
+            f"spatial updates={group.get('spatial_snapshot_count', 0)} at mean {group.get('spatial_update_interval_s_mean', 'N/A')}s")
+    if group_id == "G3":
+        return (f"behaviour transitions={len(group.get('behaviour_transitions', []))}; "
+            f"visual appropriateness={group.get('independent_visual_assessments', {})}")
+    if group_id == "G4":
+        return (f"physical actions={group.get('confirmed_physical_actions', 0)}; failures={group.get('execution_failure_count', 0)}; "
+            f"largest inter-dispatch gap={group.get('max_inter_dispatch_gap_s', 0)}s")
+    if group_id == "G5":
+        return (f"valid measurements={group.get('valid_measurements', 0)}/{group.get('indicator_measurement_count', 0)}; "
+            f"attributed rewards={group.get('attributed_objective_rewards', 0)}")
+    return (f"learning updates={group.get('learning_updates', 0)}; "
+        f"learned mechanics={len(group.get('learned_mechanics', []))}; "
+        f"resulting decision changes={len(group.get('resulting_decision_changes', []))}")
+
+
+def _functional_timeline_report(functional: dict[str, Any]) -> str:
+    lines = ["## Chronological G1-G6 functional evolution", "",
+        "Repeated observations are aggregated. Follow event and observation IDs into the episode trace for full payloads; execution, causal outcome and score contribution are separate claims.", ""]
+    rows = functional.get("timeline", [])
+    if not rows:
+        return "\n".join(lines + ["No significant functional transitions were recorded.", ""])
+    for row in rows:
+        timestamp = f"{row['elapsed_s']:.2f}s" if isinstance(row.get("elapsed_s"), (int, float)) else "time N/A"
+        groups = "/".join(row.get("group_ids", [])) or "G?"
+        refs = ", ".join(row.get("event_ids", [])[:3])
+        obs = row.get("correlations", {}).get("observation_id")
+        details = row.get("details") or {}
+        suffix = f"; obs={obs}" if obs else ""
+        detail_parts = []
+        for key in ("action", "intended_effect", "selection_rationale", "strongest_alternative",
+                    "execution_owner", "actual_input", "reason", "previous", "current",
+                    "valid", "value", "reward", "outcome", "state", "changed_cpu_decision",
+                    "player_track_id", "player_identity_confidence", "entity_count",
+                    "signatures", "controller_result", "objective_reward_event_count",
+                    "learning_update_count"):
+            value = details.get(key)
+            if value is None:
+                continue
+            encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+            detail_parts.append(f"{key}={encoded[:120]}")
+            if len(detail_parts) == 3:
+                break
+        if detail_parts:
+            suffix += "; " + "; ".join(detail_parts)
+        if details.get("visual_appropriateness"):
+            suffix += f"; visual={details['visual_appropriateness']}"
+        lines.append(f"- **{timestamp} | {groups} | {row['game_id']}** {row['summary']}{suffix}; refs: {refs or 'none'}")
+    return "\n".join(lines) + "\n"
+
+
 def _visual_decision_assessment_report(investigation: dict[str, Any]) -> str:
     """Render bounded Codex visual judgements without blending them into deterministic counts."""
     assessments = list(investigation.get("decision_assessments") or [])
@@ -2095,7 +2816,10 @@ def _improvements_report(investigation: dict[str, Any]) -> str:
         lines.extend([f"**Counts by {field.replace('_', ' ')}**", "",
                       ", ".join(f"{name} ({count})" for name, count in sorted(counts.items())), ""])
     severity_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-    issues = sorted(issues, key=lambda issue: (not bool(issue.get("blocks_progression")),
+    impact_rank = {"high_potential": 0, "medium_potential": 1, "low_potential": 2, "unknown": 3}
+    issues = sorted(issues, key=lambda issue: (
+        impact_rank.get(issue.get("expected_normalized_score_impact"), 4),
+        not bool(issue.get("blocks_progression")),
         severity_rank.get(issue.get("severity"), 4), issue.get("issue_id", "")))
     sections = {
         "Current-version corrections": {"DEFECT", "CAPABILITY_GAP"},
@@ -2121,6 +2845,8 @@ def _improvements_report(investigation: dict[str, Any]) -> str:
             lines.extend([f"### {issue['issue_id']} — {issue.get('title') or 'Finding'}", ""])
             for label, key in (
                 ("Category", "category"), ("Severity", "severity"), ("Functional areas", "functions"),
+                ("Functional groups", "functional_groups"),
+                ("Expected normalized-score impact (qualitative)", "expected_normalized_score_impact"),
                 ("Affected games", "affected_games"), ("Evidence", "evidence"), ("Source", "source"),
                 ("Roadmap milestone", "roadmap_milestone"), ("Candidate future roadmap associations", "candidate_roadmap_associations"), ("Target version", "target_version"),
                 ("Blocks progression", "blocks_progression"), ("Investigation status", "investigation_status"),
@@ -2159,12 +2885,14 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
                  f"{len(raw_manifest.get('missing_evidence', []))} missing or blocked. "
                  "See `raw-evidence-manifest.json` for checksums, compression and omissions.\n")
     summary=_summary_report(data)
+    summary += "\n" + _functional_summary_report(data)
     trace=_deterministic_report(data["checks"])
     if data.get("component_effectiveness"):
         trace += "\n" + _component_effectiveness_report(data["component_effectiveness"])
     trace += "\n" + _objective_reward_pipeline_report(data.get("objective_reward_pipeline", {}))
     trace += "\n" + _lifecycle_confirmation_gates_report(
         data.get("lifecycle_confirmation_gates", {}))
+    trace += "\n" + _functional_timeline_report(data.get("functional_diagnostics", {}))
     trace += "\n" + _visual_decision_assessment_report(investigation)
     coverage = data.get("original_checklist_coverage", [])
     if coverage:
@@ -2194,7 +2922,11 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
         summary += (f"\nCodex reported {investigation['issue_count']} distinct issues and "
                     f"{investigation['actionable_improvement_count']} actionable improvements.\n")
     if investigation.get("status") in {"complete", "limited"}:
-        trace += "\n## Codex Investigation\n\n"+investigation["trace_analysis"].rstrip()+"\n"
+        narrative = investigation.get("trace_analysis")
+        if not narrative:
+            narrative = ("The saved investigation contains structured issue findings but no narrative trace analysis. "
+                         "See `improvements.md` for issue evidence and recommended corrections.\n")
+        trace += "\n## Codex Investigation\n\n"+narrative.rstrip()+"\n"
         if investigation.get("status") == "limited":
             trace += "\n## Investigation status: Limited\n\n" + "\n".join(
                 f"- {item}" for item in investigation.get("evidence_limitations", [])) + "\n"
@@ -2202,7 +2934,10 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     else:
         trace += f"\n## Codex Investigation: {investigation.get('status', 'failed').title()}\n\n" + str(
             investigation.get("failure_reason") or "Investigation could not proceed.") + "\n"
-    improvements = _improvements_report(investigation)
+    functional_investigation = dict(investigation)
+    if data.get("functional_diagnostics", {}).get("prioritized_issues"):
+        functional_investigation["issues"] = data["functional_diagnostics"]["prioritized_issues"]
+    improvements = _improvements_report(functional_investigation)
     for directory in mirrors:
         directory.mkdir(parents=True,exist_ok=True)
         (directory/"abti-summary.md").write_text(summary,encoding="utf-8")
@@ -2317,5 +3052,11 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
                          total_budget_s=total_budget_s, max_issues=max_issues,
                          refresh=refresh_classification, rerun=rerun_issues))
     investigation["component_trace_windows"] = component_trace_windows
+    data["functional_diagnostics"] = _functional_diagnostics(
+        events_by_episode, component_trace_windows=component_trace_windows,
+        objective_reward_pipeline=objective_reward_pipeline,
+        lifecycle_confirmation_gates=lifecycle_confirmation_gates,
+        investigation=investigation,
+        debug=bool(config.get("abti_debug")))
     _write_reports(root, data, investigation, report_label=report_label)
     return data

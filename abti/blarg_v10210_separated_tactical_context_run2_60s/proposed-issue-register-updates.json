@@ -1,0 +1,198 @@
+{
+  "benchmark": "blarg_v10210_separated_tactical_context_run2_60s",
+  "issues": [
+    {
+      "issue_id": "V889-02",
+      "title": "Lifecycle remains uncertain during interactive gameplay",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "Run V10.2.10 reports 28.28% of sampled time as uncertain, 0 confirmed player-identity observations, and 61.62% active. Screenshots show active gameplay, but the trace does not establish why lifecycle confirmation remained uncertain.",
+      "source": "ABTI checks S-02 and E-01; per-game lifecycle metrics; retained screenshots frames 40–164",
+      "root_cause": "Generic lifecycle activity is detected, but the trace does not establish a confirmed player identity or enough evidence for reliable lifecycle classification.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Why does lifecycle remain uncertain through visibly active gameplay, and which missing evidence prevents confirmation?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Run V10.2.10 reports 28.28% of sampled time as uncertain, 0 confirmed player-identity observations, and 61.62% active. Screenshots show active gameplay, but the trace does not establish why lifecycle confirmation remained uncertain.",
+      "classification_source": "ABTI checks S-02 and E-01; per-game lifecycle metrics; retained screenshots frames 40–164",
+      "classification_root_cause": "Generic lifecycle activity is detected, but the trace does not establish a confirmed player identity or enough evidence for reliable lifecycle classification.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Objective indicators produce no measurements or rewards",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "V82-01 reports zero indicator discoveries; V82-02 through V82-10 have no measurement, reward, attribution, learning, or alignment samples. E-06 found no attributable progress after 42 applicable guidance events, which does not establish the cause.",
+      "source": "ABTI checks V82-01–V82-10 and E-06",
+      "root_cause": "The run provides no indicator or reward records to distinguish discovery failure from measurement, attribution, or learning failure.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "At which stage does the objective indicator pipeline stop: discovery, registration, extraction, reward attribution, or learning?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "V82-01 reports zero indicator discoveries; V82-02 through V82-10 have no measurement, reward, attribution, learning, or alignment samples. E-06 found no attributable progress after 42 applicable guidance events, which does not establish the cause.",
+      "classification_source": "ABTI checks V82-01–V82-10 and E-06",
+      "classification_root_cause": "The run provides no indicator or reward records to distinguish discovery failure from measurement, attribution, or learning failure.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and actionable guidance initialize slowly",
+      "category": "OPTIMIZATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "ABTI E-05 reports 10.20 seconds to the objective request, 29.20 seconds to validated objective, and 29.20 seconds to actionable guidance, against 2, 15, and 20 second targets respectively.",
+      "source": "ABTI check E-05",
+      "root_cause": "Strategic initialization and guidance arrive later than the recorded targets; the evidence does not identify a correctness failure or a specific bottleneck.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which strategic initialization stages account for the delay, and can they be reduced without harming decision quality?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI E-05 reports 10.20 seconds to the objective request, 29.20 seconds to validated objective, and 29.20 seconds to actionable guidance, against 2, 15, and 20 second targets respectively.",
+      "classification_source": "ABTI check E-05",
+      "classification_root_cause": "Strategic initialization and guidance arrive later than the recorded targets; the evidence does not identify a correctness failure or a specific bottleneck.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-03",
+      "title": "Strategic guidance has no observed attributable progress",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "E-06 reports 42 applicable guidance events and zero followed by attributable objective progress within 20 seconds. It explicitly describes temporal association and does not establish causality; objective reward evidence is absent in this run.",
+      "source": "ABTI check E-06",
+      "root_cause": "The retained evidence cannot tell whether guidance was ineffective or whether objective progress was unavailable to detect and attribute.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can objective progress be measured and attributed in a run with applicable strategic guidance?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 reports 42 applicable guidance events and zero followed by attributable objective progress within 20 seconds. It explicitly describes temporal association and does not establish causality; objective reward evidence is absent in this run.",
+      "classification_source": "ABTI check E-06",
+      "classification_root_cause": "The retained evidence cannot tell whether guidance was ineffective or whether objective progress was unavailable to detect and attribute.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack attributable outcome evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "ABTI T-05 reports 184 recommendations, six changed CPU selections, and zero outcomes. The sampled screenshots and trace show recommendation/action arbitration, but no attributable outcome record.",
+      "source": "ABTI check T-05; sampled tactical recommendation and action traces",
+      "root_cause": "Recommendations sometimes influence selection, but the run does not provide outcome evidence to assess their effectiveness.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can a fresh recommendation that changes CPU selection be linked to an attributable physical action outcome?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI T-05 reports 184 recommendations, six changed CPU selections, and zero outcomes. The sampled screenshots and trace show recommendation/action arbitration, but no attributable outcome record.",
+      "classification_source": "ABTI check T-05; sampled tactical recommendation and action traces",
+      "classification_root_cause": "Recommendations sometimes influence selection, but the run does not provide outcome evidence to assess their effectiveness.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-02",
+      "title": "Strategic model request failed during the run",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "blarglike",
+      "evidence": "R-06 records one failed request among four submitted, with no parse failures. The cited failure is at elapsed gameplay time 80.006 seconds, beyond the configured 60-second episode; supplied evidence does not establish an in-episode gameplay effect.",
+      "source": "ABTI check R-06; event da741892aaa34eccbc9a86c36c206664",
+      "root_cause": "A request failed, but the evidence places it after the episode duration and does not identify the failure reason or establish an effect on gameplay.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Was this post-episode failure expected shutdown behavior, or did it indicate an inference lifecycle problem?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "R-06 records one failed request among four submitted, with no parse failures. The cited failure is at elapsed gameplay time 80.006 seconds, beyond the configured 60-second episode; supplied evidence does not establish an in-episode gameplay effect.",
+      "classification_source": "ABTI check R-06; event da741892aaa34eccbc9a86c36c206664",
+      "classification_root_cause": "A request failed, but the evidence places it after the episode duration and does not identify the failure reason or establish an effect on gameplay.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-01",
+      "title": "CPU action trials can end from stagnation and cancel execution",
+      "category": "DEFECT",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The supplied retained trial records include 5,984 historical stagnation-driven trial ends and 5,955/5,971 cancellations from prior runs in the register. In this run, 272 dispatched actions completed and the sampled CPU screenshot pairs show continued gameplay, so the historical behavior is not demonstrated here.",
+      "source": "ABTI register V889-01; current R-12 action accounting and sampled action traces",
+      "root_cause": "Previously observed cancellation behavior was corrected in code, but current evidence does not establish whether that correction remains effective across the episode.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V10.2.10",
+      "investigation_priority": "low",
+      "investigation_question": "Do full-run current traces contain any stagnation-driven trial cancellations despite the successful sampled executions?",
+      "functions": [
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied retained trial records include 5,984 historical stagnation-driven trial ends and 5,955/5,971 cancellations from prior runs in the register. In this run, 272 dispatched actions completed and the sampled CPU screenshot pairs show continued gameplay, so the historical behavior is not demonstrated here.",
+      "classification_source": "ABTI register V889-01; current R-12 action accounting and sampled action traces",
+      "classification_root_cause": "Previously observed cancellation behavior was corrected in code, but current evidence does not establish whether that correction remains effective across the episode.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

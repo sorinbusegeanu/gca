@@ -51,6 +51,43 @@ def test_tactical_request_context_uses_recent_confirmed_dispatches_when_effects_
     assert "execution-1" in recent[0]
 
 
+def test_tactical_submission_separates_public_goal_from_full_controls(tmp_path):
+    from dataclasses import replace
+
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    description = "Traverse the level and collect resources."
+    controls = "Press a key to start; use arrows. Every move costs energy."
+    harness._harness_context = HarnessContext(
+        game_id="test", game=SimpleNamespace(game_rules=description,
+            player=SimpleNamespace(context=SimpleNamespace(control_notes=controls))),
+        task=SimpleNamespace(task_prompt=f"{description}\nControls: {controls}"),
+        action_contract=ActionContract())
+    harness.capabilities = replace(harness.capabilities, tactical_vlm=True)
+    harness.scene_id = "scene"
+    harness.strategic_state = {"provisional_objective": {
+        "text": f"{description} {description} Controls: {controls}"}}
+    harness._proposal = None
+    harness._current_entity_evidence = lambda: []
+    harness._stored_tactical_guidance = lambda _scene: None
+    harness._applicable_active_strategy = lambda _scene: None
+    harness.mechanics_memory.prioritize = lambda **_kwargs: ()
+    harness.explorer.action_candidates = lambda: [
+        {"id": "down", "action": {"action": "press_key", "key": "ArrowDown"}}]
+    captured = {}
+    harness.tactical_worker = SimpleNamespace(
+        submit=lambda observation, **kwargs: captured.update(kwargs), metrics={})
+    observation = HarnessObservation(step_index=1, t=.2, screenshot_path=tmp_path / "frame.png",
+        episode_id="episode", observation_id="episode:1",
+        visual_frame=SimpleNamespace(frame_id=1, captured_at_monotonic_s=1.0))
+
+    harness._submit_tactical_request(observation,
+        SimpleNamespace(candidate_id="down"), "scene", "down")
+
+    assert captured["objective"] == description
+    assert captured["controls"] == controls
+
+
 def test_context_size_metrics_report_components_and_attached_image_bytes(tmp_path):
     image = tmp_path / "context.jpg"
     Image.new("RGB", (12, 10), "black").save(image)
@@ -2351,6 +2388,36 @@ def test_initial_indicator_discovery_is_not_blocked_by_reserved_coaching(monkeyp
 
     assert selected == "indicator_discovery"
     assert harness.objective_reward_engine.indicators == {}
+
+
+def test_initial_objective_response_carries_typed_progress_indicators():
+    from harnesses.hybrid import (
+        V81C_RESPONSE_SCHEMA_VERSION,
+        adapt_v81_minimal_response,
+    )
+
+    schema = structured_response_schema(
+        V81C_RESPONSE_SCHEMA_VERSION + ":objective_understanding", {"move-up"})
+    assert "progress_indicators" in schema["required"]
+    assert schema["properties"]["progress_indicators"]["maxItems"] == 4
+
+    indicator = {
+        "indicator_id": "battery", "objective_id": "primary", "label": "Battery",
+        "category": "resource", "value_type": "numeric", "region": [0.1, 0.1, 0.2, 0.05],
+        "extraction_method": "numeric_ocr", "reward_direction": "decrease",
+        "importance": 1.0, "confidence": 0.9, "applicability": "visible HUD",
+        "evidence": "Battery value in the current screenshot",
+    }
+    response = adapt_v81_minimal_response({
+        "objective_model": {"primary": {"text": "Reach the exit"}},
+        "initial_guidance": {"immediate_sub_objective": "Move toward the exit",
+            "approach": "Follow open passages", "preferred_actions": ["move-up"],
+            "ineffective_actions": []},
+        "initial_mechanics_hypotheses": [],
+        "progress_indicators": [indicator],
+    }, "objective_understanding", {"move-up"})
+
+    assert response["progress_indicators"] == [indicator]
 
 
 def test_indicator_discovery_eligibility_emits_specific_blocking_gate_once():

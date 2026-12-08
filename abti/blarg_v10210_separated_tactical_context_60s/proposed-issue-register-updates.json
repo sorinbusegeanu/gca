@@ -1,0 +1,118 @@
+{
+  "benchmark": "blarg_v10210_separated_tactical_context_60s",
+  "issues": [
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization is too slow",
+      "category": "OPTIMIZATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "In this run, provisional guidance preceded the first decision, but validated objective delay was 29.33 s and actionable guidance delay was 29.33 s, above the recorded 15 s and 20 s targets. This is consistent with the register’s unresolved initialization issue; the single run does not establish cause or a score effect.",
+      "source": "ABTI E-05; run blarg_v10210_separated_tactical_context_60s",
+      "root_cause": "Not established by the supplied evidence. Initialization is present but arrives later than the recorded targets.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which request scheduling or response-validation stages account for the delay to validated objective and actionable guidance?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "In this run, provisional guidance preceded the first decision, but validated objective delay was 29.33 s and actionable guidance delay was 29.33 s, above the recorded 15 s and 20 s targets. This is consistent with the register’s unresolved initialization issue; the single run does not establish cause or a score effect.",
+      "classification_source": "ABTI E-05; run blarg_v10210_separated_tactical_context_60s",
+      "classification_root_cause": "Not established by the supplied evidence. Initialization is present but arrives later than the recorded targets.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-03",
+      "title": "Persistent strategic guidance has no demonstrated progress association",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "ABTI E-06 observed 41 applicable guidance events and zero followed by attributed objective progress; the report explicitly says the temporal association is not causal. Objective reward checks V82-02 through V82-10 have no qualifying reward or attribution samples, so this run cannot establish whether guidance was ineffective or progress evidence was unavailable.",
+      "source": "ABTI E-06 and V82-02–V82-10; run blarg_v10210_separated_tactical_context_60s",
+      "root_cause": "Unresolved: available evidence does not distinguish ineffective guidance from missing objective measurement and reward attribution.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "With valid objective measurements and attributed rewards, does persistent guidance change CPU selection and produce progress?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V12"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI E-06 observed 41 applicable guidance events and zero followed by attributed objective progress; the report explicitly says the temporal association is not causal. Objective reward checks V82-02 through V82-10 have no qualifying reward or attribution samples, so this run cannot establish whether guidance was ineffective or progress evidence was unavailable.",
+      "classification_source": "ABTI E-06 and V82-02–V82-10; run blarg_v10210_separated_tactical_context_60s",
+      "classification_root_cause": "Unresolved: available evidence does not distinguish ineffective guidance from missing objective measurement and reward attribution.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V10-T04",
+      "title": "Tactical recommendations reach arbitration with high age and request failures",
+      "category": "OPTIMIZATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "ABTI T-04 records capture-to-arbitration mean 0.748 s and p95 1.106 s, with 148 successful requests out of 160 submitted. T-05 records only four changed CPU selections and no attributed outcomes. The compatible V10.2.9 reference also had tactical inference non-operational, so it does not establish a tactical performance regression.",
+      "source": "ABTI T-04 and T-05; run blarg_v10210_separated_tactical_context_60s",
+      "root_cause": "Not established. The run shows recommendation age and request failures, but does not isolate their causes or establish that they caused the score.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which capture, queue, preprocessing, inference, or arbitration stages account for delayed and unsuccessful recommendations, and do fresher recommendations improve selection quality?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI T-04 records capture-to-arbitration mean 0.748 s and p95 1.106 s, with 148 successful requests out of 160 submitted. T-05 records only four changed CPU selections and no attributed outcomes. The compatible V10.2.9 reference also had tactical inference non-operational, so it does not establish a tactical performance regression.",
+      "classification_source": "ABTI T-04 and T-05; run blarg_v10210_separated_tactical_context_60s",
+      "classification_root_cause": "Not established. The run shows recommendation age and request failures, but does not isolate their causes or establish that they caused the score.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective indicator measurement and reward learning remain unverified",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "ABTI V82-01 reports zero discovery events and V82-02–V82-10 report no measurement, reward, attribution, or learning samples. The run’s zero normalized score and absence of attributed guidance progress do not establish whether the extraction pipeline failed or the game supplied no usable objective indicators.",
+      "source": "ABTI V82-01–V82-10 and E-06; run blarg_v10210_separated_tactical_context_60s",
+      "root_cause": "Unresolved because no valid indicator measurement or reward-attribution opportunity was observed in the supplied evidence.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Did indicator discovery or extraction receive usable visual evidence in this episode, and can a retained observation support validated measurement and reward attribution?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI V82-01 reports zero discovery events and V82-02–V82-10 report no measurement, reward, attribution, or learning samples. The run’s zero normalized score and absence of attributed guidance progress do not establish whether the extraction pipeline failed or the game supplied no usable objective indicators.",
+      "classification_source": "ABTI V82-01–V82-10 and E-06; run blarg_v10210_separated_tactical_context_60s",
+      "classification_root_cause": "Unresolved because no valid indicator measurement or reward-attribution opportunity was observed in the supplied evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    }
+  ]
+}

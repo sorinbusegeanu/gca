@@ -977,13 +977,24 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     assert structured["investigation"]["token_usage"]["input_tokens"]==20
     assert structured["component_effectiveness"]["overall"]["components"]["cpu"]["invocation_count"] == 1
     assert structured["component_trace_windows"] == []
+    assert set(structured["functional_diagnostics"]["group_definitions"]) == {
+        "G1", "G2", "G3", "G4", "G5", "G6"}
     report = (root/"abti"/"trace-analysis.md").read_text()
     assert "confirmed evidence" in report
     assert "Original 100-check coverage" in report
     assert "Component Contribution and Decision Effectiveness" in report
     assert "CPU" in report and "30-second timeline" in report
+    assert "Chronological G1-G6 functional evolution" in report
+    assert "Functional diagnostics (G1-G6)" in summary
     assert len(structured["original_checklist_coverage"]) == 100
     assert any(row["check_id"] == "F2-02" for row in structured["checks"])
+    # Older saved analyses persist structured issue findings without the
+    # narrative fields returned by current staged investigations.
+    analysis._write_reports(root, data, {"status": "complete", "issues": [{
+        "issue_id": "legacy", "summary": "saved finding"}], "issue_count": 1,
+        "actionable_improvement_count": 1}, report_label="legacy-investigation")
+    legacy_trace = (root / "abti" / "legacy-investigation" / "trace-analysis.md").read_text()
+    assert "no narrative trace analysis" in legacy_trace
 
 
 def test_report_publication_mirrors_markdown_and_raw_evidence(tmp_path, monkeypatch):

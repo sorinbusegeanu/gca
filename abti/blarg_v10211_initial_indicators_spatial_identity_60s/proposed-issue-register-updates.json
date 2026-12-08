@@ -1,0 +1,145 @@
+{
+  "benchmark": "blarg_v10211_initial_indicators_spatial_identity_60s",
+  "issues": [
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization is too slow",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "The first committed objective was recorded at 61.76 seconds. Validated objective and actionable guidance delays were each about 61.48 seconds, against roadmap targets of 15 and 20 seconds. The run ended with an aggregate score of 0.0, but this single episode does not establish that initialization delay caused the score.",
+      "source": "E-04, E-05; run blarg_v10211_initial_indicators_spatial_identity_60s",
+      "root_cause": "Unresolved; the evidence establishes late initialization but does not establish why it occurred.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which request scheduling, inference, validation, or commit stage accounts for the delayed validated objective and actionable guidance?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The first committed objective was recorded at 61.76 seconds. Validated objective and actionable guidance delays were each about 61.48 seconds, against roadmap targets of 15 and 20 seconds. The run ended with an aggregate score of 0.0, but this single episode does not establish that initialization delay caused the score.",
+      "classification_source": "E-04, E-05; run blarg_v10211_initial_indicators_spatial_identity_60s",
+      "classification_root_cause": "Unresolved; the evidence establishes late initialization but does not establish why it occurred.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-03",
+      "title": "Visual difference does not establish action effects",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "The supplied trace includes visual-change measurements after CPU input, but reports no objective progress, tracked entity changes, or causal attribution. The run recorded zero objective reward events and zero attributed rewards; 135 indicator measurements were uncertain.",
+      "source": "T-05, V82-05, V82-10; action-effect record linked to observation gga-1:blarglike:52",
+      "root_cause": "The run does not establish reliable objective or entity-linked action effects, so visual change alone cannot support a stronger effectiveness claim.",
+      "roadmap_milestone": "V8.8.6",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Can retained gameplay evidence establish indicator measurements and uniquely attributed action-to-entity or objective effects?",
+      "functions": [
+        "F3",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied trace includes visual-change measurements after CPU input, but reports no objective progress, tracked entity changes, or causal attribution. The run recorded zero objective reward events and zero attributed rewards; 135 indicator measurements were uncertain.",
+      "classification_source": "T-05, V82-05, V82-10; action-effect record linked to observation gga-1:blarglike:52",
+      "classification_root_cause": "The run does not establish reliable objective or entity-linked action effects, so visual change alone cannot support a stronger effectiveness claim.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack attributable outcome evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "T-05 reports 139 recommendations, 120 selected, 9 changed CPU decisions, and zero outcomes. The available rejected recommendations have no recommendation-specific execution outcome.",
+      "source": "T-05; supplied tactical decision windows for observations gga-1:blarglike:40, :48, :52, :60, and :68",
+      "root_cause": "Recommendation influence is recorded, but this run does not establish whether tactical choices improve gameplay outcomes.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can matched recommendation, physical-dispatch, and retained visual-outcome evidence establish the effect of selected tactical advice?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 reports 139 recommendations, 120 selected, 9 changed CPU decisions, and zero outcomes. The available rejected recommendations have no recommendation-specific execution outcome.",
+      "classification_source": "T-05; supplied tactical decision windows for observations gga-1:blarglike:40, :48, :52, :60, and :68",
+      "classification_root_cause": "Recommendation influence is recorded, but this run does not establish whether tactical choices improve gameplay outcomes.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "ABTI decision window conflicts with its referenced decision event",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Blarglike",
+      "evidence": "The component window is labeled observation gga-1:blarglike:164, but its referenced agent.decision event has payload observation_id gga-1:blarglike:932 and source frame 932. The window also associates screenshots from frames 164 and 168. This conflicts with the supplied event data and makes that strategic decision window unreliable.",
+      "source": "Component decision window; event 5eaa1a97dab9463cb459733987fd6e54",
+      "root_cause": "Unresolved mismatch between the decision-window observation and the referenced event's payload and screenshot pair.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Was the event incorrectly joined to the decision window, or were its observation and screenshot references incorrectly recorded?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The component window is labeled observation gga-1:blarglike:164, but its referenced agent.decision event has payload observation_id gga-1:blarglike:932 and source frame 932. The window also associates screenshots from frames 164 and 168. This conflicts with the supplied event data and makes that strategic decision window unreliable.",
+      "classification_source": "Component decision window; event 5eaa1a97dab9463cb459733987fd6e54",
+      "classification_root_cause": "Unresolved mismatch between the decision-window observation and the referenced event's payload and screenshot pair.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V81-03",
+      "title": "Score regressions",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Blarglike",
+      "evidence": "The current run scored 0.0, matching the compatible V10.2.10 reference. A historical V10.2 run scored 0.1121 on Blarglike, but is explicitly incompatible. This run alone does not establish a regression cause.",
+      "source": "Benchmark references and per-game score",
+      "root_cause": "Unresolved; the compatible comparison shows no score change, and the historical comparison is not controlled.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Do matched V10.2.11 runs show a repeatable score change, and what trace-linked behavior accounts for it?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The current run scored 0.0, matching the compatible V10.2.10 reference. A historical V10.2 run scored 0.1121 on Blarglike, but is explicitly incompatible. This run alone does not establish a regression cause.",
+      "classification_source": "Benchmark references and per-game score",
+      "classification_root_cause": "Unresolved; the compatible comparison shows no score change, and the historical comparison is not controlled.",
+      "registered_issue_evidence": "## V81-03 · Score regressions\n\nAgainst V8.0-corrected, Asteroid Capitalist fell from 640 to 300 and Cavebots\nfrom 223 to 165. Acceptance requires matched trace intervals that explain the\nbehavioral differences and a regression test for any confirmed defect.",
+      "investigation_status": "deferred"
+    }
+  ]
+}

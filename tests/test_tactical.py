@@ -15,6 +15,7 @@ from harnesses.cpu.adaptive_explorer import AdaptiveExplorer
 from harnesses.tactical import (
     TACTICAL_SYSTEM_PROMPT, TacticalConfig, TacticalHTTPClient, TacticalServerManager, TacticalWorker,
     build_tactical_context, build_tactical_views, encode_tactical_image,
+    split_public_instructions,
     parse_tactical_alias, parse_tactical_response, TacticalRecommendation,
 )
 
@@ -37,13 +38,76 @@ def test_tactical_context_preserves_complete_gameplay_and_scoring_instructions()
     assert "floor number times the nutrients gathered" in context
 
 
-def test_tactical_profile_is_sglang_bf16_and_v1024_is_current_default():
+def test_tactical_context_separates_complete_controls_from_the_goal():
+    description = (
+        "Traverse a turn-based dungeon, gathering nutrients from flowers and batteries "
+        "for power, and take the stairs down before the battery runs out. "
+        "Score is the current floor number times the nutrients gathered.")
+    controls = (
+        "Press any key to begin; use the arrow keys for one grid step per press "
+        "(presses made while a step is still animating are ignored). Every move, "
+        "including bumping a wall, costs battery. When the battery reaches 0 the run ends.")
+
+    context = build_tactical_context(objective=description, controls=controls,
+        candidates=())
+
+    assert context.startswith(f"Goal: {description}\n")
+    assert f"Controls: {controls}" in context
+    assert "still animating are ignored" in context
+    assert "bumping a wall, costs battery" in context
+    assert "Traverse a turn-based dungeon" not in context.removeprefix(
+        f"Goal: {description}\n")
+
+
+def test_public_instruction_split_avoids_duplicated_brief_and_preserves_control_notes():
+    description = "Traverse the level and collect resources."
+    controls = "Press a key to start; use arrows. Every move costs energy."
+    task_prompt = f"{description}\nControls: {controls}"
+    duplicated_brief = f"{description} {task_prompt} {controls}"
+
+    goal, control_notes = split_public_instructions(description, controls,
+        task_prompt, duplicated_brief)
+
+    assert goal == description
+    assert control_notes == controls
+
+
+def test_tactical_worker_submit_records_separated_full_controls(tmp_path):
+    from harnesses.base import HarnessObservation
+
+    image = BytesIO()
+    Image.new("RGB", (64, 64), "black").save(image, format="PNG")
+    visual = preprocess_frame(CapturedFrame(frame_id=4, episode_id="ep",
+        captured_at_monotonic_s=10.0, received_at_monotonic_s=10.01,
+        compressed_rgb=image.getvalue(), source_format="png"))
+    observation = HarnessObservation(step_index=4, t=.8,
+        episode_id="ep", observation_id="ep:4", visual_frame=visual)
+    controls = "Use arrows one grid step per press; steps animate and every move costs battery."
+    worker = TacticalWorker(TacticalConfig(enabled=True))
+    captured = {}
+    worker.client.request = lambda **kwargs: (captured.update(kwargs) or "0", {})
+    worker.event_sink = lambda kind, record: captured.update(record) if kind == "tactical.request" else None
+
+    async def submit_and_wait():
+        worker.submit(observation, objective="Reach the exit.", controls=controls,
+            candidates=(("down", {"action": "press_key", "key": "ArrowDown"}),))
+        await worker._task
+        await worker.close()
+
+    asyncio.run(submit_and_wait())
+
+    assert "Goal: Reach the exit." in captured["user_prompt"]
+    assert f"Controls: {controls}" in captured["user_prompt"]
+    assert captured["text"].splitlines()[0] == "Goal: Reach the exit."
+
+
+def test_tactical_profile_is_sglang_bf16_and_v1028_is_current_default():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V10.2.8"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.11"
     profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True

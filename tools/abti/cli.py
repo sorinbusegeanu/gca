@@ -97,6 +97,8 @@ def _parser() -> argparse.ArgumentParser:
                            help="list official GGA game IDs and names, then exit")
     benchmark.add_argument("--artifact-profile", choices=("lean", "diagnostic"), default="lean",
                            help="artifact volume and screenshot retention policy (default: lean)")
+    benchmark.add_argument("--debug", action="store_true",
+                           help="add chronological G1-G6 diagnostics and retain targeted transition screenshots")
     benchmark.add_argument("--runtime", choices=("official", "legacy"), default="official",
                            help="game execution runtime (official Kaggle runtime is the default)")
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
@@ -305,6 +307,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise SystemExit(f"Unknown GGA practice games: {', '.join(sorted(unknown_games))}")
             command.extend(["--games", ",".join(selected_games)])
         command.extend(["--workers", str(args.threads)])
+        if args.debug:
+            command.append("--abti-debug")
         if args.hybrid_config:
             command.extend(["--hybrid-config", args.hybrid_config])
         if args.objective_reward_mode is not None:

@@ -74,6 +74,23 @@ def test_input_correlation_identifies_player_and_retains_identity_through_occlus
     assert model.movement_cost_samples["right"] >= 2
 
 
+def test_input_motion_correlation_never_promotes_a_known_non_player_track():
+    model = SpatialWorldModel(minimum_identity_observations=1)
+    screen = Image.new("RGB", (96, 64), "black")
+    model.update_frame(screen, observation_id="o1", episode_id="e", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id": "flower", "semantic_role": "resource",
+            "centroid": (20, 24), "confidence": .95}])
+    snapshot = model.update_frame(screen, observation_id="o2", episode_id="e", scene_id="s",
+        timestamp_s=1.2, entities=[{"track_id": "flower", "semantic_role": "resource",
+            "centroid": (26, 24), "confidence": .95}],
+        input_events=[{"input_dispatch_monotonic_s": 1.05,
+            "action": {"keys": ["ArrowRight"]}}])
+
+    assert snapshot.player_track_id is None
+    assert snapshot.player_identity_confidence == 0
+    assert model.navigation_suggestion() is None
+
+
 def test_entity_motion_uses_actual_frame_interval_and_predicts_position():
     model = SpatialWorldModel()
     model.update_frame(shifted_scene(0), observation_id="o1", episode_id="e", scene_id="s",

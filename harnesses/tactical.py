@@ -215,6 +215,7 @@ def describe_action(action: dict[str, Any]) -> str:
 
 
 def build_tactical_context(*, objective: str, guidance: str = "",
+                           controls: str = "",
                            mechanics: tuple[str, ...] = (), player: str | None = None,
                            targets: tuple[str, ...] = (), threats: tuple[str, ...] = (),
                            obstacles: tuple[str, ...] = (),
@@ -226,6 +227,9 @@ def build_tactical_context(*, objective: str, guidance: str = "",
     if not goal_line.endswith((".", "!", "?")):
         goal_line += "."
     lines = [goal_line]
+    control_text = " ".join(str(controls).split())
+    if control_text:
+        lines.append(f"Controls: {control_text}")
     if guidance:
         lines.append(f"Tactic: {guidance[:150]}.")
     lines.extend(f"Mechanic: {item[:90]}" for item in mechanics[:3])
@@ -241,6 +245,28 @@ def build_tactical_context(*, objective: str, guidance: str = "",
     lines.extend(f"{alias} {describe_action(action)}" for alias, action in candidates)
     lines.append("0 abstain")
     return "\n".join(lines)
+
+
+def split_public_instructions(game_rules: str = "", control_notes: str = "",
+                              task_prompt: str = "", fallback_brief: str = ""
+                              ) -> tuple[str, str]:
+    """Separate the public goal from controls without repeating a combined brief."""
+    import re
+
+    def split_controls(value: str) -> tuple[str, str]:
+        text = "\n".join(str(value or "").splitlines()).strip()
+        match = re.search(r"\bControls\s*:\s*", text, re.IGNORECASE)
+        if match is None:
+            return text, ""
+        return text[:match.start()].strip(), text[match.end():].strip()
+
+    rules = " ".join(str(game_rules or "").split())
+    notes = " ".join(str(control_notes or "").split())
+    task_goal, task_controls = split_controls(task_prompt)
+    fallback_goal, fallback_controls = split_controls(fallback_brief)
+    goal = rules or " ".join(task_goal.split()) or " ".join(fallback_goal.split())
+    controls = notes or " ".join(task_controls.split()) or " ".join(fallback_controls.split())
+    return goal, controls
 
 
 def encode_tactical_image(image: Image.Image, *, max_size: tuple[int, int] = (384, 384),
@@ -747,6 +773,7 @@ class TacticalWorker:
 
     def submit(self, observation: Any, *, objective: str, objective_id: str | None = None,
                guidance: str = "",
+               controls: str = "",
                mechanics: tuple[str, ...] = (), player: str | None = None,
                targets: tuple[str, ...] = (), threats: tuple[str, ...] = (),
                obstacles: tuple[str, ...] = (),
@@ -765,6 +792,7 @@ class TacticalWorker:
         actions = tuple((index + 1, MappingProxyType(dict(item[1])))
                         for index, item in enumerate(limited))
         text = build_tactical_context(objective=objective, guidance=guidance,
+            controls=controls,
             mechanics=mechanics[:self.config.max_mechanics], player=player,
             targets=targets, threats=threats, obstacles=obstacles,
             spatial_context=spatial_context,

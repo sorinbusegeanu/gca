@@ -32,6 +32,14 @@ high
 
 F1, F5
 
+**Functional groups**
+
+G1, G3
+
+**Expected normalized-score impact (qualitative)**
+
+high_potential
+
 **Affected games**
 
 blarglike; previously observed across all four games
@@ -109,6 +117,14 @@ high
 **Functional areas**
 
 F2, F7
+
+**Functional groups**
+
+G2, G4
+
+**Expected normalized-score impact (qualitative)**
+
+unknown
 
 **Affected games**
 
@@ -190,6 +206,14 @@ medium
 
 F5, F7
 
+**Functional groups**
+
+G3, G4
+
+**Expected normalized-score impact (qualitative)**
+
+unknown
+
 **Affected games**
 
 blarglike
@@ -270,6 +294,14 @@ high
 
 F1, F2, F8, F9
 
+**Functional groups**
+
+G1, G2, G5, G6
+
+**Expected normalized-score impact (qualitative)**
+
+high_potential
+
 **Affected games**
 
 blarglike; previously observed across all four games
@@ -347,6 +379,14 @@ high
 **Functional areas**
 
 F5, F7, F9
+
+**Functional groups**
+
+G3, G4, G6
+
+**Expected normalized-score impact (qualitative)**
+
+unknown
 
 **Affected games**
 

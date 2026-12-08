@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.8"
+DEFAULT_CURRENT_VERSION = "V10.2.11"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -294,6 +294,8 @@ def _evidence_priority(reason: str, capture: Any, observation_id: str) -> int:
         # Decision frames are sampled explicitly and are more useful than
         # ordinary periodic screenshots, while remaining below critical states.
         return 82
+    if reason.startswith("abti_debug_functional:"):
+        return 84
     if "entity_tracking_source:moved:player" in reason:
         return 100
     if "entity_tracking_source" in reason:
@@ -667,6 +669,21 @@ _VERSION_EXECUTION_PROFILES["V10.2.8"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.7"],
     "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.7"]["capabilities"]),
     "profile_description": "V10.2.8 includes recent confirmed physical actions in tactical context when effects are unavailable",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.9"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.8"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.8"]["capabilities"]),
+    "profile_description": "V10.2.9 separates public goals from complete control instructions in tactical requests",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.10"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.9"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.9"]["capabilities"]),
+    "profile_description": "V10.2.10 propagates separated goal and control text through tactical worker submission",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.11"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.10"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.10"]["capabilities"]),
+    "profile_description": "V10.2.11 registers typed objective indicators during initial understanding and prevents known non-player tracks from becoming the spatial player",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
@@ -2063,6 +2080,7 @@ async def _run_game(
     run_id: str,
     game_index: int,
     artifact_profile: str = "lean",
+    abti_debug: bool = False,
 ) -> dict[str, Any]:
     episode_id = f"{run_id}_{game.game_id}"
     episode_dir = output / "episodes" / episode_id
@@ -2098,7 +2116,9 @@ async def _run_game(
     latest_capture_result = None
     pending_abti_visual_pair: dict[str, Any] | None = None
     abti_visual_pair_counts = {"cpu": 0, "tactical": 0, "strategic": 0}
-    abti_visual_pair_limit = 6
+    abti_visual_pair_limit = 18 if abti_debug else 6
+    abti_visual_pair_component_limit = 6 if abti_debug else 2
+    previous_functional_signature: dict[str, str] = {}
     episode_result: dict[str, Any] | None = None
     trace_metrics: dict[str, Any] = {}
 
@@ -3166,6 +3186,42 @@ async def _run_game(
                 trace = harness.last_trace
                 lifecycle = trace.get("lifecycle") or {}
                 controller_result = trace.get("generated_controller_result") or {}
+                if abti_debug:
+                    planned_action = decision.plan.actions[0] if decision.plan.actions else None
+                    signatures = {
+                        "G1": str(trace.get("current_objective_id") or trace.get("current_objective") or "unavailable"),
+                        "G2": str((lifecycle.get("state") or "unknown") + ":" +
+                            str((trace.get("entity_tracking") or {}).get("player_track_id") or "player-unknown")),
+                        "G3": json.dumps({"mode": trace.get("selected_execution_mode"),
+                            "action": planned_action}, sort_keys=True, default=str),
+                        "G4": json.dumps({"controller_result": controller_result,
+                            "controller_action": trace.get("generated_controller_action"),
+                            "handoff_reason": controller_result.get("handoff_reason")},
+                            sort_keys=True, default=str),
+                        "G5": json.dumps(trace.get("objective_reward_events") or [],
+                            sort_keys=True, default=str),
+                        "G6": json.dumps({"learned_penalty_effect": trace.get("learned_penalty_effect"),
+                            "learning_updates": trace.get("internal_reward_updates"),
+                            "learned_mechanics": trace.get("learned_mechanics")},
+                            sort_keys=True, default=str),
+                    }
+                    changed_groups = [group for group, signature in signatures.items()
+                        if previous_functional_signature.get(group) != signature]
+                    previous_functional_signature.update(signatures)
+                    if changed_groups:
+                        reason = "abti_debug_functional:" + "+".join(changed_groups)
+                        queue_evidence(capture_result, observation.observation_id, reason)
+                        trace_writer.emit("abti.functional_transition", {
+                            "groups": changed_groups, "signatures": signatures,
+                            "action": planned_action,
+                            "lifecycle_state": lifecycle.get("state"),
+                            "objective_id": trace.get("current_objective_id"),
+                            "selected_execution_mode": trace.get("selected_execution_mode"),
+                            "controller_result": controller_result,
+                            "objective_reward_event_count": len(trace.get("objective_reward_events") or []),
+                            "learning_update_count": len(trace.get("internal_reward_updates") or []),
+                        }, elapsed_s=obs_t,
+                            correlations={"observation_id": observation.observation_id}, critical=True)
                 significant_reason = None
                 if lifecycle.get("transition"):
                     significant_reason = "lifecycle_transition"
@@ -3190,7 +3246,7 @@ async def _run_game(
                 if pending_abti_visual_pair is None and sum(abti_visual_pair_counts.values()) < abti_visual_pair_limit:
                     component = ("cpu" if cpu_controller else
                         "tactical" if trace.get("tactical_recommendation") else "strategic")
-                    if abti_visual_pair_counts[component] < 2:
+                    if abti_visual_pair_counts[component] < abti_visual_pair_component_limit:
                         pair_id = f"{episode_id}:abti:{decisions - 1}"
                         queue_evidence(capture_result, observation.observation_id,
                                        f"abti_visual_pair:{pair_id}:pre")
@@ -4371,6 +4427,7 @@ async def run_gga_benchmark(args) -> int:
     execution_profile = _version_execution_profile(benchmark_version)
     artifact_profile = getattr(args, "artifact_profile", None) or execution_profile.get(
         "artifact_profile", "lean")
+    abti_debug = bool(getattr(args, "abti_debug", False))
     if artifact_profile not in {"lean", "diagnostic"}:
         raise SystemExit("artifact profile must be lean or diagnostic")
     duration_s = float(args.duration_s or execution_profile.get("duration_s_per_game") or GGA_DEFAULT_DURATION_S)
@@ -4549,6 +4606,7 @@ async def run_gga_benchmark(args) -> int:
             "benchmark_version": benchmark_version,
             "headless": True,
             "artifact_profile": artifact_profile,
+            "abti_debug": abti_debug,
             "capabilities": enabled_capabilities,
             "output": str(output),
         }, indent=2))
@@ -4619,6 +4677,7 @@ async def run_gga_benchmark(args) -> int:
                             else "custom_game_subset"),
         "duration_s_per_game": duration_s,
         "artifact_profile": artifact_profile,
+        "abti_debug": abti_debug,
         "duration_override_s": _duration_override_s(duration_s, execution_profile),
         "runs": run_count,
         "seed": base_seed,
@@ -4958,6 +5017,7 @@ async def run_gga_benchmark(args) -> int:
                     run_id=current_run_id,
                     game_index=index,
                     artifact_profile=artifact_profile,
+                    abti_debug=abti_debug,
                 )
             except Exception as exc:
                 result = {

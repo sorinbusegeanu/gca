@@ -188,34 +188,9 @@ This reference was assembled from the main-branch source interfaces, hybrid deci
 | F8 Performance assessment | Visual indicators, execution-linked rewards and isolated ABTI evaluation |
 | F9 Learning and adaptation | Contextual CPU statistics, reward updates, trial adaptation and episode-local knowledge |
 
-## Functional diagnostic groups (G1–G6)
-
-G1–G6 organize the existing F1–F9 capabilities into a gameplay feedback loop. They are a functional diagnostic view across CPU, tactical and strategic components, rather than additional decision engines.
-
-| Group | Functions | Essential diagnostic information |
-|---|---|---|
-| G1 Objective understanding | F1 | Initial and validated objective, timestamped refinements and reasons; time to understanding. |
-| G2 Game-state understanding | F2, F3 | Lifecycle, player, relevant entities and spatial relationships; update frequency and freshness. |
-| G3 Behaviour selection | F4, F5, F6 | Selected behaviour, intended effect, rationale, decision source, strongest alternative and visual appropriateness. |
-| G4 Action execution | F7 | Actual inputs, persistence, failures and inactivity. |
-| G5 Objective progress | F8 | Objective indicators, measured changes and attributed behaviour outcomes. |
-| G6 Learning and adaptation | F9 | Learned mechanics, reinforced or rejected behaviours and resulting decision changes. |
-
-```mermaid
-flowchart LR
- G1[ G1 Objective ] --> G2[ G2 State ]
- G2 --> G3[ G3 Behaviour ]
- G3 --> G4[ G4 Execution ]
- G4 --> G5[ G5 Progress ]
- G5 --> G6[ G6 Learning ]
- G6 --> G3
- G5 --> G1
- G4 --> G2
-```
-
-The proposed functional debugger reconstructs this loop chronologically from existing ABTI evidence. Each group exposes meaningful changes, significant weaknesses and actionable findings. A behaviour represents an intended effect (for example, approaching a resource), while an action represents a physical input. Correlation uses existing observation, decision, request, execution and reward identifiers where available. The consolidated game-state snapshot and explicit behaviour history are proposed additions; missing evidence remains explicit.
-
-The compact functional summary is intended for ordinary ABTI analysis. A proposed benchmark `--debug` option enables richer chronological inspection and targeted visual evidence retention. See [ABTI functional diagnostics](trace-analysis/ABTI.md#functional-diagnostics-g1g6-proposed) for reporting integration and availability. These views and the CLI option are proposed, not verified implemented capabilities.
+The G1–G6 functional grouping and ABTI reporting are documented in section 14.
+They diagnose the existing decision and execution path; they are not additional
+decision engines.
 
 ## 12. Architectural decisions
 
@@ -241,3 +216,35 @@ Additional superseded design records, preserved at the pre-cleanup revision:
 - [Reference design v0.2](https://github.com/sorinbusegeanu/gca/blob/bcd0390eb1ce30bb226566e674df896a34c73bfd/docs/design/GCA-reference-design-v0.2.md): reconstructed V1.1 working design, superseded by the current F1–F9 mapping and roadmap.
 
 The independent dataset acquisition architecture remains documented in [docs/datasets/architecture.md](datasets/architecture.md). Historical legacy runtime details remain in the experiment records and immutable architecture history above.
+
+## 14. Functional diagnostic groups (G1–G6)
+
+ABTI organizes gameplay evidence into six functional groups. These groups combine
+the existing F1–F9 capability map with correlated runtime events; they do not
+introduce new gameplay policies or bypass evaluator isolation.
+
+| Group | Functions | Diagnostic information |
+|---|---|---|
+| G1 — Objective understanding | F1 | Initial and validated objective, timestamped refinements, and reasons for changes. |
+| G2 — Game-state understanding | F2, F3 | Lifecycle, player identity and position, relevant entities, spatial relationships, update frequency and freshness. |
+| G3 — Behaviour selection | F4, F5, F6 | Selected behaviour, intended effect, selection rationale, decision source, strongest alternative and independent visual appropriateness. |
+| G4 — Action execution | F7 | Confirmed physical actions, persistence, execution failures and inter-dispatch inactivity candidates. |
+| G5 — Objective progress | F8 | Objective indicators, measured progress and explicitly attributed behaviour outcomes. |
+| G6 — Learning and adaptation | F9 | Learned mechanics, reinforced or rejected behaviours and resulting decision changes. |
+
+`analysis.json` stores per-game summaries and a chronological significant-event
+timeline. Timeline entries retain event, observation, candidate, trial, request
+and execution references so repeated trace events can be aggregated without
+losing source evidence. The Markdown reports include a compact group summary,
+chronological evolution and findings ranked by qualitative expected
+normalized-score impact. A qualitative tier is a prioritization aid, not a
+numeric score-gain estimate; causal impact still requires matched gameplay
+benchmarks.
+
+The ordinary ABTI benchmark analysis always generates the compact G1–G6 summary.
+`tools.abti.cli benchmark --debug` enables extra chronological functional
+transition events and bounded targeted screenshots for objective, state,
+behaviour, execution, progress and learning transitions. Debug retention does
+not change agent decisions. Exact screenshot pairs and independent assessments
+are used when available; missing images, uncertain causality and absent
+telemetry remain explicit evidence gaps.

@@ -29,6 +29,9 @@ Maximize normalized gameplay scores and generalization across unfamiliar games. 
 - Identify the current implementation and best comparable benchmark result.
 - Inspect existing code, configuration, screenshots and raw traces.
 - Establish reproducible baseline conditions.
+- For focused gameplay diagnostics, enable ABTI debug mode by default so the
+  run retains targeted visual evidence and functional transitions. Keep debug
+  mode consistent across compared baseline and variant runs where possible.
 
 ## 2. Identify improvement opportunities
 
@@ -85,10 +88,12 @@ game version, scoring protocol and artifact profile across baseline and variant.
 
 ```bash
 .venv/bin/python -m tools.abti.cli benchmark \
-  --games GAME_ID --duration 60 --threads 1
+  --games GAME_ID --duration 60 --threads 1 --debug
 ```
 
-Use shorter runs when sufficient.
+Use shorter runs when sufficient. Omit `--debug` only when the focused run
+already has equivalent retained evidence or debug overhead would invalidate the
+comparison; document the reason and any evidence-coverage difference.
 
 Keep model, seed, runtime, duration and other experiment conditions consistent across variants.
 
@@ -112,6 +117,47 @@ Evaluate the complete capability chain:
 Distinguish implementation defects, evidence gaps, ineffective policies and confirmed improvements.
 
 Investigate logical inconsistencies between trace events, capability assessments and visible gameplay.
+
+### G1–G6 functional diagnosis
+
+Use the G1–G6 definitions in [`docs/gca-architecture.md`](../../../docs/gca-architecture.md)
+and [`docs/trace-analysis/ABTI.md`](../../../docs/trace-analysis/ABTI.md) as the
+functional map for every gameplay diagnosis. Start from the G1–G6 summary in
+`abti/abti-summary.md` and the chronological functional timeline in
+`abti/trace-analysis.md`; use them as the primary sources for finding gameplay
+weaknesses. Then follow their event, observation, candidate, trial, request and
+execution references into `analysis.json`, raw traces and retained screenshots.
+
+Assess the full chain and its correlations across groups:
+
+1. **G1 — Objective understanding:** Was the objective initialized promptly,
+   validated, and refined only when evidence justified a change?
+2. **G2 — Game-state understanding:** Were lifecycle, player identity, entities
+   and spatial relationships correct and fresh at the decision time?
+3. **G3 — Behaviour selection:** What effect was intended, why was it selected,
+   what was the strongest alternative, and do screenshots support its
+   appropriateness?
+4. **G4 — Action execution:** Did the selected behaviour reach confirmed
+   physical input, persist as intended, and avoid execution failure or
+   consequential inactivity?
+5. **G5 — Objective progress:** Did an indicator change, and is any outcome
+   explicitly attributed to the behaviour and its execution?
+6. **G6 — Learning and adaptation:** Did evidence reinforce or reject a
+   mechanic or behaviour, and did that update change subsequent decisions?
+
+Investigate significant failures and transitions using existing ABTI trace
+evidence, pre/post screenshot assessments, and CPU, tactical LLM and strategic
+LLM component effectiveness analysis. Distinguish observed weakness, confirmed
+root cause, unresolved alternatives, and missing evidence. Treat temporal
+association as non-causal unless the trace links the relevant behaviour,
+execution and outcome. Do not recommend policy changes from a low score alone.
+
+After each implementation and diagnostic iteration, compare the affected G1–G6
+evidence and actionable findings with the baseline alongside normalized scores.
+Record which group improved or regressed, whether evidence coverage changed,
+and whether the matched score supports the expected gameplay effect. Capability
+health or cleaner traces are supporting evidence; normalized gameplay score
+remains the primary optimization objective.
 
 ### ABTI component effectiveness and outcome attribution
 
@@ -172,14 +218,14 @@ start new gameplay as part of analysis unless separately authorized. If ABTI
 coverage is limited, name the missing games, event links, screenshots or outcomes
 and constrain recommendations to what the evidence supports.
 
-When a saved ABTI analysis contains multiple independent findings, delegate
-their root-cause investigations to parallel subagents when delegation is
-available. Give each investigator a distinct finding, its relevant artifact
-paths and evidence references, and ask for a concise account of confirmed facts,
-root cause or unresolved alternatives, affected code boundary, and a focused
-validation condition. Keep investigation read-only and avoid assigning the same
-finding to multiple investigators unless a deliberate independent review is
-useful.
+When a saved ABTI analysis contains multiple independent functional findings,
+delegate their root-cause investigations to parallel subagents when delegation
+is available. Use the existing investigation workflow: give each investigator
+a distinct G1–G6 finding, artifact paths and event/screenshot references, and
+request confirmed facts, root cause or unresolved alternatives, affected code
+boundary, and a focused validation condition. Keep investigation read-only and
+avoid assigning the same finding to multiple investigators unless a deliberate
+independent review is useful.
 
 Consolidate the investigations before selecting corrections. Resolve duplicate
 or dependent findings, distinguish confirmed causes from hypotheses, and rank
@@ -246,4 +292,7 @@ Summarize:
 - Remaining defects.
 - Decision: retain, revise or revert.
 
-Keep reporting concise and evidence-based.
+Keep reporting concise and evidence-based. Center the report on the highest
+expected normalized-score improvements, the corrections made, and the G1–G6
+evidence that supports or limits each conclusion. Omit repetitive event detail
+when exact trace references preserve the evidence.

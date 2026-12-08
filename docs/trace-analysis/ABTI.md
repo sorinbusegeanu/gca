@@ -295,24 +295,24 @@ The implementation in `tools/abti/analysis.py` includes objective reward pipelin
 
 The V10.2.8 Blarglike reports illustrate the remaining limitations: recognized active gameplay improved from zero in the V10.2.2 baseline to 70.03% and 49.83% in two runs, with raw scores 1, 2 and 1 respectively. Objective initialization remained slow, and attributed tactical outcomes and objective-driven learning were not demonstrated. These are diagnostic observations, not proof of a score improvement. See [V10.2.8 run](../../abti/blarg_v1028_recent_action_context_60s/trace-analysis.md) and [repeat](../../abti/blarg_v1028_recent_action_context_run2_60s/benchmark-report.md).
 
-## Functional diagnostics (G1–G6, proposed)
+## Functional diagnostics (G1–G6)
 
-The [functional architecture](../gca-architecture.md#functional-diagnostic-groups-g1g6) defines six groups for actionable gameplay diagnosis. This is a proposed extension of existing ABTI, using the same trace and investigation infrastructure.
+The [functional architecture](../gca-architecture.md#functional-diagnostic-groups-g1g6) defines six groups for actionable gameplay diagnosis. The implementation reuses existing traces, component assessments, reward and lifecycle analyses, screenshot evidence, and staged investigations. It adds runtime events only for debug-mode state transitions.
 
-| Group | Diagnostic focus | Existing evidence and remaining work |
+| Group | Diagnostic focus | Evidence and limits |
 |---|---|---|
-| G1 Objective | What objective is pursued, when and why it changes | Provisional and validated objectives and scheduling timing exist; consolidate refinement history and reasons. |
-| G2 State | What the agent understands and how fresh it is | Lifecycle, entity and spatial evidence exists; combine applicable state into a snapshot with source observation and update age. |
-| G3 Behaviour | What the agent attempts and why | Candidate scores, guidance, selection and sampled visual assessments exist; consolidate intended effects, alternatives and behaviour transitions. |
-| G4 Execution | Whether intended behaviour is executed | Physical input, ownership, persistence, failures and starvation evidence exists; link to behaviour. |
-| G5 Progress | Which behaviours advance the objective | Reward pipeline analysis exists; consolidate indicator changes and attributed outcomes, explicitly showing absent measurements. |
-| G6 Learning | Whether experience changes subsequent behaviour | Learning updates and contextual statistics exist; correlate updates with later decisions and outcomes. |
+| G1 Objective | What objective is pursued, when and why it changes | Provisional and validated objectives, refinements and initialization timing; absent reasons remain explicit. |
+| G2 State | What the agent understands and how fresh it is | Lifecycle, player/entity relationships and spatial-update freshness are summarized; missing identity or position remains visible. |
+| G3 Behaviour | What the agent attempts and why | Candidate scores, guidance, selection, alternatives and sampled independent visual assessments are correlated where available. |
+| G4 Execution | Whether intended behaviour is executed | Physical input, ownership, persistence, failures and inter-dispatch gaps are linked to selected behaviour where identifiers permit. |
+| G5 Progress | Which behaviours advance the objective | Indicator measurements and attributable outcomes are summarized; zero valid measurements are distinct from failed attribution. |
+| G6 Learning | Whether experience changes subsequent behaviour | Learning updates and learned mechanics are linked to later decisions as temporal association, not presumed causation. |
 
 Availability describes instrumentation, not guaranteed valid evidence in every episode. Add collection only for essential gaps. Use existing identifiers to connect objective, state, behaviour, execution, progress and learning; preserve uncertainty when attribution cannot be established.
 
 ### Reporting integration
 
-| Existing report | Proposed functional view |
+| Existing report | Functional view |
 |---|---|
 | `benchmark-report.md` | Existing score and performance comparisons. |
 | `abti-summary.md` | One compact assessment per group: observed result, significant weakness and actionable finding. |
@@ -322,10 +322,10 @@ Availability describes instrumentation, not guaranteed valid evidence in every e
 
 Aggregate repetitive events and link to detailed trace evidence. Existing deterministic checks, component assessments and staged investigations support the functional view. Visual appropriateness, causal attribution and measured score improvement remain distinct.
 
-### Proposed debug mode
+### Debug mode
 
 ```bash
 .venv/bin/python -m tools.abti.cli benchmark --games blarglike --duration 60 --debug
 ```
 
-Ordinary analysis produces the compact functional summary. Debug mode enables richer chronological inspection and targeted screenshot retention, linking relevant pre/post images to behaviour and execution. The timeline should answer what the agent understood, why it selected a behaviour, what happened and what changed in its subsequent decisions. The proposed option and functional reports require implementation; existing ABTI reports remain the current interface.
+Ordinary analysis produces the compact functional summary. `benchmark --debug` enables richer chronological inspection and bounded targeted screenshot retention around functional transitions, linking relevant pre/post images to behaviour and execution when available. Debug mode does not change gameplay decisions. Missing images, causal uncertainty and absent telemetry remain explicit evidence gaps.
