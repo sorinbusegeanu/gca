@@ -248,3 +248,101 @@ behaviour, execution, progress and learning transitions. Debug retention does
 not change agent decisions. Exact screenshot pairs and independent assessments
 are used when available; missing images, uncertain causality and absent
 telemetry remain explicit evidence gaps.
+
+## 15. Reflection cycles (L1–L5)
+
+GCA has five architectural reflection levels: three within gameplay and two
+outside gameplay. Reflection uses evidence from previous decisions to assess
+and refine subsequent decisions. Gameplay reflection primarily follows an
+observe–assess–adapt pattern; explicit multi-pass critique before delivery
+is most evident in the external optimization workflow.
+
+| Level | Scope | Reflection cycle | Implementation |
+|---|---|---|---|
+| L1 — CPU action reflection | Gameplay | Select action → execute → observe effect → update candidate statistics | Deterministic feedback and adaptation |
+| L2 — Tactical decision reflection | Gameplay | Recommend → validate → arbitrate → assess outcome | Partial; recommendation validation and outcome tracking |
+| L3 — Strategic reflection | Gameplay | Plan → observe outcomes → reassess → refine or replace strategy | Explicit strategy reflection and reassessment |
+| L4 — Episode reflection | Post-episode | Analyze traces → assess effectiveness → identify failures → investigate causes | ABTI staged analysis |
+| L5 — System reflection | Development | Form hypothesis → critique → implement correction → benchmark → reassess | Score optimization skill |
+
+```mermaid
+flowchart TD
+    L5["L5 System reflection"] --> L4["L4 Episode reflection"]
+    L4 --> L3["L3 Strategic reflection"]
+    L3 --> L2["L2 Tactical reflection"]
+    L2 --> L1["L1 CPU action reflection"]
+    L1 --> E["Physical execution and observed effects"]
+    E --> L1
+    E --> L2
+    E --> L3
+    E --> L4
+    L4 --> L5
+```
+
+### 15.1 Gameplay reflection
+
+**L1 — CPU action reflection.** The adaptive explorer maintains contextual
+candidate statistics, action trials, rejection penalties and objective reward
+updates. Execution-linked observations inform subsequent candidate selection.
+This is algorithmic reflection implemented in
+[`harnesses/cpu/adaptive_explorer.py`](../harnesses/cpu/adaptive_explorer.py).
+
+**L2 — Tactical decision reflection.** Tactical recommendations are validated
+and arbitrated against CPU candidates and strategic guidance. Recommendation
+selection, dispatch and outcome evidence support assessment. This level is
+partial: the inspected tactical path has no dedicated LLM critique-and-revision
+pass before dispatch. See [`harnesses/tactical.py`](../harnesses/tactical.py)
+and [`harnesses/hybrid.py`](../harnesses/hybrid.py).
+
+**L3 — Strategic reflection.** The hybrid harness maintains strategy trials,
+objectives, expected outcomes, reassessment conditions and prior outcomes.
+Stagnation, repetitive actions, controller failure, visible progress and
+objective completion can trigger reassessment. Strategy outcomes are assessed
+as productive, completed, failed, stagnant, regressing or uncertain, and review
+frequency adapts to productivity and uncertainty. The `strategy_reflection`
+knowledge fact supplies previous objectives, current strategy and recent
+outcomes to subsequent strategic requests. The agent can continue, refine or
+replace its strategy. See [`harnesses/hybrid.py`](../harnesses/hybrid.py).
+
+### 15.2 External reflection
+
+**L4 — Episode reflection.** ABTI evaluates completed episodes through
+deterministic checks, component effectiveness assessment, G1–G6 functional
+diagnostics, issue classification and staged root-cause investigation.
+Independent visual assessments supplement trace evidence when available.
+See [ABTI](trace-analysis/ABTI.md).
+
+**L5 — System reflection.** The
+[`gca-score-optimization` skill](../.agents/skills/gca-score-optimization/SKILL.md)
+uses benchmark evidence to formulate hypotheses, challenge them with a
+fresh-context reviewer, implement targeted corrections and validate them
+through controlled gameplay experiments. Subsequent results inform whether
+corrections are retained, revised or reverted.
+
+### 15.3 Relationship to G1–G6
+
+| Functional group | Reflection contribution |
+|---|---|
+| G1 — Objective understanding | Objective refinement through strategic reassessment |
+| G2 — Game-state understanding | Continuous perception updates and validation |
+| G3 — Behaviour selection | Tactical arbitration, strategic reassessment and CPU candidate adaptation |
+| G4 — Action execution | Execution feedback and failure recovery |
+| G5 — Objective progress | Measurement and assessment of observed outcomes |
+| G6 — Learning and adaptation | Reinforcement, rejection, acquired knowledge and strategy adaptation |
+
+G5 and G6 provide the feedback needed to improve subsequent gameplay decisions.
+L4 and L5 use episode evidence to improve the system itself.
+
+### 15.4 Effectiveness and validation status
+
+The levels describe implemented mechanisms and their architectural scope,
+rather than demonstrated effectiveness. The
+[V10.2.16 run](../abti/blarg_v10216_physical_dispatch_trace_60s/abti-summary.md)
+reported zero attributed objective rewards, zero confirmed tactical outcomes,
+validated objective initialization after 35.4 seconds and zero completed
+root-cause investigations. Reliable objective measurement and outcome
+attribution are therefore central to improving gameplay reflection.
+
+A dedicated pre-execution LLM critique-and-refinement cycle, particularly
+for strategic decisions, remains a potential extension rather than a
+confirmed implemented capability.
