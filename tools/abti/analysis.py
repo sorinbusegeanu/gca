@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import zlib
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -1117,9 +1118,9 @@ def _component_effectiveness_report(report: dict[str, Any]) -> str:
     components = ("cpu", "tactical_llm", "strategic_llm")
     labels = {"cpu": "CPU", "tactical_llm": "Tactical LLM", "strategic_llm": "Strategic LLM"}
     lines = ["# Component Contribution and Decision Effectiveness", "",
-        "Effectiveness is attributed only when an action trial or objective reward is linked to the decision. Score changes alone do not establish causality. Unlinked or ambiguous outcomes remain inconclusive.", "",
+        "Effectiveness is attributed only when an action trial or objective reward is linked to the decision. Score changes alone do not establish causality. Rejected recommendations are assessed even without execution: protocol-invalid or explicitly stale/inapplicable recommendations can be erroneous, while ordinary arbitration rejection without an outcome remains inconclusive.", "",
         "## Aggregate component statistics", "",
-        "| Component | Invocations | /min | Latency mean / p95 (s) | Valid / invalid | Accepted / rejected | Influenced / changed | Actions executed | Execution mean / p95 (s) | Objective rewards | Effective / ineffective / erroneous / inconclusive |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+        "| Component | Invocations | /min | Latency mean / p95 (s) | Valid / invalid | Accepted / rejected | Independently assessed rejects | High-confidence assessments | Influenced / changed | Actions executed | Execution mean / p95 (s) | Objective rewards | Effective / ineffective / erroneous / inconclusive |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
     overall = report.get("overall", {}).get("components", {})
     for name in components:
         row = overall.get(name, {})
@@ -1127,7 +1128,7 @@ def _component_effectiveness_report(report: dict[str, Any]) -> str:
         percentages = quality.get("percentages", {})
         quality_text = " / ".join(f"{quality.get(key, 0)} ({percentages.get(key, 'N/A')}%)"
             for key in ("effective", "ineffective", "erroneous", "inconclusive"))
-        lines.append(f"| {labels[name]} | {row.get('invocation_count', 0)} | {row.get('invocations_per_minute', 'N/A')} | {row.get('mean_latency_s', 'N/A')} / {row.get('p95_latency_s', 'N/A')} | {row.get('valid_outputs', 0)} / {row.get('invalid_outputs', 0)} | {row.get('recommendations_accepted', 0)} / {row.get('recommendations_rejected', 0)} | {row.get('decisions_influenced', 0)} / {row.get('decisions_changed', 0)} | {row.get('actions_executed', 0)} | {row.get('execution_duration_mean_s', 'N/A')} / {row.get('execution_duration_p95_s', 'N/A')} | {row.get('objective_progress_events', 0)} | {quality_text} |")
+        lines.append(f"| {labels[name]} | {row.get('invocation_count', 0)} | {row.get('invocations_per_minute', 'N/A')} | {row.get('mean_latency_s', 'N/A')} / {row.get('p95_latency_s', 'N/A')} | {row.get('valid_outputs', 0)} / {row.get('invalid_outputs', 0)} | {row.get('recommendations_accepted', 0)} / {row.get('recommendations_rejected', 0)} | {row.get('recommendations_independently_assessed', 0)} | {row.get('high_confidence_recommendation_assessments', 0)} | {row.get('decisions_influenced', 0)} / {row.get('decisions_changed', 0)} | {row.get('actions_executed', 0)} | {row.get('execution_duration_mean_s', 'N/A')} / {row.get('execution_duration_p95_s', 'N/A')} | {row.get('objective_progress_events', 0)} | {quality_text} |")
     lines += ["", "Physical execution owners (from confirmed action feedback): " +
         json.dumps(report.get("overall", {}).get("execution_owner_counts", {}), sort_keys=True) + "."]
     for game, game_row in sorted(report.get("per_game", {}).items()):
@@ -1139,6 +1140,18 @@ def _component_effectiveness_report(report: dict[str, Any]) -> str:
             q_values = [f"{quality.get(key, 0)} ({percentages.get(key, 'N/A')}%)"
                 for key in ("effective", "ineffective", "erroneous", "inconclusive")]
             lines.append(f"| {labels[name]} | {row.get('invocation_count', 0)} | {row.get('mean_latency_s', 'N/A')} / {row.get('p95_latency_s', 'N/A')} | {row.get('valid_outputs', 0)} / {row.get('invalid_outputs', 0)} | {row.get('recommendations_accepted', 0)} / {row.get('recommendations_rejected', 0)} | {row.get('decisions_influenced', 0)} / {row.get('decisions_changed', 0)} | {row.get('actions_executed', 0)} | {q_values[0]} | {q_values[1]} | {q_values[2]} | {q_values[3]} |")
+        lines += ["", "### Assessment coverage and inconclusive reasons", "",
+                  "Coverage counts trace-linked decisions with an effective, ineffective or erroneous assessment; inconclusive decisions remain in the denominator.",
+                  "", "| Component | Assessed / total | Coverage | Inconclusive reasons |", "|---|---:|---:|---|"]
+        for name in components:
+            records = game_row.get("components", {}).get(name, {}).get("decision_records", [])
+            total = len(records)
+            inconclusive = [row for row in records if row.get("classification") == "inconclusive"]
+            assessed = total - len(inconclusive)
+            coverage = f"{100 * assessed / total:.1f}%" if total else "N/A"
+            reasons = Counter(str(row.get("reason") or "unspecified") for row in inconclusive)
+            reason_text = "; ".join(f"{reason} ({count})" for reason, count in reasons.most_common()) or "none"
+            lines.append(f"| {labels[name]} | {assessed}/{total} | {coverage} | {reason_text} |")
         lines += ["", "### 30-second timeline", "", "| Interval (s) | Decisions | Tactical / strategic requests | Input dispatches | Completed actions | Evaluator score Δ | Objective progress events |", "|---:|---:|---:|---:|---:|---:|---:|"]
         for row in game_row.get("timeline_30s", []):
             lines.append(f"| {row.get('interval_start_s')}–{row.get('interval_end_s')} | {row.get('decision_count')} | {row.get('model_requests', {}).get('tactical', 0)} / {row.get('model_requests', {}).get('strategic', 0)} | {row.get('physical_input_dispatches')} | {row.get('completed_executions')} | {row.get('evaluator_score_delta', 'N/A')} | {row.get('objective_progress_events')} |")
@@ -1151,11 +1164,33 @@ def _component_effectiveness_report(report: dict[str, Any]) -> str:
         if not representative:
             lines.append("No trace-linked erroneous or ineffective decision was established.")
         else:
-            lines += ["| Component | Quality | Reason | Observation | Candidate / trial | Supporting events |", "|---|---|---|---|---|---|"]
+            lines += ["| Component | Quality | Confidence | Reason | Observation | Candidate / trial | Supporting events |", "|---|---|---:|---|---|---|---|"]
             for row in representative[:12]:
                 event_id = (row.get("decision_event") or {}).get("event_id")
                 refs = ", ".join(f"{ref.get('event_type')}:{ref.get('event_id')}" for ref in row.get("evidence", []))
-                lines.append(f"| {labels.get(row.get('component'), row.get('component'))} | {row.get('classification')} | {row.get('reason')} | `{row.get('observation_id')}` / `{event_id}` | `{row.get('candidate_id')}` / `{row.get('trial_id')}` | {refs or 'decision only'} |")
+                lines.append(f"| {labels.get(row.get('component'), row.get('component'))} | {row.get('classification')} | {row.get('confidence', 'N/A')} | {row.get('reason')} | `{row.get('observation_id')}` / `{event_id}` | `{row.get('candidate_id')}` / `{row.get('trial_id')}` | {refs or 'decision only'} |")
+        sequences = game_row.get("action_sequence_assessments", [])
+        lines += ["", "### Action-sequence assessment", ""]
+        if sequences:
+            lines += ["| Outcome | Classification | Confidence | Trials / candidates | Evidence |",
+                      "|---|---|---:|---|---|"]
+            for row in sequences[:12]:
+                refs = ", ".join(str(item.get("event_id")) for item in row.get("evidence", []))
+                lines.append(f"| {row.get('sequence_outcome') or 'unknown'} | {row.get('classification')} | {row.get('confidence')} | {', '.join(row.get('trial_ids', []))} / {', '.join(row.get('candidate_ids', []))} | {refs} |")
+        else:
+            lines.append("No action-sequence lifecycle events were recorded.")
+        rejected_recommendations = [row for name in ("tactical_llm", "strategic_llm")
+            for row in game_row.get("components", {}).get(name, {}).get("decision_records", [])
+            if row.get("recommendation_assessed_independently")]
+        lines += ["", "### Rejected LLM recommendations assessed independently", ""]
+        if rejected_recommendations:
+            lines += ["| Component | Classification | Confidence | Rejection reason | Request / observation | Evidence |",
+                      "|---|---|---:|---|---|---|"]
+            for row in rejected_recommendations[:12]:
+                refs = ", ".join(str(item.get("event_id")) for item in row.get("evidence", []))
+                lines.append(f"| {labels[row['component']]} | {row.get('classification')} | {row.get('assessment_confidence', 0)} | {row.get('rejection_reason') or row.get('reason')} | `{row.get('request_id')}` / `{row.get('observation_id')}` | {refs} |")
+        else:
+            lines.append("No rejected LLM recommendation with an explicit selection outcome was recorded.")
         lines += ["", "### Recurring failure patterns", ""]
         patterns = game_row.get("failure_patterns", [])
         if patterns:
@@ -1175,8 +1210,42 @@ def _component_effectiveness_report(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _visual_decision_assessment_report(investigation: dict[str, Any]) -> str:
+    """Render bounded Codex visual judgements without blending them into deterministic counts."""
+    assessments = list(investigation.get("decision_assessments") or [])
+    assessments.extend(row for issue in investigation.get("issues", [])
+        for row in issue.get("decision_assessments", []))
+    unique = {}
+    for row in assessments:
+        unique.setdefault((row.get("event_id"), row.get("component"),
+                           row.get("classification"), row.get("reason")), row)
+    assessments = list(unique.values())
+    if not assessments:
+        return ("## LLM visual decision assessments (sampled)\n\n"
+                "No structured semantic decision assessments were returned. Deterministic action-trial "
+                "and reward assessments remain authoritative; this section is unavailable for this run.\n")
+    counts: dict[tuple[str, str], Counter] = defaultdict(Counter)
+    for row in assessments:
+        counts[(row.get("game_id", "unknown"), row.get("component", "unknown"))][
+            row.get("classification", "inconclusive")] += 1
+    lines = ["## LLM visual decision assessments (sampled)", "",
+        "These bounded semantic reviews are not included in deterministic component totals. They use cited screenshots and trace intervals; score-only changes cannot establish causality.",
+        "", "| Game | Component | Sampled | Effective | Ineffective | Erroneous | Inconclusive |", "|---|---|---:|---:|---:|---:|---:|"]
+    for (game, component), values in sorted(counts.items()):
+        lines.append(f"| {game} | {component} | {sum(values.values())} | {values['effective']} | {values['ineffective']} | {values['erroneous']} | {values['inconclusive']} |")
+    lines += ["", "### Evidence-cited assessments", "",
+        "| Game | Component | Quality | Confidence | Causal status | Decision / observation | Reason | Evidence and screenshots |",
+        "|---|---|---|---:|---|---|---|---|"]
+    for row in assessments:
+        refs = ", ".join([*row.get("evidence_references", []),
+                           *row.get("screenshot_paths", [])]) or "none supplied"
+        lines.append(f"| {row.get('game_id')} | {row.get('component')} | {row.get('classification')} | {row.get('confidence')} | {row.get('causal_status')} | `{row.get('event_id')}` / `{row.get('observation_id')}` | {row.get('reason')} | {refs} |")
+    return "\n".join(lines) + "\n"
+
+
 def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
-                             effectiveness: dict[str, Any], *, max_windows_per_game: int = 3) -> list[dict[str, Any]]:
+                             effectiveness: dict[str, Any], *, max_windows_per_game: int = 6,
+                             root: Path | None = None) -> list[dict[str, Any]]:
     """Select bounded, correlated trace excerpts around weak decisions for Codex."""
     episodes = {episode.get("episode_id"): episode
                 for episode in effectiveness.get("episodes", [])}
@@ -1184,7 +1253,15 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
     for game, game_report in sorted(effectiveness.get("per_game", {}).items()):
         chosen = [row for component in game_report.get("components", {}).values()
                   for row in component.get("decision_records", [])
-                  if row.get("classification") in {"erroneous", "ineffective"}]
+                  if row.get("classification") in {"erroneous", "ineffective"}
+                  or row.get("recommendation_assessed_independently")]
+        chosen.extend(game_report.get("action_sequence_assessments", []))
+        chosen.sort(key=lambda row: (
+            0 if row.get("screenshot_ref") else 1,
+            0 if row.get("classification") == "erroneous" else
+            1 if row.get("recommendation_assessed_independently") else
+            2 if row.get("classification") == "ineffective" else 3,
+            (row.get("decision_event") or {}).get("sequence", 0)))
         chosen = chosen[:max_windows_per_game]
         for decision in chosen:
             episode_id = next((episode_id for episode_id in game_report.get("episodes", [])
@@ -1197,8 +1274,41 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
             position = next((i for i, event in enumerate(events) if event.get("event_id") == target_id), None)
             if position is None:
                 continue
+            decision_payload = events[position].get("payload") if isinstance(
+                events[position].get("payload"), dict) else {}
+            source_decision = next((event for event in events
+                if event.get("event_type") == "agent.decision" and
+                isinstance(event.get("payload"), dict) and
+                event["payload"].get("observation_id") == decision.get("observation_id")), None)
+            if source_decision is not None:
+                decision_payload = source_decision["payload"]
+            source_frame = decision_payload.get("source_frame_id")
+            screenshot_context = []
+            episode_dir = (root / "episodes" / episode_id) if root is not None else None
+            screenshot_dir = episode_dir / "screenshots" if episode_dir is not None else None
+            if screenshot_dir is not None and screenshot_dir.is_dir() and isinstance(source_frame, int):
+                frame_paths = []
+                for path in screenshot_dir.iterdir():
+                    match = re.search(r"(?:frame-)?(\d+)\.(?:png|jpe?g)$", path.name, re.I)
+                    if match:
+                        frame_paths.append((int(match.group(1)), path))
+                before = [item for item in frame_paths if item[0] <= source_frame]
+                after = [item for item in frame_paths if item[0] >= source_frame]
+                for item in ([max(before, default=None, key=lambda x: x[0]),
+                              min(after, default=None, key=lambda x: x[0])]):
+                    if item is None or abs(item[0] - source_frame) > 80:
+                        continue
+                    relative = item[1].relative_to(root).as_posix()
+                    screenshot_context.append({"path": relative, "frame_id": item[0],
+                        "offset_frames": item[0] - source_frame})
+            direct_screenshot = decision_payload.get("screenshot_ref")
+            if direct_screenshot and not screenshot_context:
+                screenshot_context.append({"path": direct_screenshot,
+                    "frame_id": source_frame, "offset_frames": 0})
             selected = events[max(0, position - 5):position + 8]
             related_ids = {decision.get("observation_id"), decision.get("candidate_id"), decision.get("trial_id")}
+            related_ids.update(decision.get("candidate_ids", []))
+            related_ids.update(decision.get("trial_ids", []))
             selected_ids = {event.get("event_id") for event in selected}
             for event in events:
                 corr = event.get("correlations") if isinstance(event.get("correlations"), dict) else {}
@@ -1240,7 +1350,9 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
             windows.append({"game_id": game, "episode_id": episode_id,
                 "classification": decision.get("classification"), "reason": decision.get("reason"),
                 "observation_id": decision.get("observation_id"),
-                "screenshot_ref": decision.get("screenshot_ref"), "events": compact})
+                "screenshot_ref": decision.get("screenshot_ref") or (
+                    screenshot_context[0]["path"] if screenshot_context else None),
+                "screenshot_context": screenshot_context, "events": compact})
     return windows
 
 
@@ -1723,6 +1835,7 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     trace=_deterministic_report(data["checks"])
     if data.get("component_effectiveness"):
         trace += "\n" + _component_effectiveness_report(data["component_effectiveness"])
+    trace += "\n" + _visual_decision_assessment_report(investigation)
     coverage = data.get("original_checklist_coverage", [])
     if coverage:
         trace += "\n## Original 100-check coverage\n\n"
@@ -1821,7 +1934,7 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
     capability_health = build_capability_health(events_by_episode, config, results)
     trace_summary, per_game = _summarize_trace(events_by_episode, malformed)
     component_effectiveness = analyze_component_effectiveness(events_by_episode)
-    component_trace_windows = _component_trace_windows(events_by_episode, component_effectiveness)
+    component_trace_windows = _component_trace_windows(events_by_episode, component_effectiveness, root=root)
     games=_result_games(results)
     score_distributions = _score_distributions(results, config.get("games"))
     for game,row in games.items():

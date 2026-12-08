@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "run_id": "v102_tactical_on_qwen35_2b_fourgame_60",
+  "source_directory": "data/experiments/V10.2/v102_tactical_on_qwen35_2b_fourgame_60",
+  "destination_directory": "abti/v102_tactical_on_qwen35_2b_fourgame_60",
+  "benchmark_status": "missing",
+  "benchmark_completeness": "missing",
+  "episode_ids": [
+    "v102_tactical_on_qwen35_2b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist",
+    "v102_tactical_on_qwen35_2b_fourgame_60_r01_03_cavebots_cavebots"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 8608,
+      "sha256": "f7989e8c7a07361069644cf3d49d77037ab03da2d11e754c1bbbf7922130002b",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_2b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl",
+      "size_bytes": 15457478,
+      "sha256": "5cddc9d6575fec37b86b9365f89d326676a79857762533bb927de56819521a97",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_2b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_2b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json",
+      "size_bytes": 95944,
+      "sha256": "f9f67fde4c4a2e47db017d28b3be94986ef4f391e1aaad57e3b04e672e84b7f5",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_2b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist/trace_metrics.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_2b_fourgame_60_r01_03_cavebots_cavebots/trace.jsonl",
+      "size_bytes": 1465660,
+      "sha256": "69361413378b353238ffe56e251d0ebcb71aaf8c45eafad88046a53cf86f636e",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_2b_fourgame_60_r01_03_cavebots_cavebots/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/v102_tactical_on_qwen35_2b_fourgame_60_r01_03_cavebots_cavebots/trace_metrics.json",
+      "size_bytes": 27684,
+      "sha256": "fd4804321698648702ed26d3b85cb7a528b1dc8991c426214c464fc6cec18db7",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/v102_tactical_on_qwen35_2b_fourgame_60_r01_03_cavebots_cavebots/trace_metrics.json"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [
+    {
+      "source": "results.json",
+      "reason": "source file is missing"
+    }
+  ],
+  "status": "incomplete"
+}

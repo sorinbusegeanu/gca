@@ -2884,8 +2884,11 @@ class HybridHarness:
             return "objective_understanding"
         # Preserve accumulated age for eligible requests waiting behind the
         # reserved coaching turn; scheduling coaching only resets its own entry.
+        initial_indicator_discovery_due = bool(indicator_due and
+            not self.objective_reward_engine.indicators)
         if (self._strategic_requests_since_coaching >= 2 and
-                not (entity_due and player_definition_due)):
+                not (entity_due and player_definition_due) and
+                not initial_indicator_discovery_due):
             self._last_capability_route_reason = "reserved_routine_coaching_slot_after_diagnostics"
             self._pending_request_route_score = next((candidate[0]
                 for candidate in candidates if candidate[1] == "minimal_coaching"), 4.2)

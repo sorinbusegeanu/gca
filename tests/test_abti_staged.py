@@ -17,6 +17,7 @@ def issue(ident, blocker=False):
 def result():
     return dict(status='complete', confirmed_evidence='event', root_cause='cause', confidence='high',
                 source='source', correction='fix', test='test', acceptance='passes',
+                decision_assessments=[],
                 updated_classification={'category': 'DEFECT', 'severity': 'high', 'functions': ['F2'],
                     'roadmap_milestone': 'V8.1', 'target_version': 'V8.1',
                     'blocks_progression': True, 'justification': 'Supported by evidence.'}, uncertainties='')
@@ -108,11 +109,66 @@ def test_classification_retries_when_issue_id_contains_model_commentary(tmp_path
 
 
 def test_schema_validation_rejects_invalid_values():
-    value = {'issues': [issue('V81-01')]}
+    value = {'issues': [issue('V81-01')], 'decision_assessments': []}
     staged.validate(value, staged.CLASSIFICATION_SCHEMA)
     value['issues'][0]['blocks_progression'] = 'yes'
     with pytest.raises(ValueError, match='boolean'):
         staged.validate(value, staged.CLASSIFICATION_SCHEMA)
+
+
+def test_investigation_schema_validates_semantic_decision_assessment_evidence():
+    value = result()
+    value['decision_assessments'] = [{"game_id": "asteroid_capitalist", "event_id": "e1",
+        "observation_id": "obs-1", "component": "cpu", "classification": "ineffective",
+        "confidence": 0.8, "causal_status": "associated", "reason": "No movement followed input.",
+        "evidence_references": ["e1", "e2"], "screenshot_paths": ["screenshots/frame.jpg"]}]
+    staged.validate(value, staged.INVESTIGATION_SCHEMA)
+    value['decision_assessments'][0]['confidence'] = 1.1
+    with pytest.raises(ValueError, match='above maximum'):
+        staged.validate(value, staged.INVESTIGATION_SCHEMA)
+
+
+def test_classification_persists_sampled_semantic_decisions(tmp_path, monkeypatch):
+    assessment = {"game_id": "asteroid_capitalist", "event_id": "decision-1",
+        "observation_id": "obs-1", "component": "cpu", "classification": "ineffective",
+        "confidence": .8, "causal_status": "associated", "reason": "No progress is visible.",
+        "evidence_references": ["decision-1", "trial-1"],
+        "screenshot_paths": ["episodes/a/screenshots/frame.jpg"]}
+
+    def fake(prompt, schema, model, reasoning, directory, timeout):
+        assert "component_decision_windows" in prompt
+        return {"issues": [], "decision_assessments": [assessment]}
+
+    monkeypatch.setattr(staged, 'codex_call', fake)
+    data = dataset() | {"component_trace_windows": [{"game_id": "asteroid_capitalist",
+        "observation_id": "obs-1", "screenshot_ref": "episodes/a/screenshots/frame.jpg",
+        "events": [{"event_id": "decision-1", "event_type": "agent.decision"}]}]}
+    report = staged.run(data, tmp_path, [], model='m', reasoning='medium', output=tmp_path/'out')
+
+    assert report['decision_assessments'] == [assessment]
+    persisted = json.loads((tmp_path/'out/classification.json').read_text())
+    assert persisted['decision_assessments'] == [assessment]
+
+
+def test_investigation_merge_retains_contradictory_semantic_assessments_with_provenance():
+    one = {"event_id": "e1", "component": "cpu", "classification": "ineffective",
+        "reason": "No movement.", "evidence_references": ["e1"], "confidence": .8}
+    two = {"event_id": "e1", "component": "cpu", "classification": "inconclusive",
+        "reason": "Screenshot unavailable.", "evidence_references": ["e1"], "confidence": .4}
+    merged = staged._merge_investigation({"decision_assessments": [one]},
+        {"decision_assessments": [two], "confirmed_evidence": "new"})
+    assert merged['decision_assessments'] == [one, two]
+
+
+def test_issue_evidence_context_includes_matching_component_decision_windows(tmp_path):
+    data = dataset() | {"per_game": {}, "checks": [], "component_trace_windows": [
+        {"game_id": "asteroid_capitalist", "observation_id": "obs-1",
+            "classification": "ineffective", "screenshot_ref": "episodes/a/screenshots/frame.jpg",
+            "events": [{"event_id": "e1"}]},
+        {"game_id": "cavebots", "observation_id": "obs-2", "events": []}]}
+    target = issue("V1", False) | {"affected_games": "Asteroid Capitalist"}
+    context = staged._issue_evidence_context(data, tmp_path, target)
+    assert [row['observation_id'] for row in context['component_decision_windows']] == ["obs-1"]
 
 
 def test_roadmap_parser_and_classification_accept_three_part_versions():

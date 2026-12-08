@@ -319,7 +319,11 @@ def _dispatch_provenance(event: dict[str, Any], action: Mapping[str, Any],
         "candidate_trial_id": execution.get("candidate_trial_id"), "trial_id": execution.get("candidate_trial_id"),
         "context_key": execution.get("candidate_context_key"),
         "source_observation_id": execution.get("observation_id"),
+        "pre_action_observation_id": execution.get("observation_id"),
         "source_scene_id": execution.get("scene_id"), "action_index": action_index,
+        "intended_effect": execution.get("intended_effect"),
+        "component_influence": dict(execution.get("component_influence", {}))
+            if isinstance(execution.get("component_influence"), Mapping) else {},
         # Browser client coordinates are pixels even when the requested action
         # used normalized coordinates. Preserve that request on nested action.
         "action": dict(action), "coordinate_space": "pixels",
@@ -361,6 +365,10 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "observed_at_monotonic_s": observed_at,
             "candidate_id": execution.get("candidate_id"),
             "candidate_trial_id": execution.get("candidate_trial_id"),
+            "pre_action_observation_id": execution.get("observation_id"),
+            "intended_effect": execution.get("intended_effect"),
+            "component_influence": dict(execution.get("component_influence", {}))
+                if isinstance(execution.get("component_influence"), Mapping) else {},
             "context_key": execution.get("candidate_context_key"),
             "actual_input": bool(dispatch),
             "held_keys": list((held_state or {}).get("keys", ())),
@@ -372,6 +380,10 @@ def _action_outcome(last_action: dict[str, Any], execution: Mapping[str, Any] | 
             "execution_id": execution_id, "parent_execution_id": execution.get("parent_execution_id"),
             "controller_id": execution.get("controller_id"), "candidate_id": execution.get("candidate_id"),
             "candidate_trial_id": execution.get("candidate_trial_id"),
+            "pre_action_observation_id": execution.get("observation_id"),
+            "intended_effect": execution.get("intended_effect"),
+            "component_influence": dict(execution.get("component_influence", {}))
+                if isinstance(execution.get("component_influence"), Mapping) else {},
             "context_key": execution.get("candidate_context_key"),
             "state": program_state if execution.get("program_owner") else "completed",
             "started_at_monotonic_s": execution.get("submitted_at_monotonic_s"),
@@ -1266,6 +1278,30 @@ class GGAAgentAdapter:
         if (isinstance(selection, Mapping) and selection.get("selected") and
                 selection.get("candidate_id") == candidate_id):
             record["tactical_selection"] = dict(selection)
+        last_trace = getattr(self.harness, "last_trace", {})
+        if isinstance(last_trace, Mapping) and candidate_id:
+            influence: dict[str, Any] = {
+                "execution_owner": mode,
+                "cpu_candidate_id": last_trace.get("cpu_candidate_id"),
+                "selected_candidate_id": candidate_id,
+                "selected_trial_id": candidate_trial_id,
+            }
+            if isinstance(record.get("tactical_selection"), Mapping):
+                tactical_selection = record["tactical_selection"]
+                influence["tactical"] = {
+                    key: tactical_selection.get(key) for key in (
+                        "request_id", "candidate_id", "selected",
+                        "changed_cpu_decision", "authority")
+                    if tactical_selection.get(key) is not None}
+            if last_trace.get("guidance_influenced_cpu"):
+                influence["strategic"] = {
+                    "proposal_id": last_trace.get("proposal_id"),
+                    "candidate_id": candidate_id,
+                    "action_selection_changed": bool(
+                        (last_trace.get("guidance_effect") or {}).get(
+                            "action_selection_changed", False)),
+                }
+            record["component_influence"] = influence
         return tool_action, record
 
     def step(self, obs: Any, tools: Any) -> Any:

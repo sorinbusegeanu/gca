@@ -421,6 +421,36 @@ class RewardEvent:
     parent_program_id: str | None = None
     first_changed_observation_id: str | None = None
     attributed_trial_ids: tuple[str, ...] = ()
+    attributed_components: tuple[str, ...] = ()
+    pre_action_observation_ids: tuple[str, ...] = ()
+    intended_effects: tuple[str, ...] = ()
+
+
+def _influencing_components(execution: dict[str, Any]) -> set[str]:
+    """Return components with evidence that they affected this dispatched action."""
+    influence = execution.get("component_influence")
+    if not isinstance(influence, dict):
+        influence = {}
+    candidate_id = str(execution.get("candidate_id") or "")
+    cpu_candidate_id = str(influence.get("cpu_candidate_id") or "")
+    owner = str(execution.get("owner") or influence.get("execution_owner") or "").casefold()
+    components: set[str] = set()
+    if ((cpu_candidate_id and candidate_id == cpu_candidate_id) or
+            (not cpu_candidate_id and owner in {
+                "cpu", "cpu_explorer", "hybrid-cpu-explorer-async-vlm-v3"})):
+        components.add("cpu")
+    tactical = influence.get("tactical")
+    if (isinstance(tactical, dict) and tactical.get("selected") is True and
+            tactical.get("changed_cpu_decision") is True):
+        components.add("tactical_llm")
+    strategic = influence.get("strategic")
+    if isinstance(strategic, dict) and strategic.get("action_selection_changed") is True:
+        components.add("strategic_llm")
+    if owner in {"tactical", "tactical_llm"}:
+        components.add("tactical_llm")
+    if owner in {"strategic", "strategic_llm", "model", "immediate_model"}:
+        components.add("strategic_llm")
+    return components
 
 
 def _crop_box(image: Image.Image, region: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
@@ -903,6 +933,12 @@ class ObjectiveRewardEngine:
                 "dispatched_at_game_time_s": events[0].get("input_dispatch_game_time_s"),
                 "dispatch_timestamp_uncertain": any(item.get(
                     "input_dispatch_timestamp_uncertain", True) for item in events),
+                "pre_action_observation_id": next((item.get("pre_action_observation_id")
+                    for item in events if item.get("pre_action_observation_id")), None),
+                "intended_effect": next((item.get("intended_effect")
+                    for item in events if item.get("intended_effect")), None),
+                "component_influence": next((item.get("component_influence")
+                    for item in events if isinstance(item.get("component_influence"), dict)), {}),
                 "trial_id": row.get("trial_id") or row.get("candidate_trial_id"),
                 "held_keys": list(events[0].get("held_keys") or ()),
                 "held_buttons": list(events[0].get("held_buttons") or ())})
@@ -1147,6 +1183,17 @@ class ObjectiveRewardEngine:
             candidate_id = next(iter(candidate_ids)) if len(candidate_ids) == 1 else None
             context_keys = {str(row.get("context_key")) for row in winner_rows if row.get("context_key")}
             original_context = next(iter(context_keys)) if len(context_keys) == 1 else None
+            influenced_components: set[str] = set()
+            pre_action_observation_ids: set[str] = set()
+            intended_effects: set[str] = set()
+            for row in winner_rows:
+                influenced_components.update(_influencing_components(row))
+                if row.get("pre_action_observation_id"):
+                    pre_action_observation_ids.add(str(row["pre_action_observation_id"]))
+                if row.get("intended_effect"):
+                    intended_effects.add(str(row["intended_effect"]))
+            component_order = ("cpu", "tactical_llm", "strategic_llm")
+            attributed_components = tuple(name for name in component_order if name in influenced_components)
             event = RewardEvent(identity, indicator.indicator_id, indicator.objective_id,
                 old_value, measurement.value, classification, reward, confidence,
                 measurement.confidence, indicator.confidence,
@@ -1155,6 +1202,9 @@ class ObjectiveRewardEngine:
                 original_context, attributed_execution_ids, candidate_id,
                 parts, f"{indicator.label} changed {old_value!r} -> {measurement.value!r}; {classification}",
                 attributed_dispatch_ids=attributed_dispatch_ids,
+                attributed_components=attributed_components,
+                pre_action_observation_ids=tuple(sorted(pre_action_observation_ids)),
+                intended_effects=tuple(sorted(intended_effects)),
                 semantic_confidence=indicator.confidence, objective_relevance=relevance,
                 learning_eligible=(not uncertain_transition_time and original_context is not None and bool(attributed_dispatch_ids) and
                     measurement.confidence >= self.min_extraction_confidence and

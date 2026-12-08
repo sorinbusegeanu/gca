@@ -48,31 +48,24 @@
 - **V82-09:** Asynchronous processing latency p95 compared with 0.020s.
 - **V82-10:** Offline diagnostic compares reward direction with subsequent evaluator score change; evaluator-only data is never passed to gameplay.
 
-Investigation statuses: {"complete": 1, "deferred": 16, "failed": 1, "incomplete": 0, "timed_out": 1, "unnecessary": 0}
-Investigation attempt outcomes: {"complete": 1, "failed": 1, "incomplete": 0, "timed_out": 1}
+Investigation statuses: {"complete": 0, "deferred": 12, "failed": 0, "incomplete": 0, "timed_out": 0, "unnecessary": 0}
+Investigation attempt outcomes: {"complete": 0, "failed": 0, "incomplete": 0, "timed_out": 0}
 
-Classification freshness: `current`; classification duration: `88.037s`; investigation duration this resume: `152.297s`; cumulative investigation duration: `152.297s`; new calls: `3`; recorded calls: `3`; reused results: `0`; remaining budget: `0.0s`.
+Classification freshness: `current`; classification duration: `89.841s`; investigation duration this resume: `0.0s`; cumulative investigation duration: `0.0s`; new calls: `0`; recorded calls: `0`; reused results: `0`; remaining budget: `90.147s`.
 
 | Issue | Current status | Last attempt | Duration (s) | Attempts | Error |
 |---|---|---|---:|---:|---|
-| V10-01 | failed | failed | 66.133 | 1 | ValueError: updated_classification.target_version 'V10.2' is absent from the authoritative roadmap |
-| V10-04 | complete | complete | 73.488 | 1 |  |
-| V81-05 | timed_out | timed_out | 12.676 | 1 | TimeoutError: investigation exceeded 12.3s wall-clock budget |
-| V883-01 | deferred | None | N/A | 0 |  |
-| V886-01 | deferred | None | N/A | 0 |  |
+| V10-01 | deferred | None | N/A | 0 |  |
 | V886-03 | deferred | None | N/A | 0 |  |
-| V887-03 | deferred | None | N/A | 0 |  |
 | V887-04 | deferred | None | N/A | 0 |  |
+| V889-01 | deferred | None | N/A | 0 |  |
+| V889-02 | deferred | None | N/A | 0 |  |
 | V889-03 | deferred | None | N/A | 0 |  |
 | V889-05 | deferred | None | N/A | 0 |  |
-| V81-06 | deferred | None | N/A | 0 |  |
-| V886-02 | deferred | None | N/A | 0 |  |
-| V889-01 | deferred | None | N/A | 0 |  |
-| V889-04 | deferred | None | N/A | 0 |  |
-| V887-02 | deferred | None | N/A | 0 |  |
-| V10-02 | deferred | None | N/A | 0 |  |
-| V10-03 | deferred | None | N/A | 0 |  |
-| V883-04 | deferred | None | N/A | 0 |  |
-| V10-05 | deferred | None | N/A | 0 |  |
+| V887-03 | deferred | None | N/A | 0 |  |
+| R-09-01 | deferred | None | N/A | 0 |  |
+| T-04-01 | deferred | None | N/A | 0 |  |
+| V81-03 | deferred | None | N/A | 0 |  |
+| R-06-01 | deferred | None | N/A | 0 |  |
 
-Codex reported 19 distinct issues and 1 actionable improvements.
+Codex reported 12 distinct issues and 0 actionable improvements.

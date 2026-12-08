@@ -1,0 +1,2692 @@
+{
+  "events": 2822,
+  "written": 2822,
+  "dropped": 0,
+  "dropped_essential": 0,
+  "saturation": 0,
+  "write_errors": 0,
+  "queue_capacity": 4096,
+  "instrumentation_overhead_s": 1.026799774961546,
+  "producer_overhead_s": 0.0,
+  "total_instrumentation_overhead_s": 1.026799774961546,
+  "serialization_s": 0.16456099366769195,
+  "writer_busy_s": 0.5341614220524207,
+  "queue_occupancy": 0,
+  "queue_peak": 13,
+  "bytes_written": 15457478,
+  "trace_bytes": 15457478,
+  "writer_terminated": true,
+  "flush_complete": true,
+  "flush_duration_s": 0.0001784160267561674,
+  "trace_writer": {
+    "events": 2822,
+    "written": 2822,
+    "dropped": 0,
+    "dropped_essential": 0,
+    "saturation": 0,
+    "write_errors": 0,
+    "queue_capacity": 4096,
+    "instrumentation_overhead_s": 1.026799774961546,
+    "producer_overhead_s": 0.0,
+    "total_instrumentation_overhead_s": 1.026799774961546,
+    "serialization_s": 0.16456099366769195,
+    "writer_busy_s": 0.5341614220524207,
+    "queue_occupancy": 0,
+    "queue_peak": 13,
+    "bytes_written": 15457478,
+    "trace_bytes": 15457478,
+    "writer_terminated": true,
+    "flush_complete": true,
+    "flush_duration_s": 0.0001784160267561674
+  },
+  "agent_metrics": {
+    "tactical_memory_effect_updates": 0,
+    "tactical_memory_mechanic_updates": 0,
+    "tactical_memory_summary": {},
+    "model_calls": 3,
+    "tokens": {
+      "prompt_tokens": 49208,
+      "completion_tokens": 1112,
+      "total_tokens": 50320
+    },
+    "inference_latency_s": [
+      13.487502768053673,
+      11.87291238794569
+    ],
+    "inference_errors": [],
+    "rejection_reasons": {
+      "expired": 1
+    },
+    "macros_generated": 0,
+    "macros_accepted": 0,
+    "macros_completed": 0,
+    "macros_interrupted": 0,
+    "macros_rejected": 0,
+    "macros_expired": 0,
+    "macro_horizon_completions": 0,
+    "macro_scene_invalidations": 0,
+    "macro_parse_failures": 0,
+    "macro_execution_failures": 0,
+    "macro_validation_attempts": 0,
+    "macro_validation_successes": 0,
+    "macro_compilation_attempts": 0,
+    "macro_compilation_successes": 0,
+    "macro_typed_compilation_successes": 0,
+    "macro_acceptance_attempts": 0,
+    "macro_acceptance_successes": 0,
+    "macro_execution_attempts": 0,
+    "macro_execution_successes": 0,
+    "macro_failure_reasons": {},
+    "macro_validation_failure_reasons": {},
+    "macro_compilation_failure_reasons": {},
+    "macro_recent_failures": [],
+    "macro_seconds": 0.0,
+    "macro_duration_samples_s": [],
+    "macro_generation_attempts": 2,
+    "response_modes": {
+      "macro": 0,
+      "cpu": 2,
+      "strategic": 0,
+      "controller": 0,
+      "native-qwen": 0
+    },
+    "response_requested_modes": {
+      "macro": 0,
+      "cpu": 2,
+      "strategic": 0,
+      "controller": 0,
+      "native-qwen": 0
+    },
+    "response_selected_modes": {
+      "macro": 0,
+      "cpu": 2,
+      "strategic": 0,
+      "controller": 0,
+      "native-qwen": 0
+    },
+    "response_executed_modes": {
+      "macro": 0,
+      "cpu": 0,
+      "strategic": 0,
+      "controller": 0,
+      "native-qwen": 0
+    },
+    "response_mode_events": [
+      {
+        "request_id": "97eb58d7a7e74e898786aacf63f758e9",
+        "proposal_id": "195afc9e09f941bd975914ae90d41e26",
+        "requested_mode": "cpu",
+        "effective_mode": "cpu",
+        "reason": "continue",
+        "selected_mode": "cpu",
+        "executed_mode": null,
+        "execution_owner": null,
+        "executed_inputs": 0
+      },
+      {
+        "request_id": "c83129d000f04e109597b9aa8ad601d0",
+        "proposal_id": "e8faf4675e754899bdeb5d63cd199cab",
+        "requested_mode": "cpu",
+        "effective_mode": "cpu",
+        "reason": "continue",
+        "selected_mode": "cpu",
+        "executed_mode": null,
+        "execution_owner": null,
+        "executed_inputs": 0
+      }
+    ],
+    "context_image_counts": [
+      0,
+      1,
+      2,
+      3,
+      2,
+      3
+    ],
+    "context_text_chars": [
+      4801,
+      58504,
+      60396
+    ],
+    "capability_request_routes": [
+      {
+        "request_id": "97eb58d7a7e74e898786aacf63f758e9",
+        "observation_id": "gga-1:asteroid_capitalist:8",
+        "request_type": "objective_understanding",
+        "reason": "initialize_objective_from_public_instructions_and_first_observation",
+        "scheduler_score": null,
+        "eligible_since_monotonic_s": 551876.375919562,
+        "eligible_wait_s": 0.0024486780166625977,
+        "expected_deliverable": "validated objective model",
+        "validation_criterion": "objective model validated and committed",
+        "objective_attempts": 1,
+        "indicator_attempts": 0,
+        "lifecycle_state": "uncertain"
+      },
+      {
+        "request_id": "c83129d000f04e109597b9aa8ad601d0",
+        "observation_id": "gga-1:asteroid_capitalist:272",
+        "request_type": "entity_discovery",
+        "reason": "missing player definition",
+        "scheduler_score": 21.54262809760403,
+        "eligible_since_monotonic_s": 551889.705668813,
+        "eligible_wait_s": 0.23775689804460853,
+        "expected_deliverable": "validated entity description producing fresh tracks",
+        "validation_criterion": "fresh applicable entity track observed",
+        "objective_attempts": 0,
+        "indicator_attempts": 0,
+        "lifecycle_state": "uncertain"
+      },
+      {
+        "request_id": "c72a34894ee2434bbf5fda9a73e60b81",
+        "observation_id": "gga-1:asteroid_capitalist:512",
+        "request_type": "entity_discovery",
+        "reason": "missing player definition",
+        "scheduler_score": 23.581344951991923,
+        "eligible_since_monotonic_s": 551891.522475791,
+        "eligible_wait_s": 10.430214528925717,
+        "expected_deliverable": "validated entity description producing fresh tracks",
+        "validation_criterion": "fresh applicable entity track observed",
+        "objective_attempts": 0,
+        "indicator_attempts": 0,
+        "lifecycle_state": "active"
+      }
+    ],
+    "objective_reward_events": [],
+    "objective_reward_measurements": [],
+    "objective_reward_learning_updates": [],
+    "objective_reward_execution_feedback": [],
+    "objective_reward_config": {
+      "mode": "coach",
+      "weights": {
+        "objective": 0.35,
+        "exploration": 0.4,
+        "controllability": 0.25
+      },
+      "evaluator_data_available_to_agent": false
+    },
+    "action_effect_samples": 177,
+    "inference_requests_started": 3,
+    "inference_requests_completed": 2,
+    "inference_requests_cancelled": 1,
+    "inference_requests_timed_out": 0,
+    "macro_ids": [],
+    "inference_events": [
+      {
+        "request_id": "97eb58d7a7e74e898786aacf63f758e9",
+        "episode_id": "gga-1:asteroid_capitalist",
+        "observation_id": "gga-1:asteroid_capitalist:8",
+        "scene_id": "gga-1:asteroid_capitalist:0",
+        "request_type": "objective_understanding",
+        "state": "scheduled",
+        "deadline_monotonic_s": 551966.321773063
+      },
+      {
+        "request_id": "97eb58d7a7e74e898786aacf63f758e9",
+        "episode_id": "gga-1:asteroid_capitalist",
+        "observation_id": "gga-1:asteroid_capitalist:8",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "request_type": "objective_understanding",
+        "state": "submitted",
+        "submitted_at_monotonic_s": 551876.38824741,
+        "deadline_monotonic_s": 551966.321773063
+      },
+      {
+        "request_id": "97eb58d7a7e74e898786aacf63f758e9",
+        "state": "completed",
+        "proposal_id": "195afc9e09f941bd975914ae90d41e26"
+      },
+      {
+        "request_id": "c83129d000f04e109597b9aa8ad601d0",
+        "episode_id": "gga-1:asteroid_capitalist",
+        "observation_id": "gga-1:asteroid_capitalist:272",
+        "scene_id": "gga-1:asteroid_capitalist:0",
+        "request_type": "entity_discovery",
+        "state": "scheduled",
+        "deadline_monotonic_s": 551979.881144879
+      },
+      {
+        "request_id": "c83129d000f04e109597b9aa8ad601d0",
+        "episode_id": "gga-1:asteroid_capitalist",
+        "observation_id": "gga-1:asteroid_capitalist:272",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "request_type": "entity_discovery",
+        "state": "submitted",
+        "submitted_at_monotonic_s": 551889.943684608,
+        "deadline_monotonic_s": 551979.881144879
+      },
+      {
+        "request_id": "c83129d000f04e109597b9aa8ad601d0",
+        "state": "completed",
+        "proposal_id": "e8faf4675e754899bdeb5d63cd199cab"
+      },
+      {
+        "request_id": "c72a34894ee2434bbf5fda9a73e60b81",
+        "episode_id": "gga-1:asteroid_capitalist",
+        "observation_id": "gga-1:asteroid_capitalist:512",
+        "scene_id": "gga-1:asteroid_capitalist:0",
+        "request_type": "entity_discovery",
+        "state": "scheduled",
+        "deadline_monotonic_s": 551991.891231819
+      },
+      {
+        "request_id": "c72a34894ee2434bbf5fda9a73e60b81",
+        "episode_id": "gga-1:asteroid_capitalist",
+        "observation_id": "gga-1:asteroid_capitalist:512",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "request_type": "entity_discovery",
+        "state": "submitted",
+        "submitted_at_monotonic_s": 551901.952849259,
+        "deadline_monotonic_s": 551991.891231819
+      },
+      {
+        "request_id": "c72a34894ee2434bbf5fda9a73e60b81",
+        "state": "cancelled",
+        "reason": "expected episode end: official GGA agent process exit",
+        "failure_class": "expected_episode_end_cancellation",
+        "at_monotonic_s": 551918.84990125,
+        "episode_id": "gga-1:asteroid_capitalist",
+        "observation_id": "gga-1:asteroid_capitalist:512",
+        "request_type": "entity_discovery"
+      }
+    ],
+    "macro_events": [],
+    "macro_normalizations": [],
+    "controllers_generated": 0,
+    "controllers_validated": 0,
+    "controllers_rejected": 0,
+    "controllers_activated": 0,
+    "controllers_terminated": 0,
+    "controller_decisions": 0,
+    "controller_directives_rejected": 0,
+    "controller_decision_latency_s": [],
+    "controller_generation_latency_s": [],
+    "controller_lifetime_s": [],
+    "controller_events": [],
+    "controller_handoff_reasons": {},
+    "controller_active_input_s": 0.0,
+    "controller_waiting_s": 0.0,
+    "controller_ownership_s": 0.0,
+    "controller_sources": [],
+    "lifecycle": {
+      "states": {
+        "uncertain": 83,
+        "active": 126
+      },
+      "state_seconds": {
+        "uncertain": 16.6,
+        "active": 25.0
+      },
+      "transitions": 2,
+      "start_attempts": 0,
+      "restart_attempts": 0,
+      "successful_transitions": 0,
+      "recovery_failures": 0,
+      "recovery_exhaustions": 0,
+      "recovery_latency_s": [],
+      "confirmed_lifecycle_dispatches": 0,
+      "failed_lifecycle_dispatches": 0,
+      "recovery_program_attempts": 0
+    },
+    "rejection_selection_changes": 0,
+    "rejection_cue_events": [],
+    "rejection_penalty_events": [],
+    "visual_signatures_learned": 0,
+    "visual_signatures_recognized": 0,
+    "lifecycle_evidence_chain": [
+      {
+        "phase": "lifecycle_evaluated",
+        "observation_id": "gga-1:asteroid_capitalist:8",
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_frame_id": 8,
+        "source_capture_monotonic_s": 551876.321773063,
+        "source_timestamp_uncertain": true,
+        "scene_id": "gga-1:asteroid_capitalist:0",
+        "previous_state": "unknown",
+        "state": "uncertain",
+        "transition": "unknown->uncertain",
+        "positive_gameplay_evidence": false,
+        "visual_signature_ids": [],
+        "evidence": [
+          "source:gga-1:asteroid_capitalist:8:capture=551876.321773063:uncertain=True",
+          "no positive gameplay or lifecycle evidence"
+        ],
+        "action": null,
+        "control_required": false
+      },
+      {
+        "phase": "lifecycle_evaluated",
+        "observation_id": "gga-1:asteroid_capitalist:340",
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_frame_id": 340,
+        "source_capture_monotonic_s": 551893.30857808,
+        "source_timestamp_uncertain": true,
+        "scene_id": "gga-1:asteroid_capitalist:0",
+        "previous_state": "uncertain",
+        "state": "active",
+        "transition": "uncertain->active",
+        "positive_gameplay_evidence": false,
+        "visual_signature_ids": [],
+        "evidence": [
+          "source:gga-1:asteroid_capitalist:340:capture=551893.30857808:uncertain=True",
+          "two changing agent-visible playfield frames followed actual input",
+          "agent-visible activity confirmed after dispatched gameplay input"
+        ],
+        "action": null,
+        "control_required": false
+      }
+    ],
+    "context_assembly_s": [
+      0.0004310010699555278,
+      0.024312427965924144,
+      0.02314220496919006
+    ],
+    "context_budget_chars": [
+      22370,
+      66157,
+      68049
+    ],
+    "spatial_updates_ms": [
+      28.677392983809114,
+      21.526137017644942,
+      29.401456005871296,
+      19.9717910727486,
+      15.99579001776874,
+      17.878161976113915,
+      17.28994504082948,
+      28.92929594963789,
+      15.802585985511541,
+      22.062184987589717,
+      22.470823023468256,
+      16.02045597974211,
+      14.897251967340708,
+      17.921222955919802,
+      16.430077026598155,
+      17.87372399121523,
+      20.22515796124935,
+      20.99703100975603,
+      30.147779965773225,
+      19.10701405722648,
+      13.156275963410735,
+      20.322480937466025,
+      24.858526070602238,
+      20.19087295047939,
+      16.24361495487392,
+      19.10990895703435,
+      24.431483005173504,
+      16.56288595404476,
+      20.0196000514552,
+      14.231940032914281,
+      21.424754988402128,
+      15.659606084227562,
+      18.920191912911832,
+      25.4234989406541,
+      18.803572049364448,
+      17.27060799021274,
+      16.896413057111204,
+      18.32472102250904,
+      16.29480207338929,
+      17.8271250333637,
+      15.078563010320067,
+      20.229705958627164,
+      19.043143023736775,
+      18.704556045122445,
+      18.716447986662388,
+      18.498899065889418,
+      19.172136089764535,
+      22.655661101453006,
+      18.368704011663795,
+      14.5235990639776,
+      23.490402032621205,
+      24.510210962034762,
+      17.907736008055508,
+      16.60431397613138,
+      17.654208932071924,
+      19.502197043038905,
+      22.770856972783804,
+      16.846729908138514,
+      17.728919978253543,
+      24.440809967927635,
+      19.108596025034785,
+      20.4542480641976,
+      16.96246792562306,
+      15.504784998483956,
+      22.3770160228014,
+      17.8237579530105,
+      24.983069975860417,
+      35.17728205770254,
+      29.505920014344156,
+      19.647690001875162,
+      25.1223020022735,
+      27.975048986263573,
+      28.796626022085547,
+      20.084652001969516,
+      23.12432194594294,
+      23.582374094985425,
+      35.23918800055981,
+      19.87390499562025,
+      25.4844130249694,
+      25.691351969726384,
+      28.632006025873125,
+      26.740745990537107,
+      27.217173017561436,
+      21.106654894538224,
+      29.6382789965719,
+      22.155629005283117,
+      31.402699067257345,
+      28.89988897368312,
+      24.03546601999551,
+      25.43309610337019,
+      21.71319699846208,
+      19.92658502422273,
+      23.34301290102303,
+      20.875260001048446,
+      30.181630048900843,
+      32.83792897127569,
+      30.76961706392467,
+      30.742386006750166,
+      27.495466056279838,
+      20.83770907483995,
+      31.17080102674663,
+      23.22643401566893,
+      22.71081297658384,
+      32.942726043984294,
+      20.992349949665368,
+      35.09562707040459,
+      31.356220948509872,
+      27.848921017721295,
+      23.288761032745242,
+      32.15943195391446,
+      22.34696806408465,
+      31.58498101402074,
+      27.574114035815,
+      22.56904693786055,
+      24.23081290908158,
+      24.369454011321068,
+      17.437080037780106,
+      21.179241011850536,
+      23.48057203926146,
+      27.53978897817433,
+      19.84300697222352,
+      25.470626074820757,
+      29.48116196785122,
+      25.582386064343154,
+      31.52939595747739,
+      24.667304009199142,
+      29.429535032249987,
+      22.852539899758995,
+      28.405598015524447,
+      28.204340022057295,
+      27.144856052473187,
+      19.469053018838167,
+      21.641370956785977,
+      16.373808961361647,
+      24.71831999719143,
+      21.04844502173364,
+      25.315733975730836,
+      21.5905939694494,
+      27.229474973864853,
+      25.65616392530501,
+      20.287512918002903,
+      19.691772060468793,
+      25.538783986121416,
+      23.319949046708643,
+      23.284340975806117,
+      21.731359069235623,
+      21.167449071072042,
+      19.96701001189649,
+      29.069456970319152,
+      22.90021802764386,
+      25.514067034237087,
+      25.942082051187754,
+      22.37589191645384,
+      24.534474010579288,
+      23.05811597034335,
+      26.38436504639685,
+      18.789053079672158,
+      15.543565968982875,
+      26.880478020757437,
+      25.502695003524423,
+      14.058861997909844,
+      19.259568070992827,
+      21.820607013069093,
+      28.189279953949153,
+      25.2492279978469,
+      21.602046093903482,
+      26.385575998574495,
+      22.262678015977144,
+      20.146386930719018,
+      18.33946700207889,
+      21.616221987642348,
+      19.820513087324798,
+      18.966716947034,
+      25.494008092209697,
+      27.94425911270082,
+      25.728089036419988,
+      18.614114029332995,
+      19.90144606679678,
+      24.824838968925178,
+      28.98638998158276,
+      22.526644985191524,
+      19.718011026270688,
+      22.37558097112924,
+      24.00431502610445,
+      22.599761956371367,
+      24.183511966839433,
+      21.938879042863846,
+      20.75549296569079,
+      20.95977694261819,
+      26.900554075837135,
+      24.816593970172107,
+      22.15701004024595,
+      16.180604929104447,
+      22.610772983171046,
+      28.42228696681559,
+      19.505509990267456,
+      23.85848108679056,
+      24.043429060839117,
+      23.076259065419436,
+      17.57073006592691,
+      24.89742508623749,
+      22.410375997424126,
+      24.138326989486814,
+      27.379786013625562,
+      21.04666002560407,
+      20.79318300820887,
+      28.88332598377019,
+      23.74689094722271
+    ],
+    "spatial_player_identity": [
+      {
+        "observation_id": "gga-1:asteroid_capitalist:8",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:12",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:16",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.1993129366553859,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:20",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.4108016311209863,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:24",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.5938186320607066,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:28",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.8292531889988575,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:32",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.8156306760979795,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:36",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.7909176163859623,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:40",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.5708599957005692,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:44",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.7227394731952663,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:48",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.8108829909840671,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:52",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.8108829909840671,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:56",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.8108829909840671,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:60",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.8108829909840671,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:64",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:68",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:72",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:76",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:80",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:84",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:88",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:92",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:96",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:100",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:104",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:108",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:112",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:116",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:120",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:124",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:128",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:132",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:136",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:140",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:144",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:148",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:152",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:156",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:160",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:164",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:168",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:172",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:176",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:180",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:184",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:188",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:192",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:196",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:200",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:204",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:208",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:212",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:216",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:220",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:224",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:228",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:232",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:236",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:240",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:244",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:248",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:252",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:256",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:260",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:264",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:268",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:272",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:276",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:280",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:284",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:288",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:292",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:296",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:300",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:304",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:308",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:312",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:316",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:320",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:324",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:328",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:332",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:336",
+        "track_id": "cpu-provisional:gga-1:asteroid_capitalist:1",
+        "confidence": 0.6249086943096682,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:340",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:344",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:348",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:352",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:356",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:360",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:364",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:368",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:372",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:376",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:380",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:384",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:388",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:392",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:396",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:400",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:404",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:408",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:412",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:416",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:420",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:424",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:428",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:432",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:436",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:440",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:444",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:448",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:452",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:456",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:460",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:464",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:468",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:472",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:476",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:480",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:484",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:488",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:492",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:496",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:500",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:504",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:508",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:512",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:516",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:520",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:524",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:528",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:532",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:536",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:540",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:544",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:548",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:552",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:556",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:560",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:564",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:568",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:572",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:576",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:580",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:584",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:588",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:592",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:596",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:600",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:604",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:608",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:612",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:616",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:620",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:624",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:628",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:632",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:636",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:640",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:644",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:648",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:652",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:656",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:660",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:664",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:668",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:672",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:676",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:680",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:684",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:688",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:692",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:696",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:700",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:704",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:708",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:712",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:716",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:720",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:724",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:728",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:732",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:736",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:740",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:744",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:748",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:752",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:756",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:760",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:764",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:768",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:772",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:776",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:780",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:784",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:788",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:792",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:796",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:800",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:804",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:808",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:812",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:816",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:820",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:824",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:828",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:832",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:asteroid_capitalist:836",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      }
+    ],
+    "tactical": {
+      "requests": 1,
+      "valid": 0,
+      "invalid": 1,
+      "expired": 0,
+      "abstained": 0,
+      "errors": 1,
+      "latency_s": [],
+      "superseded": 0,
+      "submitted": 1,
+      "skipped": 208,
+      "health_checks": 38,
+      "recoveries": 0,
+      "text_input_tokens": 0,
+      "image_tokens": 0,
+      "image_tokens_available": false,
+      "output_tokens": 0,
+      "recommendation_age_s": [],
+      "reported_input_tokens": 0,
+      "cpu_agreement": 0,
+      "accepted": 0,
+      "selected": 0,
+      "dispatched": 0,
+      "events": [
+        {
+          "request_id": "88b8cb05e3b043c6874f6353894a7a42",
+          "state": "failed",
+          "episode_id": "gga-1:asteroid_capitalist",
+          "observation_id": "gga-1:asteroid_capitalist:8",
+          "source_frame_id": 8,
+          "source_capture_s": 551876.321773063,
+          "scene_id": "gga-1:asteroid_capitalist:0",
+          "queued_at_s": 551876.372816463,
+          "frame_available_age_s": 0.051043399958871305,
+          "objective_id": "primary",
+          "prompt_version": "tactical-v1",
+          "user_prompt": "Goal: Fly home through a lawless solar system, destroying rival ships while staying alive. Score is the dollars earned from ki.\nActions:\n1 move/interact ArrowDown\n2 move/interact ArrowDown\n3 move/interact ArrowLeft\n4 move/interact ArrowLeft\n5 move/interact ArrowRight\n6 move/interact ArrowRight\n7 move/interact ArrowUp\n8 move/interact ArrowUp\n9 move/interact a\n10 move/interact a\n11 move/interact d\n12 move/interact d\n0 abstain\nSpatial x/y are normalized to the full screenshot, including cropped views.",
+          "candidate_mapping": [
+            {
+              "alias": 1,
+              "candidate_id": "action:0d44223ff9a2d01f",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowDown",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 2,
+              "candidate_id": "action:57bf4e4b14f7521e",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowDown"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 3,
+              "candidate_id": "action:88dec47c43791522",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowLeft",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 4,
+              "candidate_id": "action:e6b8a9f3941bb9e6",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowLeft"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 5,
+              "candidate_id": "action:2ddac5e22c8f2383",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowRight",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 6,
+              "candidate_id": "action:871e93aa7c1e014c",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowRight"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 7,
+              "candidate_id": "action:79f5e0b637a7b713",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowUp",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 8,
+              "candidate_id": "action:81574b78db0d4279",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowUp"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 9,
+              "candidate_id": "action:b996c5ef50088b10",
+              "action": {
+                "action": "press_key",
+                "key": "a",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 10,
+              "candidate_id": "action:d2aeece99622e49e",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "a"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 11,
+              "candidate_id": "action:c93829e1ada7e227",
+              "action": {
+                "action": "press_key",
+                "key": "d",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 12,
+              "candidate_id": "action:6c8cfd787c575cfb",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "d"
+                ],
+                "duration": 0.2
+              }
+            }
+          ],
+          "adaptive_visual_input": true,
+          "visual_view_count": 1,
+          "crop_count": 0,
+          "visual_view_labels": [
+            "overview"
+          ],
+          "max_image_size": [
+            768,
+            768
+          ],
+          "preprocessing_started_at_s": 551876.378651383,
+          "preprocessing_completed_at_s": 551876.423217474,
+          "inference_submitted_at_s": 551876.423238133,
+          "inference_started_at_s": 551876.423465991,
+          "error": "ConnectionError: HTTPConnectionPool(host='127.0.0.1', port=30001): Max retries exceeded with url: /v1/chat/completions (Caused by NewConnectionError(\"HTTPConnection(host='127.0.0.1', port=30001): Failed to establish a new connection: [Errno 111] Connection refused\"))",
+          "latency_s": 0.047397739021107554
+        }
+      ],
+      "recommendation_event_count": 0,
+      "selection_event_count": 0,
+      "dispatch_event_count": 0,
+      "event_sink_errors": 0,
+      "last_event_sink_error": null,
+      "preprocessing_s": [
+        0.04456609103363007
+      ],
+      "visual_view_counts": {
+        "overview": 1
+      },
+      "error_details": [
+        {
+          "request_id": "88b8cb05e3b043c6874f6353894a7a42",
+          "error": "ConnectionError: HTTPConnectionPool(host='127.0.0.1', port=30001): Max retries exceeded with url: /v1/chat/completions (Caused by NewConnectionError(\"HTTPConnection(host='127.0.0.1', port=30001): Failed to establish a new connection: [Errno 111] Connection refused\"))"
+        }
+      ]
+    },
+    "lifecycle_baseline_pauses": 1,
+    "context_component_bytes": [
+      {
+        "current_observation_provenance": 266,
+        "public_game_instructions": 757,
+        "allowed_controls": 166,
+        "cpu_candidates": 3612,
+        "system_prompt": 9228,
+        "response_schema": 8341
+      },
+      {
+        "public_game_instructions": 757,
+        "allowed_controls": 166,
+        "previous_frame_label": 42,
+        "temporal_frame:image_bytes": 141586,
+        "visual_difference_provenance": 104,
+        "visual_difference:image_bytes": 1595,
+        "recent_actions": 1110,
+        "cpu_candidates": 3612,
+        "provisional_objective": 782,
+        "active_strategic_state": 681,
+        "execution_behaviors": 509,
+        "previous_coaching": 194,
+        "spatial_world_model": 47958,
+        "visual_entity_context": 2589,
+        "system_prompt": 5397,
+        "response_schema": 2256
+      },
+      {
+        "public_game_instructions": 757,
+        "allowed_controls": 166,
+        "previous_frame_label": 42,
+        "temporal_frame:image_bytes": 47008,
+        "visual_difference_provenance": 104,
+        "visual_difference:image_bytes": 2698,
+        "recent_actions": 1170,
+        "cpu_candidates": 3612,
+        "provisional_objective": 782,
+        "active_strategic_state": 681,
+        "execution_behaviors": 551,
+        "learned_gameplay_knowledge": 1329,
+        "previous_coaching": 194,
+        "spatial_world_model": 47548,
+        "visual_entity_context": 3460,
+        "system_prompt": 5397,
+        "response_schema": 2256
+      }
+    ],
+    "context_image_bytes": [
+      0,
+      143181,
+      49706
+    ],
+    "context_system_prompt_bytes": [
+      9228,
+      5397,
+      5397
+    ],
+    "context_schema_bytes": [
+      8341,
+      2256,
+      2256
+    ],
+    "lifecycle_source_recognitions": [
+      {
+        "state": null,
+        "evidence_type": "numeric_indicator",
+        "recognized_text_excerpt": "ASTEROID CAPITALIST\nOUR SOLAR SYSTEM HAS BEEN EMPTIED OF UALUEABLE MINERALS, AND\nRESOURCES ARE GETTING SCARCE. VENTURE CAPITALISTS HAUE HIRED EVERY\nAUAILABLE SPACE MINING COMPANY TO TRAVEL ACROSS THE ",
+        "numeric_indicator": {
+          "value": "4",
+          "region": [
+            0.9775,
+            0.606,
+            0.0225,
+            0.068
+          ]
+        },
+        "source_observation_id": "gga-1:asteroid_capitalist:8",
+        "source_frame_id": 8,
+        "source_capture_monotonic_s": 551876.321773063,
+        "source_capture_timestamp_uncertain": true,
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "source_screenshot": "screenshots/000000008.jpg",
+        "recognized_at_monotonic_s": 551878.274225744,
+        "recognition_method": "local_ocr",
+        "applied_to_current_state": false,
+        "current_observation_id": "gga-1:asteroid_capitalist:44",
+        "current_state": "uncertain",
+        "source_age_at_processing_s": 1.9159995559602976,
+        "lifecycle_assessment_evidence": [
+          "source:gga-1:asteroid_capitalist:44:capture=551878.237772619:uncertain=True",
+          "no positive gameplay or lifecycle evidence"
+        ]
+      },
+      {
+        "state": null,
+        "evidence_type": "numeric_indicator",
+        "recognized_text_excerpt": "oe\noo\nso\n@ 3\n~)",
+        "numeric_indicator": {
+          "value": "2",
+          "region": [
+            0.85375,
+            0.397,
+            0.048125,
+            0.078
+          ]
+        },
+        "source_observation_id": "gga-1:asteroid_capitalist:336",
+        "source_frame_id": 336,
+        "source_capture_monotonic_s": 551893.088142979,
+        "source_capture_timestamp_uncertain": true,
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "source_screenshot": "screenshots/000000336.jpg",
+        "recognized_at_monotonic_s": 551893.90765025,
+        "recognition_method": "local_ocr",
+        "applied_to_current_state": true,
+        "current_observation_id": "gga-1:asteroid_capitalist:352",
+        "current_state": "active",
+        "source_age_at_processing_s": 0.8017201620386913,
+        "lifecycle_assessment_evidence": [
+          "numeric_hud_gate={\"region_valid\":true,\"source_current\":true,\"official_frame_order\":true,\"official_after_dispatch\":true,\"post_dispatch\":true,\"fresh\":true,\"full_scan\":true,\"recent_increasing_samples\":1,\"current_sample_matches\":true,\"prior_dispatch\":true,\"text_state\":null,\"visual_state\":null,\"changed_fraction\":0.0305,\"difference\":0.0058,\"active\":true}",
+          "two changing agent-visible playfield frames followed actual input",
+          "source-grounded numeric indicator 2 at region=(0.8538, 0.397, 0.0481, 0.078) supported by observed post-input visual change",
+          "agent-visible activity confirmed after dispatched gameplay input"
+        ]
+      },
+      {
+        "state": null,
+        "evidence_type": "numeric_indicator",
+        "recognized_text_excerpt": "oe\noo\noo\n@\n333\n@-\u00a2\n38%\nan |\n~)",
+        "numeric_indicator": {
+          "value": "9",
+          "region": [
+            0.678125,
+            0.73,
+            0.0525,
+            0.092
+          ]
+        },
+        "source_observation_id": "gga-1:asteroid_capitalist:368",
+        "source_frame_id": 368,
+        "source_capture_monotonic_s": 551894.692834394,
+        "source_capture_timestamp_uncertain": true,
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "source_screenshot": "screenshots/000000368.jpg",
+        "recognized_at_monotonic_s": 551895.508130956,
+        "recognition_method": "local_ocr",
+        "applied_to_current_state": true,
+        "current_observation_id": "gga-1:asteroid_capitalist:384",
+        "current_state": "active",
+        "source_age_at_processing_s": 0.7968798589427024,
+        "lifecycle_assessment_evidence": [
+          "numeric_hud_gate={\"region_valid\":true,\"source_current\":true,\"official_frame_order\":true,\"official_after_dispatch\":true,\"post_dispatch\":true,\"fresh\":true,\"full_scan\":true,\"recent_increasing_samples\":1,\"current_sample_matches\":true,\"prior_dispatch\":true,\"text_state\":null,\"visual_state\":null,\"changed_fraction\":0.0424,\"difference\":0.0081,\"active\":true}",
+          "two changing agent-visible playfield frames followed actual input",
+          "source-grounded numeric indicator 9 at region=(0.6781, 0.73, 0.0525, 0.092) supported by observed post-input visual change",
+          "agent-visible activity confirmed after dispatched gameplay input"
+        ]
+      },
+      {
+        "state": null,
+        "evidence_type": "numeric_indicator",
+        "recognized_text_excerpt": "oo\noo\noo\n333\n\u00ae3\na38\n_8\nLD)",
+        "numeric_indicator": {
+          "value": "2",
+          "region": [
+            0.655,
+            0.374,
+            0.0475,
+            0.082
+          ]
+        },
+        "source_observation_id": "gga-1:asteroid_capitalist:400",
+        "source_frame_id": 400,
+        "source_capture_monotonic_s": 551896.295405979,
+        "source_capture_timestamp_uncertain": true,
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "source_screenshot": "screenshots/000000400.jpg",
+        "recognized_at_monotonic_s": 551897.326742763,
+        "recognition_method": "local_ocr",
+        "applied_to_current_state": false,
+        "current_observation_id": "gga-1:asteroid_capitalist:420",
+        "current_state": "active",
+        "source_age_at_processing_s": 0.9973113099113107,
+        "lifecycle_assessment_evidence": [
+          "source:gga-1:asteroid_capitalist:420:capture=551897.292717289:uncertain=True",
+          "numeric_hud_gate={\"region_valid\":true,\"source_current\":true,\"official_frame_order\":true,\"official_after_dispatch\":true,\"post_dispatch\":true,\"fresh\":true,\"full_scan\":true,\"recent_increasing_samples\":1,\"current_sample_matches\":true,\"prior_dispatch\":true,\"text_state\":null,\"visual_state\":null,\"changed_fraction\":0.0554,\"difference\":0.0106,\"active\":false}",
+          "continuity from previously confirmed gameplay"
+        ]
+      },
+      {
+        "state": null,
+        "evidence_type": "numeric_indicator",
+        "recognized_text_excerpt": "e@e\u00a2eo eo eo oe\n~%3\nLD)",
+        "numeric_indicator": {
+          "value": "2",
+          "region": [
+            0.225,
+            0.036,
+            0.04875,
+            0.078
+          ]
+        },
+        "source_observation_id": "gga-1:asteroid_capitalist:544",
+        "source_frame_id": 544,
+        "source_capture_monotonic_s": 551903.490723325,
+        "source_capture_timestamp_uncertain": true,
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "source_screenshot": "screenshots/000000544.jpg",
+        "recognized_at_monotonic_s": 551904.118907485,
+        "recognition_method": "local_ocr",
+        "applied_to_current_state": false,
+        "current_observation_id": "gga-1:asteroid_capitalist:556",
+        "current_state": "active",
+        "source_age_at_processing_s": 0.6007232599658892,
+        "lifecycle_assessment_evidence": [
+          "source:gga-1:asteroid_capitalist:556:capture=551904.091446585:uncertain=True",
+          "numeric_hud_gate={\"region_valid\":true,\"source_current\":true,\"official_frame_order\":true,\"official_after_dispatch\":true,\"post_dispatch\":true,\"fresh\":true,\"full_scan\":true,\"recent_increasing_samples\":1,\"current_sample_matches\":true,\"prior_dispatch\":true,\"text_state\":null,\"visual_state\":null,\"changed_fraction\":0.0561,\"difference\":0.0114,\"active\":false}",
+          "continuity from previously confirmed gameplay"
+        ]
+      },
+      {
+        "state": null,
+        "evidence_type": "numeric_indicator",
+        "recognized_text_excerpt": "oo\no\n3 .@\n&,\n3 S\n338\nLD)",
+        "numeric_indicator": {
+          "value": "7",
+          "region": [
+            0.20125,
+            0.02,
+            0.05,
+            0.076
+          ]
+        },
+        "source_observation_id": "gga-1:asteroid_capitalist:560",
+        "source_frame_id": 560,
+        "source_capture_monotonic_s": 551904.290263067,
+        "source_capture_timestamp_uncertain": true,
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "source_screenshot": "screenshots/000000560.jpg",
+        "recognized_at_monotonic_s": 551904.908087211,
+        "recognition_method": "local_ocr",
+        "applied_to_current_state": false,
+        "current_observation_id": "gga-1:asteroid_capitalist:572",
+        "current_state": "active",
+        "source_age_at_processing_s": 0.5987917230231687,
+        "lifecycle_assessment_evidence": [
+          "source:gga-1:asteroid_capitalist:572:capture=551904.88905479:uncertain=True",
+          "numeric_hud_gate={\"region_valid\":true,\"source_current\":true,\"official_frame_order\":true,\"official_after_dispatch\":true,\"post_dispatch\":true,\"fresh\":true,\"full_scan\":true,\"recent_increasing_samples\":1,\"current_sample_matches\":true,\"prior_dispatch\":true,\"text_state\":null,\"visual_state\":null,\"changed_fraction\":0.0542,\"difference\":0.0105,\"active\":false}",
+          "continuity from previously confirmed gameplay"
+        ]
+      },
+      {
+        "state": null,
+        "evidence_type": "numeric_indicator",
+        "recognized_text_excerpt": "we:\n\u00ae *,\u00b00\n333\nx\n~)",
+        "numeric_indicator": {
+          "value": "2",
+          "region": [
+            0.115625,
+            0.317,
+            0.045625,
+            0.081
+          ]
+        },
+        "source_observation_id": "gga-1:asteroid_capitalist:576",
+        "source_frame_id": 576,
+        "source_capture_monotonic_s": 551905.088458396,
+        "source_capture_timestamp_uncertain": true,
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "source_screenshot": "screenshots/000000576.jpg",
+        "recognized_at_monotonic_s": 551905.925208736,
+        "recognition_method": "local_ocr",
+        "applied_to_current_state": false,
+        "current_observation_id": "gga-1:asteroid_capitalist:592",
+        "current_state": "active",
+        "source_age_at_processing_s": 0.803657082025893,
+        "lifecycle_assessment_evidence": [
+          "source:gga-1:asteroid_capitalist:592:capture=551905.892115478:uncertain=True",
+          "numeric_hud_gate={\"region_valid\":true,\"source_current\":true,\"official_frame_order\":true,\"official_after_dispatch\":true,\"post_dispatch\":true,\"fresh\":true,\"full_scan\":true,\"recent_increasing_samples\":1,\"current_sample_matches\":true,\"prior_dispatch\":true,\"text_state\":null,\"visual_state\":null,\"changed_fraction\":0.0507,\"difference\":0.0099,\"active\":false}",
+          "continuity from previously confirmed gameplay"
+        ]
+      },
+      {
+        "state": null,
+        "evidence_type": "numeric_indicator",
+        "recognized_text_excerpt": "-@- o\n6 3\n33\nSS\n~",
+        "numeric_indicator": {
+          "value": "9",
+          "region": [
+            0.03375,
+            0.256,
+            0.009375,
+            0.02
+          ]
+        },
+        "source_observation_id": "gga-1:asteroid_capitalist:592",
+        "source_frame_id": 592,
+        "source_capture_monotonic_s": 551905.892115478,
+        "source_capture_timestamp_uncertain": true,
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "source_screenshot": "screenshots/000000592.jpg",
+        "recognized_at_monotonic_s": 551906.715813647,
+        "recognition_method": "local_ocr",
+        "applied_to_current_state": false,
+        "current_observation_id": "gga-1:asteroid_capitalist:608",
+        "current_state": "active",
+        "source_age_at_processing_s": 0.7975282879779115,
+        "lifecycle_assessment_evidence": [
+          "source:gga-1:asteroid_capitalist:608:capture=551906.689643766:uncertain=True",
+          "numeric_hud_gate={\"region_valid\":true,\"source_current\":true,\"official_frame_order\":true,\"official_after_dispatch\":true,\"post_dispatch\":true,\"fresh\":true,\"full_scan\":true,\"recent_increasing_samples\":1,\"current_sample_matches\":true,\"prior_dispatch\":true,\"text_state\":null,\"visual_state\":null,\"changed_fraction\":0.0525,\"difference\":0.01,\"active\":false}",
+          "continuity from previously confirmed gameplay"
+        ]
+      },
+      {
+        "state": null,
+        "evidence_type": "numeric_indicator",
+        "recognized_text_excerpt": "eee\noo\n\u00a9,\n3\n3!\n~",
+        "numeric_indicator": {
+          "value": "4",
+          "region": [
+            0.39875,
+            0.237,
+            0.049375,
+            0.082
+          ]
+        },
+        "source_observation_id": "gga-1:asteroid_capitalist:608",
+        "source_frame_id": 608,
+        "source_capture_monotonic_s": 551906.689643766,
+        "source_capture_timestamp_uncertain": true,
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "source_screenshot": "screenshots/000000608.jpg",
+        "recognized_at_monotonic_s": 551907.316682251,
+        "recognition_method": "local_ocr",
+        "applied_to_current_state": false,
+        "current_observation_id": "gga-1:asteroid_capitalist:620",
+        "current_state": "active",
+        "source_age_at_processing_s": 0.5999710649484769,
+        "lifecycle_assessment_evidence": [
+          "source:gga-1:asteroid_capitalist:620:capture=551907.289614831:uncertain=True",
+          "numeric_hud_gate={\"region_valid\":true,\"source_current\":true,\"official_frame_order\":true,\"official_after_dispatch\":true,\"post_dispatch\":true,\"fresh\":true,\"full_scan\":true,\"recent_increasing_samples\":1,\"current_sample_matches\":true,\"prior_dispatch\":true,\"text_state\":null,\"visual_state\":null,\"changed_fraction\":0.049,\"difference\":0.0096,\"active\":false}",
+          "continuity from previously confirmed gameplay"
+        ]
+      },
+      {
+        "state": null,
+        "evidence_type": "numeric_indicator",
+        "recognized_text_excerpt": "oo\ne-\n3.8\n-\u00ae@\n35\n3g\n~",
+        "numeric_indicator": {
+          "value": "7",
+          "region": [
+            0.305625,
+            0.172,
+            0.048125,
+            0.082
+          ]
+        },
+        "source_observation_id": "gga-1:asteroid_capitalist:640",
+        "source_frame_id": 640,
+        "source_capture_monotonic_s": 551908.289818002,
+        "source_capture_timestamp_uncertain": true,
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "source_screenshot": "screenshots/000000640.jpg",
+        "recognized_at_monotonic_s": 551908.919290994,
+        "recognition_method": "local_ocr",
+        "applied_to_current_state": true,
+        "current_observation_id": "gga-1:asteroid_capitalist:652",
+        "current_state": "active",
+        "source_age_at_processing_s": 0.5995178390294313,
+        "lifecycle_assessment_evidence": [
+          "source:gga-1:asteroid_capitalist:652:capture=551908.889335841:uncertain=True",
+          "numeric_hud_gate={\"region_valid\":true,\"source_current\":true,\"official_frame_order\":true,\"official_after_dispatch\":true,\"post_dispatch\":true,\"fresh\":true,\"full_scan\":true,\"recent_increasing_samples\":1,\"current_sample_matches\":true,\"prior_dispatch\":true,\"text_state\":null,\"visual_state\":null,\"changed_fraction\":0.054,\"difference\":0.0103,\"active\":true}",
+          "source-grounded numeric indicator 7 at region=(0.3056, 0.172, 0.0481, 0.082) supported by observed post-input visual change"
+        ]
+      },
+      {
+        "state": null,
+        "evidence_type": "numeric_indicator",
+        "recognized_text_excerpt": "oo\noe\n3%\n33\n~",
+        "numeric_indicator": {
+          "value": "3",
+          "region": [
+            0.86375,
+            0.503,
+            0.049375,
+            0.08
+          ]
+        },
+        "source_observation_id": "gga-1:asteroid_capitalist:704",
+        "source_frame_id": 704,
+        "source_capture_monotonic_s": 551911.488581017,
+        "source_capture_timestamp_uncertain": true,
+        "source_episode_id": "gga-1:asteroid_capitalist",
+        "source_scene_id": "gga-1:asteroid_capitalist:0",
+        "source_screenshot": "screenshots/000000704.jpg",
+        "recognized_at_monotonic_s": 551912.122135729,
+        "recognition_method": "local_ocr",
+        "applied_to_current_state": true,
+        "current_observation_id": "gga-1:asteroid_capitalist:716",
+        "current_state": "active",
+        "source_age_at_processing_s": 0.603148662019521,
+        "lifecycle_assessment_evidence": [
+          "source:gga-1:asteroid_capitalist:716:capture=551912.091729679:uncertain=True",
+          "numeric_hud_gate={\"region_valid\":true,\"source_current\":true,\"official_frame_order\":true,\"official_after_dispatch\":true,\"post_dispatch\":true,\"fresh\":true,\"full_scan\":true,\"recent_increasing_samples\":1,\"current_sample_matches\":true,\"prior_dispatch\":true,\"text_state\":null,\"visual_state\":null,\"changed_fraction\":0.0567,\"difference\":0.0114,\"active\":true}",
+          "source-grounded numeric indicator 3 at region=(0.8638, 0.503, 0.0494, 0.08) supported by observed post-input visual change"
+        ]
+      }
+    ],
+    "entity_discovery_registration_events": [
+      {
+        "registered_at_monotonic_s": 551901.903666456,
+        "response_to_registration_s": 0.08542172994930297,
+        "source_observation_id": "gga-1:asteroid_capitalist:272",
+        "source_frame_id": 272,
+        "source_capture_timestamp_monotonic_s": 551889.881144879,
+        "source_capture_timestamp_uncertain": true,
+        "source_frame_age_at_response_s": 11.937099847011268,
+        "stale_source_search_region_broadened": true,
+        "request_id": "c83129d000f04e109597b9aa8ad601d0",
+        "entity_types": [
+          "play_button"
+        ]
+      }
+    ],
+    "tactical_worker": {
+      "requests": 1,
+      "valid": 0,
+      "invalid": 1,
+      "expired": 0,
+      "abstained": 0,
+      "errors": 1,
+      "latency_s": [],
+      "superseded": 0,
+      "submitted": 1,
+      "skipped": 208,
+      "health_checks": 38,
+      "recoveries": 0,
+      "text_input_tokens": 0,
+      "image_tokens": 0,
+      "image_tokens_available": false,
+      "output_tokens": 0,
+      "recommendation_age_s": [],
+      "reported_input_tokens": 0,
+      "cpu_agreement": 0,
+      "accepted": 0,
+      "selected": 0,
+      "dispatched": 0,
+      "events": [
+        {
+          "request_id": "88b8cb05e3b043c6874f6353894a7a42",
+          "state": "failed",
+          "episode_id": "gga-1:asteroid_capitalist",
+          "observation_id": "gga-1:asteroid_capitalist:8",
+          "source_frame_id": 8,
+          "source_capture_s": 551876.321773063,
+          "scene_id": "gga-1:asteroid_capitalist:0",
+          "queued_at_s": 551876.372816463,
+          "frame_available_age_s": 0.051043399958871305,
+          "objective_id": "primary",
+          "prompt_version": "tactical-v1",
+          "user_prompt": "Goal: Fly home through a lawless solar system, destroying rival ships while staying alive. Score is the dollars earned from ki.\nActions:\n1 move/interact ArrowDown\n2 move/interact ArrowDown\n3 move/interact ArrowLeft\n4 move/interact ArrowLeft\n5 move/interact ArrowRight\n6 move/interact ArrowRight\n7 move/interact ArrowUp\n8 move/interact ArrowUp\n9 move/interact a\n10 move/interact a\n11 move/interact d\n12 move/interact d\n0 abstain\nSpatial x/y are normalized to the full screenshot, including cropped views.",
+          "candidate_mapping": [
+            {
+              "alias": 1,
+              "candidate_id": "action:0d44223ff9a2d01f",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowDown",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 2,
+              "candidate_id": "action:57bf4e4b14f7521e",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowDown"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 3,
+              "candidate_id": "action:88dec47c43791522",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowLeft",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 4,
+              "candidate_id": "action:e6b8a9f3941bb9e6",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowLeft"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 5,
+              "candidate_id": "action:2ddac5e22c8f2383",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowRight",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 6,
+              "candidate_id": "action:871e93aa7c1e014c",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowRight"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 7,
+              "candidate_id": "action:79f5e0b637a7b713",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowUp",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 8,
+              "candidate_id": "action:81574b78db0d4279",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowUp"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 9,
+              "candidate_id": "action:b996c5ef50088b10",
+              "action": {
+                "action": "press_key",
+                "key": "a",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 10,
+              "candidate_id": "action:d2aeece99622e49e",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "a"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 11,
+              "candidate_id": "action:c93829e1ada7e227",
+              "action": {
+                "action": "press_key",
+                "key": "d",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 12,
+              "candidate_id": "action:6c8cfd787c575cfb",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "d"
+                ],
+                "duration": 0.2
+              }
+            }
+          ],
+          "adaptive_visual_input": true,
+          "visual_view_count": 1,
+          "crop_count": 0,
+          "visual_view_labels": [
+            "overview"
+          ],
+          "max_image_size": [
+            768,
+            768
+          ],
+          "preprocessing_started_at_s": 551876.378651383,
+          "preprocessing_completed_at_s": 551876.423217474,
+          "inference_submitted_at_s": 551876.423238133,
+          "inference_started_at_s": 551876.423465991,
+          "error": "ConnectionError: HTTPConnectionPool(host='127.0.0.1', port=30001): Max retries exceeded with url: /v1/chat/completions (Caused by NewConnectionError(\"HTTPConnection(host='127.0.0.1', port=30001): Failed to establish a new connection: [Errno 111] Connection refused\"))",
+          "latency_s": 0.047397739021107554
+        }
+      ],
+      "recommendation_event_count": 0,
+      "selection_event_count": 0,
+      "dispatch_event_count": 0,
+      "event_sink_errors": 0,
+      "last_event_sink_error": null,
+      "preprocessing_s": [
+        0.04456609103363007
+      ],
+      "visual_view_counts": {
+        "overview": 1
+      },
+      "error_details": [
+        {
+          "request_id": "88b8cb05e3b043c6874f6353894a7a42",
+          "error": "ConnectionError: HTTPConnectionPool(host='127.0.0.1', port=30001): Max retries exceeded with url: /v1/chat/completions (Caused by NewConnectionError(\"HTTPConnection(host='127.0.0.1', port=30001): Failed to establish a new connection: [Errno 111] Connection refused\"))"
+        }
+      ]
+    },
+    "visual_workers": {
+      "assessment": {
+        "processed_frames": 209,
+        "throughput_hz": 4.951860913960867,
+        "last_latency_s": 0.0013901949860155582,
+        "dropped_frames": 0,
+        "queue_occupancy": 0
+      },
+      "entity": {
+        "processed_frames": 209,
+        "throughput_hz": 4.957439245532829,
+        "last_latency_s": 0.028401497984305024,
+        "dropped_frames": 0,
+        "queue_occupancy": 0
+      }
+    }
+  },
+  "persistence_status": "complete",
+  "finalized": true
+}

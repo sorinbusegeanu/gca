@@ -187,7 +187,7 @@ Official aggregate: **0.056507040718932144**; scoring coverage `{'scored': 4, 't
 
 | Reference | Current duration (s) | Reference duration (s) | Classification | Compatible | Aggregate | Delta |
 |---|---:|---:|---|---:|---:|---:|
-| V10.2 | 60.0 | 60.0 | controlled_comparison | True | 0.06352762063783952 | -0.00702057991890738 |
+| V10.2 | 60.0 | 60.0 | controlled_comparison | True | 0.05290406263337601 | 0.0036029780855561314 |
 | V10.2 | 60.0 | 60.0 | controlled_comparison | True | 0.17649183799982598 | -0.11998479728089384 |
 
 ## Capability Health Summary

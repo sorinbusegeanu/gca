@@ -111,7 +111,8 @@ def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record(
         {"tool": "press_key", "canonical_action": {"action": "press_key", "key": "ArrowRight"},
          "execution_id": "exec-key", "controller_id": "cpu", "candidate_id": "right",
          "candidate_trial_id": "trial-1", "observation_id": "ep:20",
-         "submitted_at_monotonic_s": 50.25},
+         "submitted_at_monotonic_s": 50.25, "intended_effect": "move toward target",
+         "component_influence": {"cpu_candidate_id": "right", "strategic_request_id": "strat-1"}},
         50.30, program_left_s=0.0)
 
     assert outcome is not None
@@ -120,6 +121,10 @@ def test_confirmed_official_key_input_is_a_causal_dispatch_and_execution_record(
     assert outcome.input_events[0]["physical_dispatch_id"] == "exec-key:0:0"
     assert outcome.execution_events[0]["state"] == "completed"
     assert outcome.execution_events[0]["candidate_trial_id"] == "trial-1"
+    assert outcome.execution_events[0]["pre_action_observation_id"] == "ep:20"
+    assert outcome.execution_events[0]["intended_effect"] == "move toward target"
+    assert outcome.execution_events[0]["component_influence"]["strategic_request_id"] == "strat-1"
+    assert outcome.input_events[0]["component_influence"]["cpu_candidate_id"] == "right"
 
 
 def test_confirmed_tactical_selection_is_linked_to_physical_execution():

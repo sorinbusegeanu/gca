@@ -214,3 +214,180 @@ def test_observed_action_effect_is_correlated_to_the_actual_decision_trial():
     game = report["per_game"]["test_game"]
     assert game["decisions"][0]["classification"] == "effective"
     assert game["decisions"][0]["evidence"][0]["event_id"] == "fx1"
+
+
+def test_sustained_stagnation_is_an_ineffective_action_outcome():
+    trace = [
+        _event(1, "cpu.action_selection", {"candidate_id": "move-right", "trial_id": "trial-1",
+            "selected_action": {"action": "press_key", "key": "ArrowRight"},
+            "expected_effect": "move toward target"}, t=2, obs="o1",
+            candidate_id="move-right", trial_id="trial-1"),
+        _event(2, "learning.action_trial", {"event": "ended", "candidate_id": "move-right",
+            "trial_id": "trial-1", "observed_effect": "stagnation",
+            "termination_reason": "sustained_stagnation"}, t=5,
+            candidate_id="move-right", trial_id="trial-1"),
+    ]
+
+    report = analyze_component_effectiveness({"episode-1": trace})
+
+    record = report["per_game"]["test_game"]["components"]["cpu"]["decision_records"][0]
+    assert record["classification"] == "ineffective"
+    assert record["confidence"] >= .8
+    assert record["evidence"][0]["event_id"] == "e2"
+
+
+def test_rejected_tactical_recommendation_is_assessed_without_execution():
+    trace = [
+        _event(1, "tactical.request", {"state": "submitted", "request_id": "req-1"},
+            t=1, obs="o1", request="req-1"),
+        _event(2, "tactical.response", {"state": "completed", "request_id": "req-1",
+            "validation": "valid", "latency_s": .2}, t=1.2, obs="o1", request="req-1"),
+        _event(3, "tactical.recommendation", {"request_id": "req-1", "candidate_id": "missing-candidate"},
+            t=1.2, obs="o1", request="req-1", candidate_id="missing-candidate"),
+        _event(4, "tactical.recommendation_selection", {"request_id": "req-1",
+            "candidate_id": "missing-candidate", "selected": False,
+            "rejection_reason": "candidate_not_found"}, t=1.3, obs="o1", request="req-1",
+            candidate_id="missing-candidate"),
+    ]
+
+    report = analyze_component_effectiveness({"episode-1": trace})
+
+    tactical = report["per_game"]["test_game"]["components"]["tactical_llm"]
+    assert len(tactical["decision_records"]) == 1
+    record = tactical["decision_records"][0]
+    assert record["classification"] == "erroneous"
+    assert record["reason"] == "recommendation rejected: candidate_not_found"
+    assert [ref["event_id"] for ref in record["evidence"]] == ["e4", "e3"]
+    assert tactical["actions_executed"] == 0
+    assert tactical["recommendations_independently_assessed"] == 1
+    assert tactical["high_confidence_recommendation_assessments"] == 1
+
+
+def test_component_report_lists_rejected_recommendation_assessments():
+    from tools.abti.analysis import _component_effectiveness_report
+
+    result = analyze_component_effectiveness({"episode-1": [
+        _event(1, "tactical.request", {"state": "submitted", "request_id": "req-1"},
+            t=1, obs="o1", request="req-1"),
+        _event(2, "tactical.response", {"state": "completed", "validation": "valid",
+            "latency_s": .2}, t=1.2, obs="o1", request="req-1"),
+        _event(3, "tactical.recommendation", {"request_id": "req-1",
+            "candidate_id": "missing-candidate"}, t=1.2, obs="o1",
+            request="req-1", candidate_id="missing-candidate"),
+        _event(4, "tactical.recommendation_selection", {"request_id": "req-1",
+            "candidate_id": "missing-candidate", "selected": False,
+            "rejection_reason": "candidate_not_found"}, t=1.3, obs="o1",
+            request="req-1", candidate_id="missing-candidate"),
+    ]})
+
+    report = _component_effectiveness_report(result)
+
+    assert "Rejected LLM recommendations assessed independently" in report
+    assert "candidate_not_found" in report
+    assert "Independently assessed rejects" in report
+
+
+def test_component_report_explains_assessment_coverage_gaps():
+    from tools.abti.analysis import _component_effectiveness_report
+
+    result = analyze_component_effectiveness({"episode-1": [
+        _event(1, "cpu.action_selection", {"candidate_id": "c1", "trial_id": "t1"},
+            t=1, obs="o1", candidate_id="c1", trial_id="t1"),
+    ]})
+    report = _component_effectiveness_report(result)
+
+    assert "Assessment coverage and inconclusive reasons" in report
+    assert "no attributable action-effect or objective-progress evidence" in report
+    assert "0/1" in report
+
+
+def test_visual_assessment_report_separates_llm_samples_from_deterministic_counts():
+    from tools.abti.analysis import _visual_decision_assessment_report
+
+    report = _visual_decision_assessment_report({"issues": [{
+        "issue_id": "EFFECT-1",
+        "decision_assessments": [{"game_id": "asteroid_capitalist",
+            "event_id": "decision-1", "observation_id": "obs-1",
+            "component": "cpu", "classification": "ineffective", "confidence": .82,
+            "causal_status": "associated", "reason": "No target movement followed input.",
+            "evidence_references": ["trace.jsonl:decision-1"],
+            "screenshot_paths": ["screenshots/000000100.jpg"]}],
+    }]})
+
+    assert "LLM visual decision assessments (sampled)" in report
+    assert "not included in deterministic component totals" in report
+    assert "decision-1" in report and "screenshots/000000100.jpg" in report
+
+
+def test_component_trace_windows_resolve_nearest_retained_pre_and_post_frames(tmp_path):
+    from tools.abti.analysis import _component_trace_windows
+
+    episode_dir = tmp_path / "episodes" / "ep-1" / "screenshots"
+    episode_dir.mkdir(parents=True)
+    (episode_dir / "000000096.jpg").write_bytes(b"pre")
+    (episode_dir / "frame-000000108.jpg").write_bytes(b"post")
+    event = {"event_id": "decision-1", "event_type": "agent.decision", "sequence": 1,
+        "elapsed_gameplay_s": 2.0, "payload": {"source_frame_id": 100}}
+    effectiveness = {"episodes": [{"episode_id": "ep-1", "game_id": "game"}],
+        "per_game": {"game": {"episodes": ["ep-1"], "components": {"cpu": {
+            "decision_records": [{"classification": "ineffective", "reason": "stagnation",
+                "observation_id": "obs-1", "screenshot_ref": None,
+                "decision_event": {"event_id": "decision-1", "sequence": 1}}]}}}}}
+
+    windows = _component_trace_windows({"ep-1": [event]}, effectiveness, root=tmp_path)
+
+    assert windows[0]["screenshot_context"] == [
+        {"path": "episodes/ep-1/screenshots/000000096.jpg", "frame_id": 96, "offset_frames": -4},
+        {"path": "episodes/ep-1/screenshots/frame-000000108.jpg", "frame_id": 108, "offset_frames": 8},
+    ]
+
+
+def test_codex_windows_prioritize_rejected_llm_recommendations():
+    from tools.abti.analysis import _component_trace_windows
+
+    trace = []
+    for index in range(10):
+        trace.append(_event(index + 1, "cpu.action_selection", {
+            "candidate_id": f"cpu-{index}", "trial_id": f"trial-{index}",
+            "selected_action": {"action": "press_key", "key": "ArrowRight"}},
+            t=index + 1, obs=f"o{index}", candidate_id=f"cpu-{index}",
+            trial_id=f"trial-{index}"))
+        trace.append(_event(index + 20, "learning.action_trial", {
+            "event": "ended", "candidate_id": f"cpu-{index}",
+            "trial_id": f"trial-{index}", "observed_effect": "stagnation"},
+            t=index + 2, candidate_id=f"cpu-{index}", trial_id=f"trial-{index}"))
+    trace.extend([
+        _event(50, "tactical.recommendation", {"request_id": "r1",
+            "candidate_id": "missing"}, t=20, obs="llm-o", request="r1",
+            candidate_id="missing"),
+        _event(51, "tactical.recommendation_selection", {"request_id": "r1",
+            "candidate_id": "missing", "selected": False,
+            "rejection_reason": "candidate_not_found"}, t=20.1, obs="llm-o",
+            request="r1", candidate_id="missing"),
+    ])
+    effectiveness = analyze_component_effectiveness({"episode-1": trace})
+
+    windows = _component_trace_windows({"episode-1": trace}, effectiveness)
+
+    assert any(row["observation_id"] == "llm-o" for row in windows)
+
+
+def test_repeated_stagnation_action_sequence_is_assessed_from_linked_trials():
+    trace = [
+        _event(1, "learning.action_trial", {"event": "ended", "trial_id": "t1",
+            "candidate_id": "move-a", "observed_effect": "stagnation"}, t=3,
+            trial_id="t1", candidate_id="move-a"),
+        _event(2, "learning.action_trial", {"event": "ended", "trial_id": "t2",
+            "candidate_id": "move-b", "observed_effect": "stagnation"}, t=6,
+            trial_id="t2", candidate_id="move-b"),
+        _event(3, "learning.action_sequence", {"trial_ids": ["t1", "t2"],
+            "outcome": "repeated_stagnation", "sequence_updates": 1}, t=6.1),
+    ]
+
+    result = analyze_component_effectiveness({"episode-1": trace})
+
+    assessment = result["episodes"][0]["action_sequence_assessments"][0]
+    assert assessment["classification"] == "ineffective"
+    assert assessment["trial_ids"] == ["t1", "t2"]
+    assert assessment["candidate_ids"] == ["move-a", "move-b"]
+    assert assessment["evidence"][0]["event_id"] == "e3"

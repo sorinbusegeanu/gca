@@ -72,10 +72,23 @@ ISSUE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'properties': {
     'candidate_roadmap_associations': {'type': 'array', 'items': _string()},
     'blocks_progression': {'type': 'boolean'}, 'needs_investigation': {'type': 'boolean'},
 }, 'required': list(ISSUE_FIELDS)}
+DECISION_ASSESSMENT_SCHEMA = {'type': 'object', 'additionalProperties': False,
+    'properties': {'game_id': _string(), 'event_id': _string(), 'observation_id': _string(),
+        'component': {'type': 'string', 'enum': ['cpu', 'tactical_llm', 'strategic_llm']},
+        'classification': {'type': 'string', 'enum': ['effective', 'ineffective', 'erroneous', 'inconclusive']},
+        'confidence': {'type': 'number', 'minimum': 0, 'maximum': 1},
+        'causal_status': {'type': 'string', 'enum': ['demonstrated', 'associated', 'unresolved']},
+        'reason': _string(), 'evidence_references': {'type': 'array', 'items': _string()},
+        'screenshot_paths': {'type': 'array', 'items': _string()}},
+    'required': ['game_id', 'event_id', 'observation_id', 'component', 'classification',
+        'confidence', 'causal_status', 'reason', 'evidence_references', 'screenshot_paths']}
 CLASSIFICATION_SCHEMA = {'type': 'object', 'additionalProperties': False,
-    'properties': {'issues': {'type': 'array', 'items': ISSUE_SCHEMA}}, 'required': ['issues']}
+    'properties': {'issues': {'type': 'array', 'items': ISSUE_SCHEMA},
+        'decision_assessments': {'type': 'array', 'items': DECISION_ASSESSMENT_SCHEMA,
+            'maxItems': 16}}, 'required': ['issues', 'decision_assessments']}
 INVESTIGATION_FIELDS = ('status', 'confirmed_evidence', 'root_cause', 'confidence', 'source',
-                        'correction', 'test', 'acceptance', 'updated_classification', 'uncertainties')
+                        'correction', 'test', 'acceptance', 'updated_classification', 'uncertainties',
+                        'decision_assessments')
 CLASSIFICATION_UPDATE_SCHEMA = {'type': 'object', 'additionalProperties': False,
     'properties': {'category': {'type': 'string', 'enum': sorted(CATEGORIES)},
         'severity': {'type': 'string', 'enum': sorted(SEVERITIES)},
@@ -85,7 +98,10 @@ CLASSIFICATION_UPDATE_SCHEMA = {'type': 'object', 'additionalProperties': False,
     'required': ['category', 'severity', 'functions', 'roadmap_milestone', 'target_version',
                  'blocks_progression', 'justification']}
 INVESTIGATION_SCHEMA = {'type': 'object', 'additionalProperties': False,
-    'properties': {**{name: _string() for name in INVESTIGATION_FIELDS},
+    'properties': {**{name: _string() for name in INVESTIGATION_FIELDS
+                      if name != 'decision_assessments'},
+                   'decision_assessments': {'type': 'array', 'items': DECISION_ASSESSMENT_SCHEMA,
+                       'maxItems': 12},
                    'status': {'type': 'string', 'enum': ['complete', 'incomplete']},
                    'updated_classification': CLASSIFICATION_UPDATE_SCHEMA},
     'required': list(INVESTIGATION_FIELDS)}
@@ -95,7 +111,10 @@ def validate(value, schema, path='$'):
     kind = schema['type']
     valid = (isinstance(value, dict) if kind == 'object' else
              isinstance(value, list) if kind == 'array' else
-             isinstance(value, str) if kind == 'string' else type(value) is bool)
+             isinstance(value, str) if kind == 'string' else
+             type(value) is bool if kind == 'boolean' else
+             isinstance(value, (int, float)) and not isinstance(value, bool)
+                if kind == 'number' else False)
     if not valid:
         raise ValueError(f'{path}: expected {kind}')
     if 'enum' in schema and value not in schema['enum']:
@@ -108,8 +127,15 @@ def validate(value, schema, path='$'):
         for key, item in value.items():
             validate(item, schema['properties'][key], f'{path}.{key}')
     elif kind == 'array':
+        if 'maxItems' in schema and len(value) > schema['maxItems']:
+            raise ValueError(f'{path}: exceeds maxItems {schema["maxItems"]}')
         for index, item in enumerate(value):
             validate(item, schema['items'], f'{path}[{index}]')
+    elif kind == 'number':
+        if 'minimum' in schema and value < schema['minimum']:
+            raise ValueError(f'{path}: below minimum {schema["minimum"]}')
+        if 'maximum' in schema and value > schema['maximum']:
+            raise ValueError(f'{path}: above maximum {schema["maximum"]}')
 
 
 def _child(queue, prompt, schema, model, reasoning, directory, timeout):
@@ -177,6 +203,7 @@ def _version_in(value, versions):
 
 
 def validate_classification(value, versions):
+    value.setdefault('decision_assessments', [])
     validate(value, CLASSIFICATION_SCHEMA)
     register = (ROOT/'docs/abti-issues.md').read_text(encoding='utf-8')
     for issue in value['issues']:
@@ -247,6 +274,15 @@ def _merge_investigation(old, new):
     for key in ('confirmed_evidence', 'root_cause', 'confidence', 'source', 'correction',
                 'test', 'acceptance', 'uncertainties'):
         merged[key] = _merge_text(old.get(key), new.get(key))
+    assessments = list(old.get('decision_assessments') or [])
+    keys = {(item.get('event_id'), item.get('component'), item.get('classification'), item.get('reason'))
+            for item in assessments}
+    for item in new.get('decision_assessments') or []:
+        key = (item.get('event_id'), item.get('component'), item.get('classification'), item.get('reason'))
+        if key not in keys:
+            assessments.append(item)
+            keys.add(key)
+    merged['decision_assessments'] = assessments[-48:]
     # Classification changes are proposals and remain a single validated object;
     # the previous proposal is preserved in the separate provenance history.
     return merged
@@ -403,9 +439,34 @@ def _issue_evidence_context(data, root, issue):
         if not selected:
             selected.update(range(min(100, len(lines))))
         source_context.append({'path': name, 'excerpt': '\n'.join(f'{i+1}: {lines[i]}' for i in sorted(selected)[:100])})
+    windows = [window for window in data.get('component_trace_windows', [])
+        if not wanted or normalize(window.get('game_id', '')) in wanted or
+        any(normalize(game) in normalize(window.get('game_id', '')) for game in games)]
+    windows.sort(key=lambda row: (not bool(row.get('screenshot_ref')),
+        row.get('classification') not in {'erroneous', 'ineffective'},
+        row.get('game_id', ''), row.get('observation_id', '')))
     return {'per_game_metrics': game_rows, 'relevant_checks': checks[:20],
             'trace_events': traces[:60], 'screenshots': sorted(set(screenshots))[:20],
+            'component_decision_windows': windows[:12],
             'source_excerpt': source_context}
+
+
+def _classification_decision_windows(data, limit=8):
+    """Compact sampled weak decisions with retained screenshots for Stage 2 review."""
+    windows = []
+    relevant = {'agent.decision', 'input.dispatched', 'action.execution_feedback',
+        'action.effect_observed', 'learning.action_trial', 'reward.objective_event',
+        'learning.objective_reward', 'evaluator.score', 'observation.available'}
+    for row in data.get('component_trace_windows', []):
+        events = [event for event in row.get('events', []) if event.get('event_type') in relevant]
+        windows.append({key: row.get(key) for key in (
+            'game_id', 'episode_id', 'classification', 'reason', 'observation_id', 'screenshot_ref',
+            'screenshot_context')}
+            | {'events': events[:12]})
+    windows.sort(key=lambda row: (not bool(row.get('screenshot_ref')),
+        row.get('classification') not in {'erroneous', 'ineffective'},
+        row.get('game_id', ''), row.get('observation_id', '')))
+    return windows[:limit]
 
 
 def run(data, root, references, *, model, reasoning, output, timeout_s=180,
@@ -508,6 +569,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                     'recovery', 'recognized_signatures', 'action_rejections')}
                     for game, row in stable_data.get('per_game', {}).items()},
                 'regressions': regression_summary, 'missing_evidence': [row.get('check_id') for row in missing_evidence],
+                'component_decision_windows': _classification_decision_windows(stable_data),
                 'evidence_package_path': str(output/'evidence-package.json'),
             }
             classifier_docs = {name: docs.get(name, '')[:24000] for name in (
@@ -518,7 +580,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                       'Use exact version labels from the authoritative roadmap, and use Unresolved when no version is supported. '
                       f'Valid roadmap version labels are: {", ".join(sorted(versions))}. Benchmark profile labels such as V10.2 '
                       'are not roadmap milestones unless explicitly listed. '
-                      'No tools or further artifact browsing are needed.\n' + json.dumps({'evidence': compact_evidence,
+                      'Also independently assess supplied component_decision_windows for semantic gameplay quality. screenshot_context lists the nearest retained frames and their frame offset from the decision; they are contextual evidence, not exact decision-time images. Use read-only access to inspect the referenced images and trace evidence before returning a semantic classification. Return up to 16 decision_assessments only where trace and retained screenshot evidence support a judgment. Include exact event and observation references, screenshot paths, confidence 0..1 and causal_status. Score associations alone do not establish causality; use inconclusive when frames or outcomes are unavailable. Keep these sampled LLM judgments separate from deterministic component totals. Return an empty array when evidence is insufficient. Never modify files or run gameplay.\n' + json.dumps({'evidence': compact_evidence,
                       'roadmap_and_functional_map_and_issue_register': classifier_docs}, ensure_ascii=False))
             stage['context_bytes'] = len(prompt.encode('utf-8'))
             try:
@@ -629,6 +691,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                       'screenshots and implementation. Do not modify files or run gameplay. Resolve exactly the '
                       'investigation_question; avoid re-summarizing unrelated benchmark statistics. Report evidence, '
                       'root cause confidence, concrete correction and measurable acceptance. Retain useful partial '
+                      'results. From the supplied component_decision_windows, return at most 12 semantic decision_assessments only where screenshot and trace evidence supports a judgment. Cite exact event IDs, observation IDs and screenshot paths from supplied artifacts. A failed result is not automatically an erroneous decision; score deltas alone are association, not causality. Use inconclusive when evidence is insufficient and state causal_status as demonstrated, associated or unresolved. Do not claim evidence you did not inspect. '
                       'results and mark incomplete if confirmation is unavailable. Return updated_classification as '
                       'a structured object with category, severity, functions, roadmap_milestone, target_version, '
                       'blocks_progression and justification; use Unresolved when the authoritative roadmap has no '
@@ -723,6 +786,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
     status = ('limited' if any(s != 'complete' for s in statuses) or classification_failure else 'complete')
     result = {'status': status, 'current_version': data['benchmark']['config'].get('benchmark_version'),
         'issues': all_issues, 'issue_count': len(all_issues),
+        'decision_assessments': list((classification or {}).get('decision_assessments') or []),
         'actionable_improvement_count': sum(all(i.get(k) for k in ('correction', 'test', 'acceptance')) for i in all_issues),
         'investigation_counts': counts,
         'investigation_attempt_counts': attempt_counts,

@@ -20,8 +20,14 @@ POSITIVE_EFFECTS = {
 }
 NEGATIVE_EFFECTS = {
     "no_progress", "stagnant", "ineffective", "rejection", "rejected",
-    "negative_progress", "failed", "invalid", "error",
+    "stagnation", "sustained_stagnation", "negative_progress", "failed",
+    "invalid", "error",
 }
+
+ERRONEOUS_REJECTION_MARKERS = (
+    "invalid", "not_found", "unknown_candidate", "stale", "expired",
+    "inapplicable", "coordinate_validation_failed", "validation_failed",
+)
 
 
 def _payload(event: dict[str, Any] | None) -> dict[str, Any]:
@@ -381,6 +387,26 @@ def _episode_analysis(episode_id: str, events: list[dict[str, Any]]) -> dict[str
             if invalid:
                 classification, reason, evidence = "erroneous", "tactical response failed validation", [
                     _ref(row) for row in validation_failures.get(request_id or "", [response])]
+        rejection_reason = ""
+        rejection_event = None
+        if selection is not None and not bool(_payload(selection).get("selected")):
+            rejection_event = selection
+            rejected_payload = _payload(selection)
+            rejection_reason = str(rejected_payload.get("rejection_reason") or
+                rejected_payload.get("arbitration_reason") or rejected_payload.get("reason") or "").strip()
+            normalized_rejection = rejection_reason.casefold().replace(" ", "_")
+            if any(marker in normalized_rejection for marker in ERRONEOUS_REJECTION_MARKERS):
+                classification = "erroneous"
+                reason = f"recommendation rejected: {rejection_reason or normalized_rejection}"
+                evidence = [_ref(selection), _ref(recommendation)]
+            elif classification == "inconclusive":
+                # Rejection is an assessment opportunity even without a
+                # physical execution. It does not prove the recommendation
+                # itself was bad unless arbitration supplies a concrete defect.
+                reason = (f"recommendation rejected ({rejection_reason}); not executed, "
+                          "so gameplay effectiveness is unobserved" if rejection_reason else
+                          "recommendation rejected without an execution outcome")
+                evidence = [_ref(selection), _ref(recommendation)]
         tactical_records.append({"component": "tactical_llm", "classification": classification,
             "reason": reason, "request_id": request_id, "observation_id": observation_id,
             "decision_event": _ref(recommendation),
@@ -390,6 +416,11 @@ def _episode_analysis(episode_id: str, events: list[dict[str, Any]]) -> dict[str
             "influenced": bool((_payload(selection).get("changed_cpu_decision") if selection else False)
                 or _payload(dispatch).get("changed_cpu_decision")),
             "accepted": bool(dispatch) or bool(selection and _payload(selection).get("selected")),
+            "recommendation_assessed_independently": bool(selection and
+                not _payload(selection).get("selected")),
+            "assessment_confidence": (0.95 if classification == "erroneous" and rejection_event
+                else 0.35 if rejection_event else 0.0),
+            "rejection_reason": rejection_reason or None,
             "evidence": evidence or [_ref(recommendation)]})
 
     # Strategic requests and their accepted guidance form a contribution record.
@@ -437,8 +468,20 @@ def _episode_analysis(episode_id: str, events: list[dict[str, Any]]) -> dict[str
                     reason = "valid guidance was accepted/influential but no attributed action outcome is available"
                 evidence = [_ref(influence), *evidence]
             else:
-                classification, reason = "inconclusive", "no accepted, applicable guidance influence record"
-                evidence = [_ref(response)] if response else [_ref(request)]
+                rejected = [row for row in guidance if
+                    _payload(row).get("accepted") is False or
+                    _payload(row).get("applicable") is False]
+                rejection_reasons = [str(_payload(row).get("arbitration_reason") or
+                    _payload(row).get("response_reason") or "") for row in rejected]
+                concrete_reason = next((value for value in rejection_reasons if value and
+                    any(marker in value.casefold().replace(" ", "_")
+                        for marker in ERRONEOUS_REJECTION_MARKERS)), None)
+                if concrete_reason:
+                    classification, reason = "erroneous", f"guidance rejected: {concrete_reason}"
+                    evidence = [_ref(row) for row in rejected]
+                else:
+                    classification, reason = "inconclusive", "no accepted, applicable guidance influence record"
+                    evidence = [_ref(row) for row in rejected] or ([_ref(response)] if response else [_ref(request)])
         selected_candidate = (str(_payload(influence).get("selected_action_id") or "")
                               if influence else None)
         strategic_records.append({"component": "strategic_llm", "classification": classification,
@@ -456,6 +499,11 @@ def _episode_analysis(episode_id: str, events: list[dict[str, Any]]) -> dict[str
             "arbitration_reasons": list(dict.fromkeys(str(_payload(row).get("arbitration_reason"))
                 for row in guidance if _payload(row).get("arbitration_reason"))),
             "decision_changed": any(bool(_payload(row).get("action_selection_changed")) for row in guidance),
+            "recommendation_assessed_independently": bool(guidance and not any(
+                bool(_payload(row).get("accepted")) or bool(_payload(row).get("applicable"))
+                for row in guidance)),
+            "assessment_confidence": .95 if classification == "erroneous" and not any(
+                bool(_payload(row).get("accepted")) for row in guidance) else 0.0,
             "evidence": evidence})
 
     # Explicitly attributable physical completions, with ownership kept apart
@@ -484,6 +532,35 @@ def _episode_analysis(episode_id: str, events: list[dict[str, Any]]) -> dict[str
         "tactical_llm": tactical_records,
         "strategic_llm": strategic_records,
     }
+    event_by_id = {str(event.get("event_id")): event for event in events if event.get("event_id")}
+    for records in component_records.values():
+        for record in records:
+            if record.get("confidence") is not None:
+                continue
+            if record.get("classification") == "inconclusive":
+                record["confidence"] = 0.0
+                continue
+            supporting = [event_by_id.get(str(ref.get("event_id")))
+                          for ref in record.get("evidence", []) if ref.get("event_id")]
+            supporting = [event for event in supporting if event]
+            types = {event.get("event_type") for event in supporting}
+            if "learning.action_trial" in types:
+                record["confidence"] = .9
+            elif types & {"learning.objective_reward", "reward.objective_event"}:
+                reward_confidence = [value for event in supporting
+                    if event.get("event_type") in {"learning.objective_reward", "reward.objective_event"}
+                    for value in (_payload(event).get("attribution_confidence"),
+                                  _payload(event).get("confidence"))
+                    if isinstance(value, (int, float)) and math.isfinite(float(value))]
+                record["confidence"] = min(1.0, max(0.0,
+                    min(reward_confidence, default=.85)))
+            elif types & {"action.execution_feedback", "capability.validation_failed",
+                          "capability.component_validation_failed"}:
+                record["confidence"] = .95
+            elif "action.effect_observed" in types:
+                record["confidence"] = .75
+            else:
+                record["confidence"] = .5
     comp = {}
     duration_minutes = duration / 60.0
     for name, records in component_records.items():
@@ -580,6 +657,11 @@ def _episode_analysis(episode_id: str, events: list[dict[str, Any]]) -> dict[str
             "execution_failed": sum(row.get("state") in {"failed", "error", "rejected"}
                                      for row in direct_executions),
             "objective_progress_events": len(attributed_reward_ids),
+            "recommendations_independently_assessed": sum(
+                bool(row.get("recommendation_assessed_independently")) for row in records),
+            "high_confidence_recommendation_assessments": sum(
+                bool(row.get("recommendation_assessed_independently")) and
+                float(row.get("assessment_confidence") or 0.0) >= .8 for row in records),
             "latency_samples_s": latencies,
             "quality": quality, "decision_records": records,
         }
@@ -631,6 +713,39 @@ def _episode_analysis(episode_id: str, events: list[dict[str, Any]]) -> dict[str
                          "confidence": "trace_explicit_signal",
                          "evidence": [_ref(row) for row in rows[:8]]}
                         for category, rows in sorted(failures.items())]
+
+    action_sequence_assessments = []
+    for event in events:
+        if event.get("event_type") != "learning.action_sequence":
+            continue
+        payload = _payload(event)
+        trial_ids = [str(item) for item in payload.get("trial_ids", ()) if item]
+        outcome = str(payload.get("outcome") or "").casefold()
+        if outcome in {"repeated_stagnation", "repeated_ineffective", "no_progress"}:
+            classification = "ineffective"
+            reason = f"action sequence recorded {outcome}"
+        elif outcome in {"invalid", "constraint_violation", "dispatch_error"}:
+            classification = "erroneous"
+            reason = f"action sequence recorded {outcome}"
+        elif outcome in {"objective_progress", "beneficial", "productive", "success"}:
+            classification = "effective"
+            reason = f"action sequence recorded {outcome}"
+        else:
+            classification = "inconclusive"
+            reason = f"sequence outcome {outcome or 'missing'} is not independently interpretable"
+        linked_trials = [row for trial_id in trial_ids for row in by_trial.get(trial_id, [])
+            if row.get("event_type") == "learning.action_trial"]
+        candidate_ids = list(dict.fromkeys(str(_id(row, "candidate_id")) for row in linked_trials
+            if _id(row, "candidate_id")))
+        action_sequence_assessments.append({
+            "component": "cpu", "classification": classification, "reason": reason,
+            "sequence_outcome": outcome or None, "trial_ids": trial_ids,
+            "candidate_ids": candidate_ids, "decision_event": _ref(event),
+            "confidence": .9 if outcome in {"repeated_stagnation", "repeated_ineffective",
+                "no_progress", "invalid", "constraint_violation", "dispatch_error",
+                "objective_progress", "beneficial", "productive", "success"} else .25,
+            "evidence": [_ref(event), *[_ref(row) for row in linked_trials[:8]]],
+        })
 
     # The last sample exactly at the episode boundary belongs to the final
     # covered interval, avoiding a spurious empty 60-90s bucket.
@@ -692,6 +807,7 @@ def _episode_analysis(episode_id: str, events: list[dict[str, Any]]) -> dict[str
     execution_owner_counts = Counter(row["owner"] for row in executions)
     return {"episode_id": episode_id, "game_id": game_id, "duration_s": duration,
         "decision_count": len(decisions), "decisions": decisions,
+        "action_sequence_assessments": action_sequence_assessments,
         "components": comp, "score_progression": score_rows, "timeline_30s": timeline,
         "failure_patterns": failure_patterns,
         "physical_dispatch_count": sum(1 for event in events if event.get("event_type") == "input.dispatched"),
@@ -704,7 +820,8 @@ def _merge_component(left: dict[str, Any], right: dict[str, Any]) -> dict[str, A
     additive = ("invocation_count", "valid_outputs", "invalid_outputs", "recommendations_accepted",
                 "recommendations_rejected", "decisions_influenced", "decisions_changed",
                 "actions_executed", "execution_completed", "execution_failed",
-                "objective_progress_events")
+                "objective_progress_events", "recommendations_independently_assessed",
+                "high_confidence_recommendation_assessments")
     for key in additive:
         merged[key] = int(left.get(key, 0)) + int(right.get(key, 0))
     records = list(left.get("decision_records", [])) + list(right.get("decision_records", []))
@@ -734,12 +851,15 @@ def analyze_component_effectiveness(events_by_episode: dict[str, list[dict[str, 
         game = episode["game_id"]
         aggregate = per_game.setdefault(game, {"game_id": game, "episodes": [], "duration_s": 0.0,
             "decision_count": 0, "decisions": [], "components": {}, "score_progression": [],
-            "timeline_30s": [], "failure_patterns": [], "physical_dispatch_count": 0,
+            "timeline_30s": [], "failure_patterns": [], "action_sequence_assessments": [],
+            "physical_dispatch_count": 0,
             "execution_owner_counts": {}, "event_count": 0})
         aggregate["episodes"].append(episode["episode_id"])
         aggregate["duration_s"] += episode["duration_s"]
         aggregate["decision_count"] += episode["decision_count"]
         aggregate["decisions"].extend(episode["decisions"])
+        aggregate["action_sequence_assessments"].extend(
+            episode.get("action_sequence_assessments", []))
         aggregate["score_progression"].extend(episode["score_progression"])
         aggregate["timeline_30s"].extend({**row, "episode_id": episode["episode_id"]}
                                          for row in episode["timeline_30s"])
@@ -789,6 +909,12 @@ def analyze_component_effectiveness(events_by_episode: dict[str, list[dict[str, 
             "execution_duration_mean_s": statistics.fmean(execution_durations) if execution_durations else None,
             "execution_duration_p95_s": _p95(execution_durations),
             "objective_progress_events": sum(episode["components"][name]["objective_progress_events"] for episode in episodes),
+            "recommendations_independently_assessed": sum(
+                episode["components"][name].get("recommendations_independently_assessed", 0)
+                for episode in episodes),
+            "high_confidence_recommendation_assessments": sum(
+                episode["components"][name].get("high_confidence_recommendation_assessments", 0)
+                for episode in episodes),
             "quality": _quality_summary(records),
             "recurring_failure_categories": dict(sorted(
                 Counter(category for episode in episodes for category, count in

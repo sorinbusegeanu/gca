@@ -46,8 +46,33 @@ def test_gemma_notebook_targets_rtx_pro_6000_and_checks_single_gpu_placement():
     assert metadata["accelerator"] == "nvidiaRtxPro6000"
     assert "NVIDIA RTX PRO 6000" in text
     assert "torch.cuda.device_count() < 1" in text
-    assert "Gemma was not placed on the RTX PRO 6000 GPU" in text
-    assert "MODEL.hf_device_map" in text
+    assert "Gemma has no parameters resident on a CUDA GPU after loading" in text
+    assert "model_cuda_device_ids(MODEL)" in text
+    assert "for parameter in model.parameters()" in text
+    assert "if len(gpu_ids) != 1" in text
+    assert "MODEL.hf_device_map" not in text
+
+
+def test_gemma_gpu_placement_check_supports_model_without_hf_device_map():
+    import ast
+    from types import SimpleNamespace
+
+    notebook = _notebook()
+    cell = next("".join(cell.get("source", [])) for cell in notebook["cells"]
+                if cell["cell_type"] == "code" and "def model_cuda_device_ids" in
+                "".join(cell.get("source", [])))
+    module = ast.parse(cell)
+    function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                    and node.name == "model_cuda_device_ids")
+    namespace = {"torch": SimpleNamespace(cuda=SimpleNamespace(current_device=lambda: 0))}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), "notebook-cell", "exec"), namespace)
+
+    class GemmaWrapperWithoutDeviceMap:
+        def parameters(self):
+            return [SimpleNamespace(device=SimpleNamespace(type="cuda", index=0)),
+                    SimpleNamespace(device=SimpleNamespace(type="meta", index=None))]
+
+    assert namespace["model_cuda_device_ids"](GemmaWrapperWithoutDeviceMap()) == {0}
 
 
 def test_gemma_notebook_has_offline_gca_and_submission_smoke_checks():

@@ -1,0 +1,851 @@
+{
+  "events": 300,
+  "written": 300,
+  "dropped": 0,
+  "dropped_essential": 0,
+  "saturation": 0,
+  "write_errors": 0,
+  "queue_capacity": 4096,
+  "instrumentation_overhead_s": 0.07268439698964357,
+  "producer_overhead_s": 0.0,
+  "total_instrumentation_overhead_s": 0.07268439698964357,
+  "serialization_s": 0.01255374972242862,
+  "writer_busy_s": 0.035367961041629314,
+  "queue_occupancy": 0,
+  "queue_peak": 6,
+  "bytes_written": 1465660,
+  "trace_bytes": 1465660,
+  "writer_terminated": true,
+  "flush_complete": true,
+  "flush_duration_s": 0.0001271190121769905,
+  "trace_writer": {
+    "events": 300,
+    "written": 300,
+    "dropped": 0,
+    "dropped_essential": 0,
+    "saturation": 0,
+    "write_errors": 0,
+    "queue_capacity": 4096,
+    "instrumentation_overhead_s": 0.07268439698964357,
+    "producer_overhead_s": 0.0,
+    "total_instrumentation_overhead_s": 0.07268439698964357,
+    "serialization_s": 0.01255374972242862,
+    "writer_busy_s": 0.035367961041629314,
+    "queue_occupancy": 0,
+    "queue_peak": 6,
+    "bytes_written": 1465660,
+    "trace_bytes": 1465660,
+    "writer_terminated": true,
+    "flush_complete": true,
+    "flush_duration_s": 0.0001271190121769905
+  },
+  "agent_metrics": {
+    "tactical_memory_effect_updates": 0,
+    "tactical_memory_mechanic_updates": 0,
+    "tactical_memory_summary": {},
+    "model_calls": 1,
+    "tokens": {},
+    "inference_latency_s": [],
+    "inference_errors": [],
+    "rejection_reasons": {},
+    "macros_generated": 0,
+    "macros_accepted": 0,
+    "macros_completed": 0,
+    "macros_interrupted": 0,
+    "macros_rejected": 0,
+    "macros_expired": 0,
+    "macro_horizon_completions": 0,
+    "macro_scene_invalidations": 0,
+    "macro_parse_failures": 0,
+    "macro_execution_failures": 0,
+    "macro_validation_attempts": 0,
+    "macro_validation_successes": 0,
+    "macro_compilation_attempts": 0,
+    "macro_compilation_successes": 0,
+    "macro_typed_compilation_successes": 0,
+    "macro_acceptance_attempts": 0,
+    "macro_acceptance_successes": 0,
+    "macro_execution_attempts": 0,
+    "macro_execution_successes": 0,
+    "macro_failure_reasons": {},
+    "macro_validation_failure_reasons": {},
+    "macro_compilation_failure_reasons": {},
+    "macro_recent_failures": [],
+    "macro_seconds": 0.0,
+    "macro_duration_samples_s": [],
+    "macro_generation_attempts": 0,
+    "response_modes": {
+      "macro": 0,
+      "cpu": 0,
+      "strategic": 0,
+      "controller": 0,
+      "native-qwen": 0
+    },
+    "response_requested_modes": {
+      "macro": 0,
+      "cpu": 0,
+      "strategic": 0,
+      "controller": 0,
+      "native-qwen": 0
+    },
+    "response_selected_modes": {
+      "macro": 0,
+      "cpu": 0,
+      "strategic": 0,
+      "controller": 0,
+      "native-qwen": 0
+    },
+    "response_executed_modes": {
+      "macro": 0,
+      "cpu": 0,
+      "strategic": 0,
+      "controller": 0,
+      "native-qwen": 0
+    },
+    "response_mode_events": [],
+    "context_image_counts": [
+      0,
+      1
+    ],
+    "context_text_chars": [
+      5470
+    ],
+    "capability_request_routes": [
+      {
+        "request_id": "ceb675a235d347bc99ea2dbe909201f4",
+        "observation_id": "gga-1:cavebots:8",
+        "request_type": "objective_understanding",
+        "reason": "initialize_objective_from_public_instructions_and_first_observation",
+        "scheduler_score": null,
+        "eligible_since_monotonic_s": 551948.475217793,
+        "eligible_wait_s": 0.00100576295517385,
+        "expected_deliverable": "validated objective model",
+        "validation_criterion": "objective model validated and committed",
+        "objective_attempts": 1,
+        "indicator_attempts": 0,
+        "lifecycle_state": "uncertain"
+      }
+    ],
+    "objective_reward_events": [],
+    "objective_reward_measurements": [],
+    "objective_reward_learning_updates": [],
+    "objective_reward_execution_feedback": [],
+    "objective_reward_config": {
+      "mode": "coach",
+      "weights": {
+        "objective": 0.35,
+        "exploration": 0.4,
+        "controllability": 0.25
+      },
+      "evaluator_data_available_to_agent": false
+    },
+    "action_effect_samples": 12,
+    "inference_requests_started": 1,
+    "inference_requests_completed": 0,
+    "inference_requests_cancelled": 1,
+    "inference_requests_timed_out": 0,
+    "macro_ids": [],
+    "inference_events": [
+      {
+        "request_id": "ceb675a235d347bc99ea2dbe909201f4",
+        "episode_id": "gga-1:cavebots",
+        "observation_id": "gga-1:cavebots:8",
+        "scene_id": "gga-1:cavebots:0",
+        "request_type": "objective_understanding",
+        "state": "scheduled",
+        "deadline_monotonic_s": 552038.437819402
+      },
+      {
+        "request_id": "ceb675a235d347bc99ea2dbe909201f4",
+        "episode_id": "gga-1:cavebots",
+        "observation_id": "gga-1:cavebots:8",
+        "source_scene_id": "gga-1:cavebots:0",
+        "request_type": "objective_understanding",
+        "state": "submitted",
+        "submitted_at_monotonic_s": 551948.477593313,
+        "deadline_monotonic_s": 552038.437819402
+      },
+      {
+        "request_id": "ceb675a235d347bc99ea2dbe909201f4",
+        "state": "cancelled",
+        "reason": "expected episode end: official GGA agent process exit",
+        "failure_class": "expected_episode_end_cancellation",
+        "at_monotonic_s": 551953.553867726,
+        "episode_id": "gga-1:cavebots",
+        "observation_id": "gga-1:cavebots:8",
+        "request_type": "objective_understanding"
+      }
+    ],
+    "macro_events": [],
+    "macro_normalizations": [],
+    "controllers_generated": 0,
+    "controllers_validated": 0,
+    "controllers_rejected": 0,
+    "controllers_activated": 0,
+    "controllers_terminated": 0,
+    "controller_decisions": 0,
+    "controller_directives_rejected": 0,
+    "controller_decision_latency_s": [],
+    "controller_generation_latency_s": [],
+    "controller_lifetime_s": [],
+    "controller_events": [],
+    "controller_handoff_reasons": {},
+    "controller_active_input_s": 0.0,
+    "controller_waiting_s": 0.0,
+    "controller_ownership_s": 0.0,
+    "controller_sources": [],
+    "lifecycle": {
+      "states": {
+        "uncertain": 17,
+        "active": 5
+      },
+      "state_seconds": {
+        "uncertain": 3.4,
+        "active": 0.7999999999999998
+      },
+      "transitions": 2,
+      "start_attempts": 0,
+      "restart_attempts": 0,
+      "successful_transitions": 0,
+      "recovery_failures": 0,
+      "recovery_exhaustions": 0,
+      "recovery_latency_s": [],
+      "confirmed_lifecycle_dispatches": 0,
+      "failed_lifecycle_dispatches": 0,
+      "recovery_program_attempts": 0
+    },
+    "rejection_selection_changes": 0,
+    "rejection_cue_events": [],
+    "rejection_penalty_events": [],
+    "visual_signatures_learned": 0,
+    "visual_signatures_recognized": 0,
+    "lifecycle_evidence_chain": [
+      {
+        "phase": "lifecycle_evaluated",
+        "observation_id": "gga-1:cavebots:8",
+        "source_episode_id": "gga-1:cavebots",
+        "source_frame_id": 8,
+        "source_capture_monotonic_s": 551948.437819402,
+        "source_timestamp_uncertain": true,
+        "scene_id": "gga-1:cavebots:0",
+        "previous_state": "unknown",
+        "state": "uncertain",
+        "transition": "unknown->uncertain",
+        "positive_gameplay_evidence": false,
+        "visual_signature_ids": [],
+        "evidence": [
+          "source:gga-1:cavebots:8:capture=551948.437819402:uncertain=True",
+          "no positive gameplay or lifecycle evidence"
+        ],
+        "action": null,
+        "control_required": false
+      },
+      {
+        "phase": "lifecycle_evaluated",
+        "observation_id": "gga-1:cavebots:76",
+        "source_episode_id": "gga-1:cavebots",
+        "source_frame_id": 76,
+        "source_capture_monotonic_s": 551951.906284437,
+        "source_timestamp_uncertain": true,
+        "scene_id": "gga-1:cavebots:0",
+        "previous_state": "uncertain",
+        "state": "active",
+        "transition": "uncertain->active",
+        "positive_gameplay_evidence": false,
+        "visual_signature_ids": [],
+        "evidence": [
+          "source:gga-1:cavebots:76:capture=551951.906284437:uncertain=True",
+          "two changing agent-visible playfield frames followed actual input",
+          "agent-visible activity confirmed after dispatched gameplay input"
+        ],
+        "action": null,
+        "control_required": false
+      }
+    ],
+    "context_assembly_s": [
+      0.00018257310148328543
+    ],
+    "context_budget_chars": [
+      23039
+    ],
+    "spatial_updates_ms": [
+      14.18869395274669,
+      10.937127051874995,
+      14.873694046400487,
+      12.171058915555477,
+      12.058496940881014,
+      14.420610968954861,
+      19.964350038208067,
+      11.333834030665457,
+      11.671969085000455,
+      11.710862978361547,
+      11.163502931594849,
+      14.827766921371222,
+      13.239859021268785,
+      15.348707092925906,
+      15.71222092024982,
+      12.567294063046575,
+      16.25201595015824,
+      14.3289779080078,
+      16.02819503750652,
+      13.898449018597603,
+      14.561366057023406
+    ],
+    "spatial_player_identity": [
+      {
+        "observation_id": "gga-1:cavebots:8",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:cavebots:12",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:cavebots:16",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:cavebots:20",
+        "track_id": null,
+        "confidence": 0.0,
+        "provenance": "insufficient_input_motion_evidence"
+      },
+      {
+        "observation_id": "gga-1:cavebots:24",
+        "track_id": "cpu-provisional:gga-1:cavebots:130",
+        "confidence": 0.13338059481196113,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:28",
+        "track_id": "cpu-provisional:gga-1:cavebots:130",
+        "confidence": 0.13338059481196113,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:32",
+        "track_id": "cpu-provisional:gga-1:cavebots:130",
+        "confidence": 0.13338059481196113,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:36",
+        "track_id": "cpu-provisional:gga-1:cavebots:130",
+        "confidence": 0.3432117763788523,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:40",
+        "track_id": "cpu-provisional:gga-1:cavebots:130",
+        "confidence": 0.3409703712298089,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:44",
+        "track_id": "cpu-provisional:gga-1:cavebots:130",
+        "confidence": 0.2641053058871249,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:48",
+        "track_id": "cpu-provisional:gga-1:cavebots:130",
+        "confidence": 0.2641053058871249,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:52",
+        "track_id": "cpu-provisional:gga-1:cavebots:130",
+        "confidence": 0.2560318480386311,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:56",
+        "track_id": "cpu-provisional:gga-1:cavebots:130",
+        "confidence": 0.2560318480386311,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:60",
+        "track_id": "cpu-provisional:gga-1:cavebots:130",
+        "confidence": 0.2560318480386311,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:64",
+        "track_id": "cpu-provisional:gga-1:cavebots:517",
+        "confidence": 0.4925439447377581,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:68",
+        "track_id": "cpu-provisional:gga-1:cavebots:517",
+        "confidence": 0.4925439447377581,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:72",
+        "track_id": "cpu-provisional:gga-1:cavebots:517",
+        "confidence": 0.4925439447377581,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:76",
+        "track_id": "cpu-provisional:gga-1:cavebots:517",
+        "confidence": 0.4925439447377581,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:80",
+        "track_id": "cpu-provisional:gga-1:cavebots:517",
+        "confidence": 0.7410170625210428,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:84",
+        "track_id": "cpu-provisional:gga-1:cavebots:517",
+        "confidence": 0.7410170625210428,
+        "provenance": "confirmed_input_motion_correlation"
+      },
+      {
+        "observation_id": "gga-1:cavebots:88",
+        "track_id": "cpu-provisional:gga-1:cavebots:517",
+        "confidence": 0.7410170625210428,
+        "provenance": "confirmed_input_motion_correlation"
+      }
+    ],
+    "tactical": {
+      "requests": 1,
+      "valid": 0,
+      "invalid": 1,
+      "expired": 0,
+      "abstained": 0,
+      "errors": 1,
+      "latency_s": [],
+      "superseded": 0,
+      "submitted": 1,
+      "skipped": 21,
+      "health_checks": 4,
+      "recoveries": 0,
+      "text_input_tokens": 0,
+      "image_tokens": 0,
+      "image_tokens_available": false,
+      "output_tokens": 0,
+      "recommendation_age_s": [],
+      "reported_input_tokens": 0,
+      "cpu_agreement": 0,
+      "accepted": 0,
+      "selected": 0,
+      "dispatched": 0,
+      "events": [
+        {
+          "request_id": "1083596f7fd446c69c0bf4af93be97d0",
+          "state": "failed",
+          "episode_id": "gga-1:cavebots",
+          "observation_id": "gga-1:cavebots:8",
+          "source_frame_id": 8,
+          "source_capture_s": 551948.437819402,
+          "scene_id": "gga-1:cavebots:0",
+          "queued_at_s": 551948.473453163,
+          "frame_available_age_s": 0.03563376108650118,
+          "objective_id": "primary",
+          "prompt_version": "tactical-v1",
+          "user_prompt": "Goal: Dig out from your Core's tunnel, build generators, turrets and bot factories, and hold off the growing mutant attacks fr.\nActions:\n1 move/interact ArrowDown\n2 move/interact ArrowDown\n3 move/interact ArrowLeft\n4 move/interact ArrowLeft\n5 move/interact ArrowRight\n6 move/interact ArrowRight\n7 move/interact ArrowUp\n8 move/interact ArrowUp\n9 move/interact e\n10 move/interact e\n11 move/interact q\n12 move/interact q\n0 abstain\nSpatial x/y are normalized to the full screenshot, including cropped views.",
+          "candidate_mapping": [
+            {
+              "alias": 1,
+              "candidate_id": "action:0d44223ff9a2d01f",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowDown",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 2,
+              "candidate_id": "action:57bf4e4b14f7521e",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowDown"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 3,
+              "candidate_id": "action:88dec47c43791522",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowLeft",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 4,
+              "candidate_id": "action:e6b8a9f3941bb9e6",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowLeft"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 5,
+              "candidate_id": "action:2ddac5e22c8f2383",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowRight",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 6,
+              "candidate_id": "action:871e93aa7c1e014c",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowRight"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 7,
+              "candidate_id": "action:79f5e0b637a7b713",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowUp",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 8,
+              "candidate_id": "action:81574b78db0d4279",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowUp"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 9,
+              "candidate_id": "action:c51bbe11bb06f06a",
+              "action": {
+                "action": "press_key",
+                "key": "e",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 10,
+              "candidate_id": "action:79be57ded99ff4b3",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "e"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 11,
+              "candidate_id": "action:0ba89ae3970a7382",
+              "action": {
+                "action": "press_key",
+                "key": "q",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 12,
+              "candidate_id": "action:be95b8acf29a4695",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "q"
+                ],
+                "duration": 0.2
+              }
+            }
+          ],
+          "adaptive_visual_input": true,
+          "visual_view_count": 1,
+          "crop_count": 0,
+          "visual_view_labels": [
+            "overview"
+          ],
+          "max_image_size": [
+            768,
+            768
+          ],
+          "preprocessing_started_at_s": 551948.476314497,
+          "preprocessing_completed_at_s": 551948.50859011,
+          "inference_submitted_at_s": 551948.508603505,
+          "inference_started_at_s": 551948.508778234,
+          "error": "ConnectionError: HTTPConnectionPool(host='127.0.0.1', port=30001): Max retries exceeded with url: /v1/chat/completions (Caused by NewConnectionError(\"HTTPConnection(host='127.0.0.1', port=30001): Failed to establish a new connection: [Errno 111] Connection refused\"))",
+          "latency_s": 0.034655680996365845
+        }
+      ],
+      "recommendation_event_count": 0,
+      "selection_event_count": 0,
+      "dispatch_event_count": 0,
+      "event_sink_errors": 0,
+      "last_event_sink_error": null,
+      "preprocessing_s": [
+        0.03227561304811388
+      ],
+      "visual_view_counts": {
+        "overview": 1
+      },
+      "error_details": [
+        {
+          "request_id": "1083596f7fd446c69c0bf4af93be97d0",
+          "error": "ConnectionError: HTTPConnectionPool(host='127.0.0.1', port=30001): Max retries exceeded with url: /v1/chat/completions (Caused by NewConnectionError(\"HTTPConnection(host='127.0.0.1', port=30001): Failed to establish a new connection: [Errno 111] Connection refused\"))"
+        }
+      ]
+    },
+    "lifecycle_baseline_pauses": 1,
+    "context_component_bytes": [
+      {
+        "current_observation_provenance": 244,
+        "public_game_instructions": 1435,
+        "allowed_controls": 165,
+        "cpu_candidates": 3626,
+        "system_prompt": 9228,
+        "response_schema": 8341
+      }
+    ],
+    "context_image_bytes": [
+      0
+    ],
+    "context_system_prompt_bytes": [
+      9228
+    ],
+    "context_schema_bytes": [
+      8341
+    ],
+    "tactical_worker": {
+      "requests": 1,
+      "valid": 0,
+      "invalid": 1,
+      "expired": 0,
+      "abstained": 0,
+      "errors": 1,
+      "latency_s": [],
+      "superseded": 0,
+      "submitted": 1,
+      "skipped": 21,
+      "health_checks": 4,
+      "recoveries": 0,
+      "text_input_tokens": 0,
+      "image_tokens": 0,
+      "image_tokens_available": false,
+      "output_tokens": 0,
+      "recommendation_age_s": [],
+      "reported_input_tokens": 0,
+      "cpu_agreement": 0,
+      "accepted": 0,
+      "selected": 0,
+      "dispatched": 0,
+      "events": [
+        {
+          "request_id": "1083596f7fd446c69c0bf4af93be97d0",
+          "state": "failed",
+          "episode_id": "gga-1:cavebots",
+          "observation_id": "gga-1:cavebots:8",
+          "source_frame_id": 8,
+          "source_capture_s": 551948.437819402,
+          "scene_id": "gga-1:cavebots:0",
+          "queued_at_s": 551948.473453163,
+          "frame_available_age_s": 0.03563376108650118,
+          "objective_id": "primary",
+          "prompt_version": "tactical-v1",
+          "user_prompt": "Goal: Dig out from your Core's tunnel, build generators, turrets and bot factories, and hold off the growing mutant attacks fr.\nActions:\n1 move/interact ArrowDown\n2 move/interact ArrowDown\n3 move/interact ArrowLeft\n4 move/interact ArrowLeft\n5 move/interact ArrowRight\n6 move/interact ArrowRight\n7 move/interact ArrowUp\n8 move/interact ArrowUp\n9 move/interact e\n10 move/interact e\n11 move/interact q\n12 move/interact q\n0 abstain\nSpatial x/y are normalized to the full screenshot, including cropped views.",
+          "candidate_mapping": [
+            {
+              "alias": 1,
+              "candidate_id": "action:0d44223ff9a2d01f",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowDown",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 2,
+              "candidate_id": "action:57bf4e4b14f7521e",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowDown"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 3,
+              "candidate_id": "action:88dec47c43791522",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowLeft",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 4,
+              "candidate_id": "action:e6b8a9f3941bb9e6",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowLeft"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 5,
+              "candidate_id": "action:2ddac5e22c8f2383",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowRight",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 6,
+              "candidate_id": "action:871e93aa7c1e014c",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowRight"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 7,
+              "candidate_id": "action:79f5e0b637a7b713",
+              "action": {
+                "action": "press_key",
+                "key": "ArrowUp",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 8,
+              "candidate_id": "action:81574b78db0d4279",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "ArrowUp"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 9,
+              "candidate_id": "action:c51bbe11bb06f06a",
+              "action": {
+                "action": "press_key",
+                "key": "e",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 10,
+              "candidate_id": "action:79be57ded99ff4b3",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "e"
+                ],
+                "duration": 0.2
+              }
+            },
+            {
+              "alias": 11,
+              "candidate_id": "action:0ba89ae3970a7382",
+              "action": {
+                "action": "press_key",
+                "key": "q",
+                "duration": 0.05
+              }
+            },
+            {
+              "alias": 12,
+              "candidate_id": "action:be95b8acf29a4695",
+              "action": {
+                "action": "set_keys",
+                "keys": [
+                  "q"
+                ],
+                "duration": 0.2
+              }
+            }
+          ],
+          "adaptive_visual_input": true,
+          "visual_view_count": 1,
+          "crop_count": 0,
+          "visual_view_labels": [
+            "overview"
+          ],
+          "max_image_size": [
+            768,
+            768
+          ],
+          "preprocessing_started_at_s": 551948.476314497,
+          "preprocessing_completed_at_s": 551948.50859011,
+          "inference_submitted_at_s": 551948.508603505,
+          "inference_started_at_s": 551948.508778234,
+          "error": "ConnectionError: HTTPConnectionPool(host='127.0.0.1', port=30001): Max retries exceeded with url: /v1/chat/completions (Caused by NewConnectionError(\"HTTPConnection(host='127.0.0.1', port=30001): Failed to establish a new connection: [Errno 111] Connection refused\"))",
+          "latency_s": 0.034655680996365845
+        }
+      ],
+      "recommendation_event_count": 0,
+      "selection_event_count": 0,
+      "dispatch_event_count": 0,
+      "event_sink_errors": 0,
+      "last_event_sink_error": null,
+      "preprocessing_s": [
+        0.03227561304811388
+      ],
+      "visual_view_counts": {
+        "overview": 1
+      },
+      "error_details": [
+        {
+          "request_id": "1083596f7fd446c69c0bf4af93be97d0",
+          "error": "ConnectionError: HTTPConnectionPool(host='127.0.0.1', port=30001): Max retries exceeded with url: /v1/chat/completions (Caused by NewConnectionError(\"HTTPConnection(host='127.0.0.1', port=30001): Failed to establish a new connection: [Errno 111] Connection refused\"))"
+        }
+      ]
+    },
+    "visual_workers": {
+      "assessment": {
+        "processed_frames": 22,
+        "throughput_hz": 4.902254371437358,
+        "last_latency_s": 0.001262074918486178,
+        "dropped_frames": 0,
+        "queue_occupancy": 0
+      },
+      "entity": {
+        "processed_frames": 22,
+        "throughput_hz": 4.883627633631696,
+        "last_latency_s": 0.10709125990979373,
+        "dropped_frames": 0,
+        "queue_occupancy": 0
+      }
+    }
+  },
+  "persistence_status": "complete",
+  "finalized": true
+}

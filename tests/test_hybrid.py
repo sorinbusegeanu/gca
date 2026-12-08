@@ -2139,3 +2139,28 @@ def test_required_player_discovery_precedes_first_indicator_discovery(monkeypatc
 
     assert selected == "entity_discovery"
     assert harness.objective_reward_engine.indicators == {}
+
+
+def test_initial_indicator_discovery_is_not_blocked_by_reserved_coaching(monkeypatch):
+    import harnesses.hybrid as hybrid_module
+
+    now = 81_000.0
+    monkeypatch.setattr(hybrid_module.time, "monotonic", lambda: now)
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", objective_reward_mode="coach",
+        capabilities={"slow_llm": True, "entity_discovery": False})
+    harness.lifecycle_manager.state = "active"
+    harness._episode_id = "episode"
+    harness.scene_id = "scene:1"
+    harness._latest_observation_capture_time = now
+    harness._objective_init_attempts = 1
+    harness._strategic_requests_since_coaching = 2
+    harness.strategic_state["objective_model"] = {"primary": {"text": "reach the exit"}}
+    observation = HarnessObservation(0, 20.0, episode_id="episode",
+        observation_id="episode:20", captured_at_monotonic_s=now,
+        screenshot_path="fresh.png")
+
+    selected = harness._select_v81c_request_type(observation)
+
+    assert selected == "indicator_discovery"
+    assert harness.objective_reward_engine.indicators == {}

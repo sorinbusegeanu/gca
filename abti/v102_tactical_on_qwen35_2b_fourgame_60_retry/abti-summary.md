@@ -60,26 +60,29 @@
 - **V82-09:** Asynchronous processing latency p95 compared with 0.020s.
 - **V82-10:** Offline diagnostic compares reward direction with subsequent evaluator score change; evaluator-only data is never passed to gameplay.
 
-Investigation statuses: {"complete": 1, "deferred": 11, "failed": 0, "incomplete": 1, "timed_out": 1, "unnecessary": 0}
-Investigation attempt outcomes: {"complete": 1, "failed": 0, "incomplete": 1, "timed_out": 1}
+Investigation statuses: {"complete": 0, "deferred": 11, "failed": 1, "incomplete": 4, "timed_out": 1, "unnecessary": 0}
+Investigation attempt outcomes: {"complete": 0, "failed": 1, "incomplete": 4, "timed_out": 2}
 
-Classification freshness: `current`; classification duration: `62.294s`; investigation duration this resume: `177.953s`; cumulative investigation duration: `177.953s`; new calls: `3`; recorded calls: `3`; reused results: `0`; remaining budget: `0.0s`.
+Classification freshness: `current`; classification duration: `87.014s`; investigation duration this resume: `513.795s`; cumulative investigation duration: `533.901s`; new calls: `6`; recorded calls: `7`; reused results: `0`; remaining budget: `0.0s`.
 
 | Issue | Current status | Last attempt | Duration (s) | Attempts | Error |
 |---|---|---|---:|---:|---|
-| NEW-01 | complete | complete | 83.891 | 1 |  |
-| NEW-03 | incomplete | incomplete | 73.956 | 1 |  |
-| V81-05 | timed_out | timed_out | 20.106 | 1 | TimeoutError: investigation exceeded 19.9s wall-clock budget |
-| V883-01 | deferred | None | N/A | 0 |  |
-| V883-04 | deferred | None | N/A | 0 |  |
-| V886-01 | deferred | None | N/A | 0 |  |
-| V886-03 | deferred | None | N/A | 0 |  |
+| V81-05 | incomplete | incomplete | 73.423 | 2 |  |
+| V883-01 | incomplete | incomplete | 50.391 | 1 |  |
+| V886-01 | incomplete | incomplete | 67.54 | 1 |  |
+| V886-03 | failed | failed | 170.275 | 1 | ValueError: updated_classification.target_version 'V10.2' is absent from the authoritative roadmap |
 | V887-03 | deferred | None | N/A | 0 |  |
-| V887-04 | deferred | None | N/A | 0 |  |
+| V887-04 | timed_out | timed_out | 68.738 | 1 | TimeoutError: investigation exceeded 67.9s wall-clock budget |
 | V886-02 | deferred | None | N/A | 0 |  |
 | V889-01 | deferred | None | N/A | 0 |  |
 | V889-05 | deferred | None | N/A | 0 |  |
-| NEW-02 | deferred | None | N/A | 0 |  |
-| V81-02 | deferred | None | N/A | 0 |  |
+| V887-01 | incomplete | incomplete | 83.428 | 1 |  |
+| V889-02 | deferred | None | N/A | 0 |  |
+| V889-03 | deferred | None | N/A | 0 |  |
+| V81-06 | deferred | None | N/A | 0 |  |
+| V10-SCORE-01 | deferred | None | N/A | 0 |  |
+| V8.7-TAC-01 | deferred | None | N/A | 0 |  |
+| V887-02 | deferred | None | N/A | 0 |  |
+| V889-04 | deferred | None | N/A | 0 |  |
 
-Codex reported 14 distinct issues and 2 actionable improvements.
+Codex reported 17 distinct issues and 4 actionable improvements.

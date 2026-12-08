@@ -305,15 +305,15 @@ Value: `{"context_reuses": 0, "events": 944, "malformed": 0, "scene_transitions"
 
 # Component Contribution and Decision Effectiveness
 
-Effectiveness is attributed only when an action trial or objective reward is linked to the decision. Score changes alone do not establish causality. Unlinked or ambiguous outcomes remain inconclusive.
+Effectiveness is attributed only when an action trial or objective reward is linked to the decision. Score changes alone do not establish causality. Rejected recommendations are assessed even without execution: protocol-invalid or explicitly stale/inapplicable recommendations can be erroneous, while ordinary arbitration rejection without an outcome remains inconclusive.
 
 ## Aggregate component statistics
 
-| Component | Invocations | /min | Latency mean / p95 (s) | Valid / invalid | Accepted / rejected | Influenced / changed | Actions executed | Execution mean / p95 (s) | Objective rewards | Effective / ineffective / erroneous / inconclusive |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| CPU | 1191 | 271.45 | 0.009165769530691701 / 0.018232082948088646 | 1191 / 0 | 1100 / 91 | 1100 / 0 | 713 | 0.19252501881736167 / 0.2458070480497554 | 0 | 0 (0.0%) / 0 (0.0%) / 0 (0.0%) / 1191 (100.0%) |
-| Tactical LLM | 182 | 41.481 | 1.45384572912727 / 2.3921140340389684 | 176 / 2 | 7 / 28 | 2 / 2 | 9 | 0.17727545652693757 / 0.2344975440064445 | 0 | 0 (0.0%) / 0 (0.0%) / 0 (0.0%) / 35 (100.0%) |
-| Strategic LLM | 19 | 4.33 | 13.371065266666667 / 24.311711 | 14 / 1 | 8 / 0 | 8 / 8 | 0 | None / None | 0 | 0 (0.0%) / 0 (0.0%) / 1 (5.26%) / 18 (94.74%) |
+| Component | Invocations | /min | Latency mean / p95 (s) | Valid / invalid | Accepted / rejected | Independently assessed rejects | High-confidence assessments | Influenced / changed | Actions executed | Execution mean / p95 (s) | Objective rewards | Effective / ineffective / erroneous / inconclusive |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| CPU | 1191 | 271.45 | 0.009165769530691701 / 0.018232082948088646 | 1191 / 0 | 1100 / 91 | 0 | 0 | 1100 / 0 | 713 | 0.19252501881736167 / 0.2458070480497554 | 0 | 0 (0.0%) / 313 (26.28%) / 0 (0.0%) / 878 (73.72%) |
+| Tactical LLM | 182 | 41.481 | 1.45384572912727 / 2.3921140340389684 | 176 / 2 | 7 / 28 | 11 | 0 | 2 / 2 | 9 | 0.17727545652693757 / 0.2344975440064445 | 0 | 0 (0.0%) / 0 (0.0%) / 0 (0.0%) / 35 (100.0%) |
+| Strategic LLM | 19 | 4.33 | 13.371065266666667 / 24.311711 | 14 / 1 | 8 / 0 | 0 | 0 | 8 / 8 | 0 | None / None | 0 | 0 (0.0%) / 0 (0.0%) / 1 (5.26%) / 18 (94.74%) |
 
 Physical execution owners (from confirmed action feedback): {"cpu": 680, "hybrid-cpu-explorer-async-vlm-v3": 33}.
 
@@ -321,9 +321,19 @@ Physical execution owners (from confirmed action feedback): {"cpu": 680, "hybrid
 
 | Component | Invocations | Latency mean / p95 (s) | Valid / invalid | Accepted / rejected | Influenced / changed | Executed | Effective | Ineffective | Erroneous | Inconclusive |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| CPU | 298 | 0.013701959895188827 / 0.02087868400849402 | 298 / 0 | 298 / 0 | 298 / 0 | 238 | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 298 (100.0%) |
+| CPU | 298 | 0.013701959895188827 / 0.02087868400849402 | 298 / 0 | 298 / 0 | 298 / 0 | 238 | 0 (0.0%) | 45 (15.1%) | 0 (0.0%) | 253 (84.9%) |
 | Tactical LLM | 33 | 1.8731038752121094 / 2.4603825180092826 | 32 / 0 | 3 / 1 | 0 / 0 | 3 | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 4 (100.0%) |
 | Strategic LLM | 5 | 14.014156 / 18.179393 | 4 / 0 | 2 / 0 | 2 / 2 | 0 | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 5 (100.0%) |
+
+### Assessment coverage and inconclusive reasons
+
+Coverage counts trace-linked decisions with an effective, ineffective or erroneous assessment; inconclusive decisions remain in the denominator.
+
+| Component | Assessed / total | Coverage | Inconclusive reasons |
+|---|---:|---:|---|
+| CPU | 45/298 | 15.1% | no attributable action-effect or objective-progress evidence (253) |
+| Tactical LLM | 0/4 | 0.0% | no attributable action-effect or objective-progress evidence (4) |
+| Strategic LLM | 0/5 | 0.0% | no accepted, applicable guidance influence record (3); valid guidance was accepted/influential but no attributed action outcome is available (2) |
 
 ### 30-second timeline
 
@@ -401,18 +411,47 @@ Physical execution owners (from confirmed action feedback): {"cpu": 680, "hybrid
 
 ### Representative erroneous and ineffective decisions
 
-No trace-linked erroneous or ineffective decision was established.
+| Component | Quality | Confidence | Reason | Observation | Candidate / trial | Supporting events |
+|---|---|---:|---|---|---|---|
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:44` / `5e8ad41c05d04cf796cdde6872669cbf` | `action:e6b8a9f3941bb9e6` / `None` | action.effect_observed:36eea45d3019484da718f22b33db665e:action-effect:0, action.effect_observed:15dbba81e4994f45b5857e90e03739aa:action-effect:0, action.effect_observed:39bcc34c342e42709c0b54b8c4a72359:action-effect:0, learning.action_trial:4be0f0f160634edb85cfdebf3cd33b5c |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:48` / `36eea45d3019484da718f22b33db665e` | `action:e6b8a9f3941bb9e6` / `None` | action.effect_observed:36eea45d3019484da718f22b33db665e:action-effect:0, action.effect_observed:15dbba81e4994f45b5857e90e03739aa:action-effect:0, action.effect_observed:39bcc34c342e42709c0b54b8c4a72359:action-effect:0, learning.action_trial:4be0f0f160634edb85cfdebf3cd33b5c |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:52` / `9913e7b9f99e4145acc9da3ed0cae675` | `action:e6b8a9f3941bb9e6` / `None` | action.effect_observed:36eea45d3019484da718f22b33db665e:action-effect:0, action.effect_observed:15dbba81e4994f45b5857e90e03739aa:action-effect:0, action.effect_observed:39bcc34c342e42709c0b54b8c4a72359:action-effect:0, learning.action_trial:4be0f0f160634edb85cfdebf3cd33b5c |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:56` / `15dbba81e4994f45b5857e90e03739aa` | `action:e6b8a9f3941bb9e6` / `None` | action.effect_observed:36eea45d3019484da718f22b33db665e:action-effect:0, action.effect_observed:15dbba81e4994f45b5857e90e03739aa:action-effect:0, action.effect_observed:39bcc34c342e42709c0b54b8c4a72359:action-effect:0, learning.action_trial:4be0f0f160634edb85cfdebf3cd33b5c |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:60` / `ab214462c64d48e79ac5fdba38563ee8` | `action:e6b8a9f3941bb9e6` / `None` | action.effect_observed:36eea45d3019484da718f22b33db665e:action-effect:0, action.effect_observed:15dbba81e4994f45b5857e90e03739aa:action-effect:0, action.effect_observed:39bcc34c342e42709c0b54b8c4a72359:action-effect:0, learning.action_trial:4be0f0f160634edb85cfdebf3cd33b5c |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:72` / `1f5fd07edde64b88b883306cbe0a7665` | `action:871e93aa7c1e014c` / `None` | action.effect_observed:83d3120198b344d9ac2ac303f847c50d:action-effect:0, action.effect_observed:c4983e6ae27c4732a4d2a0a5a458ef71:action-effect:0, action.effect_observed:ac54735803cd44418d53dec522f94076:action-effect:0, learning.action_trial:43f5f54377484b0cb46abc7d1d7715c5 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:76` / `83d3120198b344d9ac2ac303f847c50d` | `action:871e93aa7c1e014c` / `None` | action.effect_observed:83d3120198b344d9ac2ac303f847c50d:action-effect:0, action.effect_observed:c4983e6ae27c4732a4d2a0a5a458ef71:action-effect:0, action.effect_observed:ac54735803cd44418d53dec522f94076:action-effect:0, learning.action_trial:43f5f54377484b0cb46abc7d1d7715c5 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:80` / `3af4b7a234ea4ce09077003ac724f1f5` | `action:871e93aa7c1e014c` / `None` | action.effect_observed:83d3120198b344d9ac2ac303f847c50d:action-effect:0, action.effect_observed:c4983e6ae27c4732a4d2a0a5a458ef71:action-effect:0, action.effect_observed:ac54735803cd44418d53dec522f94076:action-effect:0, learning.action_trial:43f5f54377484b0cb46abc7d1d7715c5 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:84` / `c4983e6ae27c4732a4d2a0a5a458ef71` | `action:871e93aa7c1e014c` / `None` | action.effect_observed:83d3120198b344d9ac2ac303f847c50d:action-effect:0, action.effect_observed:c4983e6ae27c4732a4d2a0a5a458ef71:action-effect:0, action.effect_observed:ac54735803cd44418d53dec522f94076:action-effect:0, learning.action_trial:43f5f54377484b0cb46abc7d1d7715c5 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:88` / `b1b98e5668fe46c2b0cd24364fd0c6c6` | `action:871e93aa7c1e014c` / `None` | action.effect_observed:83d3120198b344d9ac2ac303f847c50d:action-effect:0, action.effect_observed:c4983e6ae27c4732a4d2a0a5a458ef71:action-effect:0, action.effect_observed:ac54735803cd44418d53dec522f94076:action-effect:0, learning.action_trial:43f5f54377484b0cb46abc7d1d7715c5 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:100` / `f2b1898965b142a4bf5d149a57852eaf` | `action:81574b78db0d4279` / `None` | action.effect_observed:308f934594ea45c39f8925d2b5f2d487:action-effect:0, action.effect_observed:4f623c10a8874140ad3cd222f89a89d9:action-effect:0, action.effect_observed:211b8a9fbb7948d3af6369d780d8f2c2:action-effect:0, learning.action_trial:9742136434b74ec5809be4c0706fcd52 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:asteroid_capitalist:104` / `308f934594ea45c39f8925d2b5f2d487` | `action:81574b78db0d4279` / `None` | action.effect_observed:308f934594ea45c39f8925d2b5f2d487:action-effect:0, action.effect_observed:4f623c10a8874140ad3cd222f89a89d9:action-effect:0, action.effect_observed:211b8a9fbb7948d3af6369d780d8f2c2:action-effect:0, learning.action_trial:9742136434b74ec5809be4c0706fcd52 |
+
+### Action-sequence assessment
+
+| Outcome | Classification | Confidence | Trials / candidates | Evidence |
+|---|---|---:|---|---|
+| repeated_stagnation | ineffective | 0.9 | 9cf548b6159d4253950dfe4b10dfaf18, d89a84564bf2477a8103be6a294f3116, c23b97f2795e45c9ad68b9681cf41e0a, b314fc87888d4ef69edc9cb61ee9a4a6, 3d23dcd628df44f8aaf6452b5095cc16 / action:6c8cfd787c575cfb, action:97f8a139daf0368a, action:89a92a6ab20a7f5d, action:d1bd0a0adcfc0ef8, action:4e6da519fa259b31 | 3c4ad70b8add43bf8735cd03236b4182, 2070fcc7d6de48008506db3ac991d8df, cfa6ac2ac54241cbad9519d82ca43f07, 781416dda86e43e5a8828e11907d96dd, 93a8cda2170e4c1eb5a715336961ed93, b5caa6624bc04365bc0940e6fdb94531, 0e2a7580b1c944fe918bf8e1c02c88dd, 9f84c24ddaf04e409338181e518f9775, 5a639fba7dc443a094cf560b1d2a73bb |
+| repeated_stagnation | ineffective | 0.9 | d89a84564bf2477a8103be6a294f3116, c23b97f2795e45c9ad68b9681cf41e0a, b314fc87888d4ef69edc9cb61ee9a4a6, 3d23dcd628df44f8aaf6452b5095cc16, 3e3a992ff11341dc82043c5a23956002 / action:97f8a139daf0368a, action:89a92a6ab20a7f5d, action:d1bd0a0adcfc0ef8, action:4e6da519fa259b31, action:07e467fc027b02c8 | d29ddb74254b45abb74034b248d62703, 781416dda86e43e5a8828e11907d96dd, 93a8cda2170e4c1eb5a715336961ed93, b5caa6624bc04365bc0940e6fdb94531, 0e2a7580b1c944fe918bf8e1c02c88dd, 9f84c24ddaf04e409338181e518f9775, 5a639fba7dc443a094cf560b1d2a73bb, fef777e0e31e47fd83b403a4dda5be7c, 13c719abc47244c5a551abdfbcd57a17 |
+| repeated_stagnation | ineffective | 0.9 | fa680c67b6384eb1b02dad858aaad5e7, bc5830ea1aa44309b42ba69c0940993a, f848ea242e41460a93cdac40e3f06dd7, d54659e0893541d8be6694233c669865, 8448a2abb5584fb781b35bc97522f57b / action:53db9cdddf1388e6 | 577fd73c0ac54ab5b30bc8c23a296878, 3301264aa89049549d18dc3f30ab8e43, ad8518aa01ca4755919ba3dd733546a2, b929097be0e74735b9f5200fc12cfc3f, 493e7dad4223419d9a8f51be4f947d53, 94e5c510fbe644c59da608b220672542, fb63ebd76acc4d9285ea710228d1bc06, f4a762de8c7743b691e8d0e2f2329d61, 270e69febfc74516bc637cef3a331857 |
+| repeated_stagnation | ineffective | 0.9 | f848ea242e41460a93cdac40e3f06dd7, d54659e0893541d8be6694233c669865, 8448a2abb5584fb781b35bc97522f57b, 8a3aed0d8982470e885dccb80b5dda93, 4b2647a17a194688bae199430101a366 / action:53db9cdddf1388e6 | a3cda401149c410b8f2e49b9213d36d6, 94e5c510fbe644c59da608b220672542, fb63ebd76acc4d9285ea710228d1bc06, f4a762de8c7743b691e8d0e2f2329d61, 270e69febfc74516bc637cef3a331857, 818943f3f5064b57bd75be0a14f1a095, b53df42bc4af4978afcc9c5b91377b15, 49dcd6a0555646ff9fd5b6978cb5cf1d, 089694806cdd488e808279ddfd73e6fd |
+| repeated_stagnation | ineffective | 0.9 | ff6ed379872647238b308a7dde425c56, 667b7100dfa1429192acec9a5dc07a7c, 845f4c30969e49f8bec216a5ae4fc435, 99c5918458dc4e17902bb159feba6d98, 4bd1993484424a4ba853fc618bca40e2 / action:a3ba5ee8cbc9c614 | 826a59265479469a9a2e66bc0ebd805a, b0dff468b1354831bd983dde3ca9d7a6, ca2aa53fa82d4c56ba62f7d727fb1bfc, 3a917e1841344a9c90914af2bf0803c6, 0812e9a2f30b423da5744e43c2a88831, ad5165844ee8495fac88d850bfa05856, 6e1cc13cc01e4603950aa8384870445d, 61de037da01843d6b5dab31c3be309d7, 426e755e92f04da08229d8cc93b67535 |
+| repeated_stagnation | ineffective | 0.9 | 5f9a5338c2fc474fbdb78463ada2ae7a, f2498c0209f04e00aa41354858a4d260, f02a36fef87f4f8ebc7353e1c7ffc1ae, b4c211183e8443cbb80cae4c6e27c33e, 38f0e2751da1431786bd584fb0bcbf1c / action:d1bd0a0adcfc0ef8 | d6015d549e6846789ca1b5d9fc05690c, 04e2868eb47c4be1a24452019607906b, 04a8455da03f457a82d53627e5e48a11, b7655e9f7ce54be0b69760b08f477640, 55e35c2d8a9643a189a0ba17df9aa6ae, 0fc64319f6b14e4a9f7432bf212e6606, e30eeac95bd649eb9158ac5ab274cf97, b26940bcbef247e39f541f8d186ec4e5, 2f15494c35e64f58a4b1d721e37f4f87 |
+
+### Rejected LLM recommendations assessed independently
+
+No rejected LLM recommendation with an explicit selection outcome was recorded.
 
 ### Recurring failure patterns
 
 | Category | Count | Confidence | Trace references |
 |---|---:|---|---|
 | learning_failures | 14 | trace_explicit_signal | f338a773653e4002b1a9f7ba46610659, 0845dae2026c4edebe562bc727bba678, af070a68f1c84eac841cce354442f225, ebd1c2a5207b4e89963714047eb27f6f, c6db502a14de49fda4a5f8c880c39af4, d0d59fe93fc0496580ddd1c8a21496c6, 9ef7f3daec89404c8cf7b6e232cd8f65, b30baa680e204386a30446724bc7d9af |
+| repetitive_actions | 2 | trace_explicit_signal | 7ce1640734674e398eb0e66a4795335f, f07dfc443539498b8c28c45bc1c148cf |
 | stale_guidance | 1 | trace_explicit_signal | cef49b72ba88426da647cc8156480679 |
 
 ### Component failure categories
 
-- **CPU:** insufficient_outcome_evidence=298
+- **CPU:** ineffective_decision=45, insufficient_outcome_evidence=253
 - **Tactical LLM:** insufficient_outcome_evidence=4
 - **Strategic LLM:** insufficient_outcome_evidence=5
 
@@ -423,6 +462,16 @@ No trace-linked erroneous or ineffective decision was established.
 | CPU | 298 | 0.008600922776448647 / 0.010757454088889062 | 298 / 0 | 292 / 6 | 292 / 0 | 207 | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 298 (100.0%) |
 | Tactical LLM | 57 | 1.4058965370433205 / 1.6365086630685255 | 56 / 0 | 1 / 5 | 1 / 1 | 1 | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 6 (100.0%) |
 | Strategic LLM | 5 | 12.104439750000001 / 22.645533 | 3 / 1 | 2 / 0 | 2 / 2 | 0 | 0 (0.0%) | 0 (0.0%) | 1 (20.0%) | 4 (80.0%) |
+
+### Assessment coverage and inconclusive reasons
+
+Coverage counts trace-linked decisions with an effective, ineffective or erroneous assessment; inconclusive decisions remain in the denominator.
+
+| Component | Assessed / total | Coverage | Inconclusive reasons |
+|---|---:|---:|---|
+| CPU | 0/298 | 0.0% | no attributable action-effect or objective-progress evidence (298) |
+| Tactical LLM | 0/6 | 0.0% | recommendation rejected without an execution outcome (5); no attributable action-effect or objective-progress evidence (1) |
+| Strategic LLM | 1/5 | 20.0% | no accepted, applicable guidance influence record (3); valid guidance was accepted/influential but no attributed action outcome is available (1) |
 
 ### 30-second timeline
 
@@ -502,6 +551,20 @@ No trace-linked erroneous or ineffective decision was established.
 
 No trace-linked erroneous or ineffective decision was established.
 
+### Action-sequence assessment
+
+No action-sequence lifecycle events were recorded.
+
+### Rejected LLM recommendations assessed independently
+
+| Component | Classification | Confidence | Rejection reason | Request / observation | Evidence |
+|---|---|---:|---|---|---|
+| Tactical LLM | inconclusive | 0.35 | recommendation rejected without an execution outcome | `1aaf95bf656a458ba1876c112cc2fb28` / `gga-1:blarglike:536` | 7d1cddb754994b16a7d81808b5a26818, 9046c0c91f724a89a7ed9e9622ee3cce |
+| Tactical LLM | inconclusive | 0.35 | recommendation rejected without an execution outcome | `fdab29e80e534aa082e72badbabbb4fd` / `gga-1:blarglike:560` | 6618423b5f834e2daf0843b8ddeeba6a, 729a5b5b2e994152965f88f9e678a96e |
+| Tactical LLM | inconclusive | 0.35 | recommendation rejected without an execution outcome | `e5abede94b214b608bc56d6cae216755` / `gga-1:blarglike:584` | ee0a838b0b364f8a8cbce45cfe1cd4fa, 5d6d1bd3d1bb4042be1eccd06860c416 |
+| Tactical LLM | inconclusive | 0.35 | recommendation rejected without an execution outcome | `ecbce5b74ec242f2b2f4658fe1d94bae` / `gga-1:blarglike:608` | e6837f08c40b41b28ff788d938900802, 04aeb91661144eb89ed8e293398980fc |
+| Tactical LLM | inconclusive | 0.35 | recommendation rejected without an execution outcome | `a988f4a1409e4695b52518b2f9ed69a3` / `gga-1:blarglike:656` | 9eac4f592d714420a4e6bf0f0b5e62ae, 4a2d5dab5ab04e95bfe3678d1d7cbc5e |
+
 ### Recurring failure patterns
 
 | Category | Count | Confidence | Trace references |
@@ -520,9 +583,19 @@ No trace-linked erroneous or ineffective decision was established.
 
 | Component | Invocations | Latency mean / p95 (s) | Valid / invalid | Accepted / rejected | Influenced / changed | Executed | Effective | Ineffective | Erroneous | Inconclusive |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| CPU | 297 | 0.010739119565474992 / 0.0152683180058375 | 297 / 0 | 297 / 0 | 297 / 0 | 179 | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 297 (100.0%) |
+| CPU | 297 | 0.010739119565474992 / 0.0152683180058375 | 297 / 0 | 297 / 0 | 297 / 0 | 179 | 0 (0.0%) | 92 (30.98%) | 0 (0.0%) | 205 (69.02%) |
 | Tactical LLM | 40 | 1.5774255767703438 / 2.5482941260561347 | 38 / 1 | 3 / 4 | 1 / 1 | 5 | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 7 (100.0%) |
 | Strategic LLM | 4 | 17.135111 / 24.311711 | 3 / 0 | 2 / 0 | 2 / 2 | 0 | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 4 (100.0%) |
+
+### Assessment coverage and inconclusive reasons
+
+Coverage counts trace-linked decisions with an effective, ineffective or erroneous assessment; inconclusive decisions remain in the denominator.
+
+| Component | Assessed / total | Coverage | Inconclusive reasons |
+|---|---:|---:|---|
+| CPU | 92/297 | 31.0% | no attributable action-effect or objective-progress evidence (205) |
+| Tactical LLM | 0/7 | 0.0% | recommendation rejected without an execution outcome (4); no attributable action-effect or objective-progress evidence (3) |
+| Strategic LLM | 0/4 | 0.0% | valid guidance was accepted/influential but no attributed action outcome is available (2); no accepted, applicable guidance influence record (2) |
 
 ### 30-second timeline
 
@@ -600,17 +673,53 @@ No trace-linked erroneous or ineffective decision was established.
 
 ### Representative erroneous and ineffective decisions
 
-No trace-linked erroneous or ineffective decision was established.
+| Component | Quality | Confidence | Reason | Observation | Candidate / trial | Supporting events |
+|---|---|---:|---|---|---|---|
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:100` / `81a5b4c2c72341ef9aae92b58823e73c` | `action:81574b78db0d4279` / `None` | action.effect_observed:96f5d85827fa4aaebf1a08c4800f2320:action-effect:0, action.effect_observed:ac49321935fb43f4abc0785c3688ad8b:action-effect:0, action.effect_observed:fe7c04066803409ba262b19ce6d4a089:action-effect:0, learning.action_trial:8ea3fd1d0d2147ccaf2f8452ad3202dc |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:104` / `96f5d85827fa4aaebf1a08c4800f2320` | `action:81574b78db0d4279` / `None` | action.effect_observed:96f5d85827fa4aaebf1a08c4800f2320:action-effect:0, action.effect_observed:ac49321935fb43f4abc0785c3688ad8b:action-effect:0, action.effect_observed:fe7c04066803409ba262b19ce6d4a089:action-effect:0, learning.action_trial:8ea3fd1d0d2147ccaf2f8452ad3202dc |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:108` / `a87c74e8553648f4b7816229317e2ab7` | `action:81574b78db0d4279` / `None` | action.effect_observed:96f5d85827fa4aaebf1a08c4800f2320:action-effect:0, action.effect_observed:ac49321935fb43f4abc0785c3688ad8b:action-effect:0, action.effect_observed:fe7c04066803409ba262b19ce6d4a089:action-effect:0, learning.action_trial:8ea3fd1d0d2147ccaf2f8452ad3202dc |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:112` / `ac49321935fb43f4abc0785c3688ad8b` | `action:81574b78db0d4279` / `None` | action.effect_observed:96f5d85827fa4aaebf1a08c4800f2320:action-effect:0, action.effect_observed:ac49321935fb43f4abc0785c3688ad8b:action-effect:0, action.effect_observed:fe7c04066803409ba262b19ce6d4a089:action-effect:0, learning.action_trial:8ea3fd1d0d2147ccaf2f8452ad3202dc |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:116` / `72a0b54839014ccd8de8e1c11b3abd02` | `action:81574b78db0d4279` / `None` | action.effect_observed:96f5d85827fa4aaebf1a08c4800f2320:action-effect:0, action.effect_observed:ac49321935fb43f4abc0785c3688ad8b:action-effect:0, action.effect_observed:fe7c04066803409ba262b19ce6d4a089:action-effect:0, learning.action_trial:8ea3fd1d0d2147ccaf2f8452ad3202dc |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:184` / `a791450ccb184f08a53e45266d8ee0cd` | `action:1d0df9fd7ba5062c` / `None` | action.effect_observed:00b130b5456d4bb586ca3d4a5da66282:action-effect:0, action.effect_observed:4e005a85363d433b92bb5c7857b773ef:action-effect:0, action.effect_observed:c5aefbd568c44795b1ba0dcb5bb60806:action-effect:0, learning.action_trial:a9cb99c2806e49739fd13f39b3dd800d |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:188` / `00b130b5456d4bb586ca3d4a5da66282` | `action:1d0df9fd7ba5062c` / `None` | action.effect_observed:00b130b5456d4bb586ca3d4a5da66282:action-effect:0, action.effect_observed:4e005a85363d433b92bb5c7857b773ef:action-effect:0, action.effect_observed:c5aefbd568c44795b1ba0dcb5bb60806:action-effect:0, learning.action_trial:a9cb99c2806e49739fd13f39b3dd800d |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:192` / `669bcc71e23b4f648b485b0fa711ecda` | `action:1d0df9fd7ba5062c` / `None` | action.effect_observed:00b130b5456d4bb586ca3d4a5da66282:action-effect:0, action.effect_observed:4e005a85363d433b92bb5c7857b773ef:action-effect:0, action.effect_observed:c5aefbd568c44795b1ba0dcb5bb60806:action-effect:0, learning.action_trial:a9cb99c2806e49739fd13f39b3dd800d |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:196` / `4e005a85363d433b92bb5c7857b773ef` | `action:1d0df9fd7ba5062c` / `None` | action.effect_observed:00b130b5456d4bb586ca3d4a5da66282:action-effect:0, action.effect_observed:4e005a85363d433b92bb5c7857b773ef:action-effect:0, action.effect_observed:c5aefbd568c44795b1ba0dcb5bb60806:action-effect:0, learning.action_trial:a9cb99c2806e49739fd13f39b3dd800d |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:200` / `e749866c36964de6982ed848ba252acc` | `action:1d0df9fd7ba5062c` / `None` | action.effect_observed:00b130b5456d4bb586ca3d4a5da66282:action-effect:0, action.effect_observed:4e005a85363d433b92bb5c7857b773ef:action-effect:0, action.effect_observed:c5aefbd568c44795b1ba0dcb5bb60806:action-effect:0, learning.action_trial:a9cb99c2806e49739fd13f39b3dd800d |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:520` / `488a20ff045742dfa45810584c11e522` | `action:e6b8a9f3941bb9e6` / `None` | action.effect_observed:5808603ab48e45a0864a2403c084f26d:action-effect:0, action.effect_observed:5df239d065204a08807abbb3807b3582:action-effect:0, action.effect_observed:ae9b23a481384f84b8ba722434044703:action-effect:0, action.effect_observed:2babdd7dfc2748f682d62d94c45ce1fd:action-effect:0, action.effect_observed:72fa5100de864b348b47d6d555f72d44:action-effect:0, action.effect_observed:713372bf33224b7a86b65076aade5238:action-effect:0, learning.action_trial:6f4241c5c26b4fb2aeffbc84d4e8709c |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:cavebots:524` / `2babdd7dfc2748f682d62d94c45ce1fd` | `action:e6b8a9f3941bb9e6` / `None` | action.effect_observed:5808603ab48e45a0864a2403c084f26d:action-effect:0, action.effect_observed:5df239d065204a08807abbb3807b3582:action-effect:0, action.effect_observed:ae9b23a481384f84b8ba722434044703:action-effect:0, action.effect_observed:2babdd7dfc2748f682d62d94c45ce1fd:action-effect:0, action.effect_observed:72fa5100de864b348b47d6d555f72d44:action-effect:0, action.effect_observed:713372bf33224b7a86b65076aade5238:action-effect:0, learning.action_trial:6f4241c5c26b4fb2aeffbc84d4e8709c |
+
+### Action-sequence assessment
+
+| Outcome | Classification | Confidence | Trials / candidates | Evidence |
+|---|---|---:|---|---|
+| repeated_stagnation | ineffective | 0.9 | b77979cc3d2b43dbb3efffe4c7ef3a8d, d1e3506957af45a9beee3adde4938dbb, e7973cf0605f473785f7baed536f6a66, 5fcec11eb3e442e09c42a5d3012f59a7, 541f7c96bf0049dab21978abfbc5c72c / action:be95b8acf29a4695, action:728e63ffbeaf6531, action:1d0df9fd7ba5062c, action:d1bd0a0adcfc0ef8, action:4e6da519fa259b31 | 914f0982a9c646ab8380aa8edebd811d, f44165623755458f85dad26c78e9a8b1, efa9163fa84c400cb32390fb22fbc305, 68f918a9af6a45c884cd761a37668b15, 1cae6e8ca67448e8bbe579b8d55173a5, ee1eb53a3ebc4154ae704f08bbacef2b, a9cb99c2806e49739fd13f39b3dd800d, fa453faad5074426b0f6ba5904d59f91, ed88ec2f0b164a9c8b30ae8fe7e9ccdf |
+| repeated_stagnation | ineffective | 0.9 | 2e59a544bb0049ba829a11fdbc59f01b, e22b931e15454628b788072137b12682, c7ebb70b612d40b68f377c1c1899075c, 2833c7843be543eca25eeb2cdc25c869, f53eef9907c1474ba7aba32770597acc / action:a1d8ccc4816b42cf, action:5030408f7f2f15fa, action:c375c2db97fccd62, action:dc91e3bd84817c5b | aa6e8b239c8f45c1aa45d4033a2c00e8, cad0d91cb1ad4d038d5fc20057833d56, 315d034c28224453884cc67fb74999f6, 662af2c112cb47c29b6d8ff1db25e582, 30d80c6101a440569cdf9cf589a15b40, 2cb16da03d644060b6e939250ed7c56f, 550d717f71b04396964bd5eae3216b30, 37208f9207164a378e7662192bb44f1b, de6b5d588ea048098854a30ee3b5999d |
+| repeated_stagnation | ineffective | 0.9 | f241bd0654884700b5c8eafc8f72ee39, 79bb239669754e178c2f28654578da7d, b7f8c26d2c6f4c22a03dcc282c2f19a0, dd9493608b88409f9748ddf43d4bc0d0, 9a98b2c52d6449e9acd0d724e3c6849e / action:dc91e3bd84817c5b, action:0aeb6deb36c19cbe | 13453d9c12a145f08482f84086a68aeb, 77571f5ff6094c839b971a5203f77a4f, 6760e8296dc3460cb72c5698d5177c4b, 6879ecd93468488b9ad38dc67d45b366, 0ed04fd142d54b3a8fd78cd5f423a434, afa9041fef4a4d6691e3c5298559282b, 831586ac021344eaa34dc0107d066047, 59da908948b440768bf9d1a14651aedc, 60afc7199aff4a0a80f10821abca67ef |
+| repeated_stagnation | ineffective | 0.9 | f36479deeec84f85939f40a87bbc9b97, 60af62d5167b494a82d338563c1c79ec, d273f267278c4020844cd397aa4fa755, 884b0cfb61914cf1b7f66b5efae16993, fb3712e9b4d44bf5b2183528b1086781 / action:871e93aa7c1e014c, action:e6b8a9f3941bb9e6, action:53db9cdddf1388e6 | 441908f3244c43ef9e4471624ef370c0, e7cb6844d3c74e92bbca08aac25f00d2, 960bcd8db445445ca4495acf4b81064c, 4bc462bfdb9f477096581141a0de6042, 6f4241c5c26b4fb2aeffbc84d4e8709c, 9fe82bbb045e4965b72378af4a0ce1e6, ea05dd52bb3e483b9d77e9072ea6b151, a721df58e12646f589f7c87513ab50d1, ca493e328f9b49edad481077e8be640b |
+| repeated_stagnation | ineffective | 0.9 | 60af62d5167b494a82d338563c1c79ec, d273f267278c4020844cd397aa4fa755, 884b0cfb61914cf1b7f66b5efae16993, fb3712e9b4d44bf5b2183528b1086781, 3d9dfa8f7301460c962d1244934cbf29 / action:e6b8a9f3941bb9e6, action:871e93aa7c1e014c, action:53db9cdddf1388e6, action:79be57ded99ff4b3 | 5fadd1a4371441b79681b2ff40ac61cb, 4bc462bfdb9f477096581141a0de6042, 6f4241c5c26b4fb2aeffbc84d4e8709c, 9fe82bbb045e4965b72378af4a0ce1e6, ea05dd52bb3e483b9d77e9072ea6b151, a721df58e12646f589f7c87513ab50d1, ca493e328f9b49edad481077e8be640b, 4408bd3ed3e147c481220bd01d7285ba, 4f5de63e44c343aebe9ed0519f71a66b |
+| repeated_stagnation | ineffective | 0.9 | 183b695a9ddc4c079d31a41f9e0d84ed, ba2003f91c354baa8813bcfe547e0bc8, 003064fc9455473f9ad1e4ce76eb3314, 2208994521934f5291d9ad77e728cd88, ef73c88cc26446a7ba34bd547ca2ee12 / action:2ddac5e22c8f2383 | 0a259f2d340e4bc88983bf7f72f1928d, c4906c7e9e6b45de9b8846d8ba2b3536, e487f127e3084084a7567dc608207a94, 6d3d7a95573d4fe1bd5d81f47176ea62, 9c81e3f643b143988cb9932a6219eb4f, 2e2c0937551e4365befae90e0d71151c, 45471f7d22a64b2b8855db0ed374b413, 706c1ef2b9f546809b1b5a8c4b516355, 2adb6d87a68740478d559d348438a61e |
+| repeated_stagnation | ineffective | 0.9 | ef73c88cc26446a7ba34bd547ca2ee12, 7979f91af0784dea91cc083a91869321, cb9d6462e1694875b347abbc0e4d510b, a0c3225da0d8462ab778476b40a2c504, 74e4079c8e794145a078f8c03086fc76 / action:2ddac5e22c8f2383, action:0d44223ff9a2d01f | 1b59c07f9302474088f49479c4fca6a5, e78e5e6d60fe4b05a1a0d27afad6af6f, 7653c72973b14538b23e7cb883c8c3c2, dbd162668a874dec9cf6729d1f84bf88, 83d9f61433b24a538db4a1d44a9ac91a, eeb3c9d8c7d74f5c9a9bae151073f417, ffa99264cc4541c0bf19b0309a09f7a8, 2cb02846e6fa445caac88a4b86dce77b, b62f3503817243e88ca0f045867c9f60 |
+| repeated_stagnation | ineffective | 0.9 | d8d14c67e6bd4bc8820162c222f2b6f2, 1d5e3519ada144618442667ce3336902, 24ee1b060d3d4fa3ace8b8c9e95e0cab, 1e8024d7a9e9459fba06d020c7ee5a8f, 7534708f05884bc1aadbdf3bc75c606a / action:a7648139de78ec84 | 80f63ae8958b48cf996aae286b490536, 71a2e3792a7b4fe0b1a925d727dee311, b9c7b4e36ead409998b81bfc150c3737, 7cbd40c6023d4df4a19182b0118217d2, cc5e2122ebd14a97ae927bffbc642a0f, 629f353326564bdb8adbe24aa2320bd5, bc4d7adff54d437fa0318b4486c65b11, 220db6bb76b54ebfaf31e7aa81bda8e0, b29454f21c3f4b4baa647aaf5ff638d6 |
+
+### Rejected LLM recommendations assessed independently
+
+| Component | Classification | Confidence | Rejection reason | Request / observation | Evidence |
+|---|---|---:|---|---|---|
+| Tactical LLM | inconclusive | 0.35 | recommendation rejected without an execution outcome | `d15501be03b84daebcc24b725a1c253d` / `gga-1:cavebots:292` | 74822b42403649ecaf578a05e423b899, cb5507a9fc0e4ccb9c47ec03248f49d8 |
+| Tactical LLM | inconclusive | 0.35 | recommendation rejected without an execution outcome | `d5b1dd6dea514c45975b2b3bfa8d7f40` / `gga-1:cavebots:324` | 5d3f6fec49844d0e82c0a4e620023290, b9a1547c88794199ba52a9676e773699 |
+| Tactical LLM | inconclusive | 0.35 | recommendation rejected without an execution outcome | `50040cd02ad84e79aad476c6ba1002a0` / `gga-1:cavebots:380` | 9b2fe41380b2490a8115f45e117801a1, 074d68c0cc9f4b1e8f03552977da9252 |
+| Tactical LLM | inconclusive | 0.35 | recommendation rejected without an execution outcome | `dcac5a0d05924d18b6ebf0902607a661` / `gga-1:cavebots:700` | 4a9c3ea071a94ae1a877275fe61205c7, 04d1c788f69f41c8b11ebabe46bf6529 |
 
 ### Recurring failure patterns
 
 | Category | Count | Confidence | Trace references |
 |---|---:|---|---|
+| repetitive_actions | 15 | trace_explicit_signal | aa82de2770a944cb8b413d2a776d6f0b, 71b60a4e9b2e44b59673ece0e85ce1d2, 82de5afe13f5412793f53ada0cbdbd1a, 6f4241c5c26b4fb2aeffbc84d4e8709c, 56fc8b5a2914482786c30116f01686ec, 960bcd8db445445ca4495acf4b81064c, ea05dd52bb3e483b9d77e9072ea6b151, ece359025a9c420787f30f12e9257b93 |
 | stale_guidance | 1 | trace_explicit_signal | 01725e5f2b224091a2a252f63e7acbfa |
 
 ### Component failure categories
 
-- **CPU:** insufficient_outcome_evidence=297
+- **CPU:** ineffective_decision=92, insufficient_outcome_evidence=205
 - **Tactical LLM:** insufficient_outcome_evidence=7
 - **Strategic LLM:** insufficient_outcome_evidence=4
 
@@ -618,9 +727,19 @@ No trace-linked erroneous or ineffective decision was established.
 
 | Component | Invocations | Latency mean / p95 (s) | Valid / invalid | Accepted / rejected | Influenced / changed | Executed | Effective | Ineffective | Erroneous | Inconclusive |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| CPU | 298 | 0.0036263555837576372 / 0.0059710650239139795 | 298 / 0 | 213 / 85 | 213 / 0 | 89 | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 298 (100.0%) |
+| CPU | 298 | 0.0036263555837576372 / 0.0059710650239139795 | 298 / 0 | 213 / 85 | 213 / 0 | 89 | 0 (0.0%) | 176 (59.06%) | 0 (0.0%) | 122 (40.94%) |
 | Tactical LLM | 52 | 1.1489296511646507 / 1.8982384549453855 | 50 / 1 | 0 / 18 | 0 / 0 | 0 | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 18 (100.0%) |
 | Strategic LLM | 5 | 11.17156575 / 19.131076 | 4 / 0 | 2 / 0 | 2 / 2 | 0 | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 5 (100.0%) |
+
+### Assessment coverage and inconclusive reasons
+
+Coverage counts trace-linked decisions with an effective, ineffective or erroneous assessment; inconclusive decisions remain in the denominator.
+
+| Component | Assessed / total | Coverage | Inconclusive reasons |
+|---|---:|---:|---|
+| CPU | 176/298 | 59.1% | no attributable action-effect or objective-progress evidence (122) |
+| Tactical LLM | 0/18 | 0.0% | no attributable action-effect or objective-progress evidence (16); recommendation rejected without an execution outcome (2) |
+| Strategic LLM | 0/5 | 0.0% | no accepted, applicable guidance influence record (3); valid guidance was accepted/influential but no attributed action outcome is available (2) |
 
 ### 30-second timeline
 
@@ -698,23 +817,70 @@ No trace-linked erroneous or ineffective decision was established.
 
 ### Representative erroneous and ineffective decisions
 
-No trace-linked erroneous or ineffective decision was established.
+| Component | Quality | Confidence | Reason | Observation | Candidate / trial | Supporting events |
+|---|---|---:|---|---|---|---|
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:148` / `7722c1a3ef054e8b8a935e694fbd1b95` | `action:81574b78db0d4279` / `None` | action.effect_observed:48e26e09abd642e680167e0788fce995:action-effect:0, action.effect_observed:a1a9dd84798e4840a4eb847effd16cdd:action-effect:0, action.effect_observed:de5277d874ef4813a156b7f32f62894f:action-effect:0, learning.action_trial:a1b97b05bc174adf9ac883b9656851d7 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:152` / `48e26e09abd642e680167e0788fce995` | `action:81574b78db0d4279` / `None` | action.effect_observed:48e26e09abd642e680167e0788fce995:action-effect:0, action.effect_observed:a1a9dd84798e4840a4eb847effd16cdd:action-effect:0, action.effect_observed:de5277d874ef4813a156b7f32f62894f:action-effect:0, learning.action_trial:a1b97b05bc174adf9ac883b9656851d7 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:156` / `6e7d17c7840142ccb703b05f9f37bd11` | `action:81574b78db0d4279` / `None` | action.effect_observed:48e26e09abd642e680167e0788fce995:action-effect:0, action.effect_observed:a1a9dd84798e4840a4eb847effd16cdd:action-effect:0, action.effect_observed:de5277d874ef4813a156b7f32f62894f:action-effect:0, learning.action_trial:a1b97b05bc174adf9ac883b9656851d7 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:160` / `a1a9dd84798e4840a4eb847effd16cdd` | `action:81574b78db0d4279` / `None` | action.effect_observed:48e26e09abd642e680167e0788fce995:action-effect:0, action.effect_observed:a1a9dd84798e4840a4eb847effd16cdd:action-effect:0, action.effect_observed:de5277d874ef4813a156b7f32f62894f:action-effect:0, learning.action_trial:a1b97b05bc174adf9ac883b9656851d7 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:164` / `9f2d83e7051b475bb873180798f69f0b` | `action:81574b78db0d4279` / `None` | action.effect_observed:48e26e09abd642e680167e0788fce995:action-effect:0, action.effect_observed:a1a9dd84798e4840a4eb847effd16cdd:action-effect:0, action.effect_observed:de5277d874ef4813a156b7f32f62894f:action-effect:0, learning.action_trial:a1b97b05bc174adf9ac883b9656851d7 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:220` / `39d4f9670a864895a766266cdc7e4c99` | `action:fa64688301168163` / `None` | action.effect_observed:345366c707694bbb978a43712bfba59f:action-effect:0, action.effect_observed:ef5e56c7224248e1922ed95a4a33a6d8:action-effect:0, action.effect_observed:7b1d42e6f3b74151a09084a805a9b13f:action-effect:0, learning.action_trial:d48f5cf41c7c4ab9bac4c3a1bb210f97 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:224` / `345366c707694bbb978a43712bfba59f` | `action:fa64688301168163` / `None` | action.effect_observed:345366c707694bbb978a43712bfba59f:action-effect:0, action.effect_observed:ef5e56c7224248e1922ed95a4a33a6d8:action-effect:0, action.effect_observed:7b1d42e6f3b74151a09084a805a9b13f:action-effect:0, learning.action_trial:d48f5cf41c7c4ab9bac4c3a1bb210f97 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:228` / `77931df05ab044768533bc10aaf09ad6` | `action:fa64688301168163` / `None` | action.effect_observed:345366c707694bbb978a43712bfba59f:action-effect:0, action.effect_observed:ef5e56c7224248e1922ed95a4a33a6d8:action-effect:0, action.effect_observed:7b1d42e6f3b74151a09084a805a9b13f:action-effect:0, learning.action_trial:d48f5cf41c7c4ab9bac4c3a1bb210f97 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:232` / `ef5e56c7224248e1922ed95a4a33a6d8` | `action:fa64688301168163` / `None` | action.effect_observed:345366c707694bbb978a43712bfba59f:action-effect:0, action.effect_observed:ef5e56c7224248e1922ed95a4a33a6d8:action-effect:0, action.effect_observed:7b1d42e6f3b74151a09084a805a9b13f:action-effect:0, learning.action_trial:d48f5cf41c7c4ab9bac4c3a1bb210f97 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:236` / `759ae8bbc5e445b09abd36111c6fbad3` | `action:fa64688301168163` / `None` | action.effect_observed:345366c707694bbb978a43712bfba59f:action-effect:0, action.effect_observed:ef5e56c7224248e1922ed95a4a33a6d8:action-effect:0, action.effect_observed:7b1d42e6f3b74151a09084a805a9b13f:action-effect:0, learning.action_trial:d48f5cf41c7c4ab9bac4c3a1bb210f97 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:296` / `b757638a69854abfa7a08d3aa99da043` | `action:45bb6fb697604da9` / `None` | action.effect_observed:3fcab21e80a9444fba7bfa41d5bef3a3:action-effect:0, action.effect_observed:5bf54067aad44dbc9fd105b7483047f6:action-effect:0, action.effect_observed:b603cc0afe7e417ea9b010d7dde70bfe:action-effect:0, learning.action_trial:a0293ca0793d4c41a7fc41ee5383f253 |
+| CPU | ineffective | N/A | action trial records observed effect `stagnation` | `gga-1:off_line:300` / `3fcab21e80a9444fba7bfa41d5bef3a3` | `action:45bb6fb697604da9` / `None` | action.effect_observed:3fcab21e80a9444fba7bfa41d5bef3a3:action-effect:0, action.effect_observed:5bf54067aad44dbc9fd105b7483047f6:action-effect:0, action.effect_observed:b603cc0afe7e417ea9b010d7dde70bfe:action-effect:0, learning.action_trial:a0293ca0793d4c41a7fc41ee5383f253 |
+
+### Action-sequence assessment
+
+| Outcome | Classification | Confidence | Trials / candidates | Evidence |
+|---|---|---:|---|---|
+| repeated_stagnation | ineffective | 0.9 | 520a42a3de8f4b2583aab4c3b2f70a8e, 771605a50dc34af6a8e9c30b28d4bc86, cf35d9c9897e4e6cb99fcdd5b1278122, bb77d1fe4472407ea570a860f5cda80f, b97dde08ccb642f892a8aa7a7c163b88 / action:81574b78db0d4279, action:07e467fc027b02c8, action:36d0fef8e665e056, action:fa64688301168163, action:963e2af61ea791a1 | c50725779f214ce8924e56e1f4cde2a4, 192367eca07a4889afbc7276af8192cb, a1b97b05bc174adf9ac883b9656851d7, 1b48094d55264affa4d85201d75437a8, 84a2a9bd02864d358b0e6410611a0f12, 06535b22faf24538b767daf7ae8f0cca, 1c1bea2ff01d4ca2897906db0eb6784b, 69a4c44131e44368b8c24eee9ba80662, d48f5cf41c7c4ab9bac4c3a1bb210f97 |
+| repeated_stagnation | ineffective | 0.9 | 53b5842d4df34ab2b8232a73c22a3a36, 9d3967c2a7f1490d876c175b22dd43c5, 14666d3f878743aea5bbb051d66cd809, 28deb528da1f46cc8215735abb77a29c, 6df75530ecba41e5933b88831865e494 / action:88dec47c43791522, action:e6b8a9f3941bb9e6, action:d450ab55eee563d1, action:0d44223ff9a2d01f | 1d57339094da490cba83e7ca8ce36d89, d9f7fae343ac4ecaaf0b002c899faab8, 2cbf85c85bfd4309833eb7a370aabae3, 48655d83ff554413b836560874cb92a4, 4cdbb7ae557449c0a1955e479b38850a, 1f19a82dff28400da8c5f0a4285bb1cd, 5560e7c30c9d4a7288204653d8b61671, 7fe6aea8d6044bbc9f01f0367f06111b, cca2094ae4484948a283aadb1bbefed1 |
+| repeated_stagnation | ineffective | 0.9 | 53dc888f780e491ab622a977b875842a, 9b90623c2f2a4befb3424bf6c792b131, a951efbdbf3d437688fba2c6fe5fb59a, eb210a44edb14ed98191f7e77ee3ef37, fa1e91d5e5474d57934ff8449262d5ac / action:88dec47c43791522 | 566063104c4e47608b0ebfda89b84b86, fb5054b913214bf6a9a8769298866e8c, c7d71a4e8cba4fe7a3f7abe7e3b8049b, fbe02d6d3afe4cdf85c13d61f04006f9, 4a906482d6654bada2b6a920f6970506, 313b17f35a4248fdb9b77ba7612096f6, 6ace73ffed9f44eebcea79bab4580ca7, c4de7bb2c0514e6d8511d3dc5e9d39c9, 3918e68064ff4094a8d2b02c302e5966 |
+| repeated_stagnation | ineffective | 0.9 | df6cfb0234e6407b94474ba4a4b4c8c8, 5f8d28167bb54356b64a1ce7763e05ad, dcda3b20021c4a38a849d39535511f1a, 8ea56335c380469980cd599ac4d2450d, 084ead6e0a184764a6f3ba37da234360 / action:88dec47c43791522, action:e6b8a9f3941bb9e6 | d0d63c82052046e3b79067fafd3bc849, 4e45f960198b4e9a9680fa8c4e0aaf75, 7cbe4c88b8a74b3d8fca6d32f54b7dbd, 16983f056d6b4dd1bb48b6ddf1711eb2, ee88966b0ca8492fbcdf702a0ab885c6, 96bc7a6b0450432b8b902ed86658e9d1, 4e7b3df40420418089fe881d00c96b99, 00102d99fe9f433f8b1569345b477cfc, 73ace2f8792645c78cb0ab09e13c5eca |
+| repeated_stagnation | ineffective | 0.9 | b1d75eac3add418f939f525fb48b001d, 5c61d781c2b64c659dc5810a1d5b505c, 0e80cd80e6be4b98b792985f7e07b057, 62f423b7a4cc4846bf7d147994a5ac0d, db04ed1d0b0a425587491e48e380d868 / action:963e2af61ea791a1, action:36d0fef8e665e056, action:871e93aa7c1e014c, action:79f5e0b637a7b713 | 77dde862171446e886b98fe4c01ef1f4, c82543fab727470f8e077b5049839056, 80778bcaef184edebdf6f54a62969644, e2a86b39815e480782f8f729214e6879, c010e421ef13460dae22b4fc980e879a, 4589c87595bd426f905b55ed53ca2ab1, 1f47c973d980420c9a987a57e7ca0747, c86b8b12d3914fcba2c2590046251e23, 258462ba604c4d90aaf8da8a93d66a6b |
+
+### Rejected LLM recommendations assessed independently
+
+| Component | Classification | Confidence | Rejection reason | Request / observation | Evidence |
+|---|---|---:|---|---|---|
+| Tactical LLM | inconclusive | 0.35 | recommendation rejected without an execution outcome | `fdc84cb311d9421f9072165aa128a446` / `gga-1:off_line:516` | 1cff19e979a4410f952b3f36328df03f, ce9e4ea8755c4076b15d58e1bcf5b084 |
+| Tactical LLM | inconclusive | 0.35 | recommendation rejected without an execution outcome | `33db49b7dbd54818aa804f63dbf6b5e0` / `gga-1:off_line:588` | b18ac4ef07034c6ea00cbda898d66b6d, 0a601b32fab64187a456470bd7ad6c55 |
 
 ### Recurring failure patterns
 
 | Category | Count | Confidence | Trace references |
 |---|---:|---|---|
+| repetitive_actions | 29 | trace_explicit_signal | adcbc56c28cc4244995b836354c2d8be, 607a17064ef1424e9aaf081ee380b4fc, 1661c8e5cb594bad80b1f03c3b286289, cc2cce6785914cc99cbaa5b90940c573, 4cdbb7ae557449c0a1955e479b38850a, 33639cae26d34611a17b49314711bfd1, c8cbb99318364d02b34c58bcac6060fc, 6c1f0b276a114e9ba19d1ff3e6b3936a |
 | stale_guidance | 1 | trace_explicit_signal | 621cd4ba619f4596bbd0a4e8ad398289 |
 
 ### Component failure categories
 
-- **CPU:** insufficient_outcome_evidence=298
+- **CPU:** ineffective_decision=176, insufficient_outcome_evidence=122
 - **Tactical LLM:** insufficient_outcome_evidence=18
 - **Strategic LLM:** insufficient_outcome_evidence=5
 
 ## Evidence and attribution limits
 
 Evaluator score events are appended to evaluator artifacts after gameplay and are never exposed to the agent. Positive or negative score movement is reported separately; it is not assigned to a component unless an objective reward or action-trial outcome supplies an explicit correlation. CPU candidate rankings are available only where `cpu.action_selection` was recorded. Screenshots omitted by the lean artifact profile remain unavailable and are identified as such.
+
+## LLM visual decision assessments (sampled)
+
+These bounded semantic reviews are not included in deterministic component totals. They use cited screenshots and trace intervals; score-only changes cannot establish causality.
+
+| Game | Component | Sampled | Effective | Ineffective | Erroneous | Inconclusive |
+|---|---|---:|---:|---:|---:|---:|
+| asteroid_capitalist | cpu | 1 | 0 | 0 | 0 | 1 |
+| cavebots | cpu | 1 | 0 | 0 | 0 | 1 |
+
+### Evidence-cited assessments
+
+| Game | Component | Quality | Confidence | Causal status | Decision / observation | Reason | Evidence and screenshots |
+|---|---|---|---:|---|---|---|---|
+| asteroid_capitalist | cpu | inconclusive | 0.78 | unresolved | `36eea45d3019484da718f22b33db665e` / `gga-1:asteroid_capitalist:48` | The decision trace shows continued ArrowLeft trial execution during a state marked uncertain and notes stagnation, but retained frames 8 and 108 show title screens and are 36/64 frames from the decision. Those contextual frames cannot establish the exact decision-time scene or whether the action was semantically useful. | 36eea45d3019484da718f22b33db665e, 5cff5ae31fbf476ba1ebb0244c7559c4, 17c5cc3fcd5a415088eda8b4051f28ad, 1915db79ac6b4239a5661ed18e470657, episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist/screenshots/frame-000000008.jpg, episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_01_asteroid_capitalist_asteroid_capitalist/screenshots/frame-000000108.jpg |
+| cavebots | cpu | inconclusive | 0.72 | unresolved | `f74f7d3123da4a8bacf186b914ec5626` / `gga-1:cavebots:16` | The trace records ArrowDown with effectively zero pixel change and no objective or entity evidence. The sole retained contextual frame is eight frames before this decision and depicts a CaveBots tutorial/playfield; it cannot establish whether ArrowDown was useful at the decision time. | f74f7d3123da4a8bacf186b914ec5626, c8afe1f44ce6458e93c56499b464799a, 7da2f1e6b45145d6b358fd0976f26945, ddaf7822561341abb3ead9d5c078e9ab, episodes/v102_tactical_on_qwen35_4b_fourgame_60_r01_03_cavebots_cavebots/screenshots/frame-000000008.jpg |
 
 ## Original 100-check coverage
 

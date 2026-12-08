@@ -185,9 +185,17 @@ def test_temporal_tracking_attributes_one_change_to_physical_dispatch_and_dedupl
                                        "trial_id": "trial-1", "state": "completed"}),
                     input_events=({"execution_id": "exec-1", "action_index": 0,
                                    "source_observation_id": "obs-2",
+                                   "pre_action_observation_id": "obs-1",
+                                   "intended_effect": "activate the target",
+                                   "component_influence": {"cpu_candidate_id": "candidate-1",
+                                       "strategic": {"proposal_id": "proposal-1",
+                                           "action_selection_changed": True}},
                                    "input_dispatch_monotonic_s": origin + .3},
                                   {"execution_id": "exec-2", "action_index": 0,
                                    "source_observation_id": "obs-2",
+                                   "component_influence": {"tactical": {
+                                       "request_id": "tactical-1", "selected": True,
+                                       "changed_cpu_decision": True}},
                                    "input_dispatch_monotonic_s": origin + .31}))
             obs = observation(step, path, capture, outcome)
             engine.record_executions(obs, scene_id="ep:0", context_key="scene:quiet")
@@ -203,11 +211,28 @@ def test_temporal_tracking_attributes_one_change_to_physical_dispatch_and_dedupl
         assert event.execution_elapsed_s is not None and event.execution_elapsed_s >= 0
         assert event.execution_terminal_state == "completed"
         assert event.candidate_id == "candidate-1"
+        assert event.attributed_components == ("cpu", "tactical_llm", "strategic_llm")
+        assert event.pre_action_observation_ids == ("obs-1",)
+        assert event.intended_effects == ("activate the target",)
         assert event.previous_observation_id is not None
         assert event.reward_event_id
         assert len(engine.events) == 1
 
     asyncio.run(run())
+
+
+def test_objective_reward_component_influence_requires_actual_decision_change():
+    from harnesses.rewards import _influencing_components
+
+    assert _influencing_components({"candidate_id": "cpu-choice", "owner": "cpu",
+        "component_influence": {"cpu_candidate_id": "cpu-choice",
+            "tactical": {"selected": True, "changed_cpu_decision": False},
+            "strategic": {"action_selection_changed": False}}}) == {"cpu"}
+    assert _influencing_components({"candidate_id": "model-choice", "owner": "cpu",
+        "component_influence": {"cpu_candidate_id": "cpu-choice",
+            "tactical": {"selected": True, "changed_cpu_decision": True},
+            "strategic": {"action_selection_changed": True}}}) == {
+                "tactical_llm", "strategic_llm"}
 
 
 def test_reward_remains_unattributed_when_two_physical_actions_are_eligible(tmp_path):
