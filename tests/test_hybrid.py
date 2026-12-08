@@ -261,6 +261,33 @@ def test_initial_objective_pause_requires_inflight_discrete_controls():
     assert not harness._initial_objective_pending_for_discrete_controls()
 
 
+def test_initial_objective_discrete_pause_is_bounded_and_resumes_at_safe_cadence(monkeypatch):
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1-coaching")
+    harness._task = SimpleNamespace(done=lambda: False)
+    harness._task_request_id = "objective-request"
+    harness._task_request_type = "objective_understanding"
+    harness._game = SimpleNamespace(player=SimpleNamespace(controls=SimpleNamespace(
+        input_semantics={"ArrowUp": "discrete", "ArrowDown": "discrete"})))
+    now = [100.0]
+    monkeypatch.setattr("harnesses.hybrid.time.monotonic", lambda: now[0])
+
+    # Preserve a brief startup grace period, then allow one discrete action
+    # every two seconds while the slow objective request remains in flight.
+    assert harness._should_pause_initial_objective_discrete_input()
+    now[0] += 1.9
+    assert harness._should_pause_initial_objective_discrete_input()
+    now[0] += 0.2
+    assert not harness._should_pause_initial_objective_discrete_input()
+    now[0] += 0.5
+    assert harness._should_pause_initial_objective_discrete_input()
+    now[0] += 1.6
+    assert not harness._should_pause_initial_objective_discrete_input()
+
+    harness._task_request_type = "lifecycle_recovery"
+    assert not harness._should_pause_initial_objective_discrete_input()
+
+
 def test_visual_worker_caches_exact_screencast_bytes_in_ram_ring():
     from gca.gga_benchmark import _RamScreenshotStore
 

@@ -2212,6 +2212,9 @@ class HybridHarness:
         self._task: asyncio.Task | None = None
         self._task_request_id: str | None = None
         self._task_request_type: str | None = None
+        self._discrete_objective_pause_request_id: str | None = None
+        self._discrete_objective_pause_started_s: float | None = None
+        self._discrete_objective_next_action_s: float | None = None
         self._proposal: StrategicProposal | None = None
         self._screenshot_lease_owners: dict[str, str] = {}
         self._last_minimal_coaching: dict[str, Any] | None = None
@@ -3507,6 +3510,28 @@ class HybridHarness:
         controls = getattr(getattr(self._game, "player", None), "controls", None)
         semantics = getattr(controls, "input_semantics", {}) or {}
         return bool(semantics) and all(kind == "discrete" for kind in semantics.values())
+
+    def _should_pause_initial_objective_discrete_input(self) -> bool:
+        """Briefly protect costly discrete controls, then keep exploring at low rate."""
+        if not self._initial_objective_pending_for_discrete_controls():
+            self._discrete_objective_pause_request_id = None
+            self._discrete_objective_pause_started_s = None
+            self._discrete_objective_next_action_s = None
+            return False
+        request_id = self._task_request_id or "initial-objective"
+        now = time.monotonic()
+        if self._discrete_objective_pause_request_id != request_id:
+            self._discrete_objective_pause_request_id = request_id
+            self._discrete_objective_pause_started_s = now
+            self._discrete_objective_next_action_s = now + 2.0
+            return True
+        next_action_s = self._discrete_objective_next_action_s
+        if next_action_s is not None and now < next_action_s:
+            return True
+        # A single discrete move can consume a scarce resource. Keep a bounded
+        # two-second cadence while slow objective reasoning remains in flight.
+        self._discrete_objective_next_action_s = now + 2.0
+        return False
 
     async def decide(self, observation: HarnessObservation) -> ControllerProposal:
         decision_started = time.monotonic()
@@ -5078,7 +5103,7 @@ class HybridHarness:
                     elapsed_s=observation.t,
                     correlations={"observation_id": observation.observation_id})
 
-        if (self._initial_objective_pending_for_discrete_controls() and
+        if (self._should_pause_initial_objective_discrete_input() and
                 not lifecycle_control and not controller_owned_at_observation and
                 generated_controller_id is None and macro_proposal is None):
             selected_plan = ActionPlan.empty()
@@ -5091,10 +5116,25 @@ class HybridHarness:
                     "request_id": self._task_request_id,
                     "request_type": self._task_request_type,
                     "observation_id": observation.observation_id,
-                    "reason": "preserve discrete action budget while initial objective is pending"},
+                    "pause_elapsed_s": (time.monotonic() -
+                        (self._discrete_objective_pause_started_s or time.monotonic())),
+                    "next_action_interval_s": 2.0,
+                    "reason": "bounded startup grace while initial objective is pending"},
                     elapsed_s=observation.t,
                     correlations={"request_id": self._task_request_id,
                         "observation_id": observation.observation_id})
+        elif (self._initial_objective_pending_for_discrete_controls() and
+                not lifecycle_control and not controller_owned_at_observation and
+                generated_controller_id is None and macro_proposal is None and writer is not None):
+            writer.emit("strategy.discrete_input_fallback", {
+                "request_id": self._task_request_id,
+                "request_type": self._task_request_type,
+                "observation_id": observation.observation_id,
+                "reason": "bounded discrete action cadence while initial objective is pending",
+                "next_action_interval_s": 2.0},
+                elapsed_s=observation.t,
+                correlations={"request_id": self._task_request_id,
+                    "observation_id": observation.observation_id})
 
         program = self.lifecycle_manager._recovery_program
         if program is not None and not program.macro and (
