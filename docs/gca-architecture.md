@@ -172,3 +172,36 @@ This is historical evidence from source revision 33bd6e7799088c1c6d4d1dca10e8b12
 - [Score optimization skill](../.agents/skills/gca-score-optimization/SKILL.md).
 
 This reference was assembled from the main-branch source interfaces, hybrid decision flow and existing implementation/benchmark records. It is not an exhaustive audit of every function or profile. No new gameplay run or test execution was performed for this documentation snapshot.
+
+
+## 11. Functional mapping (F1–F9)
+
+| Function | Current implementation |
+|---|---|
+| F1 Objective understanding | Structured objectives, sub-objectives, visual evidence and indicator discovery |
+| F2 Visual perception | Frame features, OCR, visual signatures, semantic and provisional object tracking |
+| F3 World modelling | Temporal memory, entity identity, camera compensation and spatial/navigation state |
+| F4 Mechanics discovery | Bounded experiments, execution-linked effects and reusable behaviors |
+| F5 Strategic planning | Asynchronous structured reasoning, guidance and applicability checks |
+| F6 Controller development | Validated macros, isolated generated controllers and replay checks |
+| F7 Real-time execution | Official runtime, asynchronous workers, final ownership arbitration and input cleanup |
+| F8 Performance assessment | Visual indicators, execution-linked rewards and isolated ABTI evaluation |
+| F9 Learning and adaptation | Contextual CPU statistics, reward updates, trial adaptation and episode-local knowledge |
+
+## 12. Architectural decisions
+
+- The official runtime owns observation acquisition, game clock and physical input execution.
+- Observations carry explicit identity, clocks, provenance and public execution feedback.
+- Controllers propose actions; final arbitration resolves ownership, applicability and release requirements.
+- Background inference uses configurable model backends and freshness-checked structured responses.
+- Evaluator truth remains isolated from agent observations and learning.
+- Performance comparisons use matched protocols and explicit score coverage. Historical benchmark configurations remain distinct from the current standard.
+
+## 13. Historical design records
+
+The following historical records are preserved at the immutable commit preceding consolidation. They contain the original F1–F9 implementation mapping through V6, V1.1 architectural decisions, timing evidence, historical benchmark coverage and source boundaries. Their implementation descriptions apply to their stated historical versions.
+
+- [Historical functional mapping](https://github.com/sorinbusegeanu/gca/blob/0d0e26f30adb2e60b46e314cc0645b8ea9554ca3/docs/design/functional-mapping.md)
+- [Historical V1.1 architecture decisions](https://github.com/sorinbusegeanu/gca/blob/0d0e26f30adb2e60b46e314cc0645b8ea9554ca3/docs/design/architecture-decisions.md)
+
+The V1 final run recorded 250 calls and 12,342,363 tokens; mean inference ranged from 7.74 to 10.55 seconds and p95 from 12.19 to 16.77 seconds across games. Its four-game aggregate was 0.028855 with three scored games (valid-score mean 0.038474). V5.1 subsequently recorded 0.127105 with full coverage and 132 passing tests. These are historical protocol-specific results; see the corresponding experiment records for interpretation.
