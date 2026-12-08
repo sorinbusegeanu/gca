@@ -285,3 +285,47 @@ summaries include `held_input_control_s` from paired key/button down/up events;
 this measures control duration, not objective effectiveness. Missing release
 edges are closed at the last recorded decision and should be read as a lower
 bound when a trace ends while input is held.
+
+
+## Current ABTI diagnostic improvements (V10.2.x)
+
+The implementation in `tools/abti/analysis.py` includes objective reward pipeline analysis, lifecycle confirmation-gate analysis, component trace windows and sampled visual decision assessments. The trace report also includes action-sequence assessment, recurring failure patterns and component failure categories. The V10.2.2 corrections retain selected exact pre-action frames and correlated post-action frames, including between ordinary screenshot samples. Screenshot coverage remains incomplete where evidence was unavailable or evicted.
+
+`tools/abti/staged.py` allocates investigation timeouts according to issue complexity and available budget and supports parallel investigation jobs. Independent visual assessments distinguish action appropriateness from execution success and causal outcome. Missing screenshot evidence yields an unclear assessment. Classification distinguishes shipped capability defects from planned capabilities; issue-register changes remain proposals.
+
+The V10.2.8 Blarglike reports illustrate the remaining limitations: recognized active gameplay improved from zero in the V10.2.2 baseline to 70.03% and 49.83% in two runs, with raw scores 1, 2 and 1 respectively. Objective initialization remained slow, and attributed tactical outcomes and objective-driven learning were not demonstrated. These are diagnostic observations, not proof of a score improvement. See [V10.2.8 run](../../abti/blarg_v1028_recent_action_context_60s/trace-analysis.md) and [repeat](../../abti/blarg_v1028_recent_action_context_run2_60s/benchmark-report.md).
+
+## Functional diagnostics (G1–G6, proposed)
+
+The [functional architecture](../gca-architecture.md#functional-diagnostic-groups-g1g6) defines six groups for actionable gameplay diagnosis. This is a proposed extension of existing ABTI, using the same trace and investigation infrastructure.
+
+| Group | Diagnostic focus | Existing evidence and remaining work |
+|---|---|---|
+| G1 Objective | What objective is pursued, when and why it changes | Provisional and validated objectives and scheduling timing exist; consolidate refinement history and reasons. |
+| G2 State | What the agent understands and how fresh it is | Lifecycle, entity and spatial evidence exists; combine applicable state into a snapshot with source observation and update age. |
+| G3 Behaviour | What the agent attempts and why | Candidate scores, guidance, selection and sampled visual assessments exist; consolidate intended effects, alternatives and behaviour transitions. |
+| G4 Execution | Whether intended behaviour is executed | Physical input, ownership, persistence, failures and starvation evidence exists; link to behaviour. |
+| G5 Progress | Which behaviours advance the objective | Reward pipeline analysis exists; consolidate indicator changes and attributed outcomes, explicitly showing absent measurements. |
+| G6 Learning | Whether experience changes subsequent behaviour | Learning updates and contextual statistics exist; correlate updates with later decisions and outcomes. |
+
+Availability describes instrumentation, not guaranteed valid evidence in every episode. Add collection only for essential gaps. Use existing identifiers to connect objective, state, behaviour, execution, progress and learning; preserve uncertainty when attribution cannot be established.
+
+### Reporting integration
+
+| Existing report | Proposed functional view |
+|---|---|
+| `benchmark-report.md` | Existing score and performance comparisons. |
+| `abti-summary.md` | One compact assessment per group: observed result, significant weakness and actionable finding. |
+| `trace-analysis.md` | Timestamped objective refinements, meaningful state changes, behaviour transitions, execution exceptions, progress and learning updates, with evidence references. |
+| `improvements.md` | Functional group associations and corrections prioritized by expected normalized-score impact. |
+| `analysis.json` | Structured functional summaries and timeline data. |
+
+Aggregate repetitive events and link to detailed trace evidence. Existing deterministic checks, component assessments and staged investigations support the functional view. Visual appropriateness, causal attribution and measured score improvement remain distinct.
+
+### Proposed debug mode
+
+```bash
+.venv/bin/python -m tools.abti.cli benchmark --games blarglike --duration 60 --debug
+```
+
+Ordinary analysis produces the compact functional summary. Debug mode enables richer chronological inspection and targeted screenshot retention, linking relevant pre/post images to behaviour and execution. The timeline should answer what the agent understood, why it selected a behaviour, what happened and what changed in its subsequent decisions. The proposed option and functional reports require implementation; existing ABTI reports remain the current interface.
