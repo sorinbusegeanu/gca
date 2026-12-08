@@ -7,7 +7,7 @@ for 300 seconds per game, seed 67, once per game, headless. Run gameplay and ABT
 analysis together with `.venv/bin/python -m tools.abti.cli benchmark --version Vx.y`.
 Analyse an existing run without repeating gameplay with
 `.venv/bin/python -m tools.abti.cli analyse data/experiments/Vx.y/<run-id>`. ABTI
-reports 15 deterministic checks, then runs one read-only GPT-6-Luna investigation and
+runs deterministic checks and staged investigations and
 writes benchmark, trace-analysis and improvement reports beside the run and under
 `abti/<run-id>/`. See
 [`docs/trace-analysis/ABTI.md`](docs/trace-analysis/ABTI.md).
@@ -16,56 +16,12 @@ GCA is an independent project using the Game2Player VLM Player, Codex CLI backen
 browser runtime, and evaluator as its V0 baseline. V0 benchmarks Memory Match and Simon
 Sequence; V1 adds the four public GGA practice games.
 
-## Architecture progression
+## Architecture and development
 
-Development follows an incremental, experiment-driven roadmap. Each stage builds on
-measured results from the previous baseline.
+The current system architecture, functional capabilities (F1–F9), execution flow and validation status are described in [docs/gca-architecture.md](docs/gca-architecture.md).
 
-| Version | Scope | Status |
-|---|---|---|
-| V0 | Game2Player baseline using Codex and GPT-6-Luna | Complete; reproducible results are documented in [`docs/experiments/V0.md`](docs/experiments/V0.md). |
-| V1 | Official GGA practice integration and evaluation baseline | Implemented and measured; supplemental Cavebots scoring backfill gives 4/4 score coverage. See [`docs/experiments/V1.md`](docs/experiments/V1.md). |
-| V1.1 | Architecture alignment, standard benchmark protocol, and Cavebots rendering/scoring repair | Cavebots repair validated and complete four-game baseline recorded. See [`docs/experiments/V1.1.md`](docs/experiments/V1.1.md). |
-| V2 | Autonomous CPU adaptive explorer (F1, F2, F4, F6–F9) | Implemented and benchmarked on GGA practice plus DS-01 smoke; results in [`docs/experiments/V2.md`](docs/experiments/V2.md). |
-| V3 | Model-independent asynchronous VLM + CPU hybrid controller (F5, F7) | Implemented; V3-A four-game baseline complete; V3-B/C SGLang profiles configured but local inference not yet validated |
-| V4 | Compact action language and macros (F6, F7) | Implemented and measured; standard result in `docs/benchmark-results.md`; live GPT emitted no macros in the standard run |
-| V4.1 | Macro-first contract and discrete-control correction | Implemented and standard benchmark complete at 0.165781; details in [`docs/experiments/V4.1.md`](docs/experiments/V4.1.md) |
-| V5 | Temporal visual memory, action effects and persistent strategy | Implemented; 96.76% structured response validity; standard 4×600 s aggregate 0.094033 in [`docs/experiments/V5.md`](docs/experiments/V5.md). |
-| V5.1 | Correctness, execution reliability and regression fixes | Implemented; 132 tests pass; corrected 4×600 s baseline complete at 0.127105 with 4/4 scoring coverage. See [`docs/experiments/V5.1.md`](docs/experiments/V5.1.md). |
-| V6 | Runtime-generated closed-loop controllers (F4–F8) | Implemented and benchmarked at 0.130329; see [`docs/experiments/V6.md`](docs/experiments/V6.md). |
-| V6.1 | Closed-loop correctness and runtime reliability | Ownership, lifecycle, validation, freshness and telemetry fixes implemented; 159-test suite passes. Benchmark artifacts are preserved; see [`docs/experiments/V6.1.md`](docs/experiments/V6.1.md). |
-| V6.3 | Local Game2Player-4B compatibility | Native Qwen adapter and local benchmark work documented in [`docs/experiments/V6.3.md`](docs/experiments/V6.3.md); standard run requires a clean rerun after prompt-context corrections. |
-| V6.4 | Local response protocols and controller arbitration | Native and compact structured smokes validated; all unit/regression tests pass. Compact macro generation remains unreliable and no standard benchmark was run. See [`docs/experiments/V6.4.md`](docs/experiments/V6.4.md). |
-| V7 | Strategic coaching and event-driven reflection (F5, F8, F9) | Implemented and measured; Game2Player-4B 0.089392, GPT-6-Luna medium 0.113557; both below prior GPT baselines; see `docs/experiments/V7.md` |
-| V7.1 | Typed macro contract and deterministic compilation (F6, F7) | Implemented and regression validated; GPT macro smoke passed 2/2; local 4B did not propose a macro; standard benchmark was stopped at owner request. See [`docs/experiments/V7.1.md`](docs/experiments/V7.1.md) |
-| V8.0 | Structured objective understanding (F1) | Benchmarked; corrected four-game aggregate 0.124728. See [`docs/experiments/V8.0.md`](docs/experiments/V8.0.md). |
-| V8.1 | Visual lifecycle management and action rejection feedback (F2, F4, F7–F9) | Two four-game benchmarks completed: 0.055141 and 0.086359. Remaining issues are tracked in [`docs/abti-issues.md`](docs/abti-issues.md). See [`docs/experiments/V8.1.md`](docs/experiments/V8.1.md). |
-| V8.2 | Objective-aligned reward extraction (F8, F9) | Implemented and unit-tested; gameplay validation remains pending. Historical profile retained. See [`docs/experiments/V8.2.md`](docs/experiments/V8.2.md). |
-| V8.3 | Contextual learning and active mechanics discovery (F4, F8, F9) | Implemented and unit-tested; gameplay validation remains pending. Historical profile retained. See [`docs/experiments/V8.3.md`](docs/experiments/V8.3.md). |
-| V8.4 | Sustained execution and reactive visual control (F2, F6, F7) | Implemented and unit-tested; gameplay validation remains pending. See [`docs/experiments/V8.4.md`](docs/experiments/V8.4.md). |
-| V8.5 | Adaptive strategy and controller selection (F5, F6, F8, F9) | Implemented and unit-tested; gameplay validation remains pending. See [`docs/experiments/V8.5.md`](docs/experiments/V8.5.md). |
-| V8.6 | Real-time event-driven visual processing (F2, F3, F7) | Implemented with bounded frame processing and dual representations; runtime performance awaits benchmark validation. See [`docs/experiments/V8.6.md`](docs/experiments/V8.6.md). |
-| V8.6.1 | Correct event-driven visual processing | Frame-consistent RAM observations, asynchronous archival, screencast fallback processing and independent visual workers; full unit suite passed. |
-| V8.6.2 | Event-driven runtime corrections | Correct asynchronous archive fallback, source-frame evidence gating, fresh entity snapshots and reusable worker lifecycle. |
-| V8.7 | Fast tactical VLM and dual-model arbitration | Implemented with deterministic mocked-backend tests; local Qwen/SGLang compatibility and gameplay effect await live validation. See [`docs/experiments/V8.7.md`](docs/experiments/V8.7.md). |
-| V8.8 | Lightweight benchmark instrumentation and evidence retention | Lean and diagnostic profiles implemented and unit-tested; storage/overhead targets await benchmark measurement. See [`docs/experiments/V8.8.md`](docs/experiments/V8.8.md). |
-| V8.8.1 | Runtime reliability and instrumentation corrections | Tactical fallback, RAM-backed inference, selective evidence and compact tracing corrections; full runtime targets await benchmark validation. See [`docs/experiments/V8.8.1.md`](docs/experiments/V8.8.1.md). |
-| V8.8.2 | Tactical and lean-runtime corrections | Objective-aware tactical prompts, RAM frame leases, confirmed tactical dispatch attribution, bounded inference lifecycle and prioritized evidence retention. See [`docs/experiments/V8.8.2.md`](docs/experiments/V8.8.2.md). |
-| V8.8.3 | Gameplay capability corrections and ABTI reliability | Fair objective/reward discovery, source-bound lifecycle OCR, rejection attribution deduplication, ABTI correctness and verified local Qwen/SGLang multimodal smoke. See [`docs/experiments/V8.8.3.md`](docs/experiments/V8.8.3.md). |
-| V8.8.4 | Runtime and benchmark correctness | Source-frame rejection attribution, fair discovery retries, model identity readiness, lifecycle evidence arbitration, per-repetition score correctness and ABTI evidence handling. The current Git mirror is Markdown-only. See [`docs/experiments/V8.8.4.md`](docs/experiments/V8.8.4.md). |
-| V8.8.5 | Lifecycle correctness and ABTI evidence reliability | Capture-time lifecycle verification, unified evidence arbitration, streaming gzip/multipart readers and credential-value scanning. The Git-tracked ABTI mirror contains Markdown reports only. See [`docs/experiments/V8.8.5.md`](docs/experiments/V8.8.5.md). |
-| V8.8.6 | Objective-first CPU learning and causal action effects | Independent objective/novelty/control evidence, finite shared UCB and rejection filtering, repeated entity-effect relationships. See [`docs/experiments/V8.8.6.md`](docs/experiments/V8.8.6.md). |
-| V8.8.7 | Strategic objective initialization, fair request scheduling and persistent guidance | Provisional objectives, early objective understanding, indicator-health-aware retries, diagnostic/gameplay state separation, and strategic startup/effectiveness ABTI checks. See [`docs/experiments/V8.8.7.md`](docs/experiments/V8.8.7.md). |
-| V9 | Official Kaggle GGA runtime and shared agent adapter (F1–F9 execution foundation) | Implemented and protocol-tested; gameplay validation pending |
-| V10 | Spatial understanding and world modelling (F2, F3) | Planned |
-| V11 | Persistent skills and cross-game reuse (F4, F6, F9) | Planned |
-| V12 | Performance and policy optimization (F5, F8, F9) | Planned |
+The [roadmap](docs/roadmap.md) defines milestone scope and acceptance criteria. Historical implementations and results are preserved in [experiment records](docs/experiments/) and [benchmark results](docs/benchmark-results.md).
 
-The V1.1 F1–F9 implementation map and design decisions are in
-[`docs/design/functional-mapping.md`](docs/design/functional-mapping.md) and
-[`docs/design/architecture-decisions.md`](docs/design/architecture-decisions.md).
-The authoritative milestone scopes, dependencies and acceptance criteria are in
-[`docs/roadmap.md`](docs/roadmap.md).
 Local VLM benchmarking and browser-game dataset acquisition remain independent
 workstreams; model training is outside the current roadmap.
 
