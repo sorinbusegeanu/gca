@@ -328,6 +328,24 @@ Aggregate repetitive events and link to detailed trace evidence. Existing determ
 
 The G1–G6 summary leads `abti-summary.md`. `trace-analysis.md` groups repeated trial and action events, retaining first/last event references and counts; the 100-requirement coverage mapping remains in `analysis.json`. `improvements.md` consolidates shared root causes, uses validated proposed classifications for section placement while marking them as proposals, and retains the specific trace evidence, source functions, correction, test and measurable acceptance criteria. Staged issue investigations default to 200 seconds per issue and a 1,500-second total investigation budget; cached results do not consume new-call limits. Set `--issue-timeout-s` and `--total-investigation-budget-s` to override these limits.
 
+Each investigation receives a compact issue-specific evidence index rather than
+the full deterministic JSON. The index selects related G1-G6 findings and
+check families, summarizes repeated values, includes representative trace
+events, screenshot paths, and relevant source-file/function references, and
+retains paths to the complete deterministic analysis and episode JSONL traces.
+Investigators may retrieve additional records by event ID or trace line and
+open listed screenshots as needed; prompts must not embed entire traces or
+repetitive event dumps.
+
+Before submission, ABTI estimates prompt tokens conservatively from UTF-8 size
+and applies a model-specific budget from the Codex model cache's effective
+context window and truncation policy. If the compact package exceeds that
+budget, ABTI trims optional trace samples, windows, checks, and excerpts while
+preserving artifact references. The manifest records the selected token
+budget, estimated prompt tokens, and serialized bytes for each issue. Missing
+model metadata uses a conservative fallback budget. This preflight does not
+change the 200-second per-issue timeout or parallel worker limit.
+
 ### Debug mode
 
 ```bash

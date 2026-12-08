@@ -317,8 +317,8 @@ def test_issue_evidence_context_bounds_repeated_visual_windows_and_prior_assessm
 
     context = staged._issue_evidence_context(data, tmp_path, target)
 
-    assert len(context["component_decision_windows"]) == staged.MAX_ISSUE_WINDOWS
-    assert all(len(row["events"]) == staged.MAX_ISSUE_WINDOW_EVENTS
+    assert len(context["component_decision_windows"]) == 2
+    assert all(len(row["events"]) <= 5
         for row in context["component_decision_windows"])
     compact = staged._compact_prior_investigation({"decision_assessments": [
         {"event_id": str(index), "reason": "x" * 5000} for index in range(40)],
@@ -330,6 +330,160 @@ def test_issue_evidence_context_bounds_repeated_visual_windows_and_prior_assessm
     assert len(compact_json.encode()) < 100_000
     assert len(compact["updated_classification"]["justification"]) == 4000
     assert len(compact["updated_classification"]["functions"]) == 4000
+
+
+def test_issue_context_excludes_unrelated_large_checks_and_keeps_artifact_references(tmp_path):
+    from tools.abti.staged import _issue_evidence_context
+
+    huge_check = {"check_id": "T-03", "status": "WARNING", "severity": "medium",
+        "description": "Decision timing", "observed": {"samples": ["x" * 100_000 for _ in range(40)]}}
+    objective_check = {"check_id": "E-05", "status": "WARNING", "severity": "high",
+        "description": "Strategic initialization latency", "explanation": "Objective arrived late.",
+        "evidence": ["observation-8", "request-1"], "observed": {"delay_s": 20.2}}
+    data = dataset() | {"checks": [huge_check, objective_check],
+        "per_game": {"blarglike": {"groups": {"G1": {
+            "initialization_latency_s": 20.2, "refinements": ["x" * 100_000 for _ in range(40)]}}}},
+        "functional_diagnostics": {"prioritized_findings": [{
+            "finding_id": "blarglike:late_objective_initialization", "group_id": "G1",
+            "game_id": "blarglike", "frequency": 1,
+            "evidence_references": ["objective-event-1"]}]}}
+    target = issue("G1-TEST") | {"affected_games": "Blarglike",
+        "title": "Late objective initialization", "functions": ["F1"],
+        "evidence": "blarglike:late_objective_initialization objective-event-1 E-05",
+        "investigation_question": "Why was the objective committed late?"}
+
+    context = _issue_evidence_context(data, tmp_path, target)
+    encoded = json.dumps(context, ensure_ascii=False).encode()
+
+    assert len(encoded) < 20_000
+    assert "T-03" not in encoded.decode()
+    assert "E-05" in encoded.decode()
+    assert "deterministic-evidence.json" in encoded.decode()
+    assert "late_objective_initialization" in encoded.decode()
+
+
+def test_issue_context_links_trace_observation_to_retained_screenshot(tmp_path):
+    from tools.abti.staged import _issue_evidence_context
+
+    episode = tmp_path / "episodes" / "episode_blarglike"
+    screenshot = episode / "screenshots" / "frame-000008.jpg"
+    screenshot.parent.mkdir(parents=True)
+    screenshot.write_bytes(b"fixture")
+    trace = episode / "trace.jsonl"
+    rows = [
+        {"event_id": "a" * 32, "event_type": "objective.initialized",
+            "payload": {"observation_id": "gga-1:blarglike:8"}},
+        {"event_id": "screenshot-observation", "event_type": "observation.available",
+            "payload": {"observation_id": "gga-1:blarglike:8",
+                "screenshot": "episodes/episode_blarglike/screenshots/frame-000008.jpg"}},
+    ]
+    trace.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    target = issue("G1-TEST") | {"affected_games": "Blarglike",
+        "functions": ["F1"], "evidence": "event " + "a" * 32}
+
+    context = _issue_evidence_context({"per_game": {}, "checks": []}, tmp_path, target)
+
+    assert "episodes/episode_blarglike/trace.jsonl" in json.dumps(context)
+    assert "episodes/episode_blarglike/screenshots/frame-000008.jpg" in context["screenshots"]
+    assert context["trace_event_summary"][0]["matched_count"] == 1
+
+
+def test_issue_context_aggregates_repeated_domain_events_and_keeps_representative_refs(tmp_path):
+    from tools.abti.staged import _issue_evidence_context
+
+    episode = tmp_path / "episodes" / "episode_blarglike"
+    episode.mkdir(parents=True)
+    rows = [
+        {"event_id": f"{index + 1:032x}", "event_type": "reward.objective_event",
+            "sequence": index + 1, "payload": {"reward_id": f"reward-{index}",
+                "attribution": "unattributed"}}
+        for index in range(30)
+    ]
+    trace = episode / "trace.jsonl"
+    trace.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    finding_id = "blarglike:objective_reward_unattributed"
+    data = {"per_game": {}, "checks": [], "functional_diagnostics": {
+        "prioritized_findings": [{"finding_id": finding_id, "group_id": "G5",
+            "game_id": "blarglike", "frequency": 30,
+            "evidence_references": [rows[0]["event_id"]],
+            "recommended_action": "Follow execution correlations."}]}}
+    target = issue("V889-03") | {"affected_games": "Blarglike", "functions": ["F8"],
+        "evidence": finding_id, "title": "Objective reward attribution"}
+
+    context = _issue_evidence_context(data, tmp_path, target)
+
+    summary = next(row for row in context["trace_event_summary"]
+        if row["event_type"] == "reward.objective_event")
+    sampled = [row["line"] for row in context["trace_events"]
+        if row["event"]["event_type"] == "reward.objective_event"]
+    assert summary["matched_count"] == 30
+    assert 1 in sampled and 30 in sampled
+    assert len(context["trace_events"]) <= 12
+
+
+def test_model_aware_investigation_budget_respects_model_context_and_truncation_policy(tmp_path):
+    from tools.abti.staged import model_input_token_budget
+
+    cache = tmp_path / "models_cache.json"
+    cache.write_text(json.dumps({"models": [
+        {"slug": "gpt-large", "context_window": 200_000,
+            "effective_context_window_percent": 90},
+        {"slug": "gpt-small", "context_window": 32_000,
+            "effective_context_window_percent": 80,
+            "truncation_policy": {"mode": "tokens", "limit": 8_000}},
+    ]}))
+
+    assert model_input_token_budget("gpt-large", cache_path=cache) > model_input_token_budget(
+        "gpt-small", cache_path=cache)
+    assert model_input_token_budget("gpt-small", cache_path=cache) <= 6_400
+    assert model_input_token_budget("missing-model", cache_path=tmp_path / "missing.json") > 0
+
+
+def test_large_check_payload_does_not_defer_investigation_over_context_budget(tmp_path, monkeypatch):
+    calls = []
+    def fake(prompt, schema, model, reasoning, directory, timeout):
+        calls.append((directory.name, prompt))
+        if directory.name == "classification":
+            return {"issues": [issue("V81-05", True)]}
+        assert len(prompt.encode("utf-8")) < 40_000
+        assert "analysis.json" in prompt or "deterministic-evidence.json" in prompt
+        assert "x" * 2_000 not in prompt
+        return result()
+
+    monkeypatch.setattr(staged, "codex_call", fake)
+    data = dataset() | {"benchmark": {"config": {"run_id": "large-evidence"}},
+        "checks": [{"check_id": "T-03", "status": "WARNING", "severity": "medium",
+            "description": "Large diagnostic payload", "observed": {"samples": ["x" * 100_000]}}]}
+
+    report = staged.run(data, tmp_path, [], model="gpt-6-luna", reasoning="medium",
+        output=tmp_path / "compact", issue_timeout_s=5, total_budget_s=60)
+
+    assert [name for name, _ in calls] == ["classification", "V81-05"]
+    assert report["investigation_counts"]["complete"] == 1
+    manifest = json.loads((tmp_path / "compact/investigation-manifest.json").read_text())
+    assert manifest["investigations"]["V81-05"]["status"] == "complete"
+    assert manifest["investigations"]["V81-05"]["context_budget_tokens"] > 0
+
+
+def test_context_schema_change_invalidates_cached_issue_investigation(tmp_path, monkeypatch):
+    calls = []
+    def fake(prompt, schema, model, reasoning, directory, timeout):
+        calls.append(directory.name)
+        return {"issues": [issue("V81-05")]} if directory.name == "classification" else result()
+
+    monkeypatch.setattr(staged, "codex_call", fake)
+    opts = dict(model="model", reasoning="medium", output=tmp_path / "out", max_issues=1)
+    first = staged.run(dataset(), tmp_path, [], **opts)
+    assert first["investigation_counts"]["complete"] == 1
+    assert calls == ["classification", "V81-05"]
+
+    calls.clear()
+    monkeypatch.setattr(staged, "ISSUE_EVIDENCE_CONTEXT_VERSION",
+        staged.ISSUE_EVIDENCE_CONTEXT_VERSION + 1)
+    resumed = staged.run(dataset(), tmp_path, [], **opts)
+
+    assert resumed["investigation_counts"]["complete"] == 1
+    assert calls == ["V81-05"]
 
 
 def test_roadmap_parser_and_classification_accept_three_part_versions():

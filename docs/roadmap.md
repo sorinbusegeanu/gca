@@ -1,6 +1,6 @@
-# GCA Development Roadmap — Revision 2.22
+# GCA Development Roadmap — Revision 2.26
 
-**Revision date:** 2026-12-06
+**Revision date:** 2026-12-08
 **Status:** Authoritative development roadmap  
 **Supersedes:** Revision 2.0 and revision 1.0; prior revisions are preserved in `roadmap-revision-1.0.md` and Git history.
 
@@ -35,6 +35,7 @@
 | 2.23 | 2026-12-06 | Moves reusable spatial control primitives and generated-controller replay validation/effectiveness monitoring into V10.2 as requested; retains V11 for persistent retrieval, adaptation and cross-game skill transfer. |
 | 2.24 | 2026-12-06 | Activates V10.2 as the default benchmark profile and records capability resolution as derived from `CapabilityConfig` for the runner, agent and ABTI. |
 | 2.25 | 2026-12-08 | Advances the active patch profile to V10.2.1 after the Blarglike startup action-starvation correction; preserves V10.2 and V10.2.0 labels and their historical results. |
+| 2.26 | 2026-12-08 | Advances the active patch profile to V10.2.25 for objective-indicator validation and physical reward attribution corrections; preserves V10.2.24 and all prior profiles and benchmark artifacts. |
 
 Revision 2.4 assigns the next development identity V8.6 to real-time event-driven visual processing. The unstarted revision 2.0 V8.6 mechanics experiment had already been consolidated into V8.3 in revision 2.1; completed V8.3–V8.5 experiment identities and historical result rows remain unchanged.
 

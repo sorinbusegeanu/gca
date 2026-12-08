@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.24"
+DEFAULT_CURRENT_VERSION = "V10.2.25"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -753,6 +753,11 @@ _VERSION_EXECUTION_PROFILES["V10.2.24"] = {
     "tactical_response_mode": "numeric",
     "tactical_max_output_tokens": 16,
     "profile_description": "V10.2.24 uses the bounded candidate-alias tactical contract to reduce structured-response truncation",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.25"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.24"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.24"]["capabilities"]),
+    "profile_description": "V10.2.25 rejects non-discriminative visual-template thresholds and preserves first-seen event evidence for confidence-gated, physically attributed objective rewards",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

@@ -79,6 +79,18 @@ def test_visual_template_extraction_compares_with_discovery_screenshot(tmp_path)
     assert different.valid and different.value < matched.value
 
 
+def test_visual_template_rejects_zero_similarity_threshold(tmp_path):
+    source = tmp_path / "non_discriminative-template.png"
+    frame(source, 20)
+    with pytest.raises(ValueError, match="threshold must be in \\[0.75, 1\\]"):
+        ProgressIndicator.from_mapping(indicator(value_type="boolean",
+            extraction_method="visual_template", reward_direction="event_occurrence",
+            target_value=True,
+            extraction_parameters={"threshold": 0,
+                "event_appearance_polarity": "beneficial"}),
+            observation_id="discovery", screenshot_path=str(source))
+
+
 def test_visual_template_confident_absence_is_valid_boolean_evidence(tmp_path):
     source, empty = tmp_path / "source.png", tmp_path / "empty.png"
     Image.new("RGB", (30, 30), "white").save(source)
@@ -152,6 +164,80 @@ def test_invalid_semantic_contract_and_region_change_without_objective_meaning()
         extraction_method="region_change", reward_direction="increase"),
         observation_id="o", screenshot_path="frame.png")
     assert assess_change(definition, .1, .8, extraction_confidence=.9)[0] == "neutral"
+
+
+def test_first_applicable_event_appearance_is_attributed_and_learned(tmp_path):
+    async def run():
+        source, current = tmp_path / "event-template.png", tmp_path / "event-current.png"
+        frame(source, 20)
+        frame(current, 20)
+        definition = ProgressIndicator.from_mapping(indicator(
+            indicator_id="mission_complete", category="terminal", value_type="boolean",
+            extraction_method="visual_template", reward_direction="event_occurrence",
+            target_value=True,
+            extraction_parameters={"threshold": .8, "event_value": True,
+                "absence_value": False, "event_appearance_polarity": "beneficial",
+                "attribution_mode": "action_dependent",
+                "expected_action_kinds": ["arrow-key move"],
+                "delayed_effect_window_s": 1.0},
+            applicability_conditions={"lifecycle_states": ["success"]}),
+            observation_id="discovery", screenshot_path=str(source))
+        engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)
+        engine.register([definition])
+        now = time.monotonic()
+        outcome = ActionOutcome(
+            actions=({"action": "press_key", "key": "ArrowDown"},),
+            execution_events=({"execution_id": "exec-success", "candidate_id": "candidate-down",
+                "trial_id": "trial-down", "context_key": "ctx|objective=primary",
+                "state": "completed", "owner": "cpu"},),
+            input_events=({"execution_id": "exec-success", "action_index": 0,
+                "source_observation_id": "obs-before", "pre_action_observation_id": "obs-before",
+                "trial_id": "trial-down", "candidate_id": "candidate-down",
+                "action": {"action": "press_key", "key": "ArrowDown"},
+                "input_dispatch_monotonic_s": now + .15,
+                "input_dispatch_game_time_s": .15,
+                "input_dispatch_timestamp_uncertain": False},))
+        observation = HarnessObservation(1, .2, screenshot_path=current,
+            episode_id="ep", observation_id="obs-event", captured_at_monotonic_s=now + .2,
+            action_outcome=outcome)
+        engine.record_executions(observation, scene_id="scene-1")
+        engine.observe(observation, scene_id="scene-1", objective_ids={"primary"},
+            lifecycle_state="success")
+        await asyncio.sleep(.04)
+        emitted = engine.observe(HarnessObservation(2, .3, screenshot_path=current,
+            episode_id="ep", observation_id="obs-after", captured_at_monotonic_s=now + .3),
+            scene_id="scene-1", objective_ids={"primary"}, lifecycle_state="success")
+
+        event = next(item for item in emitted if item.classification == "beneficial")
+        assert event.attributed_execution_ids == ("exec-success",)
+        assert event.attributed_trial_ids == ("trial-down",)
+        assert event.learning_eligible
+        await asyncio.sleep(.04)
+        engine.observe(HarnessObservation(3, .4, screenshot_path=current,
+            episode_id="ep", observation_id="obs-active", captured_at_monotonic_s=now + .4),
+            scene_id="scene-1", objective_ids={"primary"}, lifecycle_state="active")
+        engine.observe(HarnessObservation(4, .5, screenshot_path=current,
+            episode_id="ep", observation_id="obs-success-again", captured_at_monotonic_s=now + .5),
+            scene_id="scene-1", objective_ids={"primary"}, lifecycle_state="success")
+        await asyncio.sleep(.04)
+        repeated = engine.observe(HarnessObservation(5, .6, screenshot_path=current,
+            episode_id="ep", observation_id="obs-success-stable", captured_at_monotonic_s=now + .6),
+            scene_id="scene-1", objective_ids={"primary"}, lifecycle_state="success")
+        assert not any(item.classification == "beneficial" for item in repeated)
+        explorer = AdaptiveExplorer(ExplorerConfig(objective_reward_enabled=True))
+        assert explorer.apply_objective_reward(event_id=event.reward_event_id,
+            candidate_id=event.candidate_id, context_key=event.context_key,
+            reward=event.reward, confidence=event.confidence,
+            source_observation_id=event.source_observation_id,
+            measurement_confidence=event.extraction_confidence,
+            indicator_confidence=event.semantic_confidence,
+            objective_relevance=event.objective_relevance,
+            attribution_confidence=event.attribution_confidence,
+            trial_ids=event.attributed_trial_ids,
+            physical_dispatch_ids=event.attributed_dispatch_ids)
+        assert len(explorer.objective_reward_updates) == 1
+
+    asyncio.run(run())
 
 
 def test_temporal_tracking_attributes_one_change_to_physical_dispatch_and_deduplicates(tmp_path):
@@ -239,6 +325,13 @@ def test_objective_reward_component_influence_requires_actual_decision_change():
             "tactical": {"selected": True, "changed_cpu_decision": True},
             "strategic": {"action_selection_changed": True}}}) == {
                 "tactical_llm", "strategic_llm"}
+
+
+def test_objective_reward_semantic_kind_matches_held_directional_keys():
+    from harnesses.rewards import ObjectiveRewardEngine
+
+    assert ObjectiveRewardEngine._action_matches_expected({"action": {
+        "action": "set_keys", "keys": ["ArrowRight"]}}, set(), {"arrow-key move"})
 
 
 def test_reward_remains_unattributed_when_two_physical_actions_are_eligible(tmp_path):

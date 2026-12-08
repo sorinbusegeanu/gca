@@ -109,6 +109,34 @@ def test_gemma_stays_strategic_and_qwen_08b_is_the_only_tactical_model():
     assert "Qwen3.5-0.8B tactical parser" in smoke
 
 
+def test_qwen_empty_greedy_completion_has_bounded_recovery_and_diagnostic():
+    notebook = _notebook()
+    serving = "".join(notebook["cells"][9]["source"])
+    assert "if not output.strip():" in serving
+    assert "do_sample=True" in serving
+    assert "temperature=0.7" in serving
+    assert "top_p=0.8" in serving
+    assert "top_k=20" in serving
+    assert "Qwen tactical generation produced no text" in serving
+    assert "_clean_qwen_text" in serving
+
+
+def test_qwen_response_cleanup_removes_invisible_format_controls():
+    import ast
+    import unicodedata
+
+    notebook = _notebook()
+    serving = "".join(notebook["cells"][9]["source"])
+    module = ast.parse(serving)
+    function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                    and node.name == "_clean_qwen_text")
+    namespace = {"unicodedata": unicodedata}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), "qwen-notebook-cell", "exec"), namespace)
+    clean = namespace["_clean_qwen_text"]
+    assert clean("\u200b\ufeff") == ""
+    assert clean("\ufeff{\"kind\":\"abstain\"}\u200b") == '{"kind":"abstain"}'
+
+
 def test_gemma_kaggle_kernel_metadata_keeps_prior_sources_and_adds_pinned_qwen_version():
     import json
     from pathlib import Path

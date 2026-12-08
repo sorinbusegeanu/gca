@@ -236,6 +236,13 @@ class ProgressIndicator:
             mode = parameters.get("measurement_mode", "contiguous_fill")
         if color_space not in {"RGB", "HSV"}:
             raise ValueError("color_space must be RGB or HSV")
+        template_threshold = parameters.get("threshold", .8)
+        if method == "visual_template" and (
+                isinstance(template_threshold, bool) or
+                not isinstance(template_threshold, (int, float)) or
+                not math.isfinite(template_threshold) or
+                not .75 <= template_threshold <= 1):
+            raise ValueError("visual_template threshold must be in [0.75, 1]")
         tolerance = parameters.get("tolerance", 0)
         if isinstance(tolerance, bool) or not isinstance(tolerance, int) or not 0 <= tolerance <= 255:
             raise ValueError("color tolerance must be an integer in [0,255]")
@@ -621,7 +628,11 @@ def extract_indicator(indicator: ProgressIndicator, screenshot: Any, *,
                     raise ValueError("event template extraction requires event_value and absence_value")
             else:
                 value = similarity
-            confidence = max(.5, min(1.0, abs(similarity - float(target)) * 2.0))
+            if present:
+                margin = (similarity - float(target)) / max(1e-9, 1.0 - float(target))
+            else:
+                margin = (float(target) - similarity) / max(1e-9, float(target))
+            confidence = max(.5, min(1.0, .5 + .5 * margin))
         valid = value is not None
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             valid &= math.isfinite(float(value))
@@ -962,12 +973,15 @@ class ObjectiveRewardEngine:
         source_image = observation.visual_frame or observation.screenshot_path
         visible_anchors = visible_anchors or set()
         baseline_reset_recorded = False
-        def record_baseline_reset(reason: str) -> None:
+        def record_baseline_reset(reason: str, *, preserve_event_indicators: bool = False) -> None:
             nonlocal baseline_reset_recorded
             if baseline_reset_recorded:
                 return
             baseline_reset_recorded = True
             for indicator_id in sorted(set(self._confirmed_measurements) | set(self._pending_values)):
+                indicator = self.indicators.get(indicator_id)
+                if preserve_event_indicators and indicator is not None and indicator.reward_direction == "event_occurrence":
+                    continue
                 previous = self._confirmed_measurements.get(indicator_id)
                 pending = self._pending_values.get(indicator_id)
                 self.last_measurement_diagnostics.append({
@@ -983,13 +997,20 @@ class ObjectiveRewardEngine:
                     "outcome": "baseline_reset",
                     "reason": reason,
                 })
+        def reset_measurement_state(*, preserve_event_indicators: bool = False) -> None:
+            for indicator_id, indicator in self.indicators.items():
+                if preserve_event_indicators and indicator.reward_direction == "event_occurrence":
+                    continue
+                self._confirmed_measurements.pop(indicator_id, None)
+                self._pending_values.pop(indicator_id, None)
+                self._first_changed_measurements.pop(indicator_id, None)
         if self._last_episode_id is not None and observation.episode_id != self._last_episode_id:
             record_baseline_reset("episode_changed")
-            self._confirmed_measurements.clear(); self._pending_values.clear(); self._first_changed_measurements.clear()
+            reset_measurement_state()
             self._lifecycle_epoch += 1
         if self._last_scene_id is not None and scene_id != self._last_scene_id:
             record_baseline_reset("scene_changed")
-            self._confirmed_measurements.clear(); self._pending_values.clear(); self._first_changed_measurements.clear()
+            reset_measurement_state()
             for task in self._pending.values():
                 task.cancel()
             self._pending.clear()
@@ -997,13 +1018,14 @@ class ObjectiveRewardEngine:
         terminal_states = {"failure", "success", "title", "recovery", "recovery_exhausted"}
         if lifecycle_state != self._last_lifecycle_state and (
                 lifecycle_state in terminal_states or self._last_lifecycle_state in terminal_states):
-            record_baseline_reset("lifecycle_epoch_changed")
+            record_baseline_reset("lifecycle_epoch_changed", preserve_event_indicators=True)
             self._lifecycle_epoch += 1
-            self._confirmed_measurements.clear(); self._pending_values.clear(); self._first_changed_measurements.clear()
+            reset_measurement_state(preserve_event_indicators=True)
         if (self._last_lifecycle_state in {"active", "uncertain"} and
                 lifecycle_state in {"failure", "success", "title", "recovery", "recovery_exhausted"}):
-            record_baseline_reset("entered_terminal_or_recovery_lifecycle")
-            self._confirmed_measurements.clear(); self._pending_values.clear()
+            record_baseline_reset("entered_terminal_or_recovery_lifecycle",
+                preserve_event_indicators=True)
+            reset_measurement_state(preserve_event_indicators=True)
         self._last_episode_id = observation.episode_id
         self._last_scene_id = scene_id
         self._last_lifecycle_state = lifecycle_state
@@ -1108,20 +1130,56 @@ class ObjectiveRewardEngine:
             history = self.measurements[measurement.indicator_id]
             history.append(measurement)
             previous = self._confirmed_measurements.get(measurement.indicator_id)
+            first_event_appearance = False
             if previous is None or previous.scene_id != measurement.scene_id or previous.episode_id != measurement.episode_id:
-                self._confirmed_measurements[measurement.indicator_id] = measurement
-                self.last_measurement_diagnostics.append({
-                    "indicator_id": measurement.indicator_id,
-                    "observation_id": measurement.observation_id,
-                    "previous_value": None, "current_value": measurement.value,
-                    "extraction_confidence": measurement.confidence,
-                    "value_tolerance": float(indicator.extraction_parameters.get("value_tolerance", 0.0)),
-                    "confirmation_count": 0,
-                    "confirmation_required": self.confirmation_samples,
-                    "outcome": "baseline_initialized",
-                    "reason": "no_compatible_confirmed_baseline",
-                })
-                continue
+                params = indicator.extraction_parameters
+                expected_event = indicator.target_value
+                appearance_polarity = params.get("event_appearance_polarity",
+                    params.get("event_polarity"))
+                absence_value = params.get("absence_value", False if isinstance(expected_event, bool) else None)
+                first_event_appearance = (
+                    indicator.reward_direction == "event_occurrence" and
+                    expected_event is not None and measurement.value == expected_event and
+                    absence_value != expected_event and
+                    appearance_polarity in {"beneficial", "detrimental"})
+                if first_event_appearance:
+                    # Event indicators are often applicable only in terminal or
+                    # overlay states, so their valid absence baseline is not
+                    # measurable before the first positive observation. Treat
+                    # an explicitly configured first appearance as a transition;
+                    # its attribution is still bounded by the declared delay and
+                    # confirmed physical dispatch evidence below.
+                    first_event_appearance = True
+                    previous = replace(measurement, value=absence_value,
+                        observation_id="", capture_timestamp_uncertain=False)
+                    self._confirmed_measurements[measurement.indicator_id] = previous
+                    self._pending_values[measurement.indicator_id] = (measurement.value, 0)
+                    self._first_changed_measurements[measurement.indicator_id] = measurement
+                    self.last_measurement_diagnostics.append({
+                        "indicator_id": measurement.indicator_id,
+                        "observation_id": measurement.observation_id,
+                        "previous_value": absence_value, "current_value": measurement.value,
+                        "extraction_confidence": measurement.confidence,
+                        "value_tolerance": float(params.get("value_tolerance", 0.0)),
+                        "confirmation_count": 1,
+                        "confirmation_required": self.confirmation_samples,
+                        "outcome": "first_event_appearance",
+                        "reason": "explicit_event_value_seen_without_applicable_absence_baseline",
+                    })
+                else:
+                    self._confirmed_measurements[measurement.indicator_id] = measurement
+                    self.last_measurement_diagnostics.append({
+                        "indicator_id": measurement.indicator_id,
+                        "observation_id": measurement.observation_id,
+                        "previous_value": None, "current_value": measurement.value,
+                        "extraction_confidence": measurement.confidence,
+                        "value_tolerance": float(indicator.extraction_parameters.get("value_tolerance", 0.0)),
+                        "confirmation_count": 0,
+                        "confirmation_required": self.confirmation_samples,
+                        "outcome": "baseline_initialized",
+                        "reason": "no_compatible_confirmed_baseline",
+                    })
+                    continue
             old_value = previous.value
             tolerance = float(indicator.extraction_parameters.get("value_tolerance", 0.0))
             unchanged = (old_value == measurement.value or
@@ -1284,7 +1342,8 @@ class ObjectiveRewardEngine:
                 old_value, measurement.value, classification, reward, confidence,
                 measurement.confidence, indicator.confidence,
                 attribution_confidence, measurement.observation_id,
-                previous.observation_id, measurement.screenshot_path, measurement.scene_id,
+                None if first_event_appearance else previous.observation_id,
+                measurement.screenshot_path, measurement.scene_id,
                 original_context, attributed_execution_ids, candidate_id,
                 parts, f"{indicator.label} changed {old_value!r} -> {measurement.value!r}; {classification}",
                 attributed_dispatch_ids=attributed_dispatch_ids,
@@ -1458,7 +1517,21 @@ class ObjectiveRewardEngine:
                 values = (values,)
             if isinstance(values, (list, tuple, set)):
                 observed.update(str(value) for value in values)
-        return bool(observed.intersection(expected_kinds))
+        if observed.intersection(expected_kinds):
+            return True
+        expected_semantics = {re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+            for value in expected_kinds}
+        action_type = str(action.get("action") or "").casefold()
+        action_keys = [action.get("key")]
+        listed_keys = action.get("keys", ())
+        if isinstance(listed_keys, (list, tuple, set)):
+            action_keys.extend(listed_keys)
+        directional_keys = {str(value).casefold() for value in action_keys if value is not None}
+        if (action_type in {"press_key", "keydown", "key_down", "hold_key", "hold", "set_keys"} and
+                directional_keys.intersection({"arrowup", "arrowdown", "arrowleft", "arrowright"}) and
+                expected_semantics.intersection({"arrow key move", "arrow key movement"})):
+            return True
+        return False
 
     def _applicability_reason(self, indicator: ProgressIndicator, *, scene_id: str | None,
                     lifecycle_state: str | None, objective_ids: set[str] | None,

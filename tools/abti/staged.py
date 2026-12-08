@@ -22,6 +22,9 @@ MAX_ISSUE_WINDOWS = 6
 MAX_ISSUE_WINDOW_EVENTS = 12
 MAX_PRIOR_ASSESSMENTS = 12
 MAX_INVESTIGATION_PROMPT_BYTES = 800_000
+DEFAULT_MODEL_CONTEXT_TOKENS = 65_536
+MAX_INVESTIGATION_INPUT_TOKENS = 16_000
+ISSUE_EVIDENCE_CONTEXT_VERSION = 2
 MIN_INVESTIGATION_TIMEOUT_S = 90
 DEFAULT_ISSUE_TIMEOUT_S = 200
 DEFAULT_TOTAL_INVESTIGATION_BUDGET_S = 1500
@@ -42,6 +45,53 @@ CLASSIFICATION_GUIDANCE = (
     "progression impact, severity and regression risk. Completed investigations must cite exact trace "
     "event or observation IDs and repository-relative source files plus function or line references."
 )
+
+
+def model_input_token_budget(model, *, cache_path=None):
+    """Return a conservative per-investigation input budget for a Codex model.
+
+    Codex publishes model context metadata in its local model cache. Use the
+    selected model's effective context and truncation policy when available;
+    otherwise fall back to a deliberately conservative window. Reserve most of
+    the context for system instructions, reasoning and the structured result.
+    """
+    if cache_path is None:
+        codex_home = Path(os.environ.get('CODEX_HOME', Path.home() / '.codex'))
+        cache_path = codex_home / 'models_cache.json'
+    metadata = {}
+    try:
+        cached = json.loads(Path(cache_path).read_text(encoding='utf-8'))
+        for item in cached.get('models', []):
+            if str(item.get('slug', '')).casefold() == str(model).casefold():
+                metadata = item
+                break
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    window = metadata.get('context_window') or DEFAULT_MODEL_CONTEXT_TOKENS
+    try:
+        window = max(1, int(window))
+    except (TypeError, ValueError):
+        window = DEFAULT_MODEL_CONTEXT_TOKENS
+    try:
+        effective = float(metadata.get('effective_context_window_percent', 85)) / 100
+    except (TypeError, ValueError):
+        effective = 0.85
+    effective = min(1.0, max(0.25, effective))
+    budget = min(MAX_INVESTIGATION_INPUT_TOKENS, int(window * effective * 0.12))
+    policy = metadata.get('truncation_policy') or {}
+    if policy.get('mode') == 'tokens':
+        try:
+            # Leave 20% headroom below the CLI truncation limit.
+            budget = min(budget, int(int(policy['limit']) * 0.8))
+        except (KeyError, TypeError, ValueError):
+            pass
+    return max(1, budget)
+
+
+def estimate_prompt_tokens(prompt):
+    """Conservative tokenizer-independent estimate for preflight budgeting."""
+    size = len(prompt.encode('utf-8'))
+    return (size + 2) // 3
 ISSUE_FIELDS = ('issue_id', 'title', 'category', 'severity', 'functions', 'affected_games',
     'evidence', 'source', 'root_cause', 'roadmap_milestone', 'target_version',
     'blocks_progression', 'needs_investigation', 'investigation_priority', 'investigation_question',
@@ -481,7 +531,66 @@ def _compact_metric(value):
     return value
 
 
-def _issue_evidence_context(data, root, issue):
+def _compact_issue_value(value, *, depth=0):
+    """Bound nested diagnostics without dropping their counts or provenance."""
+    if depth >= 4:
+        if isinstance(value, (dict, list, str)):
+            return {'omitted_type': type(value).__name__, 'item_count': len(value)}
+        return value
+    if isinstance(value, str):
+        return value if len(value) <= 320 else value[:320] + f'… [{len(value)} chars]'
+    if isinstance(value, list):
+        return {'count': len(value), 'samples': [
+            _compact_issue_value(item, depth=depth + 1) for item in value[:3]]}
+    if isinstance(value, dict):
+        keys = list(value)
+        selected = {key: _compact_issue_value(value[key], depth=depth + 1)
+                    for key in keys[:14]}
+        if len(keys) > 14:
+            selected['_omitted_key_count'] = len(keys) - 14
+        return selected
+    return value
+
+
+def _issue_functional_groups(issue):
+    """Infer only the G1-G6 areas directly named by the issue."""
+    text = ' '.join(str(issue.get(key) or '') for key in
+        ('title', 'evidence', 'root_cause', 'investigation_question', 'source')).lower()
+    groups = {f'G{number}' for number in re.findall(r'\bG([1-6])\b', text)}
+    function_groups = {'F1': 'G1', 'F2': 'G2', 'F3': 'G2', 'F4': 'G3',
+        'F5': 'G3', 'F6': 'G3', 'F7': 'G4', 'F8': 'G5', 'F9': 'G6'}
+    groups.update(function_groups[function] for function in issue.get('functions', [])
+                  if function in function_groups)
+    if not groups:
+        if any(term in text for term in ('objective', 'initialization', 'guidance')):
+            groups.add('G1')
+        if any(term in text for term in ('reward', 'indicator', 'progress', 'attribution')):
+            groups.update(('G5', 'G6'))
+        if any(term in text for term in ('lifecycle', 'player identity', 'spatial')):
+            groups.add('G2')
+        if any(term in text for term in ('action', 'macro', 'execution', 'controller')):
+            groups.add('G4')
+    return groups
+
+
+def _compact_decision_window(window):
+    keys = ('game_id', 'episode_id', 'classification', 'reason', 'observation_id',
+            'component', 'screenshot_ref')
+    compact = {key: window.get(key) for key in keys if window.get(key) is not None}
+    pair = window.get('action_screenshot_pair')
+    if isinstance(pair, dict):
+        compact['action_screenshot_pair'] = {key: value for key, value in pair.items()
+            if key in {'pre_action', 'post_action', 'pre_action_ref', 'post_action_ref',
+                       'execution_id', 'trial_id', 'missing_reasons'} and
+               isinstance(value, (str, int, float, bool, type(None)))}
+    events = window.get('events') or []
+    compact['events'] = [_compact_trace_event(event) for event in events[:5]
+                         if isinstance(event, dict)]
+    return compact
+
+
+def _issue_evidence_context(data, root, issue, *, max_trace_events=12,
+                            max_windows=2, include_source_excerpt=True):
     games = [part.strip() for part in re.split(r'[,;]', issue.get('affected_games', '')) if part.strip()]
     if any(item.lower() in {'all', 'all four games'} for item in games):
         games = list((data.get('per_game') or {}).keys())
@@ -490,25 +599,79 @@ def _issue_evidence_context(data, root, issue):
     game_rows = {game: row for game, row in (data.get('per_game') or {}).items()
                  if not wanted or normalize(game) in wanted or
                  any(token in normalize(game) or normalize(game) in token for token in wanted)}
+    groups = _issue_functional_groups(issue)
+    issue_text = ' '.join(str(issue.get(key) or '') for key in
+        ('title', 'evidence', 'investigation_question', 'root_cause'))
+    explicit_check_ids = set(re.findall(r'\b[A-Z]{1,5}-\d{1,3}\b', issue_text))
+    check_groups = (
+        (('F1-', 'E-04', 'E-05'), 'G1'),
+        (('F2-', 'S-'), 'G2'),
+        (('F3-', 'F4-', 'F5-', 'F6-'), 'G3'),
+        (('F7-', 'R-'), 'G4'),
+        (('F8-', 'V82-05', 'V82-06', 'V82-07', 'E-06'), 'G5'),
+        (('F9-', 'V82-08', 'V82-09', 'V82-10'), 'G6'),
+    )
     checks = []
-    terms = set(re.findall(r'[a-z0-9_-]{4,}', (issue.get('title', '') + ' ' + issue.get('investigation_question', '')).lower()))
     for check in data.get('checks', []):
-        text = json.dumps(check, ensure_ascii=False).lower()
-        if check.get('status') in {'FAIL', 'WARNING', 'INSUFFICIENT_EVIDENCE'} and (
-                not wanted or any(game in text for game in wanted) or
-                any(term in text for term in terms)):
-            checks.append(check)
+        ident = str(check.get('check_id') or '')
+        check_group = next((group for prefixes, group in check_groups
+                            if ident.startswith(prefixes)), None)
+        if ((ident in explicit_check_ids or check_group in groups) and
+                check.get('status') in {'FAIL', 'WARNING', 'INSUFFICIENT_EVIDENCE'}):
+            result = {key: check.get(key) for key in
+                ('check_id', 'status', 'severity', 'description', 'explanation', 'evidence')
+                if check.get(key) is not None}
+            if check.get('observed') is not None:
+                result['observed_summary'] = _compact_issue_value(check['observed'])
+            checks.append(result)
+    checks.sort(key=lambda check: (check.get('check_id') not in explicit_check_ids,
+        {'FAIL': 0, 'WARNING': 1, 'INSUFFICIENT_EVIDENCE': 2}.get(check.get('status'), 3),
+        check.get('check_id', '')))
     evidence_text = issue.get('evidence', '') + ' ' + issue.get('source', '')
+    terms = set(re.findall(r'[a-z0-9_-]{4,}',
+        (str(issue.get('title') or '') + ' ' +
+         str(issue.get('investigation_question') or '')).lower()))
+    terms -= {'this', 'that', 'with', 'from', 'which', 'where', 'when', 'does',
+              'each', 'before', 'after', 'current', 'actual', 'using', 'into',
+              'through', 'between', 'their', 'there', 'have', 'were'}
     ids = set(re.findall(r'\b[0-9a-f]{32}\b', evidence_text, flags=re.I))
+    functional = data.get('functional_diagnostics') or {}
+    finding_text = evidence_text.lower()
+    findings = [finding for finding in functional.get('prioritized_findings', [])
+        if (finding.get('finding_id', '').lower() in finding_text or
+            (finding.get('group_id') in groups and
+             (not wanted or normalize(finding.get('game_id', '')) in wanted)))]
+    for finding in findings:
+        ids.update(ref for ref in finding.get('evidence_references', [])
+                   if re.fullmatch(r'[0-9a-f]{32}', str(ref), flags=re.I))
     observation_numbers = {int(value) for value in re.findall(r'(?:observation[_:-])0*(\d+)', evidence_text, flags=re.I)}
     traces, screenshots = [], []
+    trace_event_counts = {}
+    related_event_types = set()
+    if 'G1' in groups:
+        related_event_types.update({'objective.initialized', 'strategy.guidance_influence',
+            'strategy.state_modified', 'objective.updated'})
+    if groups.intersection({'G5', 'G6'}):
+        related_event_types.update({'reward.objective_event', 'learning.objective_reward',
+            'reward.indicator_measurement', 'reward.measurement_skipped',
+            'learning.action_trial', 'input.dispatched', 'action.execution_feedback'})
+    if 'G2' in groups:
+        related_event_types.update({'lifecycle.transition', 'spatial.world_state',
+            'visual.entity_track', 'input.dispatched'})
+    if groups.intersection({'G3', 'G4'}):
+        related_event_types.update({'agent.decision', 'input.dispatched',
+            'action.execution_feedback', 'action.effect_observed', 'learning.action_trial'})
     episode_root = Path(root) / 'episodes'
+    episode_refs = []
     if episode_root.is_dir():
         for episode in sorted(p for p in episode_root.iterdir() if p.is_dir()):
             if wanted and not any(game in normalize(episode.name) or
                                   normalize(episode.name) in game for game in wanted):
                 continue
             path = episode/'trace.jsonl'
+            if path.is_file():
+                episode_refs.append({'episode': episode.name,
+                    'trace': str(path.relative_to(Path(root)))})
             try:
                 # Use the same gzip, multipart and manifest-integrity reader as
                 # deterministic analysis. Import lazily to avoid the module
@@ -519,32 +682,76 @@ def _issue_evidence_context(data, root, issue):
                     traces.append({'episode': episode.name, 'artifact_errors': read_errors[:8]})
             except (OSError, ValueError, json.JSONDecodeError):
                 continue
-            matched = []
-            for index, row in enumerate(rows):
+            screenshot_by_observation = {}
+            for row in rows:
                 payload = row.get('payload') or {}
+                if row.get('event_type') == 'observation.available':
+                    observation_id = payload.get('observation_id')
+                    image_ref = payload.get('screenshot')
+                    if observation_id and isinstance(image_ref, str):
+                        screenshot_by_observation[observation_id] = image_ref
+            matched = []
+            related_counts = {}
+            related_indexes = {}
+            for index, row in enumerate(rows):
                 text = json.dumps(row, ensure_ascii=False).lower()
+                kind = row.get('event_type', 'unknown')
+                if kind in related_event_types:
+                    related_counts[kind] = related_counts.get(kind, 0) + 1
+                    samples = related_indexes.setdefault(kind, [])
+                    if len(samples) < 2:
+                        samples.append(index)
+                    else:
+                        samples[-1] = index
                 if row.get('event_id') in ids:
                     matched.append(index)
                 elif observation_numbers and any(int(n) in observation_numbers for n in
                         re.findall(r'(?:observation[_:-])0*(\d+)', text, flags=re.I)):
                     matched.append(index)
-                elif not (ids or observation_numbers) and (row.get('event_type') in {
+                elif not (ids or observation_numbers) and (kind in {
                         'visual.rejection_detected', 'visual.rejection_unattributed', 'visual.penalty_applied',
                         'lifecycle.transition', 'agent.decision', 'input.dispatched', 'model.response'}
                         and any(term in text for term in terms)):
                     matched.append(index)
-            indices = sorted({i + offset for index in matched for offset in range(-3, 4)
-                              for i in [index] if 0 <= i + offset < len(rows)})
-            for index in indices[:40]:
+            exact_indices = sorted({i + offset for index in matched for offset in range(-1, 2)
+                                    for i in [index] if 0 <= i + offset < len(rows)})
+            preferred_types = ('reward.objective_event', 'learning.objective_reward',
+                'reward.indicator_measurement', 'reward.measurement_skipped',
+                'learning.action_trial', 'input.dispatched', 'action.execution_feedback',
+                'objective.initialized', 'strategy.guidance_influence',
+                'lifecycle.transition', 'spatial.world_state', 'agent.decision')
+            representative_indices = [index for kind in preferred_types
+                for index in related_indexes.get(kind, [])]
+            other_indices = [index for kind, samples in related_indexes.items()
+                             if kind not in preferred_types for index in samples]
+            indices = list(dict.fromkeys(representative_indices + exact_indices + other_indices))
+            seen_event_ids = set()
+            for kind, count in related_counts.items():
+                trace_event_counts[kind] = trace_event_counts.get(kind, 0) + count
+            for index in matched:
+                kind = rows[index].get('event_type', 'unknown')
+                if kind not in related_event_types:
+                    trace_event_counts[kind] = trace_event_counts.get(kind, 0) + 1
+            for index in indices[:max_trace_events]:
+                event_id = rows[index].get('event_id')
+                if event_id and event_id in seen_event_ids:
+                    continue
+                seen_event_ids.add(event_id)
                 traces.append({'episode': episode.name, 'line': index + 1,
                                'event': _compact_trace_event(rows[index])})
                 event = rows[index]
                 evidence_payload = event.get('payload') or {}
+                observation_id = evidence_payload.get('observation_id')
+                if observation_id in screenshot_by_observation:
+                    image_ref = screenshot_by_observation[observation_id]
+                    candidate = Path(root) / image_ref if image_ref.startswith('episodes/') else episode / image_ref
+                    if candidate.is_file():
+                        screenshots.append(str(candidate.relative_to(Path(root))))
                 image_ref = (evidence_payload.get('path') if
                     event.get('event_type') == 'evidence.screenshot_retained' else
                     evidence_payload.get('screenshot'))
                 if isinstance(image_ref, str):
-                    candidate = episode / image_ref
+                    candidate = Path(root) / image_ref if image_ref.startswith('episodes/') else episode / image_ref
                     if candidate.is_file() and candidate.suffix.lower() in {'.png', '.jpg', '.jpeg'}:
                         screenshots.append(str(candidate.relative_to(Path(root))))
             for number in observation_numbers:
@@ -565,27 +772,56 @@ def _issue_evidence_context(data, root, issue):
             content = path.read_text(encoding='utf-8')
         except OSError:
             continue
-        funcs = re.findall(r'\b([A-Za-z_]\w*)\s*\(', issue.get('source', ''))
+        source_text = issue.get('source', '')
+        funcs = re.findall(r'::([A-Za-z_]\w*)', source_text)
+        funcs.extend(re.findall(chr(96) + r'([A-Za-z_]\w*)' + chr(96), source_text))
         lines = content.splitlines()
         selected = set()
-        for line_no, line in enumerate(lines):
-            if any(re.search(rf'\b(?:def|class)\s+{re.escape(func)}\b', line) for func in funcs):
-                selected.update(range(max(0, line_no-2), min(len(lines), line_no+80)))
-        if not selected:
-            selected.update(range(min(100, len(lines))))
-        source_context.append({'path': name, 'excerpt': '\n'.join(f'{i+1}: {lines[i]}' for i in sorted(selected)[:100])})
+        matched_functions = []
+        for func in funcs:
+            definition = next((line_no for line_no, line in enumerate(lines)
+                if re.search(rf'\b(?:async\s+)?def\s+{re.escape(func)}\b', line)), None)
+            if definition is not None:
+                matched_functions.append(func)
+                if include_source_excerpt:
+                    selected.update(range(definition, min(len(lines), definition + 18)))
+        reference = {'path': name, 'functions': matched_functions}
+        if include_source_excerpt and selected:
+            reference['excerpt'] = chr(10).join(
+                f'{i+1}: {lines[i]}' for i in sorted(selected)[:36])
+        source_context.append(reference)
     windows = [window for window in data.get('component_trace_windows', [])
         if not wanted or normalize(window.get('game_id', '')) in wanted or
         any(normalize(game) in normalize(window.get('game_id', '')) for game in games)]
+    if groups and not groups.intersection({'G2', 'G3', 'G4'}):
+        windows = []
     windows.sort(key=lambda row: (not bool(row.get('screenshot_ref')),
         row.get('classification') not in {'erroneous', 'ineffective'},
         row.get('game_id', ''), row.get('observation_id', '')))
-    return {'per_game_metrics': game_rows, 'relevant_checks': checks[:20],
-            'trace_events': traces[:60], 'screenshots': sorted(set(screenshots))[:20],
-            'component_decision_windows': [{**window,
-                'events': (window.get('events') or [])[:MAX_ISSUE_WINDOW_EVENTS]}
-                for window in windows[:MAX_ISSUE_WINDOWS]],
-            'source_excerpt': source_context}
+    compact_groups = _compact_functional_classification({'per_game': game_rows})
+    compact_findings = [{key: _compact_issue_value(finding.get(key)) for key in
+        ('finding_id', 'group_id', 'game_id', 'status', 'priority', 'frequency',
+         'root_cause_key', 'evidence_references', 'recommended_action') if key in finding}
+        for finding in findings[:4]]
+    artifact_refs = [
+        {'kind': 'deterministic_analysis', 'path': 'abti/deterministic-evidence.json'},
+        {'kind': 'analysis', 'path': 'abti/analysis.json'},
+        {'kind': 'episode_traces', 'items': episode_refs[:8]},
+        {'kind': 'screenshots', 'paths': sorted(set(screenshots))[:12]},
+        {'kind': 'source_files', 'items': source_context},
+    ]
+    return {'functional_groups': sorted(groups),
+            'per_game_metrics': compact_groups,
+            'functional_findings': compact_findings,
+            'relevant_checks': checks[:8],
+            'trace_event_summary': [{'event_type': kind, 'matched_count': count}
+                for kind, count in sorted(trace_event_counts.items())],
+            'trace_events': traces[:max_trace_events],
+            'screenshots': sorted(set(screenshots))[:12],
+            'component_decision_windows': [_compact_decision_window(window)
+                for window in windows[:max_windows]],
+            'source_references': source_context,
+            'artifact_references': artifact_refs}
 
 
 def _classification_decision_windows(data, limit=12):
@@ -919,7 +1155,9 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=720,
         prior_result = load(file)
         source_paths = re.findall(r'(?:harnesses|gca|env|tools)/[A-Za-z0-9_./-]+\.py', issue['source'])
         relevant_sources = {name: file_digest(ROOT/name) for name in sorted(set(source_paths))}
+        context_budget_tokens = model_input_token_budget(model)
         issue_key = digest([issue, evidence_hash, model, reasoning,
+                            ISSUE_EVIDENCE_CONTEXT_VERSION, context_budget_tokens,
                             relevant_sources if relevant_sources else source_hash])
         cached = (prior_result if previous_item.get('fingerprint') == issue_key and
                   previous_item.get('status') in {'complete', 'incomplete'} else None)
@@ -956,17 +1194,61 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=720,
             item['attempt_history'].append({key: previous_item.get(key) for key in
                 ('status', 'duration_s', 'attempts', 'error', 'context_bytes')})
         issue_context = _issue_evidence_context(stable_data, root, issue)
-        prompt = ('Investigate this one issue read-only. Inspect only directly relevant trace intervals, '
-                  'screenshots and implementation. Do not modify files or run gameplay. Resolve exactly the '
-                  'investigation_question; avoid re-summarizing unrelated benchmark statistics. Report evidence, '
-                  'root cause confidence, concrete correction and measurable acceptance. Retain useful partial '
-                  'results. From the supplied component_decision_windows, return at most 24 semantic decision_assessments only where screenshot and trace evidence supports a judgment. For CPU/tactical decisions inspect the exact pre_action and post_action images in action_screenshot_pair; report visual_appropriateness and visual_evidence_basis separately from causal outcome. If either image is absent, mark appropriateness unclear. Cite exact event IDs, observation IDs and screenshot paths from supplied artifacts. A failed result is not automatically an erroneous decision; score deltas alone are association, not causality. Use inconclusive when evidence is insufficient and state causal_status as demonstrated, associated or unresolved. Do not claim evidence you did not inspect. '
-                  f'Mark incomplete if confirmation is unavailable. Current benchmark version: {current_version or "unavailable"}. For a DEFECT, updated_classification.target_version may use that exact version for a current corrective patch; roadmap_milestone must be an authoritative roadmap label. Return updated_classification as a structured object with category, severity, functions, roadmap_milestone, target_version, blocks_progression and justification; use Unresolved when no supported association exists. A proposal never changes the persistent register.\n' + json.dumps({'issue': issue,
-                  'artifact_root': str(root), 'reference_roots': [str(p) for p in references],
-                  'prior_investigation': _compact_prior_investigation(prior_result),
-                  'register_evidence': _registered_issue_excerpt(docs.get('docs/abti-issues.md', ''), ident),
-                  'issue_evidence': issue_context}, ensure_ascii=False))
-        if len(prompt.encode('utf-8')) > MAX_INVESTIGATION_PROMPT_BYTES:
+        prompt_header = (
+            'Investigate this one issue read-only. Use the compact evidence index below first. '
+            'Resolve exactly the investigation_question; do not summarize unrelated benchmark metrics. '
+            'Inspect additional evidence only by retrieving the referenced trace line, screenshot or source '
+            'file from artifact_root. Never load or reproduce a full trace, bulk screenshot payload or '
+            'repetitive event list. The complete deterministic evidence and JSONL traces remain authoritative. '
+            'Do not modify files or run gameplay. Report trace IDs, observation IDs, screenshot paths, source '
+            'functions, confirmed root cause or uncertainty, a concrete correction, regression test and '
+            'measurable acceptance criteria. Retain useful partial results. Assess semantic decisions only '
+            'when exact pre/post screenshot and trace evidence supports it; distinguish decision quality from '
+            'causal outcome and do not infer causality from score changes. '
+            f'Current benchmark version: {current_version or "unavailable"}. For a DEFECT, '
+            'updated_classification.target_version may use that exact version for a current corrective patch; '
+            'roadmap_milestone must be an authoritative roadmap label. Return updated_classification as a '
+            'structured object with category, severity, functions, roadmap_milestone, target_version, '
+            'blocks_progression and justification; use Unresolved when unsupported. A proposal never changes '
+            'the persistent register.\n')
+
+        def make_prompt(context):
+            payload = {'issue': issue, 'artifact_root': str(root),
+                'reference_roots': [str(p) for p in references],
+                'prior_investigation': _compact_prior_investigation(prior_result),
+                'register_evidence': _registered_issue_excerpt(
+                    docs.get('docs/abti-issues.md', ''), ident),
+                'issue_evidence': context}
+            return prompt_header + json.dumps(payload, ensure_ascii=False)
+
+        prompt = make_prompt(issue_context)
+        # A first compact pass retains exact trace references and screenshots.
+        # If the selected model's token budget is smaller, trim optional samples
+        # before deferring; the artifact index always remains for on-demand reads.
+        if estimate_prompt_tokens(prompt) > context_budget_tokens:
+            issue_context['trace_events'] = issue_context.get('trace_events', [])[:6]
+            issue_context['component_decision_windows'] = issue_context.get(
+                'component_decision_windows', [])[:1]
+            issue_context['relevant_checks'] = issue_context.get('relevant_checks', [])[:4]
+            issue_context['functional_findings'] = issue_context.get(
+                'functional_findings', [])[:2]
+            for source_ref in issue_context.get('source_references', []):
+                source_ref.pop('excerpt', None)
+            for artifact_ref in issue_context.get('artifact_references', []):
+                if artifact_ref.get('kind') == 'source_files':
+                    artifact_ref['items'] = issue_context.get('source_references', [])
+            prompt = make_prompt(issue_context)
+        if estimate_prompt_tokens(prompt) > context_budget_tokens:
+            issue_context['trace_events'] = issue_context.get('trace_events', [])[:3]
+            issue_context['component_decision_windows'] = []
+            issue_context['relevant_checks'] = issue_context.get('relevant_checks', [])[:2]
+            issue_context['per_game_metrics'] = {}
+            prompt = make_prompt(issue_context)
+        estimated_tokens = estimate_prompt_tokens(prompt)
+        item.update({'context_budget_tokens': context_budget_tokens,
+            'estimated_prompt_tokens': estimated_tokens})
+        if (estimated_tokens > context_budget_tokens or
+                len(prompt.encode('utf-8')) > MAX_INVESTIGATION_PROMPT_BYTES):
             item.update({'status': 'deferred', 'context_bytes': len(prompt.encode('utf-8')),
                 'deferred_reason': 'context_budget'})
             manifest['investigations'][ident] = item
