@@ -310,6 +310,8 @@ The [functional architecture](../gca-architecture.md#functional-diagnostic-group
 
 Availability describes instrumentation, not guaranteed valid evidence in every episode. Add collection only for essential gaps. Use existing identifiers to connect objective, state, behaviour, execution, progress and learning; preserve uncertainty when attribution cannot be established.
 
+Each episode's G1–G6 summary classifies functional effectiveness as **Effective**, **Degraded**, **Ineffective**, **Blocked**, or **Unproven**, with a concise evidence-based justification. A blocked group names upstream functional dependencies. These labels describe the available functional evidence, not a normalized-score claim or causal attribution. The chronological view aggregates short, minor positional changes while retaining significant transitions and references to contributing trace events.
+
 ### Reporting integration
 
 | Existing report | Functional view |

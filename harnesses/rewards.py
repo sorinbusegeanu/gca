@@ -474,19 +474,21 @@ def _ocr_value(crop: Image.Image, parameters: dict[str, Any] | None = None) -> t
             cutoff = max(0, min(255, int(params["threshold"])))
             prepared = Image.eval(prepared, lambda value: 255 if value >= cutoff else 0)
         result = subprocess.run([executable, "stdin", "stdout", "--psm",
-                                 str(int(params.get("psm", 7))), "tsv", "-c",
-                                 "tessedit_char_whitelist=0123456789.,/%-"],
+                                 str(int(params.get("psm", 7))), "-c",
+                                 "tessedit_create_tsv=1"],
                                 input=_image_bytes(prepared), capture_output=True, timeout=.45, check=False)
         rows = result.stdout.decode("utf-8", errors="replace").splitlines()
         tokens, confidence_values = [], []
         for row in rows[1:]:
             fields = row.split("\t")
-            if len(fields) >= 11 and fields[10].strip():
+            # Tesseract emits page/block/paragraph/line rows with confidence
+            # -1 and blank text. Only word rows should affect OCR confidence.
+            if len(fields) >= 12 and fields[11].strip() and fields[10].strip():
                 try:
                     confidence_values.append(max(0.0, min(1.0, float(fields[10]) / 100.0)))
                 except ValueError:
                     continue
-                tokens.append(fields[11].strip() if len(fields) > 11 else "")
+                tokens.append(fields[11].strip())
         text = "".join(tokens).replace(",", "").replace(" ", "")
         numeric_format = (parameters or {}).get("numeric_format", "auto")
         if numeric_format == "ratio":

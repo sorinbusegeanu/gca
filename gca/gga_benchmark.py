@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.16"
+DEFAULT_CURRENT_VERSION = "V10.2.17"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -709,6 +709,11 @@ _VERSION_EXECUTION_PROFILES["V10.2.16"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.15"],
     "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.15"]["capabilities"]),
     "profile_description": "V10.2.16 preserves official physical dispatch IDs through OCR rejection attribution and action-selection telemetry",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.17"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.16"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.16"]["capabilities"]),
+    "profile_description": "V10.2.17 fixes numeric objective OCR TSV output so objective progress measurements can feed reward attribution and CPU learning",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

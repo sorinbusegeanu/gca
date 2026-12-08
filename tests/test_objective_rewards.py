@@ -676,3 +676,30 @@ def test_numeric_ocr_parses_ratio_and_respects_configured_format(monkeypatch):
                                             {"numeric_format": "ratio"})
     assert value == .6
     assert confidence == .9
+
+
+def test_numeric_ocr_explicitly_requests_tsv_output(monkeypatch):
+    import harnesses.rewards as rewards
+
+    monkeypatch.setattr(rewards.shutil, "which", lambda _: "/usr/bin/tesseract")
+    rows = [
+        "1\t1\t0\t0\t0\t0\t0\t0\t32\t16\t-1\t",
+        "2\t1\t1\t0\t0\t0\t0\t0\t32\t16\t-1\t",
+        "3\t1\t1\t1\t0\t0\t0\t0\t32\t16\t-1\t",
+        "4\t1\t1\t1\t1\t0\t0\t0\t32\t16\t-1\t",
+        "5\t1\t1\t1\t1\t1\t0\t0\t10\t10\t90\t7",
+    ]
+    tsv = ("level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n" + "\n".join(rows))
+    captured = {}
+
+    def run(command, **kwargs):
+        captured["command"] = command
+        return SimpleNamespace(stdout=tsv.encode(), returncode=0)
+
+    monkeypatch.setattr(rewards.subprocess, "run", run)
+    value, confidence = rewards._ocr_value(Image.new("RGB", (32, 16), "white"))
+
+    assert "tessedit_create_tsv=1" in captured["command"]
+    assert not any("tessedit_char_whitelist" in str(arg) for arg in captured["command"])
+    assert value == 7
+    assert confidence == .9

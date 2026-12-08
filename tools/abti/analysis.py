@@ -1462,6 +1462,117 @@ def _functional_score_rationale(candidate: dict[str, Any] | None) -> str | None:
         f"{name}={float(value):.4g}" for name, value in nonzero[:4])
 
 
+def _functional_effectiveness(group_id: str, group: dict[str, Any],
+                              groups: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Classify functional effectiveness from direct evidence, retaining uncertainty."""
+    dependencies: list[str] = []
+    if group_id == "G1":
+        if group.get("objective_status") == "validated":
+            classification = "Effective"
+            reason = "A validated objective was recorded."
+            if (group.get("initialization_latency_s") is not None and
+                    group["initialization_latency_s"] >= 15):
+                classification, reason = "Degraded", "The objective was validated, but initialization was delayed."
+        elif group.get("objective_status") == "provisional":
+            classification, reason = "Degraded", "Only a provisional objective was recorded; validation is missing."
+        else:
+            classification, reason = "Unproven", "No objective evidence was recorded."
+    elif group_id == "G2":
+        snapshots = int(group.get("spatial_snapshot_count") or 0)
+        player = group.get("player_identity") or {}
+        lifecycle_uncertain = group.get("uncertain_lifecycle_time_fraction")
+        if not snapshots and not group.get("lifecycle_state_counts") and not group.get("relevant_entities"):
+            classification, reason = "Unproven", "No lifecycle, spatial, or entity-state evidence was recorded."
+        elif snapshots and not player.get("track_id") and not group.get("relevant_entities"):
+            classification, reason = "Ineffective", "Spatial snapshots were recorded without identifying the player or relevant entities."
+        elif (not player.get("track_id") or player.get("position") is None or
+                not group.get("lifecycle_state_counts") or
+                (isinstance(lifecycle_uncertain, (int, float)) and lifecycle_uncertain >= .5) or
+                not group.get("relevant_entities")):
+            classification, reason = "Degraded", "State evidence exists, but player, entity, position, or lifecycle coverage has a material gap."
+        else:
+            classification, reason = "Effective", "Player position, relevant entities, and lifecycle state were available."
+    elif group_id == "G3":
+        behaviours = group.get("behaviour_transitions") or []
+        visual = [str(row.get("visual_appropriateness") or "unclear").lower() for row in behaviours]
+        assessed = [value for value in visual if value not in {"", "unclear", "unknown", "not_assessed"}]
+        inappropriate = sum(value in {"inappropriate", "incorrect", "poor"} for value in assessed)
+        appropriate = sum(value in {"appropriate", "correct", "good"} for value in assessed)
+        if inappropriate and not appropriate:
+            classification, reason = "Ineffective", f"All {inappropriate} independently assessed behaviour selection(s) were inappropriate."
+        elif inappropriate or (behaviours and not assessed):
+            classification = "Degraded" if inappropriate else "Unproven"
+            reason = (f"{inappropriate} of {len(assessed)} assessed behaviour selection(s) were inappropriate."
+                if inappropriate else f"{len(behaviours)} behaviour selection(s) were recorded without independent visual assessment.")
+        elif appropriate:
+            if appropriate < len(behaviours):
+                classification, reason = "Degraded", f"{appropriate} assessed behaviour selection(s) were appropriate, but {len(behaviours) - appropriate} selection(s) lack independent assessment."
+            else:
+                classification, reason = "Effective", f"All {appropriate} independently assessed behaviour selection(s) were appropriate."
+        else:
+            classification, reason = "Unproven", "No selected behaviour with an independent appropriateness assessment was recorded."
+    elif group_id == "G4":
+        dispatched = int(group.get("confirmed_physical_actions") or 0)
+        failures = int(group.get("execution_failure_count") or 0)
+        problems = group.get("execution_problems") or []
+        if dispatched and not failures and not problems:
+            classification, reason = "Effective", f"{dispatched} physical action(s) were confirmed without recorded execution failures."
+        elif dispatched and failures:
+            classification, reason = "Degraded", f"{dispatched} physical action(s) were confirmed alongside {failures} execution failure(s)."
+        elif failures or problems:
+            if dispatched:
+                classification, reason = "Degraded", f"{dispatched} physical action(s) were confirmed, but {failures} execution failure(s) or runtime interruption(s) were also recorded."
+            else:
+                classification, reason = "Ineffective", f"Execution failures or runtime interruptions were recorded and no physical action was confirmed ({failures} execution failure(s))."
+        elif (groups.get("G3", {}).get("behaviour_transitions") and not dispatched):
+            classification, reason = "Ineffective", "Behaviours were selected, but no physical input was confirmed."
+            dependencies = ["G3"]
+        else:
+            classification, reason = "Unproven", "No physical execution outcome was recorded."
+    elif group_id == "G5":
+        attempts = int(group.get("indicator_measurement_count") or 0)
+        pipeline = group.get("objective_reward_pipeline") or {}
+        attempts += int(pipeline.get("measurement_skips") or 0)
+        valid = int(group.get("valid_measurements") or 0)
+        attributed = int(group.get("attributed_objective_rewards") or 0)
+        if attributed and valid:
+            classification, reason = "Effective", f"{attributed} objective reward(s) were attributed with {valid} valid indicator measurement(s)."
+        elif attempts and not valid:
+            classification, reason = "Ineffective", f"{attempts} indicator measurement attempt(s) produced no valid measurement."
+        elif valid:
+            classification, reason = "Degraded", f"{valid} valid indicator measurement(s) were recorded without an attributed objective reward."
+        else:
+            if not groups.get("G1", {}).get("initial_objective"):
+                dependencies.append("G1")
+            g2 = groups.get("G2", {})
+            if not g2.get("spatial_snapshot_count") and not g2.get("relevant_entities"):
+                dependencies.append("G2")
+            if dependencies:
+                classification = "Blocked"
+                reason = "Objective progress could not be assessed because prerequisite objective or game-state evidence is missing."
+            else:
+                classification, reason = "Unproven", "No objective progress measurement or attributed reward was recorded."
+    else:  # G6
+        updates = int(group.get("learning_updates") or 0)
+        applied_objective = int(group.get("objective_learning_updates") or 0)
+        adaptations = group.get("behavioural_adaptations") or []
+        changed = sum(bool(row.get("behaviour_changed")) for row in adaptations)
+        if changed:
+            classification, reason = "Effective", f"Learning was followed by {changed} observed behaviour change(s); causality remains unproven."
+        elif updates or applied_objective:
+            classification, reason = "Degraded", f"{updates + applied_objective} learning update(s) were recorded without a subsequent behaviour change."
+        elif group.get("objective_learning_enabled"):
+            classification, reason = "Ineffective", "Objective learning was enabled, but no objective learning update was applied."
+            if groups.get("G5", {}).get("effectiveness", {}).get("classification") in {"Ineffective", "Blocked"}:
+                dependencies = ["G5"]
+        elif group.get("learning_event_counts"):
+            classification, reason = "Degraded", "Learning events were recorded, but no applied update or resulting decision change was established."
+        else:
+            classification, reason = "Unproven", "No learning update or resulting decision change was recorded."
+    return {"classification": classification, "justification": reason,
+        "upstream_dependencies": dependencies}
+
+
 def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], *,
                             component_trace_windows: list[dict[str, Any]],
                             objective_reward_pipeline: dict[str, dict[str, Any]],
@@ -2452,18 +2563,54 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
         for group_id in ("G1", "G2", "G3", "G4", "G5", "G6"):
             groups[group_id]["finding_ids"] = [finding["finding_id"] for finding in findings
                 if finding["group_id"] == group_id]
+        for group_id in ("G1", "G2", "G3", "G4", "G5", "G6"):
+            groups[group_id]["effectiveness"] = _functional_effectiveness(
+                group_id, groups[group_id], groups)
 
-    # Keep distinct episode clocks separate and aggregate only repeated
-    # decision/dispatch samples. Objective changes, progress, failures and
-    # learning events are preserved throughout the episode.
+    # Keep distinct episode clocks separate and aggregate repeated
+    # decision/dispatch samples and short positional jitter. Objective changes,
+    # material state transitions, progress, failures and learning stay visible.
     timeline.sort(key=lambda row: (row.get("game_id", ""), row.get("episode_id", ""),
         row.get("elapsed_s") is None, float(row.get("elapsed_s") or 0),
         int(row.get("sequence") or 0)))
     aggregated_timeline = []
     last_repetition: dict[tuple[str, str], tuple[str, int]] = {}
+
+    def minor_state_signature(row):
+        """Identify frequent positional jitter while excluding meaningful state changes."""
+        kind = row.get("event_type")
+        details = row.get("details") or {}
+        if kind == "visual.entity_track":
+            changed = set(details.get("changed_fields") or [])
+            position = details.get("position")
+            if (changed and changed <= {"position"} and isinstance(position, (list, tuple))
+                    and len(position) >= 2 and details.get("state") in {"tracked", "moved"}):
+                return {"track_id": details.get("track_id"), "role": details.get("role"),
+                    "state": "moving", "position": list(position[:2])}
+        if kind == "spatial.world_state":
+            if row.get("details", {}).get("scene_changed"):
+                return None
+            position = details.get("player_position")
+            if (details.get("player_track_id") and isinstance(position, (list, tuple))
+                    and len(position) >= 2):
+                return {"track_id": details.get("player_track_id"),
+                    "identity_confidence": details.get("player_identity_confidence"),
+                    "entity_count": details.get("entity_count"),
+                    "entities": details.get("entities"),
+                    "position": list(position[:2])}
+        return None
+
     def repetitive_signature(row):
         kind = row.get("event_type")
         details = row.get("details") or {}
+        minor = minor_state_signature(row)
+        if minor is not None:
+            stable = {key: value for key, value in minor.items() if key not in {"position", "entities"}}
+            entities = minor.get("entities")
+            if isinstance(entities, (list, tuple)):
+                stable["entities"] = [list(entity[:3]) if isinstance(entity, (list, tuple)) else entity
+                    for entity in entities]
+            return json.dumps({"minor_state": stable}, sort_keys=True, ensure_ascii=False, default=str)
         if kind == "cpu.action_selection":
             fields = ("action", "intended_effect", "selection_rationale", "strongest_alternative", "decision_source")
         elif kind == "agent.decision":
@@ -2500,24 +2647,63 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
     for row in timeline:
         kind = row.get("event_type")
         episode_id = str(row.get("episode_id") or "")
+        minor = minor_state_signature(row)
         key = (episode_id, str(kind))
         signature = repetitive_signature(row)
         if signature is None:
             aggregated_timeline.append(row)
             continue
         previous = last_repetition.get(key)
-        if signature is not None and previous and previous[0] == signature:
+        can_merge = bool(previous and previous[0] == signature)
+        if can_merge and minor is not None:
+            existing = aggregated_timeline[previous[1]]
+            prior_minor = minor_state_signature(existing)
+            first_position = (prior_minor or {}).get("position")
+            current_position = minor.get("position")
+            within_window = (isinstance(row.get("elapsed_s"), (int, float)) and
+                isinstance(existing.get("last_elapsed_s", existing.get("elapsed_s")), (int, float)) and
+                row["elapsed_s"] - existing.get("last_elapsed_s", existing.get("elapsed_s")) <= 2.0)
+            within_drift = (first_position is not None and current_position is not None and
+                sum((float(first_position[index]) - float(current_position[index])) ** 2
+                    for index in range(2)) <= 48 ** 2)
+            if within_drift and minor is not None:
+                first_entities = (prior_minor or {}).get("entities") or []
+                current_entities = minor.get("entities") or []
+                first_by_id = {str(entity[0]): entity[3] for entity in first_entities
+                    if isinstance(entity, (list, tuple)) and len(entity) >= 4}
+                current_by_id = {str(entity[0]): entity[3] for entity in current_entities
+                    if isinstance(entity, (list, tuple)) and len(entity) >= 4}
+                if set(first_by_id) != set(current_by_id):
+                    within_drift = False
+                else:
+                    for track_id in first_by_id:
+                        left, right = first_by_id[track_id], current_by_id[track_id]
+                        if left is not None and right is not None and sum(
+                                (float(left[index]) - float(right[index])) ** 2
+                                for index in range(2)) > 48 ** 2:
+                            within_drift = False
+                            break
+            can_merge = within_window and within_drift
+        if can_merge:
             existing = aggregated_timeline[previous[1]]
             existing["repeat_count"] = int(existing.get("repeat_count", 1)) + 1
             existing["last_elapsed_s"] = row.get("elapsed_s")
             existing["last_correlations"] = row.get("correlations")
             existing["last_event_id"] = (row.get("event_ids") or [None])[-1]
+            existing["last_sequence"] = row.get("sequence")
+            evidence_refs = existing.setdefault("evidence_event_ids", list(existing.get("event_ids") or []))
+            evidence_refs.extend(row.get("evidence_event_ids") or row.get("event_ids") or [])
+            existing["evidence_event_ids"] = list(dict.fromkeys(evidence_refs))
+            if minor is not None:
+                existing["details"]["minor_state_last_position"] = minor.get("position")
             last_ref = existing.get("last_event_id")
             if last_ref and last_ref not in existing["event_ids"]:
                 existing["event_ids"] = list(dict.fromkeys(
                     [*existing["event_ids"][:1], last_ref]))
             continue
         row["repeat_count"] = 1
+        row["first_sequence"] = row.get("sequence")
+        row["last_sequence"] = row.get("sequence")
         index = len(aggregated_timeline)
         aggregated_timeline.append(row)
         if signature is not None:
@@ -2646,7 +2832,7 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
 def _functional_summary_report(data: dict[str, Any]) -> str:
     functional = data.get("functional_diagnostics") or {}
     lines = ["## Functional diagnostics (G1-G6)", "",
-        "Compact trace-backed view. `Observed` is not a causal score claim; expected impact tiers are qualitative and require matched gameplay validation.", ""]
+        "Compact trace-backed view. Effectiveness reflects available trace evidence; temporal association is not causal proof, and expected impact tiers require matched gameplay validation.", ""]
     score = (data.get("benchmark") or {}).get("aggregate_score")
     coverage = (data.get("benchmark") or {}).get("scoring_coverage")
     lines.append(f"Aggregate normalized score: {score if score is not None else 'N/A'}; coverage: {coverage if coverage is not None else 'N/A'}.")
@@ -2659,8 +2845,14 @@ def _functional_summary_report(data: dict[str, Any]) -> str:
                 for group_id, definition in FUNCTIONAL_GROUP_DEFINITIONS.items():
                     group = episode.get("groups", {}).get(group_id, {})
                     weak = [finding for finding in episode_findings if finding.get("group_id") == group_id]
-                    status = "observed" if group.get("event_count") else "not observed"
+                    effectiveness = group.get("effectiveness") or {
+                        "classification": "Unproven", "justification": "No effectiveness assessment was recorded.",
+                        "upstream_dependencies": []}
+                    status = effectiveness["classification"]
                     result = _functional_group_compact(group_id, group)
+                    result += f" Justification: {effectiveness['justification']}"
+                    if effectiveness.get("upstream_dependencies"):
+                        result += " Upstream dependencies: " + ", ".join(effectiveness["upstream_dependencies"]) + "."
                     failures = group.get("context_management_failures") or []
                     if failures:
                         result += f"; context recovery failed {len(failures)} time(s)"
@@ -2674,8 +2866,14 @@ def _functional_summary_report(data: dict[str, Any]) -> str:
             for group_id, definition in FUNCTIONAL_GROUP_DEFINITIONS.items():
                 group = row.get("groups", {}).get(group_id, {})
                 weak = [finding for finding in row.get("findings", []) if finding.get("group_id") == group_id]
-                status = "observed" if group.get("event_count") else "not observed"
+                effectiveness = group.get("effectiveness") or {
+                    "classification": "Unproven", "justification": "No effectiveness assessment was recorded.",
+                    "upstream_dependencies": []}
+                status = effectiveness["classification"]
                 result = _functional_group_compact(group_id, group)
+                result += f" Justification: {effectiveness['justification']}"
+                if effectiveness.get("upstream_dependencies"):
+                    result += " Upstream dependencies: " + ", ".join(effectiveness["upstream_dependencies"]) + "."
                 failures = group.get("context_management_failures") or []
                 if failures:
                     result += f"; context recovery failed {len(failures)} time(s)"
@@ -2796,7 +2994,10 @@ def _functional_timeline_report(functional: dict[str, Any]) -> str:
         for row in rows:
             timestamp = f"{row['elapsed_s']:.2f}s" if isinstance(row.get("elapsed_s"), (int, float)) else "time N/A"
             groups = "/".join(row.get("group_ids", [])) or "G?"
-            refs = ", ".join(row.get("event_ids", [])[:3])
+            evidence_refs = row.get("evidence_event_ids") or row.get("event_ids", [])
+            refs = ", ".join(evidence_refs[:3])
+            if len(evidence_refs) > 3:
+                refs += f", +{len(evidence_refs) - 3} trace refs"
             obs = row.get("correlations", {}).get("observation_id")
             details = row.get("details") or {}
             suffix = f"; obs={obs}" if obs else ""
@@ -3425,7 +3626,7 @@ Use the repository root as the working directory. Read the artifact directory an
 
 Status rules: `complete` only when all listed games and required evidence classes were inspected and you can cite existing artifact files/events for findings; `limited` when some direct inspection occurred but evidence coverage is incomplete; `failed` when you cannot meaningfully inspect the source/artifacts. List exactly which games you inspected and the evidence limitations. Return an evidence_references entry for each game, using an absolute artifact_path, an actual event_id when citing a JSONL event, and a brief evidence description. Do not claim a file/event was inspected unless you read it.
 
-Interpret benchmark validity and references consistently: trust `configuration_validity` and each deterministic reference `compatible` field. A valid configuration compared with a compatible reference is a controlled comparison; an incompatible reference is contextual only. Preserve scores as recorded. F1-F9 guide investigation, but prioritize observed defects and gameplay impact. Evaluate every failed or warning check and every material per-game regression. Map each to unique issue IDs or explain why it needs no issue. Consolidate duplicate causes and preserve all supporting evidence. Read roadmap_sources before classifying issues. Use DEFECT for incorrect existing behavior, CAPABILITY_GAP for ineffective existing behavior, ROADMAP for work requiring a future milestone, OPTIMIZATION for potential efficiency improvements, and INVESTIGATION for unresolved causes. Learned rejection recognition belongs to V8.1; comprehensive mechanics discovery belongs to V9. Identify affected F1–F9 capabilities, related implementation and milestone, recommended target version and whether the issue blocks progression. Reuse registered issue IDs for recurring causes and group overlapping evidence under one ID. Propose new stable IDs only for distinct issues. Treat returned issues as proposed register updates; never edit the issue register or mark a fix benchmark-validated without a new qualifying result. For each issue, put the supporting artifact path and exact event IDs, observation IDs, or timestamps directly in its evidence field. In acceptance, specify what to run, what to measure, and the threshold or expected result. For a hypothesis, define what evidence would justify an implementation change. Preserve the concrete code change and regression test in their own fields. Return structured status, inspected_games, evidence_limitations, failure_reason, evidence_references, trace_analysis, improvements and quality_notes."""
+Interpret benchmark validity and references consistently: trust `configuration_validity` and each deterministic reference `compatible` field. A valid configuration compared with a compatible reference is a controlled comparison; an incompatible reference is contextual only. Preserve scores as recorded. F1-F9 guide investigation, but prioritize observed defects and gameplay impact. Evaluate every failed or warning check and every material per-game regression. Map each to unique issue IDs or explain why it needs no issue. Consolidate duplicate causes and preserve all supporting evidence. Read roadmap_sources before classifying issues. Use DEFECT for incorrect behavior in an implemented capability and CAPABILITY_GAP for an enabled, implemented capability that performs ineffectively; classify both as current-version corrections regardless of an associated future milestone or target_version. Reserve ROADMAP for a genuinely unimplemented capability that requires future work. Use OPTIMIZATION for potential efficiency improvements and INVESTIGATION for unresolved causes. Learned rejection recognition belongs to V8.1; comprehensive mechanics discovery belongs to V9. Identify affected F1–F9 capabilities, related implementation and milestone, recommended target version and whether the issue blocks progression. Reuse registered issue IDs for recurring causes and group overlapping evidence under one ID. Propose new stable IDs only for distinct issues. Treat returned issues as proposed register updates; never edit the issue register or mark a fix benchmark-validated without a new qualifying result. For each issue, put the supporting artifact path and exact event IDs, observation IDs, or timestamps directly in its evidence field. In acceptance, specify what to run, what to measure, and the threshold or expected result. For a hypothesis, define what evidence would justify an implementation change. Preserve the concrete code change and regression test in their own fields. Return structured status, inspected_games, evidence_limitations, failure_reason, evidence_references, trace_analysis, improvements and quality_notes."""
         prompt += "\nFor CPU, tactical LLM and strategic LLM, distinguish execution ownership from influence and assess invocation, latency, validation, acceptance, decision changes, linked action outcomes and objective progress. Use component_effectiveness and component_trace_windows; inspect cited raw trace intervals, screenshots when available, model requests/responses, and relevant source files listed in the context. Score change alone is not causal evidence. For each significant weak pattern, state responsible component, event/observation evidence, frequency, gameplay impact, root cause or uncertainty, severity and specific code correction."
         try:
             response=session.turn(prompt,schema,sandbox="read-only")
@@ -3529,15 +3730,13 @@ def _improvements_report(investigation: dict[str, Any]) -> str:
     }
     for section, categories in sections.items():
         lines.extend([f"## {section}", ""])
-        current_version = investigation.get("current_version")
         group = []
         for issue in issues:
             category = issue.get("category") or "INVESTIGATION"
-            target = issue.get("target_version")
-            future = bool(current_version and target and target != current_version)
-            if (category in categories and not (section == "Current-version corrections" and future)
-                    or section == "Future roadmap capabilities" and future
-                    and category in {"DEFECT", "CAPABILITY_GAP"}):
+            # The category states whether this is an existing defect or genuinely
+            # new roadmap work. A future target can be an optional association for
+            # an existing capability and must not hide its current correction.
+            if category in categories:
                 group.append(issue)
         if not group:
             lines.extend(["No issues recorded.", ""])

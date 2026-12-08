@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "run_id": "blarg_opt_i2_ocrfix60",
+  "source_directory": "data/experiments/V10.2.17/blarg_opt_i2_ocrfix60",
+  "destination_directory": "abti/blarg_opt_i2_ocrfix60",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "blarg_opt_i2_ocrfix60_r01_01_blarglike_blarglike"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 7876,
+      "sha256": "9d49d9e959db6fb357914fe2e3be827e9b61d741800a501a3911313551980768",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 38387,
+      "sha256": "bfed8dc32f4134bdeacfbc0a151df7f934f366a9c9a0e22ad26523ff224fe587",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/blarg_opt_i2_ocrfix60_r01_01_blarglike_blarglike/trace.jsonl",
+      "size_bytes": 17589867,
+      "sha256": "7b09b2c4f90755b1e9f5672e0f6618d8b9c2c694dab51db4c350f8da95aed087",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/blarg_opt_i2_ocrfix60_r01_01_blarglike_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/blarg_opt_i2_ocrfix60_r01_01_blarglike_blarglike/trace_metrics.json",
+      "size_bytes": 2881840,
+      "sha256": "5091c6fb1791cbbbaa8d62b6e95fa39eefe4db7b2de97247cab10442dbe5ef11",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/blarg_opt_i2_ocrfix60_r01_01_blarglike_blarglike/trace_metrics.json.gz"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

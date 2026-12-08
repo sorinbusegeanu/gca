@@ -2018,14 +2018,16 @@ def test_scheduling_attribution(misses, capture_end, expected):
 def test_roadmap_improvements_group_and_count_classified_issues():
     report = analysis._improvements_report({"issues": [
         {"issue_id": "V81-06", "category": "DEFECT", "severity": "high",
-         "title": "Rejection attribution", "target_version": "V8.1", "blocks_progression": False},
+         "title": "Rejection attribution", "roadmap_milestone": "V11",
+         "target_version": "V11", "blocks_progression": False},
         {"issue_id": "V9-01", "category": "ROADMAP", "severity": "low",
          "title": "Mechanics discovery", "target_version": "V9", "functions": ["F4"]},
-    ]})
+    ], "current_version": "V10.2"})
     assert report.index("Current-version corrections") < report.index("V81-06")
     assert report.index("Future roadmap capabilities") < report.index("V9-01")
+    assert report.index("V9-01") < report.index("Optimization opportunities")
     assert "DEFECT (1), ROADMAP (1)" in report
-    assert "V8.1 (1), V9 (1)" in report
+    assert "V11 (1), V9 (1)" in report
     assert "**Blocks progression**\n\nFalse" in report
 
 

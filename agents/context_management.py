@@ -349,8 +349,20 @@ def validate_structured_value(value: Any, schema: dict[str, Any]) -> str | None:
         "boolean": lambda x: isinstance(x, bool),
         "null": lambda x: x is None,
     }
-    if expected in type_matches and not type_matches[expected](value):
-        return f"expected {expected}, received {type(value).__name__}"
+    if isinstance(expected, str):
+        expected_types = [expected]
+    elif isinstance(expected, list) and all(isinstance(item, str) for item in expected):
+        expected_types = expected
+    elif expected is None:
+        expected_types = []
+    else:
+        return "response schema type must be a string or array of strings"
+    unknown_types = [item for item in expected_types if item not in type_matches]
+    if unknown_types:
+        return f"unsupported response schema type(s): {', '.join(unknown_types)}"
+    if expected_types and not any(type_matches[item](value) for item in expected_types):
+        expected_label = " or ".join(expected_types)
+        return f"expected one of {expected_label}, received {type(value).__name__}"
     if isinstance(value, dict):
         missing = [key for key in schema.get("required", []) if key not in value]
         if missing:

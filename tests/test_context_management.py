@@ -9,10 +9,22 @@ from PIL import Image
 from catalog.models import load_model
 
 from agents.client import CUAClient
-from agents.context_management import ContextManager, ContextOverflowError
+from agents.context_management import (ContextManager, ContextOverflowError,
+                                       validate_structured_value)
 from agents.types import (ContextEntry, CUAClientConfig, ModelRateLimitError,
                           ModelRequestError, ModelTurn)
 from harnesses.actions import ActionContract
+
+
+def test_structured_validator_supports_json_schema_union_types():
+    schema = {"type": ["object", "null"], "properties": {
+        "controller": {"type": ["object", "null"]}},
+        "required": ["controller"]}
+
+    assert validate_structured_value({"controller": None}, schema) is None
+    assert validate_structured_value(None, {"type": ["object", "null"]}) is None
+    error = validate_structured_value([], schema)
+    assert error and "expected one of" in error
 
 
 def test_estimator_counts_text_schema_images_and_completion_reserve():

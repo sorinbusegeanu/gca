@@ -206,6 +206,111 @@ def test_functional_timeline_keeps_episode_chronology_and_aggregates_repetition(
     assert report["timelines_by_episode"]["ep-1"][-1]["episode_id"] == "ep-1"
 
 
+def test_timeline_aggregates_minor_entity_motion_but_keeps_major_changes_and_trace_refs():
+    trace = [event(100 + i, "spatial.world_state", {
+        "player_track_id": "player-1", "player_identity_confidence": .9,
+        "player_x": 100 + i * 2, "player_y": 80, "entity_count": 2,
+        "entities": [{"track_id": "enemy-1", "role": "enemy", "state": "tracked",
+            "position": [200 + i * 2, 80]}],
+    }, elapsed=i / 10) for i in range(20)]
+    trace.extend(event(i + 1, "visual.entity_track", {
+        "track_id": "enemy-1", "semantic_role": "enemy",
+        "state": "tracked" if i == 0 else "moved",
+        "centroid_viewport_px": [100 + i * 2, 80], "source_frame_id": i + 1,
+    }, elapsed=i / 10) for i in range(20))
+    trace.extend([
+        event(21, "visual.entity_track", {"track_id": "enemy-1", "semantic_role": "enemy",
+            "state": "attacking", "threat_level": "high", "centroid_viewport_px": [180, 80]}, elapsed=2.1),
+        event(22, "objective.revised", {"previous": "Find exit", "current": "Defeat enemy",
+            "reason": "enemy blocks exit"}, elapsed=2.2),
+    ])
+
+    report = analysis._functional_diagnostics({"ep-1": trace}, component_trace_windows=[],
+        objective_reward_pipeline={}, lifecycle_confirmation_gates={})
+    timeline = report["timelines_by_episode"]["ep-1"]
+    motion = [row for row in timeline if row["event_type"] == "visual.entity_track"
+        and row["details"].get("state") in {"tracked", "moved"}]
+
+    assert len(motion) == 3  # appearance, tracked-to-moving transition, aggregate of minor motion
+    aggregate = next(row for row in motion if row.get("repeat_count", 1) > 1)
+    assert aggregate["repeat_count"] > 1
+    assert aggregate["evidence_event_ids"][0] == "event-5"
+    assert aggregate["evidence_event_ids"][-1] == "event-18"
+    assert len(aggregate["evidence_event_ids"]) == aggregate["repeat_count"]
+    spatial = [row for row in timeline if row["event_type"] == "spatial.world_state"]
+    assert len(spatial) == 1
+    assert spatial[0]["repeat_count"] > 1
+    assert len(spatial[0]["evidence_event_ids"]) == spatial[0]["repeat_count"]
+    assert "+" in analysis._functional_timeline_report(report) and "trace refs" in analysis._functional_timeline_report(report)
+    assert any(row["details"].get("state") == "attacking" for row in timeline)
+    assert any(row["event_type"] == "objective.revised" for row in timeline)
+
+
+def test_functional_effectiveness_classifications_include_reasons_and_dependencies():
+    assessment = {"decision_assessments": [{"game_id": "blarglike", "episode_id": "ep-1",
+        "observation_id": "o5", "visual_appropriateness": "appropriate"}]}
+    report = analysis._functional_diagnostics({"ep-1": functional_trace()},
+        component_trace_windows=[], objective_reward_pipeline={"blarglike": {
+            "objective_learning_enabled": True, "objective_learning_updates": 1}},
+        lifecycle_confirmation_gates={}, investigation=assessment)
+    groups = report["per_game"]["blarglike"]["episode_summaries"]["ep-1"]["groups"]
+
+    assert {group["effectiveness"]["classification"] for group in groups.values()} <= {
+        "Effective", "Degraded", "Ineffective", "Blocked", "Unproven"}
+    assert groups["G1"]["effectiveness"]["classification"] == "Effective"
+    assert groups["G2"]["effectiveness"]["classification"] == "Effective"
+    assert groups["G3"]["effectiveness"]["classification"] == "Effective"
+    assert groups["G4"]["effectiveness"]["classification"] == "Effective"
+    assert groups["G5"]["effectiveness"]["classification"] == "Effective"
+    assert groups["G6"]["effectiveness"]["classification"] == "Degraded"
+    assert all(group["effectiveness"]["justification"] for group in groups.values())
+
+    report_text = analysis._functional_summary_report({"benchmark": {},
+        "functional_diagnostics": report})
+    assert "G1 — Objective understanding (Effective)" in report_text
+    assert "G6 — Learning and adaptation (Degraded)" in report_text
+    assert "because" in report_text
+
+
+def test_functional_effectiveness_marks_objective_progress_blocked_by_missing_prerequisites():
+    report = analysis._functional_diagnostics({"ep-1": [
+        event(1, "agent.started", {"agent": "gca"}, elapsed=.1)]},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={})
+    groups = report["per_game"]["blarglike"]["episode_summaries"]["ep-1"]["groups"]
+    status = groups["G5"]["effectiveness"]
+
+    assert status["classification"] == "Blocked"
+    assert set(status["upstream_dependencies"]) == {"G1", "G2"}
+    assert "objective" in status["justification"].lower()
+
+
+def test_g4_effectiveness_reports_runtime_interruptions_after_confirmed_actions():
+    trace = functional_trace() + [event(16, "runtime.action_starvation", {
+        "duration_s": 2.0, "reason": "controller yielded without input"}, elapsed=14.7)]
+    report = analysis._functional_diagnostics({"ep-1": trace}, component_trace_windows=[],
+        objective_reward_pipeline={}, lifecycle_confirmation_gates={})
+    g4 = report["per_game"]["blarglike"]["episode_summaries"]["ep-1"]["groups"]["G4"]["effectiveness"]
+
+    assert g4["classification"] == "Degraded"
+    assert "1 physical action" in g4["justification"]
+    assert "runtime interruption" in g4["justification"]
+
+
+def test_g3_effectiveness_does_not_generalize_one_visual_assessment_to_all_decisions():
+    trace = functional_trace() + [event(16, "cpu.action_selection", {
+        "candidate_id": "c2", "selected_action": {"key": "ArrowLeft"},
+        "expected_effect": "avoid hazard"}, elapsed=15.0, observation_id="o7")]
+    assessment = {"decision_assessments": [{"game_id": "blarglike", "episode_id": "ep-1",
+        "observation_id": "o5", "visual_appropriateness": "appropriate"}]}
+    report = analysis._functional_diagnostics({"ep-1": trace}, component_trace_windows=[],
+        objective_reward_pipeline={}, lifecycle_confirmation_gates={}, investigation=assessment)
+    g3 = report["per_game"]["blarglike"]["episode_summaries"]["ep-1"]["groups"]["G3"]["effectiveness"]
+
+    assert g3["classification"] == "Degraded"
+    assert "lack independent assessment" in g3["justification"]
+
+
 def test_repeated_observation_ids_do_not_cross_associate_visual_assessments():
     first = [row for row in functional_trace() if row["event_type"] in {
         "cpu.action_selection", "agent.decision"}]
