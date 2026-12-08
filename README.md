@@ -347,7 +347,7 @@ claiming local runtime or Kaggle performance validation.
 - `games/benchmark/` contains bundled Game2Player and GGA practice game builds.
 - `benchmark/v0/evaluation.yaml` records the default benchmark configuration.
 - `gca/benchmark.py` runs tasks and aggregates results; `tests/` covers key contracts.
-- `docs/architecture.md`, `docs/roadmap.md`, and `docs/experiments/` document
+- `docs/gca-architecture.md`, `docs/roadmap.md`, and `docs/experiments/` document
   responsibilities, planned work, and measured baseline results.
 
 The VLM player receives screenshots, game instructions, controls, and prior action
