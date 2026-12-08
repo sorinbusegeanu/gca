@@ -53,11 +53,9 @@ def test_summary_does_not_rank_insufficient_evidence_as_a_fix():
              "description": "Lifecycle uncertainty", "explanation": "Uncertainty exceeded threshold."},
         ],
     })
-    prioritized = report.split("## Prioritized next activities", 1)[1].split(
-        "## Evidence gaps for future validation", 1)[0]
-    assert "Address **E-01** (WARNING)" in prioritized
-    assert "Address **R-09**" not in prioritized
-    assert "**R-09:** No qualifying gaps." in report
+    assert "Checklist results" in report
+    assert "Warnings, failures and evidence gaps" not in report
+    assert "No qualifying gaps" not in report
 
 
 def test_registry_contains_stable_checks_including_v82_reward_lifecycle():

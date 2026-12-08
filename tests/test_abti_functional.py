@@ -397,5 +397,5 @@ def test_abti_summary_prioritizes_functional_report_over_repetitive_check_dump()
 
     summary = analysis._summary_report(data) + analysis._functional_summary_report(data)
 
-    assert summary.index("Functional diagnostics (G1-G6)") < summary.index("Warnings, failures and evidence gaps")
+    assert summary.index("Functional diagnostics (G1-G6)") < summary.index("Checklist results")
     assert len(summary) < 3000

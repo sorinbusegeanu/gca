@@ -10459,10 +10459,20 @@ class HybridHarness:
                                       "observation_id": request.observation_id}, critical=True)
             raise
         except Exception as exc:
+            request_group = {
+                "objective_understanding": "G1",
+                "lifecycle_recovery": "G2", "entity_discovery": "G2",
+                "rejection_investigation": "G2", "strategy_reassessment": "G3",
+                "minimal_coaching": "G3", "indicator_discovery": "G5",
+                "mechanics_discovery": "G6",
+            }.get(request.request_type, "G3")
             failed_event = {
                 "request_id": request.request_id, "observation_id": request.observation_id,
                 "state": "failed", "latency_s": max(0.0, time.monotonic() - started),
                 "error": f"{type(exc).__name__}: {exc}",
+                "request_type": request.request_type,
+                "functional_group": request_group,
+                "context_management": getattr(exc, "context_management", None),
             }
             self.metrics.setdefault("model_response_events", []).append(failed_event)
             if trace_writer is not None:
@@ -10507,6 +10517,14 @@ class HybridHarness:
             "actions": list(decision.plan.actions),
             "structured_response": decision.structured_response,
             "request_payload_audit": _request_audit_payload(decision.model_request),
+            "context_management": ((_request_audit_payload(decision.model_request) or {}).get("_gca_context")
+                if isinstance(_request_audit_payload(decision.model_request), dict) else None),
+            "functional_group": {
+                "objective_understanding": "G1", "lifecycle_recovery": "G2",
+                "entity_discovery": "G2", "rejection_investigation": "G2",
+                "strategy_reassessment": "G3", "minimal_coaching": "G3",
+                "indicator_discovery": "G5", "mechanics_discovery": "G6",
+            }.get(request.request_type, "G3"),
             "state": "completed", "request_started_monotonic_s": started,
             "response_arrived_monotonic_s": time.monotonic(),
             "screenshot_references": ([{"path": str(observation.screenshot_path),

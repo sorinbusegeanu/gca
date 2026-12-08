@@ -137,7 +137,8 @@ def test_stages_resume_after_individual_timeout(tmp_path, monkeypatch):
             raise TimeoutError('timeout')
         return result()
     monkeypatch.setattr(staged, 'codex_call', fake)
-    opts = dict(model='model', reasoning='medium', output=tmp_path/'out', timeout_s=5, total_budget_s=60)
+    opts = dict(model='model', reasoning='medium', output=tmp_path/'out', timeout_s=5,
+        issue_timeout_s=5, total_budget_s=60)
     first = staged.run(dataset(), tmp_path, [], **opts)
     assert calls == ['classification', 'V81-05', 'V81-06', 'V81-01']
     assert first['issue_count'] == 3 and first['investigation_counts']['timed_out'] == 1

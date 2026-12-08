@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .analysis import (DEFAULT_ANALYSIS_MODEL, DEFAULT_ANALYSIS_REASONING,
                        _artifact_exists, _read_json, analyse_artifacts)
+from . import staged
 from harnesses.capabilities import CAPABILITY_FIELDS
 from gca.gga_benchmark import DEFAULT_CURRENT_VERSION
 from gca.gga import OFFICIAL_GAME_ORDER, load_practice_games, load_ds01_games
@@ -135,7 +136,9 @@ def _parser() -> argparse.ArgumentParser:
     analyze.add_argument("--timeout-s", type=int, default=720)
     analyze.add_argument("--reference", action="append", type=Path, default=[])
     for command in (benchmark, analyze):
-        command.add_argument('--total-investigation-budget-s', type=int, default=900)
+        command.add_argument('--total-investigation-budget-s', type=int, default=staged.DEFAULT_TOTAL_INVESTIGATION_BUDGET_S)
+        command.add_argument('--issue-timeout-s', type=int, default=staged.DEFAULT_ISSUE_TIMEOUT_S,
+                             help='wall-clock limit for each independent issue investigation')
         command.add_argument('--max-issues', type=int, default=4)
         command.add_argument('--refresh-classification', action='store_true')
         command.add_argument('--rerun-issue', action='append', default=[])
@@ -266,15 +269,16 @@ def main(argv: list[str] | None = None) -> int:
         for game_id in OFFICIAL_GAME_ORDER:
             print(f"{game_id}\t{games[game_id].title}")
         return 0
-    if args.total_investigation_budget_s <= 0 or args.max_issues < 0:
-        raise ValueError('investigation budget must be positive and max issues nonnegative')
+    if args.total_investigation_budget_s <= 0 or args.issue_timeout_s <= 0 or args.max_issues < 0:
+        raise ValueError('investigation budgets and issue timeout must be positive; max issues must be nonnegative')
     thresholds = {}
     for entry in args.threshold:
         name, separator, value = entry.partition('=')
         if not separator or not name:
             raise ValueError(f'invalid threshold {entry!r}; expected CHECK=VALUE')
         thresholds[name] = float(value)
-    options = dict(thresholds=thresholds or None, total_budget_s=args.total_investigation_budget_s, max_issues=args.max_issues,
+    options = dict(thresholds=thresholds or None, issue_timeout_s=args.issue_timeout_s,
+                   total_budget_s=args.total_investigation_budget_s, max_issues=args.max_issues,
                    refresh_classification=args.refresh_classification, rerun_issues=tuple(args.rerun_issue),
                    report_label=args.report_label)
     if args.command == "benchmark":

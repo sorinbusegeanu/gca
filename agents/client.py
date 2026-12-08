@@ -298,6 +298,8 @@ class CUAClient:
                 )
                 attempt_events.append({"attempt": attempt, "state": "completed",
                     "latency_s": max(0.0, time.monotonic() - attempt_started),
+                    "context": ((turn.request or {}).get("_gca_context")
+                        if isinstance(turn.request, Mapping) else None),
                     "provider_attempts": ((turn.response or {}).get("_gca_transport_attempts")
                         if isinstance(turn.response, Mapping) else None)})
                 if turn.finish_reason in {"length", "max_tokens", "max_output_tokens"} and not recovered:
@@ -315,6 +317,8 @@ class CUAClient:
                         attempt_events[-1].update({"state": "truncated_recovery_scheduled",
                             "context": estimate.as_dict(), "recovery_max_tokens": recovery_max_tokens})
                         continue
+                    attempt_events[-1].update({"state": "truncated_no_recovery_capacity",
+                        "context": estimate.as_dict()})
                 break
             except Exception as exc:
                 attempt_events.append({"attempt": attempt, "state": "failed",

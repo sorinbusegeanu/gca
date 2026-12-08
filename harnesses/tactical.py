@@ -151,7 +151,7 @@ class TacticalConfig:
     top_p: float = 1.0
     top_k: int = 1
     constrained_decoding: bool = True
-    context_capacity: int | None = 8192
+    context_capacity: int | None = None
     backend_context_capacity: int | None = None
     provider_context_capacity: int | None = None
     context_profile: str | None = "qwen3.5-0.8b-tactical"
@@ -469,6 +469,16 @@ class TacticalHTTPClient:
         self._session = requests.Session()
         self._post_override = post
         self.last_health_error: str | None = None
+        self.provider_context_capacity: int | None = config.provider_context_capacity
+        self.catalog_context_capacity: int | None = config.context_capacity
+        if self.catalog_context_capacity is None and config.context_profile:
+            try:
+                from catalog.models import load_model
+                profile = load_model(config.context_profile)
+                if profile.model.casefold().rstrip("/") == config.model.casefold().rstrip("/"):
+                    self.catalog_context_capacity = profile.context_capacity
+            except (FileNotFoundError, ValueError):
+                pass
 
     def request(self, *, text: str, image_data_url: str | None = None,
                 image_views: tuple[tuple[str, str], ...] = (),
@@ -487,9 +497,9 @@ class TacticalHTTPClient:
             system_prompt += " Mouse input is unavailable; use keyboard actions or abstain."
         url = self.config.endpoint.rstrip("/") + "/chat/completions"
         manager = ContextManager(model=self.config.model,
-            context_capacity=self.config.context_capacity,
+            context_capacity=self.catalog_context_capacity,
             backend_capacity=self.config.backend_context_capacity,
-            provider_capacity=self.config.provider_context_capacity)
+            provider_capacity=self.provider_context_capacity)
         original_text = text
         current_images = list(images)
         compactions: list[dict[str, Any]] = []
@@ -602,10 +612,21 @@ class TacticalHTTPClient:
             rows = data.get("data", []) if isinstance(data, dict) else []
             served = {str(row.get("id", "")) for row in rows if isinstance(row, dict)}
             expected = self.config.model.casefold().rstrip("/")
-            if not any(model.casefold().rstrip("/") == expected for model in served):
+            matching = [row for row in rows if isinstance(row, dict) and
+                str(row.get("id", "")).casefold().rstrip("/") == expected]
+            if not matching:
                 self._report_health_error(
                     f"expected model {self.config.model!r} not served; found {sorted(served)}")
                 return False
+            for key in ("context_length", "max_context_length", "max_model_len",
+                        "context_capacity", "n_ctx"):
+                try:
+                    capacity = int(matching[0].get(key) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    capacity = 0
+                if capacity > 0:
+                    self.provider_context_capacity = capacity
+                    break
             self.last_health_error = None
             return True
         except Exception as exc:
@@ -914,6 +935,7 @@ class TacticalWorker:
             response: str | None = None
             event_record = {
                 "request_id": request_id, "state": "sent", "episode_id": episode_id,
+                "request_type": "tactical", "functional_group": "G3",
                 "observation_id": observation_id, "source_frame_id": frame_id,
                 "source_capture_s": capture_s, "scene_id": scene_id,
                 "queued_at_s": queued_at,
@@ -1135,6 +1157,10 @@ class TacticalWorker:
                     **({"raw_response": str(response)[:4000]} if response is not None else {})})
                 event_record.update({"state": "failed",
                     "error": f"{type(exc).__name__}: {exc}"[:300],
+                    "request_type": "tactical",
+                    "functional_group": "G3",
+                    "context_management": (exc.estimate.as_dict()
+                        if isinstance(exc, ContextOverflowError) else None),
                     **({"raw_response": str(response)[:4000]} if response is not None else {}),
                     "latency_s": time.monotonic() - started})
                 if request_id in self._recorded_request_ids and request_id not in self._recorded_response_ids:

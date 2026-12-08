@@ -43,6 +43,9 @@ _KNOWN_FIELDS = {
     "headers",
     "max_tokens",
     "context_capacity",
+    "backend_context_capacity",
+    "tokenizer",
+    "image_processor",
     "request_timeout",
     "image_detail",
     "request_options",
@@ -114,6 +117,9 @@ class ModelProfile:
     # Server-side context window. Informational for clients; local launch presets
     # must be configured to provide at least this capacity.
     context_capacity: int | None = None
+    backend_context_capacity: int | None = None
+    tokenizer: str | None = None
+    image_processor: str | None = None
     request_timeout: float = 120.0
     image_detail: str = "auto"
     request_options: dict[str, Any] = field(default_factory=dict)
@@ -155,11 +161,16 @@ class ModelProfile:
             raise ValueError(f"Unsupported image_detail: {image_detail}")
         max_tokens = as_int(raw.get("max_tokens"), default=4096)
         context_capacity = as_int(raw.get("context_capacity"), default=0) or None
+        backend_context_capacity = as_int(raw.get("backend_context_capacity"), default=0) or None
+        tokenizer = as_optional_text(raw.get("tokenizer"))
+        image_processor = as_optional_text(raw.get("image_processor"))
         request_timeout = as_float(raw.get("request_timeout"), default=120.0)
         if max_tokens <= 0:
             raise ValueError("max_tokens must be greater than zero")
         if context_capacity is not None and context_capacity <= 0:
             raise ValueError("context_capacity must be greater than zero")
+        if backend_context_capacity is not None and backend_context_capacity <= 0:
+            raise ValueError("backend_context_capacity must be greater than zero")
         if request_timeout <= 0:
             raise ValueError("request_timeout must be greater than zero")
 
@@ -194,6 +205,9 @@ class ModelProfile:
             headers={str(key): str(value) for key, value in headers.items()},
             max_tokens=max_tokens,
             context_capacity=context_capacity,
+            backend_context_capacity=backend_context_capacity,
+            tokenizer=tokenizer,
+            image_processor=image_processor,
             request_timeout=request_timeout,
             image_detail=image_detail,
             request_options=as_mapping(raw.get("request_options")),
@@ -233,6 +247,12 @@ class ModelProfile:
         }
         if self.context_capacity is not None:
             out["context_capacity"] = self.context_capacity
+        if self.backend_context_capacity is not None:
+            out["backend_context_capacity"] = self.backend_context_capacity
+        if self.tokenizer:
+            out["tokenizer"] = self.tokenizer
+        if self.image_processor:
+            out["image_processor"] = self.image_processor
         for name in ("base_url", "endpoint", "api_key_file"):
             if getattr(self, name):
                 out[name] = getattr(self, name)
