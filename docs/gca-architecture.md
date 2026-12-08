@@ -188,6 +188,35 @@ This reference was assembled from the main-branch source interfaces, hybrid deci
 | F8 Performance assessment | Visual indicators, execution-linked rewards and isolated ABTI evaluation |
 | F9 Learning and adaptation | Contextual CPU statistics, reward updates, trial adaptation and episode-local knowledge |
 
+## Functional diagnostic groups (G1–G6)
+
+G1–G6 organize the existing F1–F9 capabilities into a gameplay feedback loop. They are a functional diagnostic view across CPU, tactical and strategic components, rather than additional decision engines.
+
+| Group | Functions | Essential diagnostic information |
+|---|---|---|
+| G1 Objective understanding | F1 | Initial and validated objective, timestamped refinements and reasons; time to understanding. |
+| G2 Game-state understanding | F2, F3 | Lifecycle, player, relevant entities and spatial relationships; update frequency and freshness. |
+| G3 Behaviour selection | F4, F5, F6 | Selected behaviour, intended effect, rationale, decision source, strongest alternative and visual appropriateness. |
+| G4 Action execution | F7 | Actual inputs, persistence, failures and inactivity. |
+| G5 Objective progress | F8 | Objective indicators, measured changes and attributed behaviour outcomes. |
+| G6 Learning and adaptation | F9 | Learned mechanics, reinforced or rejected behaviours and resulting decision changes. |
+
+```mermaid
+flowchart LR
+ G1[ G1 Objective ] --> G2[ G2 State ]
+ G2 --> G3[ G3 Behaviour ]
+ G3 --> G4[ G4 Execution ]
+ G4 --> G5[ G5 Progress ]
+ G5 --> G6[ G6 Learning ]
+ G6 --> G3
+ G5 --> G1
+ G4 --> G2
+```
+
+The proposed functional debugger reconstructs this loop chronologically from existing ABTI evidence. Each group exposes meaningful changes, significant weaknesses and actionable findings. A behaviour represents an intended effect (for example, approaching a resource), while an action represents a physical input. Correlation uses existing observation, decision, request, execution and reward identifiers where available. The consolidated game-state snapshot and explicit behaviour history are proposed additions; missing evidence remains explicit.
+
+The compact functional summary is intended for ordinary ABTI analysis. A proposed benchmark `--debug` option enables richer chronological inspection and targeted visual evidence retention. See [ABTI functional diagnostics](trace-analysis/ABTI.md#functional-diagnostics-g1g6-proposed) for reporting integration and availability. These views and the CLI option are proposed, not verified implemented capabilities.
+
 ## 12. Architectural decisions
 
 - The official runtime owns observation acquisition, game clock and physical input execution.
