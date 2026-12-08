@@ -184,6 +184,29 @@ def test_gemma_starts_official_server_after_runtime_preflight():
     assert final_cell.rstrip().endswith("GGAInferenceServer().run()")
 
 
+def test_qwen_preflight_surfaces_http_error_body_for_runtime_diagnosis():
+    import ast
+
+    notebook = _notebook()
+    smoke = "".join(notebook["cells"][13]["source"])
+    assert "def raise_endpoint_preflight_error" in smoke
+    module = ast.parse(smoke)
+    function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                    and node.name == "raise_endpoint_preflight_error")
+    namespace = {}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), "notebook-smoke", "exec"), namespace)
+
+    class ErrorWithResponse(Exception):
+        response = type("Response", (), {"text": '{"detail":"CUDA out of memory"}'})()
+
+    try:
+        namespace["raise_endpoint_preflight_error"]("Qwen tactical", ErrorWithResponse())
+    except RuntimeError as exc:
+        assert "CUDA out of memory" in str(exc)
+    else:
+        raise AssertionError("the endpoint error detail should be included")
+
+
 def test_numpy_is_imported_after_bundle_verification_without_global_reinstall():
     notebook = _notebook()
     code_cells = ["".join(cell.get("source", [])) for cell in notebook["cells"]

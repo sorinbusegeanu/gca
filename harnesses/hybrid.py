@@ -10733,7 +10733,8 @@ class HybridHarness:
             "source_scene_id": request.source_scene_id,
             "latency_s": round(inference_duration, 6),
             "finish_reason": decision.finish_reason,
-            "thinking_level_requested": (requested_profile.request_options.get("reasoning_effort")
+            "thinking_level_requested": (requested_profile.request_options.get("effort",
+                requested_profile.request_options.get("reasoning_effort"))
                 if requested_profile else getattr(getattr(self.vlm, "config", None), "thinking", None)),
             "model_configuration": ({
                 "model": requested_profile.model,
