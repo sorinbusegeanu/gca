@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.34"
+DEFAULT_CURRENT_VERSION = "V10.2.37"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -797,6 +797,18 @@ _VERSION_EXECUTION_PROFILES["V10.2.33"] = {
 _VERSION_EXECUTION_PROFILES["V10.2.34"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.33"],
     "profile_description": "V10.2.34 keeps validated player-template perception available in uncertain lifecycle states within the same scene, allowing active-state confirmation and behavior prerequisites without granting gameplay input ownership",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.35"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.34"],
+    "profile_description": "V10.2.35 converts simultaneous behavior key actions into the official GGA sequence protocol so selected closed-loop behavior steps are physically dispatched",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.36"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.35"],
+    "profile_description": "V10.2.36 fixes behavior-selection trace construction to use the declared ControllerProposal decision note, preventing valid behavior decisions from failing before official input dispatch",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.37"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.36"],
+    "profile_description": "V10.2.37 reassesses an unproductive primitive after its minimum observation window when a fresh, untried reusable behavior becomes applicable, allowing objective-directed behavior trials without interrupting confirmed productive actions",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

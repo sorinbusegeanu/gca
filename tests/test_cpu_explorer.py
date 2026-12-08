@@ -1145,6 +1145,42 @@ def test_visual_opportunities_instantiate_all_applicable_reusable_behaviors():
         assert any(key.startswith(f"behavior:{kind}:") for key in behavior_keys), kind
 
 
+def test_new_applicable_behavior_interrupts_unproductive_primitive_after_minimum_trial(
+        tmp_path: Path, monkeypatch):
+    from harnesses.runtime import AssessmentSignal
+    import harnesses.cpu.adaptive_explorer as module
+
+    path = tmp_path / "screen.png"
+    _frame(path, 51)
+    monkeypatch.setattr(module.time, "monotonic", lambda: 10.0)
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=8))
+    primitive = {"_candidate_key": "primitive:left", "action": "press_key", "key": "ArrowLeft"}
+    behavior = {"_candidate_key": "behavior:follow_target:coin:goal:coin-1",
+        "_behavior_type": "follow_target", "action": "press_key", "key": "ArrowRight"}
+    explorer._base_candidates = [primitive]
+    explorer.candidates = [primitive, behavior]
+    primitive_id = explorer._action_id(0, primitive)
+    explorer._active_trial_action = 0
+    explorer._active_trial_candidate_id = primitive_id
+    explorer._active_trial_id = "primitive-trial"
+    explorer._active_trial_context_key = "ctx|objective=goal"
+    explorer._active_trial_started_at_s = 9.0
+    explorer._active_trial_execution_started_at_s = 9.0
+    explorer._active_trial_window_started_at_s = 9.0
+    explorer._active_trial_max_duration_s = 5.0
+    explorer._active_trial_remaining = 10
+    explorer._active_trial_last_rerank_at_s = 9.0
+    explorer._last_signal = AssessmentSignal("episode:2", 10.0, stagnated=False,
+        new_evidence=True)
+    explorer._last_features = None
+    observation = _observation(path, 2)
+
+    proposal = explorer.select_from_assessment(observation)
+
+    assert proposal.candidate_id == explorer._action_id(1, behavior)
+    assert "entity-candidate coverage" in proposal.decision.note
+
+
 def test_behavior_identity_is_stable_across_action_changes_and_beats_primitive_coverage():
     explorer = AdaptiveExplorer(ExplorerConfig(max_actions=8))
     explorer._base_candidates = [
@@ -1268,6 +1304,14 @@ def test_each_reusable_behavior_is_instantiated_selected_and_dispatch_confirmed(
     selected = explorer.candidates[index]
     action_keys = ([selected["key"]] if selected.get("key") else selected.get("keys", []))
     assert expected_key in action_keys
+    from agents.gga_adapter import canonical_actions_to_gga
+    from tools.gga_runtime import discover_official_gga_runtime
+    runtime = discover_official_gga_runtime().activate()
+    gga_action = canonical_actions_to_gga([selected], runtime=runtime,
+        width=explorer.viewport[0], height=explorer.viewport[1])
+    assert gga_action.tool != "skip"
+    runtime.protocol.validate(gga_action.tool, gga_action.params,
+        explorer.viewport[0], explorer.viewport[1])
     candidate_id = explorer._action_id(index, selected)
     explorer._active_trial_action = index
     explorer._active_trial_candidate_id = candidate_id

@@ -1,0 +1,151 @@
+{
+  "benchmark": "20261208_2120",
+  "issues": [
+    {
+      "issue_id": "V889-01",
+      "title": "Lifecycle-owned action starvation during the latter half of the episode",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "R-09 and R-10 report the same 31.2-second gap, 28.6–59.8s, with lifecycle_owned=true; the gap spans observations gga-1:blarglike:572 through gga-1:blarglike:1196. R-12 records 169 CPU suppressions and only 127 dispatched actions from 296 opportunities. The run scored 0.0011098779; the compatible V10.2.36 run scored 0.0, while the historical V10.2 comparison is not compatible.",
+      "source": "harnesses/lifecycle.py: VisualLifecycleManager.observe() (terminal-state action selection and key validation); agents/gga_adapter.py: _public_control_profile() (public lifecycle-key derivation); harnesses/hybrid.py: arbitration records execution_lifecycle_owner and cpu_suppressed_by_lifecycle. Roadmap milestone V8.8.9 is authoritative, but this investigation does not establish a corrective defect against it.",
+      "root_cause": "Lifecycle state success owned execution and suppressed CPU actions throughout the reported gap. That arbitration was consistent with the visible terminal screen. The lifecycle decision carried action=null, so no restart was dispatched. Source function VisualLifecycleManager.observe() derives a restart key from OCR, then accepts it only if it is in the allowed controls or lifecycle-key set. The trace does not record those sets or the OCR text used to derive the action, so it cannot establish why R was unavailable. The evidence therefore does not confirm erroneous lifecycle classification or establish that restart was required by the benchmark contract.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V10.2.37",
+      "investigation_priority": "high",
+      "investigation_question": "Which lifecycle state and arbitration condition owned decisions from 28.6s onward, and did that state correctly reflect the visible game?",
+      "functions": [
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "R-09 and R-10 report the same 31.2-second gap, 28.6–59.8s, with lifecycle_owned=true; the gap spans observations gga-1:blarglike:572 through gga-1:blarglike:1196. R-12 records 169 CPU suppressions and only 127 dispatched actions from 296 opportunities. The run scored 0.0011098779; the compatible V10.2.36 run scored 0.0, while the historical V10.2 comparison is not compatible.",
+      "classification_source": "data/experiments/V10.2.37/20261208_2120/abti/staged-investigation/evidence-package.json (R-09, R-10, R-12); docs/abti-issues.md (V889-01). Supplied evidence does not identify the responsible implementation function.",
+      "classification_root_cause": "The trace confirms that lifecycle ownership coincides with prolonged action starvation, but does not establish which lifecycle state or gate suppressed valid actions. Treat R-09 and R-10 as one observed issue; inspect the current lifecycle-to-CPU arbitration path before attributing a more specific cause.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "At 28.4s, decision event 7b7861a5c6d94947b51f99c3debba952 for observation gga-1:blarglike:568 records lifecycle transition active->success, execution_lifecycle_owner=lifecycle, cpu_suppressed_by_lifecycle=true, and the CPU's ArrowLeft proposal suppressed. The same success state and lifecycle ownership persist at observation gga-1:blarglike:1008 (50.4s) and gga-1:blarglike:1196 (59.8s). Screenshot frame-000000568.jpg visibly shows “MISSION SUCCESS! Press R to restart!”, so success correctly reflected the visible game. Lifecycle evidence event 4cdb8bcdaae741eb8b96a5ca9404e57b supports the state using OCR success; its confirmation gates show terminal evidence protected from active-state arbitration.",
+      "confidence": "High that lifecycle success correctly matched the visible screen and owned suppression; medium on why no restart action was selected; unresolved whether this constitutes a gameplay defect.",
+      "correction": "If continued play after success is intended, derive and authorize a lifecycle restart key from the current visible restart instruction, then dispatch it through the existing public-action validator. Preserve suppression of ordinary CPU actions while terminal evidence remains valid. First confirm that the benchmark contract expects restart after success; the supplied evidence alone does not establish that requirement.",
+      "test": "Add a deterministic VisualLifecycleManager regression fixture with a success screenshot/OCR message “Press R to restart!”, R absent from ordinary gameplay controls, and explicit lifecycle restart authorization. Verify success remains correctly classified, ordinary CPU input stays suppressed, and R is dispatched only when the public instruction and lifecycle-key policy authorize it. Also verify no restart is emitted when the instruction or authorization is absent.",
+      "acceptance": "In the deterministic fixture, an explicitly authorized visible restart instruction produces exactly one validated R dispatch within the next lifecycle decision; absent authorization produces zero restart dispatches. Terminal success remains classified as success and ordinary CPU actions remain suppressed. Runtime acceptance, if restart is required, should show zero lifecycle-owned no-action intervals longer than 1.0s after a recognized restart instruction across at least 10 terminal-state episodes; report gameplay score impact only after a compatible benchmark, without attributing causality from score changes alone.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F7",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The reported ownership and suppression are confirmed, but the state matches the visible mission-success screen. Evidence does not establish that restart was required or why the visible R instruction did not become an allowed lifecycle action, so a DEFECT classification and corrective target version are not supported."
+      },
+      "uncertainties": "Previously established: The trace lacks the effective allowed_keys/lifecycle_keys and full OCR text at the lifecycle decision. It also does not establish whether restarting after success is required or beneficial under the benchmark contract. No causal gameplay or score effect is inferred.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Objective indicators produced no measurements or attributed rewards",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "G5 reports four registered indicators, zero measurements, zero objective rewards, and zero learning updates; all 188 measurement skips cite lifecycle_state_not_applicable:success. E-06 reports 0 of 81 applicable guidance events followed by attributed progress. The run scored 0.0011098779.",
+      "source": "`harnesses/lifecycle.py:37` defines `_SUCCESS`; `harnesses/lifecycle.py:1096-1098` classifies matching text as success. `harnesses/rewards.py:1539-1557` implements lifecycle applicability, defaulting to active and returning `lifecycle_state_not_applicable:<state>`. `harnesses/hybrid.py:4033` passes lifecycle state into the reward pipeline and `harnesses/hybrid.py:4077` emits skip events.",
+      "root_cause": "The skips follow an erroneous lifecycle `success` classification. The reward engine intentionally defaults indicators to lifecycle `active` and rejects other states; its applicability gate is behaving as configured. Lifecycle OCR classification accepts the broad standalone `success` regex, and the trace shows that uncertain-timestamp OCR results were repeatedly treated as success despite no positive active confirmation. The exact OCR text for frames 980/992 and a screenshot of observation 1012 are not retained in the supplied evidence, so the specific OCR misread cannot be confirmed.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V10.2.37",
+      "investigation_priority": "high",
+      "investigation_question": "Were the success lifecycle labels valid at each skipped measurement opportunity, and if so, does the measurement pipeline correctly handle indicators during active play?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "G5 reports four registered indicators, zero measurements, zero objective rewards, and zero learning updates; all 188 measurement skips cite lifecycle_state_not_applicable:success. E-06 reports 0 of 81 applicable guidance events followed by attributed progress. The run scored 0.0011098779.",
+      "classification_source": "data/experiments/V10.2.37/20261208_2120/abti/staged-investigation/evidence-package.json (G5, E-06); docs/abti-issues.md (V889-03). Supplied evidence does not include the measurement implementation function or line.",
+      "classification_root_cause": "The enabled measurement pipeline skipped every recorded measurement because lifecycle state was success. Evidence does not establish whether that state was correct for the full episode or whether a separate extraction defect also prevented measurement.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In trace `episodes/20261208_2120_r01_01_blarglike_blarglike/trace.jsonl`, observation `gga-1:blarglike:1012` produced four `reward.measurement_skipped` events (sequences 4325–4328; event IDs `1d33bfa9d9e043d9965cf6adbdd38f76`, `491d88df8fe54bed97f65fc2e17dd671`, `44051e306fa948de8b86b50428c3ae3c`, `4f496a8c347a48d18889c7f894298a30`). All report lifecycle `success`. The preceding decisions for observations 992 and 1008 also report `success`, citing OCR evidence from uncertain-timestamp frames 980 and 992; lifecycle event `416ce100bf424d7284651e978939296f` records no positive gameplay evidence. Retained screenshot `episodes/20261208_2120_r01_01_blarglike_blarglike/screenshots/frame-000000444.jpg` shows active dungeon play with HUD values Battery 27/50, Nutrients 1, Floor 1 and Score 1. Frame 164 also shows active play; frame 8 is the title screen. These support that the success labels during play are false, though frame 444 is not the exact skipped observation.",
+      "confidence": "medium-high that success was invalid during active play; medium on the exact OCR trigger.",
+      "correction": "Require fresh, current-frame, sufficiently specific terminal evidence before accepting OCR-only success, especially when capture timestamps are uncertain; otherwise preserve an uncertain/active-eligible state and allow the existing indicator applicability and extraction path to run. Keep terminal safeguards and explicit skip reasons. Validate extraction independently with an active-play screenshot replay containing visible indicator anchors.",
+      "test": "Add lifecycle regression cases for active gameplay HUD/screens containing incidental OCR text matching `success`, uncertain capture timestamps, and genuine explicit victory screens. Add a reward-engine replay with active state and visible anchors proving supported indicators produce valid measurements, plus a non-active state case proving intentional skips remain.",
+      "acceptance": "On deterministic replay, incidental or stale OCR `success` must not yield lifecycle success without fresh terminal evidence; explicit terminal evidence must still classify success. With lifecycle active and indicator anchors visible, each supported indicator must produce at least one valid measurement. All skips must retain an accurate reason. In a retained benchmark replay, show nonzero valid measurements and no false success classification during visually active play; this is capability validation, not proof of gameplay-score causality.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F2",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "V10.2.37",
+        "blocks_progression": true,
+        "justification": "The trace attributes all measurement skips to a success lifecycle state, while retained frames show ongoing gameplay and lifecycle evidence reports no positive gameplay confirmation. The active-only measurement gate itself is consistent with configured applicability. A lifecycle correction is warranted, but the precise OCR trigger remains uncertain."
+      },
+      "uncertainties": "No retained screenshot or OCR text is available for exact skipped observation 1012 or source frames 980/992. Frame 444 is clear active-play evidence but is not the exact pre/post screenshot pair for the skip. No action effectiveness or score causality is assessed.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Reusable behavior candidates were not selected",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Finding blarglike:reusable_behavior_not_selected is an observed failure with frequency 2 and high-potential expected score impact. Its evidence references are 4f4ecdecd7de40f08787bd890f453284, 80c27d227e8541569288643b8bb34cb8, dec555620a86453c9218fda11ff75fd1, 27a41e1e171843f2b15901b99e5e7658, 845d9584fb5c41d39d0d3b105b6a9a4d, d36eecec45af4e3db74f6dd14a0b93c1, 5c676b9d1fc742259ab3a0d275f0047f, and 152d5c0dae0d43cc86e4a652cfe6c92b.",
+      "source": "ABTI aggregation: `tools/abti/analysis.py::_functional_diagnostics` (candidate/selected ID sets and `candidate_count > selected_count` finding gate). Selection: `harnesses/cpu/adaptive_explorer.py::_score_candidate` (behavior preference and switching-cost calculation) and `_select_from_assessment` (eligible candidate arbitration). Trace event score serialization: `harnesses/hybrid.py` CPU action-selection emission. The source score trace omits the behavior preference as a separately named component, although it contributes to the total score.",
+      "root_cause": "The reported failure is a false positive in ABTI’s aggregation, not evidence that reusable behaviors were categorically excluded. `tools/abti/analysis.py::_functional_diagnostics` compares the number of distinct candidate IDs seen in `candidate_available` events with the number of distinct IDs ever seen in `selected` events. Since a selection chooses among multiple eligible alternatives, candidate count exceeding selected count is expected and does not establish a selection defect. The CPU scorer selected a behavior in each cited decision window; alternatives lost on score, including the 0.035 switching cost.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For each cited decision, was a reusable behavior applicable, and what score or arbitration reason prevented its selection?",
+      "functions": [
+        "F6",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Finding blarglike:reusable_behavior_not_selected is an observed failure with frequency 2 and high-potential expected score impact. Its evidence references are 4f4ecdecd7de40f08787bd890f453284, 80c27d227e8541569288643b8bb34cb8, dec555620a86453c9218fda11ff75fd1, 27a41e1e171843f2b15901b99e5e7658, 845d9584fb5c41d39d0d3b105b6a9a4d, d36eecec45af4e3db74f6dd14a0b93c1, 5c676b9d1fc742259ab3a0d275f0047f, and 152d5c0dae0d43cc86e4a652cfe6c92b.",
+      "classification_source": "data/experiments/V10.2.37/20261208_2120/abti/staged-investigation/evidence-package.json (G3 finding blarglike:reusable_behavior_not_selected). The supplied evidence does not identify the candidate scoring or arbitration function.",
+      "classification_root_cause": "The finding establishes that reusable behaviors were not selected, but does not show whether applicable candidates lost correctly to better actions or were incorrectly scored or rejected.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In trace `episodes/20261208_2120_r01_01_blarglike_blarglike/trace.jsonl`, all four cited observation windows have a `cpu.action_selection` event selecting a reusable behavior: observation `gga-1:blarglike:476` selected `follow_target` (event `171a9339325d432cb4d6f22cb156629c`); `:480` selected `follow_path` (`5a47627295d84e439807d1eb1501afe5`); `:484` selected `follow_path` (`d897c4902aee419f9f874b0b73898ef9`); and `:488` selected `follow_target` (`42364e08ec164b14bdca087721af4748`). The cited candidate-availability events are `4f4ecdecd7de40f08787bd890f453284`, `80c27d227e8541569288643b8bb34cb8`, `dec555620a86453c9218fda11ff75fd1`, `27a41e1e171843f2b15901b99e5e7658`, `845d9584fb5c41d39d0d3b105b6a9a4d`, `d36eecec45af4e3db74f6dd14a0b93c1`, `5c676b9d1fc742259ab3a0d275f0047f`, and `152d5c0dae0d43cc86e4a652cfe6c92b`. The available candidates in the selection records were eligible. Where an alternative behavior did not win, its score was 0.615 versus the selected behavior’s 0.65; the recorded difference is the 0.035 switching cost. Screenshots supplied for observations 476 and 480 are `episodes/20261208_2120_r01_01_blarglike_blarglike/screenshots/frame-000000476.jpg` and `.../frame-000000480.jpg`.",
+      "confidence": "High for the false-positive diagnosis and the four selection outcomes; no conclusion about gameplay benefit or whether the selected behavior was semantically best is supported.",
+      "correction": "Correct the ABTI finding gate to evaluate candidates per observation and selection opportunity. Do not classify the existence of unselected alternatives as a failure. Emit a finding only when a behavior is shown eligible but no behavior is selected, or when a particular candidate repeatedly loses without a recorded score/arbitration explanation. Include the winner, candidate score, relevant score components and selection rationale in the finding evidence.",
+      "test": "Read-only investigation; no tests were run. Add a focused `_functional_diagnostics` regression fixture with one observation containing multiple eligible behavior candidates and one selected behavior; assert it does not emit `reusable_behavior_not_selected`. Add a second fixture with an eligible behavior omitted from selection and no winning behavior or arbitration record; assert the finding includes the observation, candidate, winner/absence, score and reason. Include these four retained trace windows as a regression fixture or compact extracted event fixture.",
+      "acceptance": "For the four cited observations, the diagnostic recognizes a behavior selection in 4/4 windows and emits no `reusable_behavior_not_selected` finding solely because more candidates were available than selected. The intentional failure fixture still triggers and reports a specific candidate-level reason. Gameplay effectiveness remains unvalidated; the screenshots and trace do not establish causal score impact.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F6",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "V10.2.37",
+        "blocks_progression": false,
+        "justification": "The trace demonstrates a candidate-versus-selection aggregation defect in ABTI. The evidence does not tie this diagnostic correction to a specific authoritative roadmap milestone, so the milestone remains Unresolved. This is a proposed classification only; it does not modify the persistent register."
+      },
+      "uncertainties": "The available screenshots are not sufficient to map every tracked target ID to a visually confirmed entity or establish that the selected behavior was better than its alternatives. No complete pre/post action outcome evidence was assessed, and the 0.035 switching cost explains the recorded score gap but does not establish gameplay harm. No gameplay or score-causality claim is made.",
+      "investigation_status": "complete"
+    }
+  ]
+}

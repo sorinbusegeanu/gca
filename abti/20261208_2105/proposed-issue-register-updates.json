@@ -1,0 +1,110 @@
+{
+  "benchmark": "20261208_2105",
+  "issues": [
+    {
+      "issue_id": "V889-03",
+      "title": "Objective indicators produce no valid measurements or rewards",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The objective pipeline registered four indicators but recorded zero measurements, rewards, or learning updates; 16 measurement attempts were skipped. The trace summary reports alternative_visual_anchor_missing as the dominant stop reason (196 occurrences), but the supplied evidence does not establish whether a valid anchor was visible for any skipped attempt. Related unresolved register entry V887-01 is consolidated here. Exact evidence references: G5 evidence events 19fde34b69d943be897139a6174b2fe6, 300a4a27a31d4658867cd64638f34efa, e0dc86c2b98848fc8dca78328987d91f, 76fa7753938f48cb853649ec34da8026, d3154a963ee44fb096914a0c3c64145b; observations are not identified in the supplied evidence.",
+      "source": "`harnesses/rewards.py::ObjectiveRewardEngine._applicability_reason` and `ObjectiveRewardEngine.observe`; `harnesses/hybrid.py` measurement-skip trace emission in the observation processing path. Screenshot references inspected: `episodes/20261208_2105_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg`, `frame-000000160.jpg`, and `frame-000000416.jpg`.",
+      "root_cause": "Unresolved for the question’s exact observations: the provided evidence has no screenshots for `:924` or `:1196`, so it cannot establish whether their labels were visible and missed by anchor extraction or absent from those images. The skip records do establish that the `:1108` and `:1132` skips were lifecycle gating, not missing-anchor rejection. In `ObjectiveRewardEngine._applicability_reason`, an active state does not waive `any_anchors`: configured alternatives are still required. Thus visible labels at a skipped source observation would be rejected if the supplied `visible_anchors` set remained empty, but the evidence does not prove that happened.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "1",
+      "investigation_question": "For the 16 skipped attempts, were indicator-specific visual anchors present in the corresponding source observations, and if so, why did applicability reject them?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V8.8.9"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The objective pipeline registered four indicators but recorded zero measurements, rewards, or learning updates; 16 measurement attempts were skipped. The trace summary reports alternative_visual_anchor_missing as the dominant stop reason (196 occurrences), but the supplied evidence does not establish whether a valid anchor was visible for any skipped attempt. Related unresolved register entry V887-01 is consolidated here. Exact evidence references: G5 evidence events 19fde34b69d943be897139a6174b2fe6, 300a4a27a31d4658867cd64638f34efa, e0dc86c2b98848fc8dca78328987d91f, 76fa7753938f48cb853649ec34da8026, d3154a963ee44fb096914a0c3c64145b; observations are not identified in the supplied evidence.",
+      "classification_source": "harnesses/rewards.py::_applicability_reason (lines 1536–1580); harnesses/hybrid.py measurement tracing near line 4326",
+      "classification_root_cause": "Unresolved: measurements are gated on indicator applicability and visual anchors, but the supplied records do not show whether the missing alternative anchors reflect unavailable evidence or a loss of supported evidence by the extractor.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In trace `episodes/20261208_2105_r01_01_blarglike_blarglike/trace.jsonl`, the 16 skips cover four indicators at observations `gga-1:blarglike:924`, `:1108`, `:1132`, and `:1196`. The four at `:924` and four at `:1196` report `alternative_visual_anchor_missing`, with `visible_anchors: []` and `screenshot_available: true`. The four at `:1108` and four at `:1132` instead report `lifecycle_state_not_applicable:success` and `lifecycle_state_not_applicable:uncertain`. Discovery event `d3154a9638f48cb853649ec34da8026` (observation `:416`) registered four indicators. Cited screenshots `frame-000000160.jpg` and `frame-000000416.jpg` visibly show the Battery, Nutrients, Floor, and Score HUD labels; they do not depict the exact skipped observations `:924` or `:1196`, so they cannot establish anchor visibility for those attempts. Trace IDs include `76fa7753938f48cb853649ec34da8026` (eligibility at `:416`), `d3154a9638f48cb853649ec34da8026` (discovery at `:416`), and skip events `a36adfc9933e4df386ba5d1cfd0f6693`, `6f32b7f780434f11a855fa169921aea0`, `3f33fa6a6b5543578d2be8e250e0e758`, `06722be0593d48f7937794fe7aa86662` (at `:924`).",
+      "confidence": "High that the skips split into anchor-gated and lifecycle-gated groups; low on whether anchors were present in the two exact active source observations.",
+      "correction": "Retrieve or retain the exact source screenshots for observations `:924` and `:1196`, then replay anchor extraction against those images. If labels are visibly present but missing from `visible_anchors`, correct the visual-anchor extraction or normalization path. If the labels are absent, adjust indicator applicability to avoid treating those indicators as measurable at that observation. Preserve lifecycle gating for the `:1108` and `:1132` cases unless their lifecycle evidence is independently shown incorrect.",
+      "test": "Add a read-only replay regression using the exact saved observations `:924` and `:1196`: assert whether each of Battery, Nutrients, Floor, and Score has its configured anchor in the extracted anchor set, and assert applicability agrees with that result. Add lifecycle cases confirming success and uncertain states remain inapplicable when the configured conditions exclude them. The exact source screenshots are not among the supplied screenshot references, so this regression cannot yet be populated from the cited evidence.",
+      "acceptance": "For all 16 replayed attempts, emit source observation ID, screenshot reference, lifecycle state, detected anchors, indicator ID, and applicability result. Each active attempt with a visible configured label must pass anchor applicability; each attempt with no visible configured label must remain rejected. Success/uncertain lifecycle skips must report lifecycle as the rejection reason. Report counts for anchor-present replays accepted/rejected and anchor-absent replays rejected; do not infer gameplay-score impact from these checks.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F2",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The exact source observations needed to distinguish unavailable visual evidence from lost extracted anchors were not supplied. Retain the investigation classification until those observations are inspected; no persistent register change is implied."
+      },
+      "uncertainties": "The cited screenshots show the labels at observations `:160` and `:416`, but not at the active skipped observations `:924` and `:1196`. Those screenshots therefore cannot answer whether the labels were present for the eight anchor-gated skips. The requested exact root cause remains unresolved.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "BLARG-REUSE-01",
+      "title": "Reusable behavior candidates are repeatedly not selected",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The G3 finding reports 13 occurrences of reusable_behavior_not_selected and labels potential score impact high. The supplied evidence does not expose the applicable candidate set, scores, or arbitration decisions needed to distinguish an eligibility issue from weak prioritization. Exact finding evidence references: 0aabfff0236740de93cbc299ef208161, d1feb7a85b2741bdac8fc230f01a9951, a99af9a6f474490aadce37e419fa8d12, 24a409d8e1564f79a1e1a02f00b066d9, db5d3891d76c43cbb96ca94c8b1bd48f, 8d9aed29e2c54f22ad45f4acc3a7a1bb, 3ca04ef4582a4ffca3b594146f4467c1, e8c12befe99e459187d6c832b278a55e. The supplied finding does not identify observation IDs for these events.",
+      "source": "Trace: `episodes/20261208_2105_r01_01_blarglike_blarglike/trace.jsonl`, sequences 3780–3785, 3793, 4578–4581, and 4598. Source functions inspected: `harnesses/cpu/behaviors.py::reusable_behavior_step` (line 336) and `harnesses/hybrid.py::_evaluate_active_reusable_behavior` (line 8057). The former returns no step when required target/player evidence is absent; the latter evaluates an already active behavior’s applicability and terminal conditions. Neither inspected function supplies the missing candidate arbitration evidence.",
+      "root_cause": "Unresolved. The trace confirms that candidates were made available and that CPU continued an existing action trial, but does not show each candidate’s prerequisite evaluation, arbitration scores, or whether continuation outranked or bypassed those candidates. Candidate availability alone does not establish that a behavior met its execution prerequisites or was improperly rejected.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "2",
+      "investigation_question": "For each occurrence, which reusable behaviors met their prerequisites, what candidate scores and rejection reasons were recorded, and which alternative was selected?",
+      "functions": [
+        "F3",
+        "F4",
+        "F5",
+        "F6",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The G3 finding reports 13 occurrences of reusable_behavior_not_selected and labels potential score impact high. The supplied evidence does not expose the applicable candidate set, scores, or arbitration decisions needed to distinguish an eligibility issue from weak prioritization. Exact finding evidence references: 0aabfff0236740de93cbc299ef208161, d1feb7a85b2741bdac8fc230f01a9951, a99af9a6f474490aadce37e419fa8d12, 24a409d8e1564f79a1e1a02f00b066d9, db5d3891d76c43cbb96ca94c8b1bd48f, 8d9aed29e2c54f22ad45f4acc3a7a1bb, 3ca04ef4582a4ffca3b594146f4467c1, e8c12befe99e459187d6c832b278a55e. The supplied finding does not identify observation IDs for these events.",
+      "classification_source": "harnesses/hybrid.py reusable-behavior proposal contract (lines 418–428); harnesses/cpu/behaviors.py::reusable_behavior_step (line 336); harnesses/hybrid.py::_evaluate_active_reusable_behavior (line 8057)",
+      "classification_root_cause": "Unresolved: no candidate score or arbitration evidence was supplied to establish whether applicable behaviors were improperly filtered or correctly ranked below alternatives.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The eight cited event IDs are `behavior.lifecycle` events at trace sequences 3781–3785 and 4579–4581. They identify six available candidates at observation `gga-1:blarglike:760`—three `avoid_threat`, one `follow_target`, and one `intercept_target` among the cited events—and three `avoid_threat` candidates at observation `gga-1:blarglike:912`. The dynamic candidate-pool events at sequences 3780 and 4578 also list candidates. At observation 760, the CPU decision at sequence 3793 selects ArrowDown and says UCB is continuing the current closed-loop action trial. At observation 912, sequence 4598 selects ArrowLeft with the same explanation. Neither candidate-pool nor decision evidence records candidate scores or rejection reasons. The spatial world-state event at sequence 3750 reports no player position for observation 752; this does not establish reusable-behavior prerequisites at observation 760. Screenshots inspected: `episodes/20261208_2105_r01_01_blarglike_blarglike/screenshots/frame-000000760.jpg` and `.../frame-000000912.jpg`.",
+      "confidence": "High that the trace is insufficient to distinguish eligibility from prioritization; low on any behavioral root-cause claim.",
+      "correction": "Instrument the existing candidate-arbitration boundary to record, for each reusable-behavior proposal, prerequisite results, score components, selected candidate or rejection reason, and any active-trial continuation decision that takes precedence. Preserve candidate IDs and observation IDs so the records can be joined to behavior lifecycle and action decisions. Do not change ranking based on this trace alone.",
+      "test": "Add a deterministic arbitration regression test with multiple behavior candidates, including one meeting prerequisites and one failing them, plus an active CPU action trial. Assert that the trace records each candidate’s prerequisite result and score, identifies the selected action, and gives a specific reason for every unselected candidate—including when trial continuation wins. Also assert that unavailable player or target evidence marks the corresponding behavior ineligible rather than treating `candidate_available` as proof of eligibility.",
+      "acceptance": "For every candidate considered in the regression fixture, emit exactly one arbitration outcome linked to its observation and candidate ID. All rejected or bypassed candidates must have a nonempty reason; all eligible candidates must have recorded score components; the selected action must be trace-linked. On a retained artifact, the same evidence must allow each of the eight cited occurrences to be classified as ineligible, outranked, or bypassed without relying on aggregate counts.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F3",
+          "F4",
+          "F5",
+          "F6",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The available trace shows proposals and action-trial continuation but omits prerequisite evaluations, candidate scores, and rejection/arbitration outcomes. It does not establish a runtime defect or support a roadmap reassignment."
+      },
+      "uncertainties": "Previously established: Only two of the reported thirteen occurrences are represented by the supplied eight event references. The current evidence does not establish eligibility for those candidates, whether scores existed internally, or whether continuing the trial was the correct choice. No causal outcome is established. No semantic decision assessment is included because exact pre/post action screenshot and trace evidence was not supplied for these selected actions.\n\nValidation gap: Completion validation: completed investigation lacks an exact trace event or observation reference",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

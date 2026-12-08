@@ -1387,6 +1387,19 @@ class AdaptiveExplorer:
             # indefinite continuation. Neutral and absent feedback are reevaluated.
             interrupt_reason = ("neutral_effectiveness_rerank" if active_effect and
                 active_effect.get("classification") == "neutral" else "unknown_effectiveness_rerank")
+        elif (active_index is not None and elapsed >= .8 and
+              not str(self.candidates[active_index].get("_candidate_key", "")).startswith("behavior:") and
+              not (active_effect and active_effect.get("classification") == "positive") and
+              any(str(candidate.get("_candidate_key", "")).startswith("behavior:") and
+                  self._action_id(index, candidate) not in self._physically_dispatched_candidate_ids and
+                  self._candidate_rejection_penalty(
+                      self._action_id(index, candidate), context_key) < .75
+                  for index, candidate in enumerate(self.candidates))):
+            # New closed-loop behavior opportunities should get an actual trial
+            # once the current primitive has had enough time to show its effect.
+            # Keep known productive trials intact and preserve the initial
+            # 800 ms observation window for unproven actions.
+            interrupt_reason = "new_applicable_behavior_candidate"
         if active_index is not None and not interrupt_reason:
             action_index = active_index
             self._active_trial_action = active_index

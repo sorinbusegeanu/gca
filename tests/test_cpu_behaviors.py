@@ -112,6 +112,43 @@ def test_reusable_behavior_ignores_stale_or_missing_tracks():
         controls={}, allowed_keys=set()) is None
 
 
+def test_intercept_target_steers_toward_predicted_position():
+    definition = {"behavior_type": "intercept_target", "objective": "meet moving target",
+        "target_entity_type": "target", "target_region": None,
+        "controls": {"right": "ArrowRight", "down": "ArrowDown"},
+        "parameters": {"lookahead_s": .5, "duration_s": .2},
+        "completion_condition": {}, "failure_condition": {}}
+    action = reusable_behavior_step(definition, player=(0, 0), entities=[{
+        "entity_type": "target", "track_id": "moving-1", "centroid": (100, 0),
+        "velocity": (0, 100), "confidence": .9, "missed_observations": 0,
+        "freshness_s": .1}], controls={"right": "ArrowRight", "down": "ArrowDown"},
+        allowed_keys={"ArrowRight", "ArrowDown"})
+    assert action == {"action": "press_keys", "keys": ["ArrowRight", "ArrowDown"], "duration": .2}
+
+
+def test_maintain_position_corrects_deviation_and_holds_inside_region():
+    definition = {"behavior_type": "maintain_position", "objective": "hold safe region",
+        "target_entity_type": None, "target_region": [.4, .4, .2, .2],
+        "controls": {"right": "ArrowRight"}, "parameters": {"tolerance_px": 8},
+        "completion_condition": {}, "failure_condition": {}}
+    correct = reusable_behavior_step(definition, player=(20, 50), entities=[],
+        controls={"right": "ArrowRight"}, allowed_keys={"ArrowRight"}, viewport=(100, 100))
+    hold = reusable_behavior_step(definition, player=(50, 50), entities=[],
+        controls={"right": "ArrowRight"}, allowed_keys={"ArrowRight"}, viewport=(100, 100))
+    assert correct == {"action": "press_key", "key": "ArrowRight", "duration": .2}
+    assert hold == {"action": "wait", "duration": .2}
+
+
+def test_repeat_interaction_repeats_only_documented_valid_action():
+    definition = {"behavior_type": "repeat_interaction", "objective": "open gate",
+        "target_entity_type": None, "target_region": None, "controls": {},
+        "parameters": {"interaction": {"action": "press_key", "key": "Space",
+            "duration": .1}}, "completion_condition": {}, "failure_condition": {}}
+    action = reusable_behavior_step(definition, player=None, entities=[], controls={},
+        allowed_keys={"Space"})
+    assert action == {"action": "press_key", "key": "Space", "duration": .1}
+
+
 def test_reusable_behavior_rejects_unexecutable_definitions_and_mouse_actions():
     import pytest
     base = {"behavior_type": "maintain_position", "objective": "hold a useful position",

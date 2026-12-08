@@ -24,7 +24,8 @@ from harnesses.hybrid import (HybridHarness, parse_guidance,
                               COMPACT_RESPONSE_SCHEMA_VERSION, V6_RESPONSE_SCHEMA,
                               _request_audit_payload, _context_size_metrics)
 from harnesses.macros import compile_action_program
-from harnesses.runtime import StrategicGuidance, StrategicProposal, StrategicRequest
+from harnesses.runtime import (ControllerProposal, StrategicGuidance,
+                               StrategicProposal, StrategicRequest)
 from gca.gga import load_practice_games
 from gca.gga_benchmark import _game_context
 
@@ -2737,3 +2738,15 @@ def test_behavior_lifecycle_traces_confirmed_physical_dispatch():
     assert emitted[0][0][1]["state"] == "physical_dispatch"
     assert emitted[0][0][1]["source"] == "strategic_proposal"
     assert emitted[0][0][1]["physical_dispatch_id"] == "dispatch-1"
+
+
+def test_behavior_selection_trace_uses_declared_controller_decision_note():
+    from harnesses.hybrid import _proposal_selection_reason
+
+    proposal = ControllerProposal(
+        controller_id="cpu", decision=Decision(plan=ActionPlan.empty(), note="follow target"),
+        episode_id="episode", observation_id="observation",
+        source_observation_monotonic_s=1.0, created_at_monotonic_s=1.0,
+        valid_until_monotonic_s=2.0)
+
+    assert _proposal_selection_reason(proposal) == "follow target"

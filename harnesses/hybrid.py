@@ -229,6 +229,14 @@ def _context_size_metrics(entries: tuple[ContextEntry, ...] | list[ContextEntry]
         "context_utilization": estimate.utilization,
     }
 
+
+def _proposal_selection_reason(proposal: ControllerProposal) -> str:
+    """Return a proposal's rationale without assuming an undeclared attribute."""
+    reason = getattr(proposal, "reason", None)
+    if isinstance(reason, str) and reason:
+        return reason
+    return str(getattr(proposal.decision, "note", "") or "")
+
 GUIDANCE_INSTRUCTIONS = """This is an asynchronous strategy request. Keep playing from the current screen.
 Choose the immediate action using the normal computer_use action. In its required `note`
 field, return compact JSON with this model-independent shape:
@@ -4586,7 +4594,7 @@ class HybridHarness:
                     "trial_id": cpu.candidate_trial_id,
                     "action": cpu.decision.plan.actions[0] if cpu.decision.plan.actions else None,
                     "expected_effect": selected_candidate.get("_behavior_expected_effect"),
-                    "selection_reason": cpu.reason,
+                    "selection_reason": _proposal_selection_reason(cpu),
                     "observation_id": observation.observation_id,
                 }, elapsed_s=observation.t, correlations={
                     "observation_id": observation.observation_id,
