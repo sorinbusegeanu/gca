@@ -1505,7 +1505,6 @@ class AdaptiveExplorer:
                                     target_id: str | None = None,
                                     expected_effect: str | None = None) -> None:
         """Expose one fresh tactical candidate as a bounded selector preference."""
-        previous = self._tactical_candidate_id
         self._tactical_candidate_id = str(candidate_id) if candidate_id else None
         self._tactical_preference_weight = min(.5, max(0.0, float(weight))) if candidate_id else 0.0
         self._tactical_authority = authority if authority in {"advisory", "preferred", "intervention"} else "advisory"
@@ -1515,10 +1514,12 @@ class AdaptiveExplorer:
             "expected_effect": expected_effect.strip()[:120]
                 if isinstance(expected_effect, str) and expected_effect.strip() else None,
         } if candidate_id else {})
-        if (candidate_id and previous != candidate_id and
-                self._active_trial_candidate_id is not None and
+        if (candidate_id and self._active_trial_candidate_id is not None and
                 self._active_trial_candidate_id != candidate_id and
                 (self._tactical_authority == "intervention" or self._tactical_preference_weight >= .25)):
+            # Compare against current CPU ownership, not the prior tactical
+            # recommendation. Repeated advice can still be new evidence for an
+            # in-flight CPU trial that is pursuing a different candidate.
             self._trial_interruption_reason = "fresh_tactical_recommendation"
 
     def register_tactical_candidate(self, candidate: dict[str, Any], *,

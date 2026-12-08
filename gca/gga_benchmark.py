@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.25"
+DEFAULT_CURRENT_VERSION = "V10.2.26"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -758,6 +758,11 @@ _VERSION_EXECUTION_PROFILES["V10.2.25"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.24"],
     "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.24"]["capabilities"]),
     "profile_description": "V10.2.25 rejects non-discriminative visual-template thresholds and preserves first-seen event evidence for confidence-gated, physically attributed objective rewards",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.26"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.25"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.25"]["capabilities"]),
+    "profile_description": "V10.2.26 lets repeated fresh preferred tactical recommendations interrupt a different active CPU trial, while retaining lifecycle ownership and advisory thresholds",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.26
+# GCA Development Roadmap — Revision 2.27
 
 **Revision date:** 2026-12-08
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 2.27 | 2026-12-08 | Records V10.2.26 tactical arbitration correction: repeated fresh preferred advice interrupts a different active CPU trial; keeps lifecycle ownership and advisory recommendations authoritative. |
 | 1.0 | Date not recorded | Historical version sequence and recorded V0–V8.1 results; preserved verbatim. |
 | 2.0 | 2026-12-02 | Restores staged V8.2–V8.8 work, moves reusable visual modelling to V9 and the mechanics/controller library to V10, assigns measurable gates, and aligns ABTI issue classification. |
 | 2.1 | 2026-12-03 | Makes V8.3 canonical; combines contextual action learning and active mechanics discovery, consolidates V8.4/V8.5 scope, and renames V9–V11 around spatial modelling, persistent skills and policy optimization. |
@@ -505,7 +506,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. V9 and later milestones are explicit profiles with their own benchmark histories. The unversioned ABTI benchmark command follows the central default profile, currently V10.2.1; historical V10.2 and V10.2.0 artifacts and comparisons remain unchanged.
+Completed run labels and experiment identities remain immutable. V9 and later milestones are explicit profiles with their own benchmark histories. The unversioned ABTI benchmark command follows the central default profile, currently V10.2.26; historical V10.2 and V10.2.0 artifacts and comparisons remain unchanged.
 
 ## Roadmap-aware ABTI and progression
 

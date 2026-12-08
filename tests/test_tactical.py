@@ -102,13 +102,13 @@ def test_tactical_worker_submit_records_separated_full_controls(tmp_path):
     assert captured["text"].splitlines()[0] == "Goal: Reach the exit."
 
 
-def test_tactical_profile_is_sglang_bf16_and_v1024_is_current_default():
+def test_tactical_profile_is_sglang_bf16_and_current_profile_is_v10226():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V10.2.25"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.26"
     profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True
@@ -925,6 +925,46 @@ def test_tactical_authority_adapts_to_contextual_outcomes_and_can_interrupt():
     harness.explorer._active_trial_candidate_id = "move:left"
     harness.explorer.set_tactical_recommendation("move:right", weight=.5, authority="intervention")
     assert harness.explorer._trial_interruption_reason == "fresh_tactical_recommendation"
+
+
+def test_repeated_preferred_tactical_recommendation_interrupts_other_active_cpu_trial():
+    import time
+
+    explorer = AdaptiveExplorer()
+    explorer.candidates = [
+        {"_candidate_key": "move:left", "action": "press_key", "key": "ArrowLeft"},
+        {"_candidate_key": "move:right", "action": "press_key", "key": "ArrowRight"},
+    ]
+    left_id, right_id = [row["id"] for row in explorer.action_candidates()]
+    now = time.monotonic()
+    # The same tactical candidate persisted from an earlier eligible observation.
+    explorer.set_tactical_recommendation(right_id, weight=.28, authority="preferred")
+    explorer._active_trial_candidate_id = left_id
+    explorer._active_trial_action = 0
+    explorer._active_trial_id = "cpu-trial-left"
+    explorer._active_trial_context_key = "scene"
+    explorer._active_trial_context_dimensions = {}
+    explorer._active_trial_started_at_s = now - .1
+    explorer._active_trial_execution_started_at_s = now - .1
+    explorer._active_trial_window_started_at_s = now - .1
+    explorer._active_trial_max_duration_s = 10.0
+    explorer._active_trial_remaining = 3
+    explorer._active_trial_last_rerank_at_s = now - .1
+    explorer._last_selected_candidate_id = left_id
+    explorer._last_selected_at_s = now - .1
+
+    # A refreshed recommendation for the same tactical action must still be
+    # compared with the active CPU trial, not with its previous recommendation.
+    explorer.set_tactical_recommendation(right_id, weight=.28, authority="preferred")
+    observation = SimpleNamespace(episode_id="episode", observation_id="obs",
+        t=1.0, captured_at_monotonic_s=now, remaining_s=10.0, action_outcome=None)
+    proposal = explorer._select_from_assessment(observation,
+        SimpleNamespace(stagnated=False, visual_change=0.0), None, "scene", False,
+        now, count_decision=False)
+
+    assert proposal.candidate_id == right_id
+    assert proposal.candidate_trial_id != "cpu-trial-left"
+    assert "tactical recommendation" in proposal.decision.thinking
 
 
 def test_unavailable_tactical_endpoint_has_terminal_request_record_without_static_prompt():
