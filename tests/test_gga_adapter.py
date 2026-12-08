@@ -835,3 +835,19 @@ def test_v102_resolved_capabilities_reach_the_instantiated_hybrid_harness(monkey
         "robust_spatial_correlation", "visual_navigation_reconstruction",
         "spatial_control_primitives", "controller_replay_validation",
         "controller_effectiveness_monitoring"))
+
+
+def test_official_hybrid_factory_applies_low_effort_only_to_objective_initialization():
+    from agents.gga_adapter import _default_harness_factory
+
+    harness = _default_harness_factory({
+        "agent_kind": "hybrid",
+        "model_id": ".cache/model_profiles/gpt-6-luna-medium-hybrid.yaml",
+        "thinking": "medium",
+        "hybrid_options": {"objective_initialization_reasoning_effort": "low"},
+    })
+
+    assert harness.vlm.request_reasoning_effort("objective_understanding") == "low"
+    assert harness.vlm._request_profile(None, thinking="low").request_options["effort"] == "low"
+    assert harness.vlm.request_reasoning_effort("minimal_coaching") == "medium"
+    assert harness.vlm._request_profile(None, thinking="medium").request_options["effort"] == "medium"

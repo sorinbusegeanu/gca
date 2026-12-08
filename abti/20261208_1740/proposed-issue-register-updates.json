@@ -1,0 +1,228 @@
+{
+  "benchmark": "20261208_1740",
+  "issues": [
+    {
+      "issue_id": "V887-01",
+      "title": "Objective reward evidence does not reach CPU learning updates",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "In run 20261208_1740, 66 valid measurements and 13 attributed objective rewards were recorded, but objective_learning_updates=0. V82-06 and V82-07 have insufficient evidence; one measurement stop reason says “attributed_reward_not_applied_to_learning.” This establishes a gap in the observed learning chain, not its cause. References: G5/G6 diagnostics and V82-06/V82-07.",
+      "source": "`harnesses/hybrid.py` objective event application and trace emission around lines 4100–4120; `harnesses/cpu/adaptive_explorer.py` `apply_objective_reward` around lines 1056–1080. Trace: `data/experiments/V10.2.28/20261208_1740/episodes/20261208_1740_r01_01_blarglike_blarglike/trace.jsonl`, line 4648.",
+      "root_cause": "For the inspected attributed, learning-eligible event, the reward was zero and neutral. `apply_objective_reward` intentionally declines zero-valued rewards, so the update counter remains zero. The evidence supports this immediate cause; it does not establish why the other attributed rewards were not applied or whether any carried nonzero reward.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "High: objective-aligned learning could improve normalized score, but this run does not locate the failure stage.",
+      "investigation_question": "Why were no CPU learning updates recorded despite valid measurements and attributed objective rewards?",
+      "functions": [
+        "F1",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V8.3"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "In run 20261208_1740, 66 valid measurements and 13 attributed objective rewards were recorded, but objective_learning_updates=0. V82-06 and V82-07 have insufficient evidence; one measurement stop reason says “attributed_reward_not_applied_to_learning.” This establishes a gap in the observed learning chain, not its cause. References: G5/G6 diagnostics and V82-06/V82-07.",
+      "classification_source": "Supplied evidence package: data/experiments/V10.2.28/20261208_1740/abti/staged-investigation/evidence-package.json; source file and function references were not supplied.",
+      "classification_root_cause": "Unresolved whether rewards were ineligible, not applied, or applied without a recorded update.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In `20261208_1740_r01_01_blarglike_blarglike`, objective events were recorded but no `learning.objective_reward` events or applied updates were recorded. At trace line 4648, event `5d2f15c501b74a018b673b36e9e80df8` has candidate `action:2ddac5e22c8f2383`, one attributed trial and two dispatch IDs, and `learning_eligible=true`; its reward is `0.0` and classification is `neutral`. The event has observation ID `gga-1:blarglike:1036`. The objective application call is gated on learning mode, attributed execution IDs and eligibility in `HybridAgent` (`harnesses/hybrid.py`, objective reward processing around lines 4100–4120). `AdaptiveExplorer.apply_objective_reward` rejects `reward == 0` (`harnesses/cpu/adaptive_explorer.py`, lines 1056–1080). The gate and rejection explain why this eligible event produced no update. The indexed counts alone do not establish that all 13 attributed rewards were eligible; the inspected event directly confirms the zero-reward rejection path.",
+      "confidence": "high for the inspected event’s rejection; medium for the overall zero-update explanation across all attributed rewards",
+      "correction": "No code correction is justified by this evidence: applying a neutral zero reward would add no directional learning signal. To make future diagnosis conclusive, record an explicit non-application reason on every objective event (for example, `zero_reward`, `missing_trial_or_dispatch`, `below_confidence_threshold`, or `duplicate_event`) and aggregate reasons by attributed reward event. If a defect is later shown to suppress nonzero eligible rewards, fix that specific gate or linkage.",
+      "test": "Add focused unit tests for `AdaptiveExplorer.apply_objective_reward`: a linked, eligible zero reward returns false and changes no statistics; a linked, eligible nonzero reward applies once; duplicate event IDs do not apply twice; missing trial or physical dispatch and below-threshold confidence each reject. Add a trace-level test that validates every attributed eligible nonzero reward ends in either one applied event or an explicit rejection reason.",
+      "acceptance": "On synthetic trace fixtures, every objective reward event with attributed executions has exactly one terminal accounting outcome: applied once, or an explicit rejection reason. Zero-valued neutral events produce zero updates and a `zero_reward` reason; eligible nonzero events produce one update and a `learning.objective_reward` trace event. Existing retained V10.2.28 evidence should classify the inspected event as rejected for zero reward without asserting score causality.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F1",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The inspected event’s immediate no-update mechanism is established, but the evidence package does not justify a corrective code change or resolve all attributed events. Keep this as an investigation until nonzero eligible rewards or the remaining attributed events show a failure in application. V8.2 is the supplied candidate milestone; no roadmap scope change is implied."
+      },
+      "uncertainties": "Previously established: The compact index does not enumerate payloads for all 13 attributed rewards. The inspected event was neutral with reward 0.0, and therefore correctly rejected by the current application method. No exact pre/post screenshot pair was supplied for this learning decision; no semantic action-quality or causal outcome judgment is made.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Validated objective initialization exceeds its latency target",
+      "category": "OPTIMIZATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The objective was validated 19.15 seconds after the first observation, exceeding the 15-second objective target; actionable guidance arrived at 19.15 seconds against a 20-second target. Event 6437147b513f40c18476580df7dff261 records initialization. Inference took 18.97 seconds. The objective was eventually committed, so this is an effectiveness opportunity rather than evidence of a contract failure.",
+      "source": "harnesses/hybrid.py: _select_mandatory_capability_request routes the initial objective before optional reasoning; _schedule_capability_request records its route and creates the asynchronous task; AsyncStrategicReasoner.propose submits and processes the request. The authoritative roadmap labels are V8.8.7 (objective initialization and fair inference scheduling) and V12 (performance and policy optimization).",
+      "root_cause": "The measured delay is dominated by strategic inference for the mandatory objective request, not scheduler waiting or objective validation. The source routes this request before optional reasoning and runs it asynchronously, but this single episode does not establish whether inference settings can be reduced or whether competing inference requests delayed completion. It therefore supports an optimization opportunity, not a demonstrated scheduling defect or a proven change that will meet the 15-second target.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "Medium: objective initialization was late, but the run does not establish the score effect or a specific corrective cause.",
+      "investigation_question": "Can the mandatory objective request be completed sooner without starving other runtime work?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7",
+        "V12"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The objective was validated 19.15 seconds after the first observation, exceeding the 15-second objective target; actionable guidance arrived at 19.15 seconds against a 20-second target. Event 6437147b513f40c18476580df7dff261 records initialization. Inference took 18.97 seconds. The objective was eventually committed, so this is an effectiveness opportunity rather than evidence of a contract failure.",
+      "classification_source": "Supplied evidence package: data/experiments/V10.2.28/20261208_1740/abti/staged-investigation/evidence-package.json; source file and function references were not supplied.",
+      "classification_root_cause": "Strategic inference latency dominates initialization time in this episode; evidence does not establish whether request scheduling or model latency can be improved.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode 20261208_1740_r01_01_blarglike_blarglike, objective request 57c3e96418034a64a8f275646ec45c57 was routed at observation gga-1:blarglike:8 (event 1c5366a46c28423daf059f26fe814521). The matching objective.initialized event is 6437147b513f40c18476580df7dff261. It records 19.1475 seconds from request to validated objective, including 18.9705 seconds inference; scheduling, eligible wait, preparation, validation and commit together account for about 0.178 seconds. The source screenshot is data/experiments/V10.2.28/20261208_1740/episodes/20261208_1740_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg. The route is explicitly for objective initialization before optional reasoning. During the wait, the trace records discrete-input pauses while awaiting dispatch confirmation, consistent with runtime work continuing.",
+      "confidence": "High that inference dominated this episode's latency; low that a specific change can safely reduce it without affecting other runtime work.",
+      "correction": "For a follow-up optimization, measure objective-request inference latency separately from concurrent request occupancy, then apply a bounded initialization reasoning/token budget or inference scheduling reservation only if it preserves asynchronous CPU control and does not delay higher-urgency runtime work. Keep the mandatory objective request first in routing priority; do not infer that priority alone can reduce backend inference time.",
+      "test": "Add a deterministic trace-replay test with a delayed strategic backend and concurrent routine work. Verify that the initial objective request is selected before optional reasoning, concurrent runtime actions continue while it is pending, and objective completion latency is attributed to inference versus queue wait. Include a faster-backend case and an overloaded case to detect starvation or priority inversion.",
+      "acceptance": "Across representative repeated episodes, p95 validated-objective latency is at most 15 seconds, with p95 actionable guidance at most 20 seconds. Report inference and queue-wait latency separately. Concurrent runtime action cadence must not regress by more than 5% against the same baseline, and no higher-urgency lifecycle request may be starved. Treat gameplay score impact as unvalidated until benchmarked.",
+      "updated_classification": {
+        "category": "OPTIMIZATION",
+        "severity": "medium",
+        "functions": [
+          "F1",
+          "F5"
+        ],
+        "roadmap_milestone": "V8.8.7",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace confirms one late objective initialization, but shows prompt routing and negligible scheduler/preparation/validation/commit time; it does not demonstrate a corrective scheduling defect or prove a safe faster configuration. V8.8.7 is the objective initialization and fair scheduling milestone. V12 is a possible later optimization association, not a basis to change the current classification."
+      },
+      "uncertainties": "Previously established: The evidence does not identify backend-specific latency causes, whether other strategic requests competed for the inference slot during this request, or whether a shorter inference budget would retain objective quality. No score or causal gameplay effect is established. No proposal here changes the persistent issue register.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-03",
+      "title": "Strategic guidance has no observed association with attributed objective progress",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "E-06 records 41 applicable guidance events and zero followed by attributed beneficial objective reward within the 20-second window. The report explicitly describes temporal association only and makes no causal claim. This does not establish that guidance was inappropriate or that progress could not occur outside the attribution window.",
+      "source": "Supplied evidence package: data/experiments/V10.2.28/20261208_1740/abti/staged-investigation/evidence-package.json; source file and function references were not supplied.",
+      "root_cause": "Unresolved; the evidence does not distinguish ineffective guidance from missing or delayed attributable progress.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "Medium: the measured association is absent, but its cause and score impact are undetermined.",
+      "investigation_question": "Do guidance events lead to objective progress outside the measured attribution window, and are progress events being attributed correctly?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7",
+        "V12"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 records 41 applicable guidance events and zero followed by attributed beneficial objective reward within the 20-second window. The report explicitly describes temporal association only and makes no causal claim. This does not establish that guidance was inappropriate or that progress could not occur outside the attribution window.",
+      "classification_source": "Supplied evidence package: data/experiments/V10.2.28/20261208_1740/abti/staged-investigation/evidence-package.json; source file and function references were not supplied.",
+      "classification_root_cause": "Unresolved; the evidence does not distinguish ineffective guidance from missing or delayed attributable progress.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-01",
+      "title": "Player identity remains unresolved in spatial updates",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "G2 reports 296 spatial snapshots but no player track, position, or relevant entities; S-02 only establishes input-to-motion evidence and states accuracy requires annotated fixtures. Finding blarglike:player_identity_unresolved reports 296 occurrences. The evidence does not establish whether this reflects a tracking defect, scene-specific visual ambiguity, or inadequate evidence.",
+      "source": "Trace: `data/experiments/V10.2.28/20261208_1740/episodes/20261208_1740_r01_01_blarglike_blarglike/trace.jsonl`, lines 5711, 5724, 5734, 5747, 5753, 5768, and 5774. Screenshots: `episodes/20261208_1740_r01_01_blarglike_blarglike/screenshots/frame-000001188.jpg`, `frame-000001192.jpg`, `frame-000001196.jpg`. No source-file references were supplied in the evidence package; implementation source functions could not be grounded under the requested artifact-only retrieval scope.",
+      "root_cause": "Unresolved. The screenshots support plausible player candidates, but do not establish which sprite is controlled. The short input samples and retained before/after images do not prove a reliable motion-to-track association. The evidence therefore cannot distinguish an implementation defect from insufficient or ambiguous visual/motion evidence.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "High: spatial identity is foundational, but this run does not establish a correctable implementation defect or measured score effect.",
+      "investigation_question": "Do retained visual and input-motion observations support a player identity that the spatial model should have confirmed?",
+      "functions": [
+        "F2",
+        "F3"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "G2 reports 296 spatial snapshots but no player track, position, or relevant entities; S-02 only establishes input-to-motion evidence and states accuracy requires annotated fixtures. Finding blarglike:player_identity_unresolved reports 296 occurrences. The evidence does not establish whether this reflects a tracking defect, scene-specific visual ambiguity, or inadequate evidence.",
+      "classification_source": "Supplied evidence package: data/experiments/V10.2.28/20261208_1740/abti/staged-investigation/evidence-package.json; source file and function references were not supplied.",
+      "classification_root_cause": "Unresolved whether the enabled spatial model fails to establish identity or the available observations lack sufficient identity evidence.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The indexed `spatial.world_state` records at trace lines 5711, 5734, and 5753 (event IDs `0b3704d835634f55b6900e9046e03900`, `2df68b6530774f4fa59ce1e4e7cbeef6`; `d52a83e7170548c998c38fee91dd746c`) report no player track or position and identify `insufficient_input_motion_evidence`. The referenced screenshots for observations `gga-1:blarglike:1188`, `1192`, and `1196` show orange player-like sprites, but also multiple similar sprites and substantial scene sparsity/variation. Trace lines 5724, 5747, and 5768 record dispatched 50 ms `ArrowLeft` inputs from observations 1184, 1188, and 1192. These samples do not unambiguously link a particular sprite’s displacement to input.",
+      "confidence": "High that the spatial model did not confirm identity in these records; low on whether it should have, so no defect is demonstrated.",
+      "correction": "No code correction is justified by this evidence. For a follow-up investigation, use annotated visual fixtures that identify the controlled sprite and pair them with dispatched input and exact subsequent observations. Then verify whether the spatial model associates that sprite with a track and position, while preserving an explicit unresolved state when evidence is ambiguous.",
+      "test": "Add a deterministic regression fixture with an annotated controlled sprite, competing similar sprites, and known input-to-motion pairs. Assert that the spatial model confirms the correct track and fresh position only when the annotated motion evidence supports that association, and leaves identity unresolved when candidates remain ambiguous.",
+      "acceptance": "On the annotated positive fixture, the output identifies the labeled player track and a fresh position at the expected observation, with no false player assignments to competing sprites. On ambiguous and negative fixtures, identity remains unresolved. Report per-fixture correct identification, false identification, and unresolved counts; require zero false assignments and correct identification on every positive fixture.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F3"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "This foundational identity question remains unresolved: retained visuals show candidates, but the indexed input-motion evidence does not uniquely establish the controlled sprite or demonstrate a correctable defect. Further annotated evidence is needed before proposing a defect classification or patch."
+      },
+      "uncertainties": "Previously established: The evidence package does not provide source references, annotated sprite identity, or an unambiguous motion association. No causal gameplay outcome or semantic decision assessment is supported. No decision assessments included.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V10-02",
+      "title": "Strategic response failed parsing or validation",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "R-06 records one failed request, event 7e98266eb55c43269c089fb871837834. The request occurred at elapsed_gameplay_s 79.99, beyond the configured 60-second episode duration, so the supplied evidence does not show an in-episode decision was lost. No parse failures were counted; the evidence does not identify whether the response was invalid or validation failed.",
+      "source": "`agents/gga_adapter.py`, `AgentAdapter.terminalize_pending_inference`; `tools/abti/checks.py`, R-06 lifecycle classification. Trace: `episodes/20261208_1740_r01_01_blarglike_blarglike/trace.jsonl`, events `833f7670a8404598808e47bcf0f2d19c` (sequence 4572), `7e3cfb1e1f8c4dbd85c0f35835357f29` (4573), `1d78d9e6c9b4409e83068a958b774596` (4575), `7e98266eb55c43269c089fb871837834` (5787), and `635805159abf44d4acf93f03dde3296c` (5765). Observation `gga-1:blarglike:1028`; screenshot `episodes/20261208_1740_r01_01_blarglike_blarglike/screenshots/frame-000001028.jpg`.",
+      "root_cause": "The request was still pending at episode shutdown and was terminalized by the expected cleanup path. `AgentAdapter.terminalize_pending_inference` in `agents/gga_adapter.py` marks submitted requests cancelled with reason `expected episode end: official GGA agent process exit`. The evidence does not identify why the inference remained pending or establish an effect on any specific in-episode decision.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "Low: the sole failure is post-episode and has no demonstrated gameplay impact.",
+      "investigation_question": "What failed request stage produced event 7e98266eb55c43269c089fb871837834, and did it affect any in-episode decision?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.1"
+      ],
+      "expected_normalized_score_impact": "low_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "R-06 records one failed request, event 7e98266eb55c43269c089fb871837834. The request occurred at elapsed_gameplay_s 79.99, beyond the configured 60-second episode duration, so the supplied evidence does not show an in-episode decision was lost. No parse failures were counted; the evidence does not identify whether the response was invalid or validation failed.",
+      "classification_source": "Supplied evidence package: data/experiments/V10.2.28/20261208_1740/abti/staged-investigation/evidence-package.json; source file and function references were not supplied.",
+      "classification_root_cause": "Unresolved request failure mode; recorded after episode duration.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Request `7e76750f0487466da672d12a7b17686c` was routed for `entity_discovery` at 51.4 s from observation `gga-1:blarglike:1028` (trace event `833f7670a8404598808e47bcf0f2d19c`). Event `7e98266eb55c43269c089fb871837834` records it cancelled at 79.99 s because the official GGA agent process exited. This was cancellation, not a parse or validation failure. At 51.4 s, the CPU decision completed within budget and strategic guidance did not change the selected action. At 59.6 s, the CPU again selected an action within budget; guidance reported no current proposal. The pending strategic request therefore did not demonstrably lose an in-episode CPU decision or action, though it remained unavailable as strategic guidance through the 60 s episode boundary.",
+      "confidence": "High that this event is an expected shutdown cancellation, not a parse/validation failure. Moderate that no CPU decision/action was lost; a strategic-guidance effect is not established.",
+      "correction": "Correct R-06 classification so `expected_episode_end_cancellation` is reported as an expected terminal outcome, not an inference or parsing failure. Preserve the cancellation event for diagnostics and separately report requests still pending at the gameplay deadline. No runtime correction is justified by this evidence alone.",
+      "test": "Add a focused R-06 regression test with a submitted request cancelled at shutdown using `expected episode end: official GGA agent process exit`: it must not increment failed-request or parse-failure counts or produce a failure warning. Include a paired in-episode `failed` or `parsing_failed` event that must still trigger the warning and correct count.",
+      "acceptance": "On synthetic evidence, expected shutdown cancellation contributes zero to R-06 failure and parse counts and is described as expected cancellation; an in-episode failure remains reported. On this retained trace, R-06 no longer labels event `7e98266eb55c43269c089fb871837834` as a parse/validation failure. Any claim that strategic latency affected play requires a trace-linked missed or changed decision, not merely the pending request.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "low",
+        "functions": [
+          "F5",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.1",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "Evidence resolves this event as expected process-exit cancellation but does not establish why the inference remained pending or a concrete gameplay effect. The supported follow-up is limited to R-06 classification and reporting; it does not establish a runtime defect."
+      },
+      "uncertainties": "Previously established: The request was routed during gameplay and did not return before the 60 s boundary, but evidence does not show that it changed or suppressed a particular CPU action. The reason inference remained pending cannot be determined from the indexed lifecycle evidence. The cited screenshot was not needed to classify the cancellation or assess a visually grounded decision.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

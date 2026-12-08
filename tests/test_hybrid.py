@@ -31,7 +31,7 @@ from gca.gga_benchmark import _game_context
 
 def test_tactical_request_context_uses_recent_confirmed_dispatches_when_effects_are_missing():
     harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
-        response_mode="v8.1b-coaching")
+        response_mode="v8.1b-coaching", objective_initialization_reasoning_effort="low")
     event = {
         "event": "keydown", "execution_id": "execution-1", "action_index": 0,
         "physical_dispatch_id": "dispatch-1", "candidate_id": "candidate-right",
@@ -65,7 +65,7 @@ def test_tactical_submission_separates_public_goal_from_full_controls(tmp_path):
     from dataclasses import replace
 
     harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
-        response_mode="v8.1b-coaching")
+        response_mode="v8.1b-coaching", objective_initialization_reasoning_effort="low")
     description = "Traverse the level and collect resources."
     controls = "Press a key to start; use arrows. Every move costs energy."
     harness._harness_context = HarnessContext(
@@ -122,7 +122,7 @@ def test_context_size_metrics_report_components_and_attached_image_bytes(tmp_pat
 
 def test_entity_discovery_request_retains_source_pointer_after_observation_compaction():
     harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
-        response_mode="v8.1b-coaching")
+        response_mode="v8.1b-coaching", objective_initialization_reasoning_effort="low")
     harness._game = SimpleNamespace(width=1600, height=900, player=None)
     harness.scene_id = "scene"
     harness._minimal_context = lambda *_args: ()
@@ -202,6 +202,126 @@ def test_objective_understanding_context_binds_attached_image_to_source_observat
         "capture_timestamp_uncertain": False,
         "current_screenshot_attached": True,
     }
+
+
+def test_objective_initialization_uses_compact_actionable_contract_and_context(tmp_path):
+    from harnesses.hybrid import V81C_RESPONSE_SCHEMA_VERSION, structured_response_schema
+
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    harness.fast_objective_initialization = True
+    harness._game = SimpleNamespace(width=1600, height=900, player=SimpleNamespace(
+        controls=SimpleNamespace(allowed_keys=("ArrowLeft", "ArrowRight"),
+            lifecycle_keys=("r",), allow_clicks=True)))
+    harness.explorer.public_brief = "Traverse the rooms and reach the exit.\n\nUse arrow keys to move."
+    harness.temporal_memory.historical_context = lambda *_args, **_kwargs: ()
+    harness.strategic_state = {}
+    image = tmp_path / "objective-screen.jpg"
+    Image.new("RGB", (32, 32), "black").save(image)
+    observation = HarnessObservation(step_index=1, t=.2, screenshot_path=image,
+        episode_id="episode", observation_id="episode:1", captured_at_monotonic_s=123.0)
+
+    entries = harness._minimal_context(observation, "objective_understanding", (
+        {"id": "unused-candidate", "action": {"action": "press_key", "key": "ArrowRight"}},))
+    schema = structured_response_schema(
+        V81C_RESPONSE_SCHEMA_VERSION + ":objective_understanding_v2", {"unused-candidate"})
+    prompt = harness._minimal_system_prompt("objective_understanding",
+        candidate_ids={"unused-candidate"})
+
+    assert {entry.field for entry in entries} == {
+        "current_observation_provenance", "public_game_instructions"}
+    assert all("unused-candidate" not in (entry.text or "") for entry in entries)
+    assert "preferred_actions" not in schema["properties"]
+    assert "progress_indicators" not in schema["properties"]
+    assert "initial_mechanics_hypotheses" not in schema["properties"]
+    model_schema = schema["properties"]["objective_model"]
+    assert model_schema["properties"]["intermediate"]["maxItems"] == 2
+    assert "Response schema:" not in prompt
+    assert "indicators, mechanics and action recommendations use later requests" in prompt.lower()
+    assert "immediate objective" in prompt.lower()
+
+
+def test_objective_initialization_reasoning_override_is_request_scoped():
+    import asyncio
+    from harnesses.vlm.harness import VLMConfig, VLMHarness
+
+    vlm = VLMHarness(model_id="catalog/models/codex-player.yaml", config=VLMConfig(
+        thinking="medium", minimal_context=True,
+        request_thinking_overrides={"objective_understanding": "low"}))
+
+    assert vlm._request_profile(None).request_options["effort"] == "medium"
+    assert vlm._request_profile(None, thinking=vlm.request_reasoning_effort(
+        "objective_understanding")).request_options["effort"] == "low"
+    assert vlm._request_profile(None, thinking=vlm.request_reasoning_effort(
+        "minimal_coaching")).request_options["effort"] == "medium"
+
+    class FakeClient:
+        config = SimpleNamespace(action_contract=vlm.action_contract,
+            profile=vlm._request_profile(None))
+        def get_actions(self, *_args, **kwargs):
+            self.request_profile = kwargs.get("request_profile", self.config.profile)
+            return []
+        def pop_logged_interaction(self):
+            return {}
+
+    async def exercise():
+        vlm._client = FakeClient()
+        vlm.capture_request_type = "objective_understanding"
+        await vlm.step(HarnessObservation(step_index=1, t=0, screenshot_path="unused.jpg"))
+        assert vlm._client.request_profile.request_options["effort"] == "low"
+        vlm.capture_request_type = "minimal_coaching"
+        await vlm.step(HarnessObservation(step_index=2, t=1, screenshot_path="unused.jpg"))
+        assert vlm._client.request_profile.request_options["effort"] == "medium"
+
+    asyncio.run(exercise())
+
+
+def test_official_medium_gpt_profile_accepts_low_only_for_objective_request():
+    from harnesses.vlm.harness import VLMConfig, VLMHarness
+
+    vlm = VLMHarness(model_id=".cache/model_profiles/gpt-6-luna-medium-hybrid.yaml",
+        config=VLMConfig(thinking="medium", minimal_context=True,
+            request_thinking_overrides={"objective_understanding": "low"}))
+
+    assert vlm._request_profile(None).request_options["effort"] == "medium"
+    assert vlm._request_profile(None, thinking="low").request_options["effort"] == "low"
+    assert vlm._request_profile(None, thinking="medium").request_options["effort"] == "medium"
+
+
+def test_hybrid_profile_override_sets_only_initial_objective_effort():
+    from harnesses.vlm.harness import VLMConfig
+
+    harness = HybridHarness(model_id="catalog/models/codex-player.yaml",
+        response_mode="v8.1b-coaching", config=VLMConfig(thinking="medium"),
+        objective_initialization_reasoning_effort="low")
+
+    assert harness.vlm.request_reasoning_effort("objective_understanding") == "low"
+    assert harness.vlm.request_reasoning_effort("minimal_coaching") == "medium"
+
+
+def test_compact_initial_objective_response_remains_valid_and_actionable():
+    from harnesses.hybrid import adapt_v81_minimal_response
+    from harnesses.objectives import validate_objective_model_components
+
+    raw = {"objective_model": {
+        "primary": {"text": "Reach the exit before energy runs out", "source": "documented",
+            "evidence": {"kind": "public_instruction", "reference": "game instructions"},
+            "confidence": 0.95},
+        "intermediate": [{"id": "find_exit", "priority": 1,
+            "claim": {"text": "Move through the open passage to the exit", "source": "visual",
+                "evidence": {"kind": "screenshot", "reference": "visible passage",
+                    "observation_id": "episode:1"}, "confidence": 0.8}}],
+        "current_id": "find_exit", "refinement_reason": "Initial objective from instructions and screen"}}
+
+    adapted = adapt_v81_minimal_response(raw,
+        "objective_understanding", set())
+    assert "objective_model" in adapted
+    validated, errors = validate_objective_model_components(
+        adapted["objective_model"], observation_ids={"episode:1"})
+
+    assert errors == []
+    assert validated["primary"]["text"] == "Reach the exit before energy runs out"
+    assert adapted["objective"] == "Move through the open passage to the exit"
 
 
 def test_v10_coaching_context_includes_bounded_spatial_state_and_agent_provenance(tmp_path):

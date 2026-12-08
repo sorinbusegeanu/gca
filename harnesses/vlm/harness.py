@@ -44,10 +44,16 @@ class VLMConfig:
     prompt_suffix: str = ""
     system_prompt_override: str | None = None
     minimal_context: bool = False
+    # Per-request effort overrides preserve the episode-wide setting for other
+    # strategic tasks while allowing a latency-sensitive first objective call.
+    request_thinking_overrides: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.thinking is not None:
             object.__setattr__(self, "thinking", thinking_level(self.thinking))
+        overrides = {str(key): thinking_level(value)
+                     for key, value in dict(self.request_thinking_overrides or {}).items()}
+        object.__setattr__(self, "request_thinking_overrides", overrides)
         object.__setattr__(self, "sampling", dict(self.sampling or {}))
         if self.images_max < 0:
             raise ValueError("images_max must be non-negative")
@@ -104,6 +110,7 @@ class VLMHarness:
             "model_profile": self.profile.to_mapping(),
             "config": {
                 "thinking": self.config.thinking,
+                "request_thinking_overrides": dict(self.config.request_thinking_overrides),
                 "sampling": dict(self.config.sampling),
                 "report_tool": self.config.report_tool,
                 "images_max": self.config.images_max,
@@ -142,7 +149,10 @@ class VLMHarness:
                 (self._client.config.system_prompt or "") + "\n\n" + self.config.prompt_suffix
             )
 
-    def _request_profile(self, seed: int | None):
+    def request_reasoning_effort(self, request_type: str | None) -> str | None:
+        return self.config.request_thinking_overrides.get(request_type or "", self.config.thinking)
+
+    def _request_profile(self, seed: int | None, *, thinking: str | None = None):
         """The profile with the run's sampling and thinking level in its request fields."""
         sampling = {}
         for name, value in self.config.sampling.items():
@@ -151,11 +161,20 @@ class VLMHarness:
                     raise ValueError(f"sampling.{name} asks for the episode seed, which this run lacks")
                 value = seed
             sampling[name] = value
-        options = _merged(
-            self.profile.request_options,
-            sampling,
-            self.profile.thinking_request(self.config.thinking),
-        )
+        selected_thinking = self.config.thinking if thinking is None else thinking
+        try:
+            thinking_options = self.profile.thinking_request(selected_thinking)
+        except ValueError:
+            # The generated GPT-6 Luna medium profile describes the episode
+            # default, while the same Codex model also supports low effort for
+            # explicitly scoped requests. Keep this exception narrow so a
+            # per-request override cannot silently invent options for other
+            # providers or models.
+            if (self.profile.backend != "codex_cli" or
+                    self.profile.model != "gpt-6-luna" or selected_thinking != "low"):
+                raise
+            thinking_options = {"effort": "low"}
+        options = _merged(self.profile.request_options, sampling, thinking_options)
         return replace(self.profile, request_options=options)
 
     async def step(self, observation: HarnessObservation) -> Decision:
@@ -164,6 +183,11 @@ class VLMHarness:
         screenshot = observation.screenshot_path
         if screenshot is None:
             raise RuntimeError("vlm requires a screenshot observation.")
+        request_profile = None
+        if self.capture_request_type in self.config.request_thinking_overrides:
+            request_profile = self._request_profile(
+                self._harness_seed if hasattr(self, "_harness_seed") else None,
+                thinking=self.request_reasoning_effort(self.capture_request_type))
 
         if self.config.minimal_context:
             context_entries = [entry for entry in observation.memory_context
@@ -171,18 +195,23 @@ class VLMHarness:
                 (getattr(entry, "image_path", None) and Path(entry.image_path).is_file())]
             request_deadline = None
             try:
-                await self._capture_prepared_request(observation, screenshot, context_entries)
+                await self._capture_prepared_request(observation, screenshot, context_entries,
+                    request_profile=request_profile)
                 memory_image = None
                 if (getattr(self.profile, "backend", None) == "http_chat" and
                         observation.visual_frame is not None):
                     memory_image = observation.visual_frame.compressed_rgb
                 if memory_image is None:
-                    actions = await asyncio.to_thread(
-                        self._client.get_actions, screenshot, context_entries, request_deadline)
+                    request_options = ({"request_profile": request_profile}
+                        if request_profile is not None else {})
+                    actions = await asyncio.to_thread(self._client.get_actions,
+                        screenshot, context_entries, request_deadline, **request_options)
                 else:
+                    request_options = ({"request_profile": request_profile}
+                        if request_profile is not None else {})
                     actions = await asyncio.to_thread(self._client.get_actions,
                         screenshot, context_entries, request_deadline,
-                        screenshot_bytes=memory_image)
+                        screenshot_bytes=memory_image, **request_options)
                 trace = self._client.pop_logged_interaction() or {}
                 structured = trace.get("structured_response")
                 return Decision(
@@ -308,7 +337,8 @@ class VLMHarness:
                 type="text", role="user", field="review",
                 text=f"step {self._steps + 1} is a review step: also rewrite your notes in `notes`."))
         try:
-            await self._capture_prepared_request(observation, screenshot, context_entries)
+            await self._capture_prepared_request(observation, screenshot, context_entries,
+                request_profile=request_profile)
             request_deadline = (observation.public_info or {}).get(
                 "inference_deadline_monotonic_s")
             memory_image = None
@@ -316,12 +346,16 @@ class VLMHarness:
                     observation.visual_frame is not None):
                 memory_image = observation.visual_frame.compressed_rgb
             if memory_image is None:
+                request_options = ({"request_profile": request_profile}
+                    if request_profile is not None else {})
                 actions = await asyncio.to_thread(self._client.get_actions,
-                    screenshot, context_entries, request_deadline)
+                    screenshot, context_entries, request_deadline, **request_options)
             else:
+                request_options = ({"request_profile": request_profile}
+                    if request_profile is not None else {})
                 actions = await asyncio.to_thread(self._client.get_actions,
                     screenshot, context_entries, request_deadline,
-                    screenshot_bytes=memory_image)
+                    screenshot_bytes=memory_image, **request_options)
             trace = self._client.pop_logged_interaction() or {}
             thinking = trace.get("thinking")
             thinking = thinking if isinstance(thinking, str) else None
@@ -378,12 +412,15 @@ class VLMHarness:
         observation: HarnessObservation,
         screenshot: Path,
         context_entries: list[ContextEntry],
+        *,
+        request_profile: Any | None = None,
     ) -> None:
         """Journal the exact assembled system/user text and image references pre-call."""
         if self.request_capture is None:
             return
-        profile = self._request_profile(
-            self._harness_seed if hasattr(self, "_harness_seed") else None)
+        profile = request_profile or self._request_profile(
+            self._harness_seed if hasattr(self, "_harness_seed") else None,
+            thinking=self.request_reasoning_effort(self.capture_request_type))
         contract = self._client.config.action_contract if self._client is not None else self.action_contract
         record = {
             "request_id": self.capture_request_id or observation.observation_id or
@@ -405,7 +442,7 @@ class VLMHarness:
                 "model": profile.model,
                 "model_name": profile.model_name,
                 "backend": profile.backend,
-                "reasoning_effort": self.config.thinking,
+                "reasoning_effort": profile.request_options.get("reasoning_effort", self.config.thinking),
                 "request_options": dict(profile.request_options),
                 "context_capacity": getattr(profile, "context_capacity", None),
             },

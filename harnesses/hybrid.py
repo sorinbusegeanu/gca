@@ -371,6 +371,7 @@ V80_RESPONSE_SCHEMA_VERSION = "gca-v8.0-objectives-v2"
 V81_RESPONSE_SCHEMA_VERSION = "gca-v8.1-objectives-visual-v3"
 V81B_RESPONSE_SCHEMA_VERSION = "gca-v8.1b-minimal-v1"
 V81C_RESPONSE_SCHEMA_VERSION = "gca-v8.1c-request-v1"
+V81C_OBJECTIVE_INIT_V2_SCHEMA_VERSION = V81C_RESPONSE_SCHEMA_VERSION + ":objective_understanding_v2"
 V81D_RESPONSE_SCHEMA_VERSION = "gca-v8.1d-ultra-minimal-v1"
 V81F_RESPONSE_SCHEMA_VERSION = "gca-v8.1f-tactical-memory-v1"
 V81_MINIMAL_MODES = frozenset({"v8.1b-coaching", "v8.1c-coaching",
@@ -543,6 +544,12 @@ V81C_PROMPTS = {
     "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. When useful, also return one compact reusable_behavior configuration (follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction, or follow_path) tied to a currently recognized entity or visible region, with only documented controls and measurable completion/failure predicates. Include a program_definition with its objective, expected visible progress, applicability, and completion/failure predicates. Omit either definition when evidence is insufficient. Ground proposals in the current screenshot, available controls and established action effects. Return the execution program and expected observable outcome.",
     "strategy_reassessment": V85_STRATEGY_REASSESSMENT_PROMPT,
 }
+OBJECTIVE_INIT_V2_PROMPT = (
+    "Identify the primary objective and the most useful immediate objective from the public game instructions "
+    "and current screenshot. Preserve established objective identities. Ground each claim in supplied public or "
+    "visual evidence, cite the current observation ID for visual claims, and state uncertainty honestly. "
+    "Return only the compact objective model; indicators, mechanics and action recommendations use later requests."
+)
 
 
 def _final_execution_mode(*, macro_selected: bool, generated_controller: bool,
@@ -880,6 +887,15 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
         model = raw.get("objective_model")
         if not isinstance(model, dict):
             raise ValueError("objective_model is required")
+        model = copy.deepcopy(model)
+        # The V10.2.28 objective-init contract omits optional knowledge groups.
+        # Materialize only genuinely absent groups as empty; malformed supplied
+        # values remain visible to the existing component validator.
+        for field in ("success_conditions", "failure_conditions", "constraints",
+                      "progress_indicators", "unknowns", "resources"):
+            model.setdefault(field, [])
+        model.setdefault("current_id", "")
+        model.setdefault("refinement_reason", "")
         initial = raw.get("initial_guidance") or {}
         if not isinstance(initial, dict):
             adapter_warnings.append("initial_guidance must be an object; objective model retained")
@@ -901,6 +917,11 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
             adapter_warnings.append("ineffective action list truncated to the three-action contract")
             ineffective = ineffective[:3]
         immediate_goal = initial.get("immediate_sub_objective")
+        if not isinstance(immediate_goal, str) or not immediate_goal.strip():
+            current_id = model.get("current_id")
+            immediate_goal = next((item.get("claim", {}).get("text", "")
+                for item in model.get("intermediate", [])
+                if isinstance(item, dict) and item.get("id") == current_id), "")
         if not isinstance(immediate_goal, str) or len(immediate_goal.split()) > 25:
             if immediate_goal:
                 adapter_warnings.append("invalid immediate sub-objective; primary objective used")
@@ -1134,6 +1155,18 @@ def _cached_structured_schema(
                 "properties": properties, "required": required}
     if contract_version.startswith(V81C_RESPONSE_SCHEMA_VERSION + ":"):
         request_type = contract_version.split(":", 1)[1]
+        if request_type == "objective_understanding_v2":
+            objective = copy.deepcopy(OBJECTIVE_SCHEMA)
+            objective["properties"] = {
+                "primary": copy.deepcopy(OBJECTIVE_SCHEMA["properties"]["primary"]),
+                "intermediate": {"type": "array", "maxItems": 2,
+                    "items": copy.deepcopy(OBJECTIVE_SCHEMA["properties"]["intermediate"]["items"])},
+                "current_id": copy.deepcopy(OBJECTIVE_SCHEMA["properties"]["current_id"]),
+                "refinement_reason": copy.deepcopy(OBJECTIVE_SCHEMA["properties"]["refinement_reason"]),
+            }
+            objective["required"] = ["primary", "intermediate", "current_id", "refinement_reason"]
+            return {"type": "object", "additionalProperties": False,
+                "properties": {"objective_model": objective}, "required": ["objective_model"]}
         macro = {"type": "array", "maxItems": (macro_constraints or MacroRuntimeConstraints()).max_commands,
                  "items": macro_command_schema(macro_constraints or MacroRuntimeConstraints())}
         candidates = list(candidate_ids) or [""]
@@ -1157,6 +1190,7 @@ def _cached_structured_schema(
                 "properties": {"visual_findings": findings_schema},
                 "required": ["visual_findings"]}
         if request_type == "objective_understanding":
+            objective = copy.deepcopy(OBJECTIVE_SCHEMA)
             guidance = {"type": "object", "additionalProperties": False,
                 "properties": {"immediate_sub_objective": {"type": "string", "maxLength": 160},
                     "approach": {"type": "string", "maxLength": 240},
@@ -1165,7 +1199,7 @@ def _cached_structured_schema(
                 "required": ["immediate_sub_objective", "approach",
                     "preferred_actions", "ineffective_actions"]}
             return {"type": "object", "additionalProperties": False,
-                "properties": {"objective_model": copy.deepcopy(OBJECTIVE_SCHEMA),
+                "properties": {"objective_model": objective,
                     "initial_guidance": guidance,
                     "progress_indicators": {"type": "array", "maxItems": 4,
                         "items": copy.deepcopy(INITIAL_PROGRESS_INDICATOR_SCHEMA)},
@@ -2048,6 +2082,7 @@ class HybridHarness:
                  strategic_event_cooldown_s: float = 10.0,
                  strategic_periodic_s: float = 60.0,
                  strategic_context_token_budget: int = 32768,
+                 objective_initialization_reasoning_effort: str | None = None,
                  lifecycle_enabled: bool = False,
                  action_rejection_enabled: bool = False,
                  objective_reward_mode: str = "coach",
@@ -2062,6 +2097,7 @@ class HybridHarness:
         if not 0 < macro_horizon_s <= 5.0:
             raise ValueError("macro_horizon_s must be in (0, 5]")
         self.model_id = model_id
+        self.fast_objective_initialization = objective_initialization_reasoning_effort is not None
         self.guidance_max_age_s = guidance_max_age_s
         self.strategy_max_age_s = strategy_max_age_s
         self.immediate_max_age_s = immediate_max_age_s
@@ -2195,6 +2231,10 @@ class HybridHarness:
         self.controller_memory_limit_mb = controller_memory_limit_mb
         self.controller_generation_probe = bool(controller_generation_probe)
         vlm_config = config or VLMConfig()
+        if objective_initialization_reasoning_effort is not None:
+            request_overrides = dict(vlm_config.request_thinking_overrides)
+            request_overrides["objective_understanding"] = objective_initialization_reasoning_effort
+            vlm_config = replace(vlm_config, request_thinking_overrides=request_overrides)
         if response_mode in {"v5-structured", "v5.1-structured", "v6-structured", "compact-structured", *V7_RESPONSE_MODES}:
             # V5's selector owns the image budget; avoid double-sending overlapping
             # VLMHistory screenshots and retain a compact textual interaction tail.
@@ -2466,7 +2506,13 @@ class HybridHarness:
                        V81B_RESPONSE_SCHEMA_VERSION)
             prompt = V81B_COACHING_PROMPT
         else:
-            version = V81C_RESPONSE_SCHEMA_VERSION + ":" + request_type
+            if request_type == "objective_understanding" and self.fast_objective_initialization:
+                return (OBJECTIVE_INIT_V2_PROMPT +
+                    " Cite screenshot claims with the exact current observation ID. "
+                    "Cite documented claims with public-instruction evidence and no observation ID.")
+            version = (V81C_OBJECTIVE_INIT_V2_SCHEMA_VERSION
+                if request_type == "objective_understanding" and self.fast_objective_initialization
+                else V81C_RESPONSE_SCHEMA_VERSION + ":" + request_type)
             prompt = V81C_PROMPTS[request_type]
         if request_type == "objective_understanding":
             prompt += (" For every screenshot-backed claim, set evidence.observation_id to the exact current "
@@ -3079,17 +3125,28 @@ class HybridHarness:
                     "current_screenshot_attached": has_visual_source,
                 }, ensure_ascii=False, separators=(",", ":"))))
         brief = str(getattr(self.explorer, "public_brief", "") or "")
+        if request_type == "objective_understanding" and self.fast_objective_initialization:
+            paragraphs = [part.strip() for part in re.split(r"\n\s*\n", brief) if part.strip()]
+            brief = "\n\n".join(dict.fromkeys(paragraphs))
         if brief:
             entries.append(ContextEntry(type="text", role="user", field="public_game_instructions",
-                                        text="Public game instructions and objective:\n" + brief[:6000]))
+                                        text="Public game instructions and objective:\n" +
+                                            brief[:3000 if request_type == "objective_understanding" and
+                                                self.fast_objective_initialization else 6000]))
         controls = getattr(getattr(self._game, "player", None), "controls", None)
         control_text = {"allowed_keys": list(getattr(controls, "allowed_keys", ()) or ()),
                         "lifecycle_keys": list(getattr(controls, "lifecycle_keys", ()) or ()),
                         "allow_mouse": bool(getattr(controls, "allow_clicks", True)),
                         "viewport": [getattr(self._game, "width", 1280), getattr(self._game, "height", 720)]}
-        entries.append(ContextEntry(type="text", role="user", field="allowed_controls",
-                                    text="Allowed game controls: " + json.dumps(control_text, separators=(",", ":"))))
+        if request_type != "objective_understanding" or not self.fast_objective_initialization:
+            entries.append(ContextEntry(type="text", role="user", field="allowed_controls",
+                                        text="Allowed game controls: " + json.dumps(control_text, separators=(",", ":"))))
         if request_type == "objective_understanding":
+            if self.fast_objective_initialization:
+                # The screenshot is attached by VLMHarness. This first request
+                # establishes only the primary and current objective; follow-up
+                # requests handle actions, mechanics and progress indicators.
+                return tuple(entries)
             entries.append(ContextEntry(type="text", role="user", field="cpu_candidates",
                 text="Current CPU candidate IDs and actions: " + json.dumps(
                     candidates, ensure_ascii=False, separators=(",", ":"))))
@@ -3106,9 +3163,9 @@ class HybridHarness:
                             self.metrics.get("objective_validation_errors", ())[-3:]),
                         "retry_instruction": "Correct every listed validation error. Screenshot claims must cite the current observation ID; public instruction claims cite public_instruction."},
                         ensure_ascii=False, separators=(",", ":"))))
-            # Initialization needs public rules, the current screen and legal
-            # actions. Historical frames and the growing action/effect ledger
-            # delay the first objective response without adding initial evidence.
+            # Initial objective discovery needs only provenance, public rules and
+            # the screenshot attached by VLMHarness. Candidate preferences,
+            # indicators and mechanics are handled by later focused requests.
             return tuple(entries)
         history = self.temporal_memory.historical_context(Path(observation.screenshot_path),
             current_archive_path=observation.screenshot_archive_path,
@@ -10344,13 +10401,17 @@ class HybridHarness:
         version = ((V81D_RESPONSE_SCHEMA_VERSION if self.response_mode == "v8.1d-coaching" else
                     V81F_RESPONSE_SCHEMA_VERSION if self.response_mode == "v8.1f-coaching" else
                     V81B_RESPONSE_SCHEMA_VERSION) if request_type == "minimal_coaching" else
-                   V81C_RESPONSE_SCHEMA_VERSION + ":" + request_type)
+                   V81C_OBJECTIVE_INIT_V2_SCHEMA_VERSION
+                   if request_type == "objective_understanding" and self.fast_objective_initialization
+                   else V81C_RESPONSE_SCHEMA_VERSION + ":" + request_type)
         schema = structured_response_schema(version, candidate_ids, constraints)
         action_contract = replace(self.vlm.action_contract, structured_schema=schema,
             structured_name=("v81d_ultra_minimal_coaching" if self.response_mode == "v8.1d-coaching" else
                 "v81f_tactical_memory_coaching" if self.response_mode == "v8.1f-coaching" else
                 "v81b_minimal_coaching") if request_type == "minimal_coaching"
-            else "v81c_" + request_type)
+            else "v81c_" + ("objective_understanding_v2"
+                if request_type == "objective_understanding" and
+                   self.fast_objective_initialization else request_type))
         self.vlm.action_contract = action_contract
         system_prompt = self._minimal_system_prompt(request_type, constraints, candidate_ids)
         if self.vlm._client is not None:
@@ -10359,8 +10420,10 @@ class HybridHarness:
         context_started = time.monotonic()
         memory_context = self._minimal_context(observation, request_type, candidates)
         profile_builder = getattr(self.vlm, "_request_profile", None)
-        context_profile = (profile_builder(self._harness_context.seed if self._harness_context else None)
-                           if callable(profile_builder) else None)
+        context_profile = (profile_builder(
+            self._harness_context.seed if self._harness_context else None,
+            thinking=self.vlm.request_reasoning_effort(request_type))
+            if callable(profile_builder) else None)
         context_sizes = _context_size_metrics(memory_context, system_prompt, schema,
             model=getattr(context_profile, "model", "unknown"),
             context_capacity=getattr(context_profile, "context_capacity", None),
@@ -10660,7 +10723,8 @@ class HybridHarness:
         ) + 1
         request_profile_builder = getattr(self.vlm, "_request_profile", None)
         requested_profile = (request_profile_builder(
-            self._harness_context.seed if self._harness_context else None)
+            self._harness_context.seed if self._harness_context else None,
+            thinking=self.vlm.request_reasoning_effort(request.request_type))
             if callable(request_profile_builder) else None)
         self.metrics["model_response_events"].append({
             "request_id": request.request_id,
@@ -10669,11 +10733,14 @@ class HybridHarness:
             "source_scene_id": request.source_scene_id,
             "latency_s": round(inference_duration, 6),
             "finish_reason": decision.finish_reason,
-            "thinking_level_requested": getattr(getattr(self.vlm, "config", None), "thinking", None),
+            "thinking_level_requested": (requested_profile.request_options.get("reasoning_effort")
+                if requested_profile else getattr(getattr(self.vlm, "config", None), "thinking", None)),
             "model_configuration": ({
                 "model": requested_profile.model,
                 "max_tokens": requested_profile.max_tokens,
                 "context_capacity": getattr(requested_profile, "context_capacity", None),
+                "reasoning_effort": requested_profile.request_options.get(
+                    "effort", requested_profile.request_options.get("reasoning_effort")),
                 "temperature": requested_profile.request_options.get("temperature"),
                 "response_mode": self.response_mode,
                 "backend": requested_profile.backend,

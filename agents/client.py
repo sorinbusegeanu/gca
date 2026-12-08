@@ -238,13 +238,15 @@ class CUAClient:
         context_entries: list[ContextEntry] | None = None,
         deadline_monotonic_s: float | None = None,
         screenshot_bytes: bytes | None = None,
+        request_profile: Any | None = None,
     ) -> list[Action]:
         # VLMHarness runs this blocking method in a worker thread. Cancelling the
         # coroutine cannot stop that thread, so serialize access to the per-episode
         # interaction trace until the provider call finishes or its transport timeout.
         with self._request_lock:
             return self._get_actions_locked(screenshot_path, context_entries,
-                                            deadline_monotonic_s, screenshot_bytes)
+                                            deadline_monotonic_s, screenshot_bytes,
+                                            request_profile)
 
     def _get_actions_locked(
         self,
@@ -252,12 +254,13 @@ class CUAClient:
         context_entries: list[ContextEntry] | None = None,
         deadline_monotonic_s: float | None = None,
         screenshot_bytes: bytes | None = None,
+        request_profile_override: Any | None = None,
     ) -> list[Action]:
         observation = (self._observation_bytes(screenshot_path, screenshot_bytes)
                        if screenshot_bytes is not None else self._observation(screenshot_path))
         context = list(context_entries or [])
         attempt_events: list[dict[str, Any]] = []
-        profile = self.config.profile
+        profile = request_profile_override or self.config.profile
         context_manager = ContextManager(model=profile.model,
             context_capacity=getattr(profile, "context_capacity", None),
             backend_capacity=getattr(profile, "backend_context_capacity", None),

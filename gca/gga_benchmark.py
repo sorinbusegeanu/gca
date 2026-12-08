@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.27"
+DEFAULT_CURRENT_VERSION = "V10.2.29"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -769,6 +769,15 @@ _VERSION_EXECUTION_PROFILES["V10.2.27"] = {
     "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.26"]["capabilities"]),
     "profile_description": "V10.2.27 preserves provisional object appearance across spatial track reassociation, reports fresh grounded player positions, and prioritizes terminal-banner OCR before full-frame scans",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.28"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.27"],
+    "profile_description": "V10.2.28 initializes the primary and current objective with a compact evidence-grounded request and low per-request reasoning effort; subsequent strategic requests retain medium effort",
+    "objective_initialization_reasoning_effort": "low",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.29"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.28"],
+    "profile_description": "V10.2.29 forwards the compact low-effort objective initialization profile through the official GGA adapter while preserving medium effort for subsequent strategic requests",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
@@ -848,6 +857,14 @@ def _version_execution_profile(version: Any) -> dict[str, Any]:
                      if key.lower() == match.group(1).lower()), None)
         return _VERSION_EXECUTION_PROFILES.get(base, {}) if base else {}
     return {}
+
+
+def _objective_initialization_hybrid_options(version: Any) -> dict[str, str]:
+    """Profile-scoped options that must reach HybridHarness through the GGA adapter."""
+    effort = _version_execution_profile(version).get(
+        "objective_initialization_reasoning_effort")
+    return ({"objective_initialization_reasoning_effort": str(effort)}
+            if effort else {})
 
 
 def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
@@ -4808,6 +4825,12 @@ async def run_gga_benchmark(args) -> int:
                                ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
                                 else load_model(args.model).resolve_thinking(None)
                                 if agent_kind == "hybrid" else None)),
+            "objective_initialization_reasoning_effort": _version_execution_profile(
+                benchmark_version).get("objective_initialization_reasoning_effort"),
+            "objective_initialization_contract_version": (
+                "gca-v8.1c-request-v1:objective_understanding_v2"
+                if _version_execution_profile(benchmark_version).get(
+                    "objective_initialization_reasoning_effort") else None),
             "hybrid_config": hybrid_config,
             "model_max_tokens": (getattr(args, "model_max_tokens", None) or
                                  (dry_profile.max_tokens if dry_profile else None)),
@@ -4843,6 +4866,12 @@ async def run_gga_benchmark(args) -> int:
                              ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
                               else load_model(args.model).resolve_thinking(None)
                               if agent_kind == "hybrid" else None)),
+                "objective_initialization_reasoning_effort": _version_execution_profile(
+                    benchmark_version).get("objective_initialization_reasoning_effort"),
+                "objective_initialization_contract_version": (
+                    "gca-v8.1c-request-v1:objective_understanding_v2"
+                    if _version_execution_profile(benchmark_version).get(
+                        "objective_initialization_reasoning_effort") else None),
                 "max_output_tokens": (getattr(args, "model_max_tokens", None) or
                                       (dry_profile.max_tokens if dry_profile else None)),
                 "model": args.model if agent_kind == "hybrid" else None,
@@ -4984,7 +5013,13 @@ async def run_gga_benchmark(args) -> int:
                 V81_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.1-coaching" else
                 V80_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v8.0-coaching" else
                 V71_RESPONSE_SCHEMA_VERSION if getattr(args, "hybrid_response_mode", None) == "v7.1-coaching" else None),
-                        "thinking": selected_thinking,
+            "thinking": selected_thinking,
+            "objective_initialization_reasoning_effort": _version_execution_profile(
+                benchmark_version).get("objective_initialization_reasoning_effort"),
+            "objective_initialization_contract_version": (
+                "gca-v8.1c-request-v1:objective_understanding_v2"
+                if _version_execution_profile(benchmark_version).get(
+                    "objective_initialization_reasoning_effort") else None),
             "max_output_tokens": resolved_profile.max_tokens if resolved_profile else None,
             "model": args.model if agent_kind == "hybrid" else None,
             "endpoint": ((resolved_profile.endpoint or resolved_profile.base_url)
@@ -5016,6 +5051,12 @@ async def run_gga_benchmark(args) -> int:
         "reasoning_effort": (args.reasoning_effort if agent_kind == "vlm" or
                               (resolved_profile and resolved_profile.backend == "codex_cli") else None),
         "model_thinking": selected_thinking,
+        "objective_initialization_reasoning_effort": _version_execution_profile(
+            benchmark_version).get("objective_initialization_reasoning_effort"),
+        "objective_initialization_contract_version": (
+            "gca-v8.1c-request-v1:objective_understanding_v2"
+            if _version_execution_profile(benchmark_version).get(
+                "objective_initialization_reasoning_effort") else None),
         "history_steps": args.history_steps,
         "history_images": args.history_images,
         "official_api_version": "1.3",
@@ -5149,6 +5190,7 @@ async def run_gga_benchmark(args) -> int:
                 "strategic_event_cooldown_s": float(getattr(args, "strategic_event_cooldown_s", 10.0)),
                 "strategic_periodic_s": float(getattr(args, "strategic_periodic_s", 60.0)),
                 "strategic_context_token_budget": int(getattr(args, "strategic_context_token_budget", 32768)),
+                **_objective_initialization_hybrid_options(benchmark_version),
                 "lifecycle_enabled": bool(v81_features["visual_lifecycle"]),
                 "action_rejection_enabled": bool(v81_features["action_rejection_feedback"]),
                 "objective_reward_mode": config["objective_reward_mode"],
@@ -5203,6 +5245,8 @@ async def run_gga_benchmark(args) -> int:
             strategic_event_cooldown_s=float(getattr(args, "strategic_event_cooldown_s", 10.0)),
             strategic_periodic_s=float(getattr(args, "strategic_periodic_s", 60.0)),
             strategic_context_token_budget=int(getattr(args, "strategic_context_token_budget", 32768)),
+            objective_initialization_reasoning_effort=_version_execution_profile(
+                benchmark_version).get("objective_initialization_reasoning_effort"),
             lifecycle_enabled=(getattr(args, "v81_lifecycle", None)
                                if getattr(args, "v81_lifecycle", None) is not None
                                else str(hybrid_config).startswith("V8.1")),
