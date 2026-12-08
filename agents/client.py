@@ -18,7 +18,11 @@ from PIL import Image
 
 from .backends import Backend
 from .codecs import chat_tool_arguments, structured_response_arguments
-from .types import Action, ContextEntry, CUAClientConfig, ModelRateLimitError, ModelRequestError, ModelUsageLimitError, Observation
+from .types import (Action, ContextEntry, CUAClientConfig,
+                    ModelRateLimitError, ModelRequestError, ModelTransientError,
+                    ModelUsageLimitError, Observation)
+from .context_management import (ContextManager, ContextOverflowError,
+                                validate_structured_value)
 
 
 
@@ -81,6 +85,28 @@ class CUAClient:
             mime = Image.MIME.get(image.format, "image/jpeg")
         encoded = base64.b64encode(raw).decode("ascii")
         return Observation(path, width, height, f"data:{mime};base64,{encoded}", encoded)
+
+    @staticmethod
+    def _context_estimate_payload(observation: Observation,
+                                  entries: list[ContextEntry], system_prompt: str | None,
+                                  contract: Any, *, max_tokens: int) -> dict[str, Any]:
+        content: list[dict[str, Any]] = []
+        for entry in entries:
+            if entry.type == "text" and entry.text:
+                content.append({"type": "text", "text": entry.text})
+            elif entry.type == "image":
+                content.append({"type": "image_url", "image_url": {"url": "historical"}})
+        content.append({"type": "text", "text": "Current game screen:"})
+        content.append({"type": "image_url", "image_url": {"url": observation.data_url}})
+        payload: dict[str, Any] = {"messages": [], "max_tokens": max_tokens}
+        if system_prompt:
+            payload["messages"].append({"role": "system", "content": system_prompt})
+        payload["messages"].append({"role": "user", "content": content})
+        if contract.structured_schema is not None:
+            payload["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": contract.structured_name or "gameplay_response",
+                "schema": dict(contract.structured_schema)}}
+        return payload
 
     @classmethod
     def _plain(cls, value: Any, seen: set[int] | None = None) -> Any:
@@ -201,6 +227,8 @@ class CUAClient:
             "usage": self._plain(usage) if isinstance(usage, Mapping) else None,
             "transport_attempts": (self._plain(response.get("_gca_transport_attempts"))
                 if isinstance(response, Mapping) else None),
+            "context_management": (self._plain(request.get("_gca_context"))
+                if isinstance(request, Mapping) else None),
             "request_attempts": None,
         }
 
@@ -229,16 +257,35 @@ class CUAClient:
                        if screenshot_bytes is not None else self._observation(screenshot_path))
         context = list(context_entries or [])
         attempt_events: list[dict[str, Any]] = []
-        for attempt in range(1, 4):
+        profile = self.config.profile
+        context_manager = ContextManager(model=profile.model,
+            context_capacity=getattr(profile, "context_capacity", None),
+            backend_capacity=getattr(profile, "backend_context_capacity", None),
+            provider_capacity=getattr(profile, "provider_context_capacity", None),
+            tokenizer=getattr(profile, "tokenizer", None),
+            image_token_estimator=getattr(profile, "image_token_estimator", None))
+        recovered = False
+        recovery_max_tokens: int | None = None
+        transient_failures = 0
+        for attempt in range(1, 5):
             attempt_started = time.monotonic()
-            request_profile = self.config.profile
+            request_profile = profile
+            if recovery_max_tokens is not None:
+                try:
+                    request_profile = replace(request_profile, max_tokens=recovery_max_tokens)
+                except TypeError:
+                    pass
             if deadline_monotonic_s is not None:
                 remaining = deadline_monotonic_s - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("model request episode deadline elapsed before retry")
                 try:
+                    options = dict(getattr(request_profile, "request_options", {}) or {})
+                    if deadline_monotonic_s is not None:
+                        options["_gca_deadline_monotonic_s"] = deadline_monotonic_s
                     request_profile = replace(request_profile,
-                        request_timeout=min(float(request_profile.request_timeout), remaining))
+                        request_timeout=min(float(request_profile.request_timeout), remaining),
+                        request_options=options)
                 except TypeError:
                     pass
             try:
@@ -253,6 +300,21 @@ class CUAClient:
                     "latency_s": max(0.0, time.monotonic() - attempt_started),
                     "provider_attempts": ((turn.response or {}).get("_gca_transport_attempts")
                         if isinstance(turn.response, Mapping) else None)})
+                if turn.finish_reason in {"length", "max_tokens", "max_output_tokens"} and not recovered:
+                    context = ContextManager.compact_context_entries(context, stage=4)
+                    probe_payload = self._context_estimate_payload(observation, context,
+                        self.config.system_prompt, self.config.action_contract,
+                        max_tokens=profile.max_tokens)
+                    estimate = context_manager.estimate(probe_payload)
+                    available = max(0, estimate.context_capacity -
+                                    estimate.total_input_tokens)
+                    desired = max(profile.max_tokens + 128, profile.max_tokens * 2)
+                    recovery_max_tokens = min(available, desired)
+                    if recovery_max_tokens > profile.max_tokens:
+                        recovered = True
+                        attempt_events[-1].update({"state": "truncated_recovery_scheduled",
+                            "context": estimate.as_dict(), "recovery_max_tokens": recovery_max_tokens})
+                        continue
                 break
             except Exception as exc:
                 attempt_events.append({"attempt": attempt, "state": "failed",
@@ -260,8 +322,19 @@ class CUAClient:
                     "error": f"{type(exc).__name__}: {exc}"})
                 logging.getLogger(__name__).warning(
                     "Model request attempt %s/3 failed: %s", attempt, exc)
-                # A plan limit fails every retry until it resets.
-                if attempt < 3 and not isinstance(exc, ModelUsageLimitError):
+                if isinstance(exc, ContextOverflowError):
+                    if not recovered and exc.recoverable:
+                        recovered = True
+                        context = ContextManager.compact_context_entries(context, stage=4)
+                        attempt_events[-1].update({"state": "overflow_recovery_scheduled",
+                            "provider_reported": exc.provider_reported,
+                            "context": exc.estimate.as_dict()})
+                        continue
+                # Retry transport faults and rate limits only. Permanent request,
+                # context and usage failures need changed input or external reset.
+                retryable = isinstance(exc, (ModelTransientError, ModelRateLimitError))
+                if retryable and transient_failures < 2:
+                    transient_failures += 1
                     delay = exc.retry_after if isinstance(exc, ModelRateLimitError) else 5 * attempt
                     if deadline_monotonic_s is not None:
                         delay = min(delay, max(0.0, deadline_monotonic_s - time.monotonic()))
@@ -280,15 +353,29 @@ class CUAClient:
                 )
                 if self._last_interaction is not None:
                     self._last_interaction["request_attempts"] = attempt_events
-                raise ModelRequestError(f"Model request failed after {attempt} attempt{"s" if attempt > 1 else ""}: {exc}") from exc
+                    self._last_interaction["context_management"] = next((
+                        row.get("context") for row in reversed(attempt_events)
+                        if isinstance(row.get("context"), dict)), None)
+                failure = ModelRequestError(
+                    f"Model request failed after {attempt} attempt{"s" if attempt > 1 else ""}: {exc}")
+                failure.context_management = (exc.estimate.as_dict()
+                    if isinstance(exc, ContextOverflowError) else
+                    getattr(exc, "context_management", None))
+                raise failure from exc
 
         error = turn.error
         actions: list[Action] = []
         structured_response = None
-        if self.config.action_contract.structured_schema is not None:
+        if self.config.action_contract.structured_schema is not None and not error:
             structured_response = structured_response_arguments(
                 turn.response, self.config.action_contract.structured_name or "gameplay_response"
             )
+            if structured_response is not None:
+                schema_error = validate_structured_value(
+                    structured_response, dict(self.config.action_contract.structured_schema))
+                if schema_error:
+                    structured_response = None
+                    error = f"Structured model response failed schema validation: {schema_error}"
             if structured_response is not None:
                 # The structured object is not an action; this sentinel keeps the
                 # existing one-plan lifecycle alive while the harness consumes the

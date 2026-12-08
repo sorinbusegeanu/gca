@@ -23,17 +23,22 @@ MAX_ISSUE_WINDOW_EVENTS = 12
 MAX_PRIOR_ASSESSMENTS = 12
 MAX_INVESTIGATION_PROMPT_BYTES = 800_000
 MIN_INVESTIGATION_TIMEOUT_S = 90
+DEFAULT_ISSUE_TIMEOUT_S = 200
+DEFAULT_TOTAL_INVESTIGATION_BUDGET_S = 1500
+CONSOLIDATION_RESERVE_S = 30
 CATEGORIES = {'DEFECT', 'CAPABILITY_GAP', 'ROADMAP', 'OPTIMIZATION', 'INVESTIGATION'}
 SEVERITIES = {'critical', 'high', 'medium', 'low'}
 CLASSIFICATION_GUIDANCE = (
-    "Classify by the observed cause, not by the nearest roadmap label. DEFECT means an existing, "
-    "implemented capability behaves incorrectly, violates its contract, or regresses; recommend a "
-    "correction to the current implementation version. CAPABILITY_GAP means an existing capability "
-    "works as designed but is not sufficiently effective. ROADMAP means the necessary capability is "
-    "not implemented and is explicitly planned for a future milestone. OPTIMIZATION means an "
-    "operational capability may be improved without a verified correctness failure. INVESTIGATION "
-    "means available evidence does not yet establish the cause. Do not classify a functional defect "
-    "in an implemented component as ROADMAP merely because related improvements are planned later."
+    "Classify by observed cause. For an enabled and implemented capability, use DEFECT when behavior "
+    "violates its contract or loses supported evidence; use OPTIMIZATION when it operates correctly but "
+    "its effectiveness can be improved. Use ROADMAP only for genuinely unimplemented functionality "
+    "explicitly planned for a future milestone. CAPABILITY_GAP may describe an ineffective capability "
+    "only when no behavior contract is violated and the failure is not a correctable current implementation "
+    "defect. INVESTIGATION means evidence does not establish the cause. Never classify a failure of an "
+    "enabled, implemented capability as ROADMAP merely because related functionality is planned later. "
+    "Rank issues by expected normalized-score improvement first, then evidence strength, frequency, "
+    "progression impact, severity and regression risk. Completed investigations must cite exact trace "
+    "event or observation IDs and repository-relative source files plus function or line references."
 )
 ISSUE_FIELDS = ('issue_id', 'title', 'category', 'severity', 'functions', 'affected_games',
     'evidence', 'source', 'root_cause', 'roadmap_milestone', 'target_version',
@@ -63,18 +68,34 @@ def digest(value):
 
 
 def allocate_issue_timeouts(issues, complexity_by_id, *, available_s, max_call_s,
-                            minimum_s=MIN_INVESTIGATION_TIMEOUT_S):
-    """Give higher-severity, evidence-heavy issues more of the shared wall budget."""
+                            minimum_s=MIN_INVESTIGATION_TIMEOUT_S,
+                            max_workers=MAX_PARALLEL_INVESTIGATIONS):
+    """Give each selected issue its full timeout or defer the batch."""
     if not issues or available_s <= 0 or max_call_s <= 0:
         return {}
-    severity_weight = {'critical': 4.0, 'high': 3.0, 'medium': 2.0, 'low': 1.0}
-    weights = {issue['issue_id']: severity_weight.get(issue.get('severity'), 1.0) *
-        max(1.0, float(complexity_by_id.get(issue['issue_id'], 1.0))) for issue in issues}
-    largest = max(weights.values())
-    floor = min(float(minimum_s), float(available_s), float(max_call_s))
-    return {ident: min(float(max_call_s), float(available_s),
-        max(floor, float(available_s) * weight / largest))
-        for ident, weight in weights.items()}
+    workers = max(1, int(max_workers))
+    waves = (len(issues) + workers - 1) // workers
+    if available_s + 1e-9 < waves * float(max_call_s):
+        return {}
+    return {issue['issue_id']: float(max_call_s) for issue in issues}
+
+
+def rank_issues(issues, *, previous_items, rerun=()):
+    """Rank independent investigations by score potential before urgency."""
+    impact = {'high_potential': 0, 'medium_potential': 1,
+              'low_potential': 2, 'unknown': 3}
+    severity = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3}
+    urgency = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3}
+    rerun = set(rerun)
+    return sorted((issue for issue in issues if issue.get('needs_investigation')),
+        key=lambda issue: (
+            issue.get('issue_id') not in rerun,
+            impact.get(issue.get('expected_normalized_score_impact'), 3),
+            not bool(issue.get('blocks_progression')),
+            severity.get(issue.get('severity'), 4),
+            previous_items.get(issue.get('issue_id'), {}).get('status') != 'incomplete',
+            urgency.get(str(issue.get('investigation_priority', '')).lower(), 4),
+            issue.get('issue_id', '')))
 
 
 def run_parallel_jobs(jobs, *, max_workers=MAX_PARALLEL_INVESTIGATIONS):
@@ -120,6 +141,8 @@ ISSUE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'properties': {
     'severity': {'type': 'string', 'enum': sorted(SEVERITIES)},
     'functions': {'type': 'array', 'items': {'type': 'string', 'enum': [f'F{i}' for i in range(1, 10)]}},
     'candidate_roadmap_associations': {'type': 'array', 'items': _string()},
+    'expected_normalized_score_impact': {'type': 'string', 'enum': [
+        'high_potential', 'medium_potential', 'low_potential', 'unknown']},
     'blocks_progression': {'type': 'boolean'}, 'needs_investigation': {'type': 'boolean'},
 }, 'required': list(ISSUE_FIELDS)}
 DECISION_ASSESSMENT_SCHEMA = {'type': 'object', 'additionalProperties': False,
@@ -315,6 +338,17 @@ def validate_investigation(value, versions, current_version=None):
         raise ValueError(f"updated_classification.target_version {update['target_version']!r} is absent from the authoritative roadmap and current benchmark version")
     if not _version_in(update['roadmap_milestone'], versions):
         raise ValueError(f"updated_classification.roadmap_milestone {update['roadmap_milestone']!r} is unresolved or invalid")
+    if value['status'] == 'complete':
+        evidence = value['confirmed_evidence']
+        if not re.search(r'\b(?:event(?:_id)?|observation(?:_id)?)\s*[:=]\s*[A-Za-z0-9_:-]+', evidence, re.I):
+            raise ValueError('completed investigation lacks an exact trace event or observation reference')
+        source = value['source']
+        if not re.search(r'\b(?:harnesses|gca|env|tools)/[A-Za-z0-9_./-]+\.py(?::\d+|::[A-Za-z_][A-Za-z0-9_.]*)', source):
+            raise ValueError('completed investigation lacks a repository source reference with a function or line')
+        if value['root_cause'].strip().lower() in {'unknown', 'unavailable', 'not established', 'cause', 'tbd'}:
+            raise ValueError('completed investigation lacks a confirmed root cause')
+        if len(value['correction'].split()) < 5:
+            raise ValueError('completed investigation lacks a concrete corrective action')
 
 
 def _merge_text(old, new, old_label='Previously established', new_label='Latest investigation'):
@@ -570,7 +604,15 @@ def _investigate_issue_worker(*, issue, prompt, prior_result, previous_item,
     try:
         response = codex_call(prompt, INVESTIGATION_SCHEMA, model, reasoning,
                               output/'calls'/issue['issue_id'], timeout_s)
-        validate_investigation(response, versions, current_version)
+        try:
+            validate_investigation(response, versions, current_version)
+        except ValueError as exc:
+            if response.get('status') != 'complete' or not str(exc).startswith('completed investigation'):
+                raise
+            response['status'] = 'incomplete'
+            response['uncertainties'] = _merge_text(response.get('uncertainties'),
+                f'Completion validation: {exc}', new_label='Validation gap')
+            validate_investigation(response, versions, current_version)
         if response['status'] == 'complete':
             for field in ('confirmed_evidence', 'root_cause', 'confidence', 'source',
                           'correction', 'test', 'acceptance'):
@@ -604,9 +646,13 @@ def _investigate_issue_worker(*, issue, prompt, prior_result, previous_item,
         return None, item, time.monotonic()-begin
 
 
-def run(data, root, references, *, model, reasoning, output, timeout_s=180,
-        total_budget_s=900, max_issues=4, refresh=False, rerun=()):
+def run(data, root, references, *, model, reasoning, output, timeout_s=720,
+        issue_timeout_s=DEFAULT_ISSUE_TIMEOUT_S,
+        total_budget_s=DEFAULT_TOTAL_INVESTIGATION_BUDGET_S, max_issues=4,
+        refresh=False, rerun=()):
     output.mkdir(parents=True, exist_ok=True)
+    if issue_timeout_s <= 0 or total_budget_s <= 0 or max_issues < 0:
+        raise ValueError('issue timeout and total investigation budget must be positive; max issues must be nonnegative')
     revisions = {str(p.relative_to(ROOT)): file_digest(p) for p in (
         ROOT/'AGENTS.md', ROOT/'docs/roadmap.md', ROOT/'docs/abti-issues.md',
         ROOT/'docs/design/functional-mapping.md', ROOT/'docs/architecture.md')}
@@ -705,6 +751,9 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                     'recovery', 'recognized_signatures', 'action_rejections')}
                     for game, row in stable_data.get('per_game', {}).items()},
                 'regressions': regression_summary, 'missing_evidence': [row.get('check_id') for row in missing_evidence],
+                'functional_diagnostics': {game: {
+                    'groups': row.get('groups'), 'findings': row.get('findings', [])}
+                    for game, row in (stable_data.get('functional_diagnostics') or {}).get('per_game', {}).items()},
                 'component_decision_windows': _classification_decision_windows(stable_data),
                 'evidence_package_path': str(output/'evidence-package.json'),
             }
@@ -715,7 +764,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                       'Use only supplied evidence. Return all relevant unresolved and previously observed issues. '
                       'Use exact version labels from the authoritative roadmap, and use Unresolved when no version is supported. '
                       f'Valid roadmap milestone labels are: {", ".join(sorted(versions))}. '
-                      f'The current benchmark version is {current_version or "unavailable"}; DEFECT target_version may use that exact current version to identify a corrective patch, while roadmap_milestone must remain a roadmap milestone. '
+            f'The current benchmark version is {current_version or "unavailable"}; DEFECT target_version may use that exact current version to identify a corrective patch, while roadmap_milestone must remain a roadmap milestone. Set expected_normalized_score_impact to high_potential, medium_potential, low_potential, or unknown based on evidence, not a numeric score estimate. '
                       'Independently judge whether tactical recommendations and CPU actions were appropriate for the actual game state. Inspect action_screenshot_pair.pre_action and post_action images first; these images are linked to the confirmed physical execution and its outcome observation. If either is absent, use the listed missing reasons and mark visual_appropriateness=unclear. Do not infer appropriateness from acceptance, execution success, score change or outcome alone. Distinguish decision quality from whether the physical action caused a later effect. Also review strategic decisions where the evidence supports it. Return up to 24 decision_assessments, balanced across games and CPU/tactical components, only where trace and retained screenshot evidence support a judgment. Include exact event and observation references, pre/post screenshot paths, confidence 0..1, causal_status, visual_appropriateness and visual_evidence_basis. Keep sampled LLM judgments separate from deterministic component totals. Return an empty array when evidence is insufficient. Never modify files or run gameplay.\n' + json.dumps({'evidence': compact_evidence,
                       'roadmap_and_functional_map_and_issue_register': classifier_docs}, ensure_ascii=False))
             stage['context_bytes'] = len(prompt.encode('utf-8'))
@@ -765,14 +814,26 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                 classification_freshness = 'unavailable'
         stage['duration_s'] = round(time.monotonic()-begin, 3)
         atomic_json(manifest_path, manifest)
-    issues = classification['issues']
-    priority = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3}
+    issues = [dict(issue) for issue in classification['issues']]
+    functional = stable_data.get('functional_diagnostics') or {}
+    impact_rank = {'high_potential': 0, 'medium_potential': 1,
+                   'low_potential': 2, 'unknown': 3}
+    for issue in issues:
+        if issue.get('expected_normalized_score_impact'):
+            continue
+        functions = set(issue.get('functions') or [])
+        function_groups = {'F1': 'G1', 'F2': 'G2', 'F3': 'G2', 'F4': 'G3',
+            'F5': 'G3', 'F6': 'G3', 'F7': 'G4', 'F8': 'G5', 'F9': 'G6'}
+        groups = {function_groups.get(function, '') for function in functions}
+        affected = str(issue.get('affected_games') or '').lower()
+        related = [finding for finding in functional.get('prioritized_findings', [])
+            if finding.get('group_id') in groups and
+            (not affected or str(finding.get('game_id') or '').lower() in affected)]
+        issue['expected_normalized_score_impact'] = min(
+            (finding.get('expected_normalized_score_impact', 'unknown') for finding in related),
+            key=lambda value: impact_rank.get(value, 3), default='unknown')
     previous_items = manifest.get('investigations', {})
-    ranked = sorted((i for i in issues if i['needs_investigation']),
-                    key=lambda i: (i['issue_id'] not in rerun,
-                                   not i['blocks_progression'], priority.get(i['severity'], 4),
-                                   previous_items.get(i['issue_id'], {}).get('status') != 'incomplete',
-                                   priority.get(i['investigation_priority'].lower(), 4), i['issue_id']))
+    ranked = rank_issues(issues, previous_items=previous_items, rerun=rerun)
     results = {}
     reused_ids = set()
     new_investigation_calls = 0
@@ -798,8 +859,10 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                 continue
             except ValueError as exc:
                 previous_item = {**previous_item, 'cache_validation_error': str(exc)}
-        remaining = total_budget_s - (time.monotonic()-started)
-        if len(pending) >= max_new_calls or remaining <= 30:
+        remaining = total_budget_s - (time.monotonic()-started) - CONSOLIDATION_RESERVE_S
+        waves_available = max(0, int(remaining // max(1, issue_timeout_s)))
+        call_capacity = min(max_new_calls, waves_available * MAX_PARALLEL_INVESTIGATIONS)
+        if len(pending) >= call_capacity:
             prior_status = previous_item.get('status')
             history = list(previous_item.get('attempt_history') or [])
             if not history and prior_status in {'complete', 'incomplete', 'failed', 'timed_out'}:
@@ -846,16 +909,16 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                     len(issue_context.get('screenshots', [])))))})
         atomic_json(manifest_path, manifest)
 
-    remaining = max(0.0, total_budget_s - (time.monotonic()-started) - 30.0)
+    remaining = max(0.0, total_budget_s - (time.monotonic()-started) - CONSOLIDATION_RESERVE_S)
     complexity = {row['ident']: row['complexity'] for row in pending}
     timeout_allocations = allocate_issue_timeouts(
         [row['issue'] for row in pending], complexity,
-        available_s=remaining, max_call_s=timeout_s)
+        available_s=remaining, max_call_s=issue_timeout_s)
     if pending and remaining > 0:
         new_investigation_calls = len(pending)
         jobs = []
         for row in pending:
-            timeout = timeout_allocations.get(row['ident'], min(timeout_s, remaining))
+            timeout = timeout_allocations[row['ident']]
             kwargs = {'issue': row['issue'], 'prompt': row['prompt'],
                 'prior_result': row['prior_result'], 'previous_item': row['previous_item'],
                 'versions': versions, 'current_version': current_version,
@@ -954,10 +1017,11 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
         'timeout_allocations_s': result['investigation_timeout_allocations_s']}
     manifest['stages']['consolidation'] = {'status': 'complete', 'output': 'consolidated.json'}
     manifest['budget'] = {
-        'total_limit_s': total_budget_s, 'per_call_timeout_s': timeout_s,
+        'total_limit_s': total_budget_s, 'classification_timeout_s': timeout_s,
+        'per_issue_timeout_s': issue_timeout_s,
         'new_issue_call_limit': max_issues, 'new_issue_calls': new_investigation_calls,
         'parallel_workers': result['parallel_investigation_workers'],
-        'consolidation_reserve_s': 30,
+        'consolidation_reserve_s': CONSOLIDATION_RESERVE_S,
         'issue_timeout_allocations_s': result['investigation_timeout_allocations_s'],
         'reused_investigations': len(reused_ids),
         'total_recorded_issue_calls': result['total_recorded_issue_calls'],

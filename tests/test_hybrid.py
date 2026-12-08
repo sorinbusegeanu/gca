@@ -100,8 +100,9 @@ def test_context_size_metrics_report_components_and_attached_image_bytes(tmp_pat
     metrics = _context_size_metrics(entries, "system prompt", {"type": "object"})
 
     assert metrics["context_text_chars"] == len("instructions") + len("candidate list")
-    assert metrics["context_budget_chars"] == (
-        metrics["context_text_chars"] + len("system prompt") + len('{"type":"object"}'))
+    assert metrics["context_total_tokens"] >= metrics["context_text_input_tokens"]
+    assert metrics["context_capacity"] == 8192
+    assert 0 < metrics["context_utilization"] < 1
     assert metrics["context_component_bytes"]["public_instructions"] == len(b"instructions")
     assert metrics["context_component_bytes"]["cpu_candidates"] == len(b"candidate list")
     assert metrics["context_component_bytes"]["current_screenshot:image_bytes"] == image.stat().st_size

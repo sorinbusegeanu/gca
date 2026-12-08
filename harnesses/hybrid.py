@@ -24,6 +24,7 @@ import time
 import uuid
 from PIL import Image, ImageChops, ImageStat
 from agents.types import ContextEntry
+from agents.context_management import ContextManager
 from functools import lru_cache
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -164,9 +165,11 @@ def _tactical_selection_event(*, request_id: str | None, candidate_id: str,
 
 
 def _context_size_metrics(entries: tuple[ContextEntry, ...] | list[ContextEntry],
-                          system_prompt: str, response_schema: Mapping[str, Any]
+                          system_prompt: str, response_schema: Mapping[str, Any], *,
+                          model: str = "unknown", context_capacity: int | None = None,
+                          completion_tokens: int = 0, tokenizer: Any | None = None
                           ) -> dict[str, Any]:
-    """Measure serialized model context components without reading image contents."""
+    """Measure context in tokens, retaining byte counts only as diagnostics."""
     component_bytes: dict[str, int] = {}
     text_chars = 0
     image_bytes = 0
@@ -189,18 +192,40 @@ def _context_size_metrics(entries: tuple[ContextEntry, ...] | list[ContextEntry]
                 component_bytes.get(f"{field_name}:image_bytes", 0) + size)
             image_bytes += size
     system_bytes = len(system_prompt.encode("utf-8"))
-    schema_text = json.dumps(response_schema, ensure_ascii=False, separators=(",", ":"))
-    schema_bytes = len(schema_text.encode("utf-8"))
+    schema_bytes = len(json.dumps(response_schema, ensure_ascii=False,
+                                   separators=(",", ":")).encode("utf-8"))
     component_bytes["system_prompt"] = system_bytes
     component_bytes["response_schema"] = schema_bytes
+    content = [{"type": "text", "text": entry.text or ""} if entry.type == "text" else
+               {"type": "image_url", "image_url": {"url": "historical"}}
+               for entry in entries]
+    content.append({"type": "text", "text": "Current game screen:"})
+    content.append({"type": "image_url", "image_url": {"url": "current"}})
+    manager = ContextManager(model=model, context_capacity=context_capacity,
+                             tokenizer=tokenizer)
+    estimate = manager.estimate({"messages": [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": content}],
+        "response_format": {"type": "json_schema", "json_schema": {"schema": response_schema}},
+        "max_tokens": completion_tokens})
     return {
         "context_component_bytes": component_bytes,
         "context_text_chars": text_chars,
-        "context_budget_chars": text_chars + len(system_prompt) + len(schema_text),
         "context_image_bytes": image_bytes,
         "context_image_counts": image_count,
         "context_system_prompt_bytes": system_bytes,
         "context_schema_bytes": schema_bytes,
+        "context_model": estimate.model,
+        "context_capacity": estimate.context_capacity,
+        "context_capacity_source": estimate.capacity_source,
+        "context_message_count": estimate.message_count,
+        "context_text_input_tokens": estimate.text_input_tokens,
+        "context_image_input_tokens": estimate.image_input_tokens,
+        "context_schema_tool_tokens": estimate.schema_tool_tokens,
+        "context_completion_tokens": estimate.completion_tokens,
+        "context_total_input_tokens": estimate.total_input_tokens,
+        "context_total_tokens": estimate.total_tokens,
+        "context_utilization": estimate.utilization,
     }
 
 GUIDANCE_INSTRUCTIONS = """This is an asynchronous strategy request. Keep playing from the current screen.
@@ -10026,21 +10051,6 @@ class HybridHarness:
             current_archive_path=observation.screenshot_archive_path,
             max_images=history_image_limit, max_effects=history_effect_limit
         )) if self.temporal_memory_enabled and observation.screenshot_path else ()
-        if self.response_mode in V7_RESPONSE_MODES:
-            remaining_text = self.strategic_context_token_budget
-            bounded: list[Any] = []
-            for entry in reversed(memory_context):
-                if entry.type != "text" or not entry.text:
-                    bounded.append(entry)
-                    continue
-                if remaining_text <= 0:
-                    continue
-                text = entry.text
-                if len(text) > remaining_text:
-                    text = "[earlier context omitted] " + text[-max(0, remaining_text - 25):]
-                bounded.append(replace(entry, text=text))
-                remaining_text -= len(text)
-            memory_context = tuple(reversed(bounded))
         all_context = tuple(memory_context)
         if self.response_mode in V7_RESPONSE_MODES:
             facts.append(KnowledgeFact("strategic_events", json.dumps(self._v7_trigger_events,
@@ -10057,30 +10067,11 @@ class HybridHarness:
                                              else self.temporal_memory.summary(limit=6)),
             }
             reflection_text = json.dumps(reflection, ensure_ascii=False, default=str)
-            max_chars = max(4096, self.strategic_context_token_budget * 3)
-            if len(reflection_text) > max_chars:
-                reflection_text = reflection_text[-max_chars:]
             facts.append(KnowledgeFact("strategy_reflection", reflection_text, 1.0,
                                        observation.observation_id))
-            # Approximate combined textual context, leaving a separate image and
-            # completion allowance inside the configured token target.
-            memory_chars = sum(len(entry.text or "") for entry in memory_context
-                               if entry.type == "text")
-            text_budget = max(4096, self.strategic_context_token_budget * 2 - memory_chars)
-            kept: list[KnowledgeFact] = []
-            used_chars = 0
             if self.response_mode == "v8.1-coaching":
                 facts = list({fact.key: fact for fact in facts}.values())
                 facts.sort(key=lambda fact: fact.key == "persistent_strategic_state")
-            for fact in reversed(facts):
-                encoded = json.dumps({"key": fact.key, "value": fact.value},
-                                     ensure_ascii=False, default=str)
-                if used_chars + len(encoded) > text_budget and kept:
-                    continue
-                kept.append(fact)
-                used_chars += len(encoded)
-            facts = list(reversed(kept))
-            self.metrics["context_budget_chars"].append(used_chars + memory_chars)
             self.metrics["context_assembly_s"].append(time.monotonic() - context_started)
         self.metrics["context_image_counts"].append(
             1 + sum(e.type == "image" for e in all_context))  # plus current screenshot
@@ -10199,7 +10190,14 @@ class HybridHarness:
             self.vlm._client.config.system_prompt = system_prompt
         context_started = time.monotonic()
         memory_context = self._minimal_context(observation, request_type, candidates)
-        context_sizes = _context_size_metrics(memory_context, system_prompt, schema)
+        profile_builder = getattr(self.vlm, "_request_profile", None)
+        context_profile = (profile_builder(self._harness_context.seed if self._harness_context else None)
+                           if callable(profile_builder) else None)
+        context_sizes = _context_size_metrics(memory_context, system_prompt, schema,
+            model=getattr(context_profile, "model", "unknown"),
+            context_capacity=getattr(context_profile, "context_capacity", None),
+            completion_tokens=getattr(context_profile, "max_tokens", 0),
+            tokenizer=getattr(context_profile, "tokenizer", None))
         source_pointer_normalized = None
         held_state = getattr(observation, "held_state", None) or {}
         pointer = held_state.get("pointer") if isinstance(held_state, dict) else None

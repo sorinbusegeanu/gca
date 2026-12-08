@@ -29,7 +29,10 @@ from .codecs import (
     parse_chat_tool_action,
     parse_qwen_action,
 )
-from .types import ContextEntry, ModelProfileLike, ModelRateLimitError, ModelTurn, Observation
+from .types import (ContextEntry, ModelPermanentRequestError, ModelProfileLike,
+                    ModelRateLimitError, ModelTransientError, ModelTurn, Observation)
+from .context_management import (ContextManager, ContextOverflowError,
+                                 normalize_provider_overflow)
 
 
 def _api_key(profile: ModelProfileLike) -> str | None:
@@ -117,6 +120,7 @@ def _post_json(
     *,
     headers: dict[str, str] | None,
     timeout: float,
+    deadline_monotonic_s: float | None = None,
 ) -> dict[str, Any]:
     """POST with bounded retries on transport faults and retryable status codes.
 
@@ -128,16 +132,24 @@ def _post_json(
     attempt_events: list[dict[str, Any]] = []
     for attempt in range(1, attempts + 1):
         attempt_started = time.monotonic()
+        attempt_timeout = float(timeout)
+        if deadline_monotonic_s is not None:
+            remaining = deadline_monotonic_s - attempt_started
+            if remaining <= 0:
+                raise ModelTransientError("model request deadline elapsed before transport retry")
+            attempt_timeout = min(attempt_timeout, remaining)
         final = attempt == attempts
         backoff = min(cap, base * (2 ** (attempt - 1))) if base else 0.0
         try:
-            response = requests.post(url, json=payload, headers=headers, timeout=timeout)
+            response = requests.post(url, json=payload, headers=headers, timeout=attempt_timeout)
         except requests.RequestException as exc:
             attempt_events.append({"attempt": attempt, "state": "failed",
                 "error": f"{type(exc).__name__}: {exc}",
                 "latency_s": max(0.0, time.monotonic() - attempt_started)})
             if final or not isinstance(exc, _TRANSIENT_EXCEPTIONS):
-                raise RuntimeError(f"Model request failed: {exc}") from exc
+                raise ModelTransientError(f"Model request failed: {exc}") from exc
+            if deadline_monotonic_s is not None and time.monotonic() + backoff >= deadline_monotonic_s:
+                raise ModelTransientError("model request deadline would expire during transport retry") from exc
             _sleep_before_retry(backoff, attempt, attempts, type(exc).__name__)
             continue
         if not response.ok:
@@ -150,7 +162,9 @@ def _post_json(
                     delay = _retry_after_s(response, float("inf"))
                     raise ModelRateLimitError(f"Model HTTP 429: {body}",
                                               retry_after=65.0 if delay is None else delay)
-                raise RuntimeError(f"Model HTTP {response.status_code}: {body}")
+                error_type = (ModelTransientError if response.status_code in _RETRY_STATUS
+                              else ModelPermanentRequestError)
+                raise error_type(f"Model HTTP {response.status_code}: {body}")
             hinted = _retry_after_s(response, max(cap, 60.0))
             _sleep_before_retry(
                 backoff if hinted is None else hinted,
@@ -275,6 +289,55 @@ def _qwen_history(
     return turns
 
 
+def _build_chat_payload(profile: ModelProfileLike, observation: Observation,
+                        system_prompt: str | None, context_entries: list[ContextEntry],
+                        action_contract: ActionContract) -> dict[str, Any]:
+    request_options = {key: value for key, value in profile.request_options.items()
+                       if not str(key).startswith("_gca_")}
+    payload: dict[str, Any] = {
+        "model": profile.model, "messages": [], "max_tokens": profile.max_tokens,
+        **request_options,
+    }
+    if system_prompt:
+        payload["messages"].append({"role": "system", "content": system_prompt})
+    if profile.codec == "qwen":
+        current_image_url: dict[str, Any] = {"url": observation.data_url}
+        if profile.image_detail != "auto":
+            current_image_url["detail"] = profile.image_detail
+        tail = {entry.field: entry.text for entry in context_entries
+                if entry.field in ("notes", "review")}
+        history_fields = {"step", "screen", "note", "feedback", "action", "notes", "review"}
+        additional_context = "\n".join(
+            text for entry in context_entries
+            if entry.type == "text" and entry.field not in history_fields
+            if (text := _context_text(entry))
+        )
+        user_content = build_qwen_user_content(
+            current_image={"type": "image_url", "image_url": current_image_url},
+            history=_qwen_history(
+                [entry for entry in context_entries if entry.field not in ("notes", "review")],
+                image_detail=profile.image_detail,
+                width=observation.width, height=observation.height),
+            notes=tail.get("notes"), review=tail.get("review"),
+            context=additional_context or None)
+    else:
+        user_content = _openai_content(observation, context_entries,
+            user_prompt="Current game screen:", image_detail=profile.image_detail)
+    payload["messages"].append({"role": "user", "content": user_content})
+    if action_contract.structured_schema is not None and profile.codec == "qwen":
+        payload["response_format"] = {"type": "json_schema", "json_schema": {
+            "name": action_contract.structured_name or "gameplay_response",
+            "strict": True, "schema": dict(action_contract.structured_schema)}}
+    elif action_contract.structured_schema is not None or profile.codec == "canonical_tool":
+        payload["tools"] = [canonical_tool(chat_format=True, width=observation.width,
+            height=observation.height, contract=action_contract)]
+        payload["tool_choice"] = {"type": "function", "function": {
+            "name": action_contract.structured_name or "computer_use"}}
+    for name in profile.unsupported_params:
+        payload.pop(name, None)
+    return payload
+
+
 class Backend(ABC):
     """One wire protocol; model identity remains in the catalog."""
 
@@ -300,97 +363,44 @@ class HttpChatBackend(Backend):
         action_contract: ActionContract,
     ) -> ModelTurn:
         key = _api_key(profile)
-        prompt = system_prompt
-
-        payload: dict[str, Any] = {
-            "model": profile.model,
-            "messages": [],
-            "max_tokens": profile.max_tokens,
-            **profile.request_options,
+        context_manager = ContextManager(model=profile.model,
+            context_capacity=getattr(profile, "context_capacity", None),
+            backend_capacity=getattr(profile, "backend_context_capacity", None),
+            provider_capacity=getattr(profile, "provider_context_capacity", None),
+            tokenizer=getattr(profile, "tokenizer", None),
+            image_token_estimator=getattr(profile, "image_token_estimator", None))
+        context_entries, context_estimate, compactions = context_manager.compact_to_fit(
+            context_entries,
+            lambda rows: _build_chat_payload(profile, observation, system_prompt, rows,
+                                               action_contract))
+        payload = _build_chat_payload(profile, observation, system_prompt,
+                                      context_entries, action_contract)
+        context_estimate = context_manager.validate(payload)
+        payload["_gca_context"] = {
+            **context_estimate.as_dict(), "compactions": compactions,
         }
-        if prompt:
-            payload["messages"].append({"role": "system", "content": prompt})
-        if profile.codec == "qwen":
-            current_image_url: dict[str, Any] = {"url": observation.data_url}
-            if profile.image_detail != "auto":
-                current_image_url["detail"] = profile.image_detail
-            # The harness puts its notes and a review request after the history.
-            tail = {entry.field: entry.text for entry in context_entries if entry.field in ("notes", "review")}
-            history_fields = {"step", "screen", "note", "feedback", "action", "notes", "review"}
-            additional_context = "\n".join(
-                text for entry in context_entries
-                if entry.type == "text" and entry.field not in history_fields
-                if (text := _context_text(entry))
-            )
-            user_content = build_qwen_user_content(
-                current_image={
-                    "type": "image_url",
-                    "image_url": current_image_url,
-                },
-                history=_qwen_history(
-                    [entry for entry in context_entries if entry.field not in ("notes", "review")],
-                    image_detail=profile.image_detail,
-                    width=observation.width,
-                    height=observation.height,
-                ),
-                notes=tail.get("notes"),
-                review=tail.get("review"),
-                context=additional_context or None,
-            )
-        else:
-            user_content = _openai_content(
-                observation,
-                context_entries,
-                user_prompt="Current game screen:",
-                image_detail=profile.image_detail,
-            )
-        payload["messages"].append(
-            {
-                "role": "user",
-                "content": user_content,
-            }
-        )
-        if action_contract.structured_schema is not None and profile.codec == "qwen":
-            # SGLang's Qwen function-call serializer turns nested schemas into
-            # model-written tool arrays that the model may populate inconsistently.
-            # Its JSON-schema response mode constrains the provider-neutral response
-            # object directly and is decoded by the same structured contract.
-            payload["response_format"] = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": action_contract.structured_name or "gameplay_response",
-                    "strict": True,
-                    "schema": dict(action_contract.structured_schema),
-                },
-            }
-        elif action_contract.structured_schema is not None or profile.codec == "canonical_tool":
-            payload["tools"] = [
-                canonical_tool(
-                    chat_format=True,
-                    width=observation.width,
-                    height=observation.height,
-                    contract=action_contract,
-                )
-            ]
-            payload["tool_choice"] = {
-                "type": "function",
-                "function": {"name": action_contract.structured_name or "computer_use"},
-            }
-        for name in profile.unsupported_params:
-            payload.pop(name, None)
 
         headers = {"Content-Type": "application/json", **profile.headers}
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        response = _post_json(
-            _endpoint(profile, "http://127.0.0.1:8088/v1", "chat/completions"),
-            payload,
-            headers=headers,
-            timeout=profile.request_timeout,
-        )
+        wire_payload = dict(payload)
+        context_evidence = wire_payload.pop("_gca_context", None)
+        try:
+            response = _post_json(
+                _endpoint(profile, "http://127.0.0.1:8088/v1", "chat/completions"),
+                wire_payload, headers=headers, timeout=profile.request_timeout,
+                deadline_monotonic_s=profile.request_options.get("_gca_deadline_monotonic_s"))
+        except ContextOverflowError:
+            raise
+        except RuntimeError as exc:
+            if normalize_provider_overflow(str(exc)):
+                raise ContextOverflowError(str(exc), context_estimate,
+                    provider_reported=True, recoverable=True) from exc
+            raise
         choices = response.get("choices") or []
         choice = choices[0] if choices and isinstance(choices[0], dict) else {}
         finish_reason = choice.get("finish_reason")
+        response["_gca_context"] = context_evidence
         # Do not execute a syntactically complete fragment from an output that the
         # provider explicitly reports as truncated. Native tool calls in particular
         # must include the closing protocol marker and complete arguments.

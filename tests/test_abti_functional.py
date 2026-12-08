@@ -309,3 +309,93 @@ def test_g6_exposes_actual_behavior_adaptation_after_learning():
     summary = analysis._functional_group_compact("G6", group)
     assert "right avoids the enemy" in summary
     assert "later behaviour change" in summary
+
+
+def test_g5_and_g6_findings_share_stable_references_and_upstream_dependency():
+    trace = [
+        event(1, "objective.initialized", {"primary_objective": "Reach the stairs"}, elapsed=1.0),
+        event(2, "reward.indicator_measurement", {"indicator_id": "stairs-distance",
+            "valid": False, "reason": "anchor_missing"}, elapsed=2.0),
+        event(3, "reward.indicator_measurement", {"indicator_id": "stairs-distance",
+            "valid": False, "reason": "anchor_missing"}, elapsed=3.0),
+        event(4, "learning.action_trial", {"event": "completed", "outcome": "repeated_stagnation",
+            "candidate_id": "walk-right", "trial_id": "trial-4"}, elapsed=4.0),
+    ]
+    pipeline = {"blarglike": {"objective_pipeline_observed": True,
+        "indicator_definitions_registered": 1, "measurements": 2,
+        "valid_measurements": 0, "measurement_skips": 2, "evidence_event_ids": [
+            "event-2", "event-3"], "stop_stage": "measurement_applicability_or_extraction"}}
+
+    report = analysis._functional_diagnostics({"ep-1": trace},
+        component_trace_windows=[], objective_reward_pipeline=pipeline,
+        lifecycle_confirmation_gates={}, investigation={})
+
+    game = report["per_game"]["blarglike"]
+    findings = {row["group_id"]: row for row in game["findings"]
+        if row["group_id"] in {"G5", "G6"}}
+    assert findings["G5"]["priority"] == "high"
+    assert findings["G6"]["depends_on"] == [findings["G5"]["finding_id"]]
+    assert findings["G5"]["root_cause_key"] == findings["G6"]["root_cause_key"]
+    for group_id in ("G5", "G6"):
+        assert game["groups"][group_id]["finding_ids"] == [findings[group_id]["finding_id"]]
+    summary = analysis._functional_summary_report({"benchmark": {},
+        "functional_diagnostics": report})
+    assert findings["G5"]["finding_id"] in summary
+    assert findings["G6"]["finding_id"] in summary
+
+
+def test_g5_does_not_claim_zero_valid_measurements_when_no_attempt_was_recorded():
+    report = analysis._functional_diagnostics({"ep-1": [
+        event(1, "objective.initialized", {"primary_objective": "Reach the stairs"}, elapsed=1.0)]},
+        component_trace_windows=[], objective_reward_pipeline={"blarglike": {
+            "objective_pipeline_observed": True, "measurements": 0, "valid_measurements": 0,
+            "measurement_skips": 0, "evidence_event_ids": []}},
+        lifecycle_confirmation_gates={}, investigation={})
+
+    group = report["per_game"]["blarglike"]["groups"]["G5"]
+    assert group["finding_ids"] == []
+    assert not any(row["group_id"] == "G5" for row in
+        report["per_game"]["blarglike"]["findings"])
+
+
+def test_g3_behavior_links_dispatches_by_execution_and_preserves_behavior_fields():
+    trace = [
+        event(1, "cpu.action_selection", {"candidate_id": "walk-right", "trial_id": "trial-1",
+            "selected_action": {"key": "ArrowRight"}, "expected_effect": "approach stairs",
+            "selection_rationale": "stairs are east", "target": {"track_id": "stairs-1"}},
+            elapsed=1.0, observation_id="obs-1"),
+        event(2, "agent.decision", {"candidate_id": "walk-right", "selected_execution_mode": "cpu",
+            "execution_id": "exec-1", "action": {"key": "ArrowRight"}}, elapsed=1.1,
+            observation_id="obs-1"),
+        event(3, "input.dispatched", {"candidate_id": "walk-right", "candidate_trial_id": "trial-1",
+            "execution_id": "exec-1", "action": {"key": "ArrowRight"}, "intended_effect": "approach stairs"},
+            elapsed=1.2, observation_id="obs-1"),
+        event(4, "action.execution_feedback", {"state": "completed", "candidate_id": "walk-right",
+            "candidate_trial_id": "trial-1", "execution_id": "exec-1", "observed_effect": "moved east"},
+            elapsed=2.0, observation_id="obs-2"),
+    ]
+
+    report = analysis._functional_diagnostics({"ep-1": trace},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={}, investigation={})
+
+    behavior = report["per_game"]["blarglike"]["groups"]["G3"]["behaviour_transitions"][0]
+    assert behavior["target"] == {"track_id": "stairs-1"}
+    assert behavior["selection_rationale"] == "stairs are east"
+    assert behavior["expected_effect"] == "approach stairs"
+    assert behavior["physical_action_event_ids"] == ["event-3"]
+    assert behavior["outcome_event_ids"] == ["event-4"]
+    assert behavior["observed_outcome"] == "moved east"
+
+
+def test_abti_summary_prioritizes_functional_report_over_repetitive_check_dump():
+    data = {"benchmark": {"aggregate_score": 0.0,
+        "scoring_coverage": {"scored": 1, "total": 1}, "config": {"run_id": "x"}},
+        "checks": [{"check_id": "R-06", "status": "WARNING", "description": "verbose" * 50,
+            "explanation": "detail" * 100}],
+        "functional_diagnostics": {"per_game": {}, "prioritized_findings": []}}
+
+    summary = analysis._summary_report(data) + analysis._functional_summary_report(data)
+
+    assert summary.index("Functional diagnostics (G1-G6)") < summary.index("Warnings, failures and evidence gaps")
+    assert len(summary) < 3000

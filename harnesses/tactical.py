@@ -29,6 +29,8 @@ from pathlib import Path
 import requests
 from PIL import Image
 from harnesses.actions import validate_competition_actions
+from agents.context_management import (ContextManager, ContextOverflowError,
+                                       normalize_provider_overflow)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -149,6 +151,10 @@ class TacticalConfig:
     top_p: float = 1.0
     top_k: int = 1
     constrained_decoding: bool = True
+    context_capacity: int | None = 8192
+    backend_context_capacity: int | None = None
+    provider_context_capacity: int | None = None
+    context_profile: str | None = "qwen3.5-0.8b-tactical"
 
     def __post_init__(self) -> None:
         if not self.model.strip() or not self.endpoint.strip():
@@ -468,52 +474,122 @@ class TacticalHTTPClient:
                 image_views: tuple[tuple[str, str], ...] = (),
                 candidate_count: int, candidate_ids: tuple[str, ...] = (),
                 response_mode: str | None = None,
-                allow_mouse: bool = True) -> tuple[str, dict[str, Any]]:
+                allow_mouse: bool = True,
+                deadline_monotonic_s: float | None = None) -> tuple[str, dict[str, Any]]:
         mode = response_mode or self.config.response_mode
         images = tuple(image_views)
         if not images and image_data_url:
             images = (("overview", image_data_url),)
-        content: list[dict[str, Any]] = [{"type": "text", "text": text}]
-        for label, data_url in images:
-            if data_url:
-                content.append({"type": "text", "text": f"Visual: {label}."})
-                content.append({"type": "image_url", "image_url": {"url": data_url}})
         aliases = "|".join(str(value) for value in range(candidate_count + 1))
         system_prompt = (TACTICAL_STRUCTURED_SYSTEM_PROMPT
             if mode == "structured" else TACTICAL_SYSTEM_PROMPT)
         if not allow_mouse:
             system_prompt += " Mouse input is unavailable; use keyboard actions or abstain."
-        payload = {
-            "model": self.config.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": content},
-            ],
-            "temperature": self.config.temperature,
-            "top_p": self.config.top_p,
-            "top_k": self.config.top_k,
-            "max_tokens": self.config.max_output_tokens,
-            "chat_template_kwargs": {"enable_thinking": False},
-        }
-        if self.config.constrained_decoding:
-            if mode == "numeric":
-                payload["regex"] = rf"^(?:{aliases})$"
-            else:
-                payload["response_format"] = {"type": "json_schema", "json_schema": {
-                    # SGLang treats strict=false as prompt-only for ordinary
-                    # chat renderers; strict=true activates its JSON grammar.
-                    "name": "tactical_action", "strict": True,
-                    "schema": _structured_decoding_schema(candidate_ids,
-                        allow_mouse=allow_mouse)}}
         url = self.config.endpoint.rstrip("/") + "/chat/completions"
-        response = (self._post_override or self._session.post)(url, json=payload,
-            timeout=self.config.timeout_s)
-        response.raise_for_status()
-        data = response.json()
-        content = data["choices"][0]["message"]["content"]
-        if not isinstance(content, str):
-            raise ValueError("tactical response content is not text")
-        return content, dict(data.get("usage") or {})
+        manager = ContextManager(model=self.config.model,
+            context_capacity=self.config.context_capacity,
+            backend_capacity=self.config.backend_context_capacity,
+            provider_capacity=self.config.provider_context_capacity)
+        original_text = text
+        current_images = list(images)
+        compactions: list[dict[str, Any]] = []
+        recovery_used = False
+        max_tokens = self.config.max_output_tokens
+
+        def build_payload() -> dict[str, Any]:
+            content: list[dict[str, Any]] = [{"type": "text", "text": text}]
+            for label, data_url in current_images:
+                if data_url:
+                    content.append({"type": "text", "text": f"Visual: {label}."})
+                    content.append({"type": "image_url", "image_url": {"url": data_url,
+                        **({"detail": "low"} if self.config.context_profile else {})}})
+            payload: dict[str, Any] = {
+                "model": self.config.model,
+                "messages": [{"role": "system", "content": system_prompt},
+                             {"role": "user", "content": content}],
+                "temperature": self.config.temperature, "top_p": self.config.top_p,
+                "top_k": self.config.top_k, "max_tokens": max_tokens,
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+            if self.config.constrained_decoding:
+                if mode == "numeric":
+                    payload["regex"] = rf"^(?:{aliases})$"
+                else:
+                    payload["response_format"] = {"type": "json_schema", "json_schema": {
+                        "name": "tactical_action", "strict": True,
+                        "schema": _structured_decoding_schema(candidate_ids,
+                            allow_mouse=allow_mouse)}}
+            return payload
+
+        def compact_once() -> None:
+            nonlocal text, current_images, max_tokens
+            estimate_before = manager.estimate(build_payload())
+            # All image views except overview are optional context from this same
+            # frame; preserve the overview and drop previous-frame/crops first.
+            overview = [row for row in current_images if row[0] == "overview"]
+            current_images = overview or current_images[:1]
+            lines = text.splitlines()
+            essential = [line for line in lines if line.startswith((
+                "Goal:", "Controls:", "Tactic:", "Mechanic:", "Player:", "Actions:", "0 "))]
+            text = "\n".join(essential) or original_text[:1200]
+            current = manager.estimate(build_payload())
+            available = max(0, manager.capacity - current.total_input_tokens)
+            max_tokens = min(available, max(max_tokens + 128, max_tokens * 2))
+            after = manager.estimate(build_payload())
+            compactions.append({"stage": "tactical_compact", "context_tokens_before":
+                estimate_before.total_tokens, "context_tokens_after": after.total_tokens,
+                "images_before": len(images), "images_after": len(current_images)})
+
+        last_estimate = manager.estimate(build_payload())
+        if last_estimate.total_tokens > manager.capacity:
+            compact_once()
+            last_estimate = manager.estimate(build_payload())
+            if last_estimate.total_tokens > manager.capacity:
+                raise ContextOverflowError("essential tactical request exceeds model capacity",
+                    last_estimate, recoverable=False)
+        while True:
+            if deadline_monotonic_s is not None:
+                timeout = deadline_monotonic_s - time.monotonic()
+                if timeout <= 0:
+                    raise TimeoutError("tactical inference deadline elapsed")
+            else:
+                timeout = self.config.timeout_s
+            payload = build_payload()
+            estimate = manager.validate(payload)
+            request_started = time.monotonic()
+            try:
+                response = (self._post_override or self._session.post)(url, json=payload,
+                    timeout=min(self.config.timeout_s, timeout))
+                status_code = int(getattr(response, "status_code", 200))
+                if not bool(getattr(response, "ok", 200 <= status_code < 300)):
+                    body = str(getattr(response, "text", ""))[:2000]
+                    if normalize_provider_overflow(body, status_code=status_code):
+                        raise ContextOverflowError(body or "provider rejected context size",
+                            estimate, provider_reported=True, recoverable=True)
+                    response.raise_for_status()
+                data = response.json()
+            except ContextOverflowError:
+                if recovery_used:
+                    raise
+                recovery_used = True
+                compact_once()
+                continue
+            choices = data.get("choices") or []
+            choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+            if choice.get("finish_reason") in {"length", "max_tokens", "max_output_tokens"}:
+                if recovery_used:
+                    raise RuntimeError("tactical response remained truncated after compact recovery")
+                recovery_used = True
+                compact_once()
+                continue
+            content = (choice.get("message") or {}).get("content")
+            if not isinstance(content, str):
+                raise ValueError("tactical response content is not text")
+            usage = dict(data.get("usage") or {})
+            usage["_gca_context"] = {**estimate.as_dict(), "compactions": compactions,
+                "recovery_used": recovery_used,
+                "latency_s": max(0.0, time.monotonic() - request_started)}
+            return content, usage
 
     def health_check(self, timeout_s: float = 1.0) -> bool:
         try:
@@ -935,7 +1011,8 @@ class TacticalWorker:
                     candidate_count=len(mapping),
                     candidate_ids=tuple(str(alias) for alias, _, _ in mapping),
                     response_mode=self.config.response_mode,
-                    allow_mouse=allow_mouse))
+                    allow_mouse=allow_mouse,
+                    deadline_monotonic_s=inference_started + self.config.timeout_s))
                 try:
                     response, usage = await asyncio.wait_for(asyncio.shield(http_task),
                         timeout=self.config.timeout_s + .25)
@@ -1018,6 +1095,7 @@ class TacticalWorker:
                     "candidate_id": candidate_id, "latency_s": completed - started,
                     "usage": usage, "validation": "valid",
                     "image_tokens": image_tokens,
+                    "context_management": usage.get("_gca_context"),
                     "decision": parsed,
                 })
                 if request_id not in self._recorded_response_ids:

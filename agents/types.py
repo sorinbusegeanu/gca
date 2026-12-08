@@ -13,6 +13,14 @@ class ModelRequestError(RuntimeError):
     """A model backend failed to produce a response, independently of the game."""
 
 
+class ModelTransientError(ModelRequestError):
+    """A transport failure that may succeed if the same request is retried."""
+
+
+class ModelPermanentRequestError(ModelRequestError):
+    """A malformed or rejected request that requires changing its contents."""
+
+
 class ModelRateLimitError(RuntimeError):
     """A temporary request limit, with a delay before retrying the same decision."""
 
@@ -119,6 +127,8 @@ __all__ = [
     "ContextEntry",
     "CUAClientConfig",
     "ModelRequestError",
+    "ModelTransientError",
+    "ModelPermanentRequestError",
     "ModelRateLimitError",
     "ModelProfileLike",
     "ModelTurn",

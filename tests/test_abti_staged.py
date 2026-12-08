@@ -12,6 +12,9 @@ def test_classification_guidance_keeps_implemented_defects_in_current_version():
     assert "recommend a correction to the current implementation version" in guidance
     assert "necessary capability is not implemented" in guidance
     assert "not classify a functional defect" in guidance
+    assert "enabled and implemented" in guidance
+    assert "optimization opportunities" in guidance
+    assert "only for genuinely unimplemented" in guidance
 
 
 def test_current_patch_version_is_valid_defect_target_but_not_roadmap_milestone():
@@ -47,11 +50,43 @@ def test_issue_timeout_allocation_prioritizes_severity_and_evidence_complexity()
     ]
 
     allocations = staged.allocate_issue_timeouts(
-        issues, {"critical": 3.0, "low": 1.0}, available_s=600, max_call_s=360)
+        issues, {"critical": 3.0, "low": 1.0}, available_s=600, max_call_s=200)
 
-    assert allocations["critical"] == 360
-    assert allocations["low"] == 90
-    assert all(value >= 90 for value in allocations.values())
+    assert allocations == {"critical": 200, "low": 200}
+
+
+def test_issue_timeout_allocation_defers_when_full_200_second_budget_is_unavailable():
+    allocations = staged.allocate_issue_timeouts(
+        [{"issue_id": "one", "severity": "high"}], {}, available_s=199,
+        max_call_s=200)
+
+    assert allocations == {}
+
+
+def test_issue_investigation_ranking_uses_expected_score_impact_before_severity():
+    issues = [
+        issue("low-impact-critical"),
+        issue("high-impact-medium"),
+    ]
+    issues[0].update(severity="critical", expected_normalized_score_impact="low_potential")
+    issues[1].update(severity="medium", expected_normalized_score_impact="high_potential")
+
+    ranked = staged.rank_issues(issues, previous_items={}, rerun=())
+
+    assert [row["issue_id"] for row in ranked] == ["high-impact-medium", "low-impact-critical"]
+
+
+def test_completed_investigation_requires_trace_and_source_references():
+    invalid = result() | {"confirmed_evidence": "the measurement failed",
+        "source": "the objective reward module"}
+
+    with pytest.raises(ValueError, match="trace event or observation reference"):
+        staged.validate_investigation(invalid, {"V8.1"}, current_version="V8.1")
+
+    invalid = result() | {"confirmed_evidence": "trace.jsonl event_id=event-12",
+        "source": "the objective reward module"}
+    with pytest.raises(ValueError, match="repository source reference"):
+        staged.validate_investigation(invalid, {"V8.1"}, current_version="V8.1")
 
 
 def test_parallel_issue_jobs_overlap():
@@ -76,8 +111,12 @@ def issue(ident, blocker=False):
 
 
 def result():
-    return dict(status='complete', confirmed_evidence='event', root_cause='cause', confidence='high',
-                source='source', correction='fix', test='test', acceptance='passes',
+    return dict(status='complete', confirmed_evidence='trace.jsonl event_id=event-12',
+                root_cause='indicator extraction rejected all current-frame measurements', confidence='high',
+                source='tools/abti/analysis.py::_objective_reward_pipeline',
+                correction='Use the recorded observation and indicator provenance when validating extraction.',
+                test='tests/test_abti_functional.py::test_g5_and_g6_findings_share_stable_references_and_upstream_dependency',
+                acceptance='The replay reports the valid measurement rate and links the failed stage to evidence.',
                 decision_assessments=[],
                 updated_classification={'category': 'DEFECT', 'severity': 'high', 'functions': ['F2'],
                     'roadmap_milestone': 'V8.1', 'target_version': 'V8.1',
