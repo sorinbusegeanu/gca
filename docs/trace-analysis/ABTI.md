@@ -329,3 +329,7 @@ Aggregate repetitive events and link to detailed trace evidence. Existing determ
 ```
 
 Ordinary analysis produces the compact functional summary. `benchmark --debug` enables richer chronological inspection and bounded targeted screenshot retention around functional transitions, linking relevant pre/post images to behaviour and execution when available. Debug mode does not change gameplay decisions. Missing images, causal uncertainty and absent telemetry remain explicit evidence gaps.
+
+### Model context diagnostics
+
+Strategic and tactical inference events may include a `context_management` record. It captures the model, effective context capacity and its source, message count, estimated text/image/schema input tokens, completion reserve, total utilization, provider token usage when returned, deterministic compaction stages, overflow/truncation recovery attempts, latency and outcome. ABTI associates these events with the affected functional group (strategic requests with G1/G3/G5/G6; tactical requests with G3/G4). A compaction is reported as an intervention, not a failure; failed overflow recovery is actionable because it can remove that capability's contribution for the decision. Missing provider token counts remain unavailable rather than estimated. The benchmark summary aggregates compactions and overflow failures while detailed per-request evidence remains in the trace.

@@ -2331,6 +2331,8 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                 "causal_status": "temporally_associated_not_proven"})
         groups["G6"].update({"learning_event_counts": dict(learning_types),
             "learning_updates": len(learning_updates),
+            "objective_learning_enabled": bool((groups["G5"].get("objective_reward_pipeline") or {}).get("objective_learning_enabled")),
+            "objective_learning_updates": int((groups["G5"].get("objective_reward_pipeline") or {}).get("objective_learning_updates", 0)),
             "learned_mechanics": [{"hypothesis": payload.get("hypothesis") or payload.get("mechanic"),
                 "state": payload.get("state") or payload.get("outcome"), "event_id": event.get("event_id")}
                 for event, payload in learning_rows if event.get("event_type") in {
@@ -2409,8 +2411,11 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
         objective_adaptation = sum(bool(row.get("behaviour_changed")) for row in behavioural_adaptations)
         objective_learning_enabled = bool(pipeline.get("objective_learning_enabled"))
         objective_learning_updates = int(pipeline.get("objective_learning_updates", 0))
+        # Objective reward application is a distinct learning path. A generic
+        # rejection penalty or unrelated action change must not mask a failure
+        # to measure, attribute, or apply objective-driven learning.
         if (objective_learning_enabled and pipeline.get("objective_pipeline_observed") and
-                objective_learning_updates == 0 and objective_adaptation == 0):
+                objective_learning_updates == 0):
             upstream = (g5_finding["root_cause_key"] if g5_finding else
                 f"objective-learning:{pipeline.get('stop_stage') or 'no-applied-update'}")
             add_finding("G6", "objective_learning_not_adapting", "observed_failure", "high_potential",

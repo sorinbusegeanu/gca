@@ -344,10 +344,14 @@ def test_g6_exposes_actual_behavior_adaptation_after_learning():
 def test_g5_and_g6_findings_share_stable_references_and_upstream_dependency():
     trace = [
         event(1, "objective.initialized", {"primary_objective": "Reach the stairs"}, elapsed=1.0),
+        event(5, "cpu.action_selection", {"candidate_id": "walk-left", "selected_action": {"key": "left"}}, elapsed=1.5),
         event(2, "reward.indicator_measurement", {"indicator_id": "stairs-distance",
             "valid": False, "reason": "anchor_missing"}, elapsed=2.0),
+        event(6, "learning.rejection_penalty_applied", {"candidate_id": "walk-left",
+            "learning_applied": True}, elapsed=2.5),
         event(3, "reward.indicator_measurement", {"indicator_id": "stairs-distance",
             "valid": False, "reason": "anchor_missing"}, elapsed=3.0),
+        event(7, "cpu.action_selection", {"candidate_id": "walk-right", "selected_action": {"key": "right"}}, elapsed=3.5),
         event(4, "learning.action_trial", {"event": "completed", "outcome": "repeated_stagnation",
             "candidate_id": "walk-right", "trial_id": "trial-4"}, elapsed=4.0),
     ]
@@ -369,6 +373,7 @@ def test_g5_and_g6_findings_share_stable_references_and_upstream_dependency():
     assert findings["G5"]["priority"] == "high"
     assert findings["G6"]["depends_on"] == [findings["G5"]["finding_id"]]
     assert findings["G5"]["root_cause_key"] == findings["G6"]["root_cause_key"]
+    assert any(row["behaviour_changed"] for row in game["groups"]["G6"]["behavioural_adaptations"])
     for group_id in ("G5", "G6"):
         assert findings[group_id]["finding_id"] in game["groups"][group_id]["finding_ids"]
     summary = analysis._functional_summary_report({"benchmark": {},

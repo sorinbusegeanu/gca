@@ -53,10 +53,10 @@ Expected: Normalized scores and the unweighted aggregate match the official calc
 Observed: Scores and official unweighted aggregate are consistent.
 Value: `{"aggregate": 0.0, "errors": {"count": 0, "samples": []}, "expected_aggregate": 0.0, "runs": 1, "validated_runs": 1}`
 
-### B-04 — Reference benchmark compatibility: PASS
+### B-04 — Reference benchmark compatibility: INSUFFICIENT_EVIDENCE
 Expected: Comparisons identify protocol-compatible references.
-Observed: Selected references are correctly marked compatible or contextual.
-Value: `{"count": 2, "samples": [{"classification": "controlled_comparison", "compatible": true, "reference": "V10.2.15"}, {"classification": "historical_context", "compatible": false, "reference": "V10.2"}]}`
+Observed: No historical reference was selected.
+Value: `{"count": 0, "samples": []}`
 
 ### T-01 — Trace schema integrity: PASS
 Expected: Trace events are valid JSON objects with required fields.
@@ -1806,19 +1806,25 @@ No structured semantic decision assessments were returned. Deterministic action-
 | B-03 | Gameplay duration and seed correctness | Covered | B-01 | PASS |
 | B-04 | Score validity and normalization | Covered | B-03 | PASS |
 | B-05 | Aggregate score and metric calculation | Partial | B-03 | PASS |
-| B-06 | Historical comparison compatibility | Covered | B-04 | PASS |
+| B-06 | Historical comparison compatibility | Missing evidence | B-04 | INSUFFICIENT_EVIDENCE |
 
 ## Root-cause investigation status
 
-Investigation statuses: {"complete": 0, "deferred": 0, "failed": 0, "incomplete": 0, "timed_out": 0, "unnecessary": 0}
-Investigation attempt outcomes: {"complete": 0, "failed": 0, "incomplete": 0, "timed_out": 0}
+Investigation statuses: {"complete": 0, "deferred": 2, "failed": 0, "incomplete": 4, "timed_out": 0, "unnecessary": 0}
+Investigation attempt outcomes: {"complete": 0, "failed": 0, "incomplete": 4, "timed_out": 0}
 
-Classification freshness: `unavailable`; classification duration: `1.925s`; investigation duration this resume: `0.0s`; cumulative investigation duration: `0.0s`; per-issue limit: `200s`; new calls: `0`; recorded calls: `0`; reused results: `0`; remaining budget: `1498.074s`.
+Classification freshness: `retained_stale`; classification duration: `64.611s`; investigation duration this resume: `537.469s`; cumulative investigation duration: `537.468s`; per-issue limit: `200s`; new calls: `4`; recorded calls: `4`; reused results: `0`; remaining budget: `1248.643s`.
 
 | Issue | Current status | Last attempt | Duration (s) | Timeout (s) | Error |
 |---|---|---|---:|---:|---|
+| V10-01 | incomplete | incomplete | 185.759 | 200.0 |  |
+| V887-01 | incomplete | incomplete | 158.894 | 200.0 |  |
+| V887-04 | incomplete | incomplete | 77.133 | 200.0 |  |
+| V889-05 | incomplete | incomplete | 115.682 | 200.0 |  |
+| V10-02 | deferred | None | N/A | N/A |  |
+| V10-03 | deferred | None | N/A | N/A |  |
 
-Codex reported 0 distinct issues and 0 actionable improvements.
+Codex reported 6 distinct issues and 4 actionable improvements.
 
 ## Codex Investigation
 
@@ -1827,3 +1833,7 @@ See classified issues and individual investigation records.
 ## Investigation status: Limited
 
 
+
+## Analysis quality and limits
+
+Deterministic G1-G6 findings were refreshed after the completed Codex investigation; the previous validated classification and issue investigation results are retained for continuity. Classification freshness is marked retained_stale pending a targeted refresh.

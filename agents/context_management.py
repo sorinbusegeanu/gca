@@ -112,7 +112,8 @@ class ContextManager:
         "public_instructions", "allowed_controls", "cpu_candidates", "cpu_action_candidates",
         "runtime_constraints", "held_state", "program_left", "last_action", "action_outcome",
         "timing", "provisional_objective", "previous_objective_model", "active_strategic_state",
-        "execution_behaviors", "learned_gameplay_knowledge", "previous_coaching",
+        "execution_behaviors", "learned_gameplay_knowledge", "game_knowledge",
+        "public_game_instructions", "recent_actions", "previous_coaching",
         "spatial_world_model", "objective_indicator_context", "visual_entity_context",
         "objective_reward_context", "tactical_memory", "focused_request_context",
         "objective_retry_feedback",
@@ -321,7 +322,7 @@ def normalize_provider_overflow(message: str, *, status_code: int | None = None)
     markers = ("context length", "context_length", "maximum context", "context window",
                "too many tokens", "prompt is too long", "input is too long",
                "exceeds the model's maximum", "token limit exceeded")
-    return status_code in {413, 422} or any(marker in text for marker in markers)
+    return status_code == 413 or any(marker in text for marker in markers)
 
 
 def validate_structured_value(value: Any, schema: dict[str, Any]) -> str | None:

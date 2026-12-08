@@ -542,22 +542,43 @@ class TacticalHTTPClient:
 
         def compact_once() -> None:
             nonlocal text, current_images, max_tokens
-            estimate_before = manager.estimate(build_payload())
-            # All image views except overview are optional context from this same
-            # frame; preserve the overview and drop previous-frame/crops first.
+            def record(stage: str, before, images_before: int) -> None:
+                after = manager.estimate(build_payload())
+                compactions.append({"stage": stage,
+                    "context_tokens_before": before.total_tokens,
+                    "context_tokens_after": after.total_tokens,
+                    "images_before": images_before, "images_after": len(current_images)})
+
+            before = manager.estimate(build_payload())
+            images_before = len(current_images)
+            previous = [row for row in current_images if "previous frame" in row[0].casefold()]
+            if previous:
+                current_images = [row for row in current_images if row not in previous]
+                record("remove_previous_observation_image", before, images_before)
+
+            before = manager.estimate(build_payload())
+            images_before = len(current_images)
             overview = [row for row in current_images if row[0] == "overview"]
-            current_images = overview or current_images[:1]
+            if len(current_images) > len(overview) and overview:
+                current_images = overview
+                record("remove_historical_or_low_priority_views", before, images_before)
+
+            before = manager.estimate(build_payload())
+            images_before = len(current_images)
             lines = text.splitlines()
-            essential = [line for line in lines if line.startswith((
-                "Goal:", "Controls:", "Tactic:", "Mechanic:", "Player:", "Actions:", "0 "))]
-            text = "\n".join(essential) or original_text[:1200]
-            current = manager.estimate(build_payload())
-            available = max(0, manager.capacity - current.total_input_tokens)
-            max_tokens = min(available, max(max_tokens + 128, max_tokens * 2))
-            after = manager.estimate(build_payload())
-            compactions.append({"stage": "tactical_compact", "context_tokens_before":
-                estimate_before.total_tokens, "context_tokens_after": after.total_tokens,
-                "images_before": len(images), "images_after": len(current_images)})
+            compact_lines = [line for line in lines if not line.startswith((
+                "Spatial estimate:", "Recent:", "Threat:", "Target:", "Constraint:"))]
+            compact_text = "\n".join(compact_lines)
+            if compact_text != text:
+                text = compact_text
+                record("reduce_low_relevance_tactical_context", before, images_before)
+
+            before = manager.estimate(build_payload())
+            available = max(0, manager.capacity - before.total_input_tokens)
+            increased = min(available, max(max_tokens + 128, max_tokens * 2))
+            if increased > max_tokens:
+                max_tokens = increased
+                record("reserve_completion_capacity", before, len(current_images))
 
         last_estimate = manager.estimate(build_payload())
         if last_estimate.total_tokens > manager.capacity:

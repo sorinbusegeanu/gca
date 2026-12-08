@@ -67,6 +67,12 @@ def test_capacity_uses_smallest_configured_limit_and_fallback_is_explicit():
     assert fallback.capacity_source == "fallback"
 
 
+def test_provider_validation_status_is_not_misclassified_as_context_overflow():
+    from agents.context_management import normalize_provider_overflow
+    assert not normalize_provider_overflow("response schema is invalid", status_code=422)
+    assert normalize_provider_overflow("prompt exceeds context length", status_code=422)
+
+
 def test_compaction_is_deterministic_and_preserves_current_objective_guidance_and_mechanics():
     entries = [
         ContextEntry("text", "user", text="old observation", field="step"),
@@ -78,6 +84,9 @@ def test_compaction_is_deterministic_and_preserves_current_objective_guidance_an
         ContextEntry("text", "assistant", text="Blue doors need a key", field="learned_mechanics"),
         ContextEntry("text", "user", text="Player is left of the exit", field="visual_entity_context"),
         ContextEntry("image", "user", image_path="current.png", field="current_screenshot"),
+        ContextEntry("text", "user", text="Learned fact: doors need keys", field="game_knowledge"),
+        ContextEntry("text", "user", text="Use the arrow keys", field="public_game_instructions"),
+        ContextEntry("text", "user", text="ArrowRight moved toward the exit", field="recent_actions"),
     ]
     manager = ContextManager(model="m", context_capacity=1024)
     first = manager.compact_context_entries(entries, stage=1)
@@ -86,7 +95,8 @@ def test_compaction_is_deterministic_and_preserves_current_objective_guidance_an
     compacted = manager.compact_context_entries(first, stage=4)
     fields = {e.field for e in compacted}
     assert {"current_objective", "actionable_guidance", "learned_mechanics",
-            "visual_entity_context", "current_screenshot"} <= fields
+            "visual_entity_context", "current_screenshot", "game_knowledge",
+            "public_game_instructions", "recent_actions"} <= fields
     assert all(e.field != "screen" for e in compacted)
 
 

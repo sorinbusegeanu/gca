@@ -88,8 +88,7 @@ Selected-game mean (custom subset): **0.0**; scoring coverage `{'scored': 1, 'to
 
 | Reference | Current duration (s) | Reference duration (s) | Classification | Compatible | Aggregate | Delta |
 |---|---:|---:|---|---:|---:|---:|
-| V10.2.15 | 60.0 | 60.0 | controlled_comparison | True | 0.0011098779134295228 | -0.0011098779134295228 |
-| V10.2 | 60.0 | 60.0 | historical_context | False | 0.17649183799982598 | -0.17649183799982598 |
+| None selected | N/A | N/A | N/A | N/A | N/A | N/A |
 
 ## Capability Health Summary
 

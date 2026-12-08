@@ -304,6 +304,41 @@ def test_structured_tactical_payload_uses_json_schema_and_multiple_visual_views(
     assert any("player entity" in item.get("text", "") for item in content)
 
 
+def test_tactical_provider_overflow_compacts_views_and_records_context_evidence():
+    captured = []
+    class Response:
+        def __init__(self, *, status=200, content="1", body=""):
+            self.status_code = status
+            self.ok = 200 <= status < 300
+            self.text = body
+            self.content = content
+        def raise_for_status(self):
+            if not self.ok:
+                raise RuntimeError(f"HTTP {self.status_code}")
+        def json(self):
+            return {"choices": [{"finish_reason": "stop",
+                "message": {"content": self.content}}], "usage": {"prompt_tokens": 25}}
+
+    def post(_url, *, json, timeout):
+        captured.append(json)
+        if len(captured) == 1:
+            return Response(status=413, body="maximum context length exceeded")
+        return Response()
+
+    client = TacticalHTTPClient(TacticalConfig(enabled=True, context_capacity=2048), post=post)
+    images = (("overview", "data:image/jpeg;base64,AA=="),
+              ("target crop", "data:image/jpeg;base64,AA=="),
+              ("previous frame for motion comparison", "data:image/jpeg;base64,AA=="))
+    content, usage = client.request(text="Goal: collect keys. Recent: moved left.",
+        image_views=images, candidate_count=1)
+    assert content == "1"
+    assert len(captured) == 2
+    assert [part["image_url"]["url"] for part in captured[1]["messages"][1]["content"]
+            if part["type"] == "image_url"] == ["data:image/jpeg;base64,AA=="]
+    assert usage["_gca_context"]["recovery_used"] is True
+    assert usage["_gca_context"]["compactions"]
+
+
 @pytest.mark.parametrize("response", [
     'Here is the decision: {"kind":"candidate","id":"1"}',
     '```json\n{"kind":"candidate","id":"1"}\n```',
@@ -455,15 +490,19 @@ def test_tactical_overview_and_crops_keep_full_viewport_coordinates_and_scale_de
 def test_tactical_health_check_requires_the_configured_served_model(caplog):
     class Response:
         status_code = 200
-        def __init__(self, model_id): self.model_id = model_id
-        def json(self): return {"data": [{"id": self.model_id}]}
+        def __init__(self, model_id, context_length=None):
+            self.model_id = model_id
+            self.context_length = context_length
+        def json(self): return {"data": [{"id": self.model_id,
+            **({"context_length": self.context_length} if self.context_length else {})}]}
 
     client = TacticalHTTPClient(TacticalConfig(enabled=True, model="Qwen/Qwen3.5-0.8B"))
     client._session.get = lambda *args, **kwargs: Response("other/model")
     assert not client.health_check()
     assert "expected model" in client.last_health_error
-    client._session.get = lambda *args, **kwargs: Response("Qwen/Qwen3.5-0.8B")
+    client._session.get = lambda *args, **kwargs: Response("Qwen/Qwen3.5-0.8B", 6144)
     assert client.health_check()
+    assert client.provider_context_capacity == 6144
     assert client.last_health_error is None
     client._session.get = lambda *args, **kwargs: (_ for _ in ()).throw(ConnectionError("offline endpoint"))
     assert not client.health_check()
