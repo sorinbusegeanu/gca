@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "run_id": "blarg_v1023_tactical_grounding_60s",
+  "source_directory": "data/experiments/V10.2.3/blarg_v1023_tactical_grounding_60s",
+  "destination_directory": "abti/blarg_v1023_tactical_grounding_60s",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "blarg_v1023_tactical_grounding_60s_r01_01_blarglike_blarglike"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 8704,
+      "sha256": "56a137788851542212c0862d8cd45e3ecb9157186eb480f3537eb99d049205fe",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 39079,
+      "sha256": "d044c6cfe6d92fbc8c479a6ae3dc9254c09642a2858fb80a8a8cf11d21b5f1d0",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/blarg_v1023_tactical_grounding_60s_r01_01_blarglike_blarglike/trace.jsonl",
+      "size_bytes": 17597351,
+      "sha256": "500c3d6ea39f86db7d065f71be94ca96549866f14d71b3e13d7f3f0b62d00a38",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/blarg_v1023_tactical_grounding_60s_r01_01_blarglike_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/blarg_v1023_tactical_grounding_60s_r01_01_blarglike_blarglike/trace_metrics.json",
+      "size_bytes": 1788099,
+      "sha256": "23608390111acbfa417b1a3eb84e50525fead2e4d5d0440c08c8bf7b873416b7",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/blarg_v1023_tactical_grounding_60s_r01_01_blarglike_blarglike/trace_metrics.json.gz"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

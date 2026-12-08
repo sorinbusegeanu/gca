@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.1"
+DEFAULT_CURRENT_VERSION = "V10.2.8"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -290,6 +290,10 @@ def _evidence_priority(reason: str, capture: Any, observation_id: str) -> int:
         # It may displace ordinary samples and tracking samples, but remains
         # below initial and final episode states.
         return 97
+    if reason.startswith("abti_visual_pair:"):
+        # Decision frames are sampled explicitly and are more useful than
+        # ordinary periodic screenshots, while remaining below critical states.
+        return 82
     if "entity_tracking_source:moved:player" in reason:
         return 100
     if "entity_tracking_source" in reason:
@@ -628,6 +632,41 @@ _VERSION_EXECUTION_PROFILES["V10.2.1"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.0"],
     "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.0"]["capabilities"]),
     "profile_description": "V10.2.1 with the Blarglike startup action-starvation correction",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.2"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.1"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.1"]["capabilities"]),
+    "profile_description": "V10.2.2 with discrete fallback, objective reward, tactical and trace corrections",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.3"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.2"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.2"]["capabilities"]),
+    "profile_description": "V10.2.3 grounds direct tactical actions in the current CPU candidate set",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.4"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.3"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.3"]["capabilities"]),
+    "profile_description": "V10.2.4 preserves official-frame OCR provenance when CPU visual features are pending",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.5"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.4"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.4"]["capabilities"]),
+    "profile_description": "V10.2.5 allows bounded latency for official-frame OCR while preserving freshness checks",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.6"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.5"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.5"]["capabilities"]),
+    "profile_description": "V10.2.6 recognizes lower-screen lifecycle banners and their explicit recovery controls",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.7"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.6"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.6"]["capabilities"]),
+    "profile_description": "V10.2.7 preserves full bounded gameplay instructions in tactical requests",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.8"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.7"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.7"]["capabilities"]),
+    "profile_description": "V10.2.8 includes recent confirmed physical actions in tactical context when effects are unavailable",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
@@ -1401,6 +1440,15 @@ def _observation_events(inputs: list[dict[str, Any]], executions: list[dict[str,
     return tuple(ready_inputs), ready_executions
 
 
+def _confirmed_pair_execution_ids(pre_action_observation_id: str,
+                                  input_events: tuple[dict[str, Any], ...] | list[dict[str, Any]]) -> list[str]:
+    """Return physical dispatches explicitly sourced from a sampled decision."""
+    return list(dict.fromkeys(str(event["execution_id"]) for event in input_events
+        if isinstance(event, dict) and event.get("execution_id") and
+        event.get("source_observation_id") == pre_action_observation_id and
+        event.get("input_dispatch_monotonic_s") is not None))
+
+
 def _record_macro_input_dispatch(harness: HybridHarness, proposal: Any,
                                  macro_id: str, context: dict[str, Any]) -> None:
     if proposal is None or context.get("parent_execution_id") != macro_id:
@@ -2048,6 +2096,9 @@ async def _run_game(
     evidence_sequence = itertools.count()
     evidence_worker_task: asyncio.Task | None = None
     latest_capture_result = None
+    pending_abti_visual_pair: dict[str, Any] | None = None
+    abti_visual_pair_counts = {"cpu": 0, "tactical": 0, "strategic": 0}
+    abti_visual_pair_limit = 6
     episode_result: dict[str, Any] | None = None
     trace_metrics: dict[str, Any] = {}
 
@@ -2806,6 +2857,33 @@ async def _run_game(
                 observation_result["actual_inputs"] = current_input_events
             if current_execution_events:
                 observation_result["execution_events"] = current_execution_events
+            if pending_abti_visual_pair is not None:
+                confirmed_execution_ids = _confirmed_pair_execution_ids(
+                    pending_abti_visual_pair["observation_id"], current_input_events)
+                if confirmed_execution_ids:
+                    pair_id = pending_abti_visual_pair["pair_id"]
+                    queue_evidence(capture_result, observation_id,
+                                   f"abti_visual_pair:{pair_id}:post")
+                    trace_writer.emit("abti.visual_action_pair", {
+                        "pair_id": pair_id,
+                        "component": pending_abti_visual_pair["component"],
+                        "pre_action_observation_id": pending_abti_visual_pair["observation_id"],
+                        "post_action_observation_id": observation_id,
+                        "execution_ids": confirmed_execution_ids[:8],
+                        "confirmed_physical_execution": True,
+                    }, correlations={"observation_id": observation_id,
+                        "pre_action_observation_id": pending_abti_visual_pair["observation_id"]},
+                        critical=True)
+                    pending_abti_visual_pair = None
+                else:
+                    pending_abti_visual_pair["waited_observations"] += 1
+                    if pending_abti_visual_pair["waited_observations"] >= 5:
+                        trace_writer.emit("abti.visual_action_pair_unavailable", {
+                            "pair_id": pending_abti_visual_pair["pair_id"],
+                            "pre_action_observation_id": pending_abti_visual_pair["observation_id"],
+                            "reason": "no_confirmed_physical_execution_within_five_observations",
+                        }, correlations={"observation_id": observation_id}, critical=True)
+                        pending_abti_visual_pair = None
             observation = HarnessObservation(
                 step_index=decisions,
                 t=obs_t,
@@ -3106,6 +3184,20 @@ async def _run_game(
                     significant_reason = "entity_discovery_source"
                 if significant_reason:
                     queue_evidence(capture_result, observation.observation_id, significant_reason)
+                # Keep bounded visual pairs for later independent assessment.
+                # The next observation is retained only after the runtime has
+                # confirmed a physical execution; sampling never changes policy.
+                if pending_abti_visual_pair is None and sum(abti_visual_pair_counts.values()) < abti_visual_pair_limit:
+                    component = ("cpu" if cpu_controller else
+                        "tactical" if trace.get("tactical_recommendation") else "strategic")
+                    if abti_visual_pair_counts[component] < 2:
+                        pair_id = f"{episode_id}:abti:{decisions - 1}"
+                        queue_evidence(capture_result, observation.observation_id,
+                                       f"abti_visual_pair:{pair_id}:pre")
+                        pending_abti_visual_pair = {"pair_id": pair_id, "waited_observations": 0,
+                            "component": component,
+                            "observation_id": observation.observation_id}
+                        abti_visual_pair_counts[component] += 1
             if decision.model_request and not isinstance(harness, HybridHarness):
                 request_payload, image_parts = redact_multimodal_request(decision.model_request)
                 request_id = f"{episode_id}:{decisions - 1}"

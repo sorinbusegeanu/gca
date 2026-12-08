@@ -1,0 +1,147 @@
+{
+  "benchmark": "blarg_v1023_tactical_grounding_60s",
+  "issues": [
+    {
+      "issue_id": "V889-02",
+      "title": "Lifecycle remains uncertain during visible active gameplay",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run spent 97.98% of sampled lifecycle time in uncertain state, with 0 seconds classified as active gameplay. Retained frames show an active dungeon, player, battery and score while dispatched actions continued. This is the same unresolved condition described by V889-02; the run does not establish why confirmation failed.",
+      "source": "ABTI E-01; per_game.lifecycle_state_percent; screenshots frames 48–72",
+      "root_cause": "Active gameplay was visible, but lifecycle evidence did not confirm the active state. The supplied evidence does not identify the specific recognition or confirmation failure.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Why did the current lifecycle confirmation path remain uncertain across visible active gameplay and confirmed inputs?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run spent 97.98% of sampled lifecycle time in uncertain state, with 0 seconds classified as active gameplay. Retained frames show an active dungeon, player, battery and score while dispatched actions continued. This is the same unresolved condition described by V889-02; the run does not establish why confirmation failed.",
+      "classification_source": "ABTI E-01; per_game.lifecycle_state_percent; screenshots frames 48–72",
+      "classification_root_cause": "Active gameplay was visible, but lifecycle evidence did not confirm the active state. The supplied evidence does not identify the specific recognition or confirmation failure.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Objective indicators produce no measurements or reward learning",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run recorded zero objective reward events, zero attributed rewards and zero CPU reward updates; V82-01 through V82-10 mostly report no measurement evidence. The run also reached a validated objective and gameplay score 1, but no objective indicator measurement was recorded. This continues the registered V889-03 failure.",
+      "source": "ABTI V82-01–V82-10; E-06; trace summary and per-game results",
+      "root_cause": "The implemented objective-indicator-to-reward path did not produce measurements or attributed reward events in this run. Evidence does not isolate which stage failed.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V10.2.3",
+      "investigation_priority": "high",
+      "investigation_question": "Which stage prevented current-image objective indicators from producing valid measurements and attributed learning updates?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run recorded zero objective reward events, zero attributed rewards and zero CPU reward updates; V82-01 through V82-10 mostly report no measurement evidence. The run also reached a validated objective and gameplay score 1, but no objective indicator measurement was recorded. This continues the registered V889-03 failure.",
+      "classification_source": "ABTI V82-01–V82-10; E-06; trace summary and per-game results",
+      "classification_root_cause": "The implemented objective-indicator-to-reward path did not produce measurements or attributed reward events in this run. Evidence does not isolate which stage failed.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack demonstrated gameplay outcome value",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "Tactical inference completed 177/177 requests, but the trace reports zero attributed outcomes. Of 175 recommendations, only 2 changed CPU selections; the supplied examples include both rejected recommendations and a recommendation agreeing with the CPU choice. This does not establish whether tactical decisions were beneficial.",
+      "source": "ABTI T-04, T-05; tactical decision windows; action screenshot pairs",
+      "root_cause": "The implemented tactical capability ran, but this run did not establish a reliable relationship between its recommendations and beneficial outcomes.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Across controlled observations, do fresh tactical recommendations improve decisions and produce attributable beneficial outcomes?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Tactical inference completed 177/177 requests, but the trace reports zero attributed outcomes. Of 175 recommendations, only 2 changed CPU selections; the supplied examples include both rejected recommendations and a recommendation agreeing with the CPU choice. This does not establish whether tactical decisions were beneficial.",
+      "classification_source": "ABTI T-04, T-05; tactical decision windows; action screenshot pairs",
+      "classification_root_cause": "The implemented tactical capability ran, but this run did not establish a reliable relationship between its recommendations and beneficial outcomes.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and actionable guidance initialize slowly",
+      "category": "OPTIMIZATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The strategic request began 10.17 seconds after the first observation; validated objective and actionable guidance arrived about 30.33 seconds after it. The supplied E-05 targets are 2, 15 and 20 seconds respectively. The objective was eventually validated, so this is a timing shortfall rather than evidence of incorrect behavior.",
+      "source": "ABTI E-04 and E-05",
+      "root_cause": "Strategic initialization and guidance delivery take longer than the stated timing targets in this run; the trace does not identify a single bottleneck.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which strategic request or validation stages account for the delay to the validated objective and actionable guidance?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The strategic request began 10.17 seconds after the first observation; validated objective and actionable guidance arrived about 30.33 seconds after it. The supplied E-05 targets are 2, 15 and 20 seconds respectively. The objective was eventually validated, so this is a timing shortfall rather than evidence of incorrect behavior.",
+      "classification_source": "ABTI E-04 and E-05",
+      "classification_root_cause": "Strategic initialization and guidance delivery take longer than the stated timing targets in this run; the trace does not identify a single bottleneck.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V1023-01",
+      "title": "Strategic response fails parsing or validation",
+      "category": "DEFECT",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The component decision window at observation gga-1:blarglike:160 is classified erroneous because the strategic response failed parsing or validation. One such response is evidence of an implemented contract failure; the supplied evidence does not show its detailed response or failure field.",
+      "source": "ABTI component_decision_windows; event reference b9c5d859c1b8437a96773fe1bcc7b6f2",
+      "root_cause": "A strategic LLM response failed the implemented parsing or validation path. The precise malformed field or validation cause is not supplied.",
+      "roadmap_milestone": "V10",
+      "target_version": "V10.2.3",
+      "investigation_priority": "medium",
+      "investigation_question": "What response field or validation rule caused the strategic response failure at observation gga-1:blarglike:160?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The component decision window at observation gga-1:blarglike:160 is classified erroneous because the strategic response failed parsing or validation. One such response is evidence of an implemented contract failure; the supplied evidence does not show its detailed response or failure field.",
+      "classification_source": "ABTI component_decision_windows; event reference b9c5d859c1b8437a96773fe1bcc7b6f2",
+      "classification_root_cause": "A strategic LLM response failed the implemented parsing or validation path. The precise malformed field or validation cause is not supplied.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

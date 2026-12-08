@@ -1,0 +1,203 @@
+{
+  "benchmark": "blarg_v1028_recent_action_context_run2_60s",
+  "issues": [
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization is too slow",
+      "category": "OPTIMIZATION",
+      "severity": "medium",
+      "affected_games": "blarglike; prior register scope: all games",
+      "evidence": "In this run, the objective request was delayed 10.05 s, validated objective 29.83 s, and actionable guidance 29.84 s, against 2 s, 15 s, and 20 s targets. The objective was first recorded at 30.11 s. These timings exceed the established targets but do not establish a correctness failure.",
+      "source": "E-04, E-05; run trace event 98897ae957bf41a78bbc5c819ff3549c",
+      "root_cause": "The supplied evidence establishes slow initialization, but not its specific cause.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which request scheduling or response-validation stages account for the delay between the first observation, objective request, validated objective, and actionable guidance?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "In this run, the objective request was delayed 10.05 s, validated objective 29.83 s, and actionable guidance 29.84 s, against 2 s, 15 s, and 20 s targets. The objective was first recorded at 30.11 s. These timings exceed the established targets but do not establish a correctness failure.",
+      "classification_source": "E-04, E-05; run trace event 98897ae957bf41a78bbc5c819ff3549c",
+      "classification_root_cause": "The supplied evidence establishes slow initialization, but not its specific cause.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-03",
+      "title": "Strategic guidance has no demonstrated attributable progress",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike; prior register scope: all games",
+      "evidence": "ABTI recorded 39 applicable guidance events and zero followed by attributable objective progress; 32 temporal associations lacked progress events. Objective reward checks V82-02–V82-07 had no qualifying measurements or learning updates. This single run does not establish that guidance caused the zero score.",
+      "source": "E-06; V82-02–V82-07; aggregate and blarglike score 0.0",
+      "root_cause": "Objective progress measurement and attribution were absent, so the evidence cannot distinguish ineffective guidance from missing measurement or attribution.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Does a trace-supported objective measurement and attribution path capture progress after guidance, and when it does, does guidance alter decisions or improve progress?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V12"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI recorded 39 applicable guidance events and zero followed by attributable objective progress; 32 temporal associations lacked progress events. Objective reward checks V82-02–V82-07 had no qualifying measurements or learning updates. This single run does not establish that guidance caused the zero score.",
+      "classification_source": "E-06; V82-02–V82-07; aggregate and blarglike score 0.0",
+      "classification_root_cause": "Objective progress measurement and attribution were absent, so the evidence cannot distinguish ineffective guidance from missing measurement or attribution.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-02",
+      "title": "Lifecycle remains uncertain despite interactive gameplay",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike; prior register scope: all four games",
+      "evidence": "Lifecycle samples were uncertain for 30.3% of the episode, while active gameplay was confirmed for 49.83%. The trace records 297 spatial updates and 270 physical inputs; S-02 found no repeated input-grounded player identity. This indicates incomplete lifecycle/player confirmation, but not that lifecycle behavior violated its contract.",
+      "source": "E-01, S-02, per-game lifecycle state and action accounting",
+      "root_cause": "The run does not provide sufficiently repeated input-grounded visual identity evidence to confirm the player and gameplay state consistently.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which visible cues and dispatched inputs can reliably confirm the player and active gameplay in this game?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Lifecycle samples were uncertain for 30.3% of the episode, while active gameplay was confirmed for 49.83%. The trace records 297 spatial updates and 270 physical inputs; S-02 found no repeated input-grounded player identity. This indicates incomplete lifecycle/player confirmation, but not that lifecycle behavior violated its contract.",
+      "classification_source": "E-01, S-02, per-game lifecycle state and action accounting",
+      "classification_root_cause": "The run does not provide sufficiently repeated input-grounded visual identity evidence to confirm the player and gameplay state consistently.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Discovered objective indicators receive no measurements or rewards",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike; prior register scope: all four games",
+      "evidence": "V82-01 recorded one objective-linked indicator discovery, but V82-02–V82-07 recorded zero measurements, rewards, attribution, or CPU learning updates. V82-10 had no objective/reward pairs. The supplied evidence does not identify whether extraction, measurement, or attribution caused the gap.",
+      "source": "V82-01–V82-07, V82-10",
+      "root_cause": "The downstream indicator-to-measurement-to-reward path produced no qualifying records; the failing stage is not identified by this evidence.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "At which stage after the recorded indicator discovery does the pipeline stop producing a valid measurement, attributed reward, or learning update?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "V82-01 recorded one objective-linked indicator discovery, but V82-02–V82-07 recorded zero measurements, rewards, attribution, or CPU learning updates. V82-10 had no objective/reward pairs. The supplied evidence does not identify whether extraction, measurement, or attribution caused the gap.",
+      "classification_source": "V82-01–V82-07, V82-10",
+      "classification_root_cause": "The downstream indicator-to-measurement-to-reward path produced no qualifying records; the failing stage is not identified by this evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack attributable outcome evidence",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike; prior register scope: all four games",
+      "evidence": "T-05 reports 182 recommendations, 15 changed CPU decisions, and zero outcome records. Several sampled recommendations were rejected without an execution outcome. The score was 0.0, but neither that score nor recommendation selection establishes tactical benefit or harm.",
+      "source": "T-05; tactical component decision windows",
+      "root_cause": "The trace has no attributed tactical outcome records, leaving recommendation effectiveness unresolved.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Can fresh tactical recommendations be linked to their selected physical dispatch and a subsequent objective outcome, including for recommendations that change the CPU choice?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 reports 182 recommendations, 15 changed CPU decisions, and zero outcome records. Several sampled recommendations were rejected without an execution outcome. The score was 0.0, but neither that score nor recommendation selection establishes tactical benefit or harm.",
+      "classification_source": "T-05; tactical component decision windows",
+      "classification_root_cause": "The trace has no attributed tactical outcome records, leaving recommendation effectiveness unresolved.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-01",
+      "title": "Stagnation ends CPU action trials and cancels execution",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike; prior register scope: all four games",
+      "evidence": "This run recorded completed CPU trials ending at maximum duration and 270 completed physical inputs. No action cancellations or execution errors were recorded. The supplied sample does not show the historical stagnation-driven cancellation pattern, but does not report whether the earlier defect is resolved across applicable scenarios.",
+      "source": "T-01, T-03, T-05; action accounting",
+      "root_cause": "The historical defect is recorded as corrected in code, while this run supplies no reproducing cancellation evidence and is not sufficient to close live validation.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Do current traces under repeated stagnation show trials completing or being cancelled, and do any cancellations still terminate physical execution prematurely?",
+      "functions": [
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "This run recorded completed CPU trials ending at maximum duration and 270 completed physical inputs. No action cancellations or execution errors were recorded. The supplied sample does not show the historical stagnation-driven cancellation pattern, but does not report whether the earlier defect is resolved across applicable scenarios.",
+      "classification_source": "T-01, T-03, T-05; action accounting",
+      "classification_root_cause": "The historical defect is recorded as corrected in code, while this run supplies no reproducing cancellation evidence and is not sufficient to close live validation.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "R06",
+      "title": "Strategic inference or response failure",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "blarglike",
+      "evidence": "ABTI reports one failed request among five submitted, with four completed. The component decision window marks a strategic response failed parsing or validation at observation gga-1:blarglike:160. The corresponding reported failure event is at elapsed gameplay 80.48 s, beyond the configured 60 s duration, and the supplied evidence does not establish an in-episode gameplay effect or the specific failure cause.",
+      "source": "R-06 event aea03d4f3f834f07b7df71333568e53b; component decision window observation gga-1:blarglike:160",
+      "root_cause": "The evidence identifies a strategic response failure but does not show its cause or establish that it affected an in-episode decision.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Was the failed strategic response in-episode and, if so, did parsing or validation failure alter actionable guidance or decisions?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI reports one failed request among five submitted, with four completed. The component decision window marks a strategic response failed parsing or validation at observation gga-1:blarglike:160. The corresponding reported failure event is at elapsed gameplay 80.48 s, beyond the configured 60 s duration, and the supplied evidence does not establish an in-episode gameplay effect or the specific failure cause.",
+      "classification_source": "R-06 event aea03d4f3f834f07b7df71333568e53b; component decision window observation gga-1:blarglike:160",
+      "classification_root_cause": "The evidence identifies a strategic response failure but does not show its cause or establish that it affected an in-episode decision.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

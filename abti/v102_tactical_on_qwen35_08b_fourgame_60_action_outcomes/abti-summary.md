@@ -52,21 +52,21 @@
 - **V82-09:** Asynchronous processing latency p95 compared with 0.020s.
 - **V82-10:** Offline diagnostic compares reward direction with subsequent evaluator score change; evaluator-only data is never passed to gameplay.
 
-Investigation statuses: {"complete": 0, "deferred": 5, "failed": 0, "incomplete": 3, "timed_out": 1, "unnecessary": 0}
-Investigation attempt outcomes: {"complete": 0, "failed": 0, "incomplete": 3, "timed_out": 1}
+Investigation statuses: {"complete": 1, "deferred": 4, "failed": 0, "incomplete": 4, "timed_out": 0, "unnecessary": 0}
+Investigation attempt outcomes: {"complete": 1, "failed": 6, "incomplete": 6, "timed_out": 0}
 
-Classification freshness: `current`; classification duration: `60.579s`; investigation duration this resume: `420.543s`; cumulative investigation duration: `420.543s`; new calls: `4`; recorded calls: `4`; reused results: `0`; remaining budget: `0.0s`.
+Classification freshness: `current`; classification duration: `59.698s`; investigation duration this resume: `358.281s`; cumulative investigation duration: `810.088s`; new calls: `4`; recorded calls: `13`; reused results: `1`; remaining budget: `720.654s`.
 
 | Issue | Current status | Last attempt | Duration (s) | Attempts | Error |
 |---|---|---|---:|---:|---|
-| V81-05 | incomplete | incomplete | 107.039 | 1 |  |
-| V889-01 | incomplete | incomplete | 63.4 | 1 |  |
-| V889-03 | incomplete | incomplete | 134.421 | 1 |  |
-| V886-02 | timed_out | timed_out | 115.683 | 1 | TimeoutError: investigation exceeded 114.6s wall-clock budget |
-| V886-03 | deferred | None | N/A | 0 |  |
+| V889-01 | incomplete | incomplete | 54.827 | 3 |  |
 | V887-03 | deferred | None | N/A | 0 |  |
 | V887-04 | deferred | None | N/A | 0 |  |
-| V883-04 | deferred | None | N/A | 0 |  |
 | V887-02 | deferred | None | N/A | 0 |  |
+| R-09 | complete | complete | 138.986 | 2 |  |
+| V887-01 | incomplete | incomplete | 175.376 | 3 |  |
+| V889-02 | incomplete | incomplete | 64.504 | 3 |  |
+| V889-05 | incomplete | incomplete | 63.573 | 2 |  |
+| V889-04 | deferred | None | N/A | 0 |  |
 
-Codex reported 9 distinct issues and 3 actionable improvements.
+Codex reported 9 distinct issues and 5 actionable improvements.

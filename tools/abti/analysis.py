@@ -673,6 +673,14 @@ def _episodes(root: Path) -> list[Path]:
 def _load_episode(path: Path, *, errors: list[str] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     events, malformed = _read_jsonl(path / "trace.jsonl", errors=errors)
     metrics = _read_json(path / "trace_metrics.json", errors=errors)
+    recorded_game_id = next((str(event.get("game_id")) for event in reversed(events)
+        if event.get("game_id")), None)
+    episode_metadata = _read_json(path / "episode.json")
+    metadata_game_id = (episode_metadata.get("game_id") or episode_metadata.get("game")
+        if isinstance(episode_metadata, dict) else None)
+    directory_game_id = next((game for game in sorted(OFFICIAL_GAME_ORDER, key=len, reverse=True)
+        if path.name.endswith("_" + game)), None)
+    episode_game_id = recorded_game_id or metadata_game_id or directory_game_id or "unknown"
     if not events:
         # Legacy V3–V7 episodes only contain compatibility sidecars.
         for name in ("observations", "decisions", "actions", "inputs", "states", "macros", "model_requests", "model_responses"):
@@ -681,14 +689,15 @@ def _load_episode(path: Path, *, errors: list[str] | None = None) -> tuple[list[
             for row in rows:
                 events.append({"schema_version": 1, "event_id": f"legacy-{name}-{len(events)+1}",
                     "event_type": f"legacy.{name}", "sequence": len(events)+1,
-                    "episode_id": path.name, "game_id": path.name.rsplit("_", 1)[-1],
+                    "episode_id": path.name, "game_id": episode_game_id,
                     "elapsed_gameplay_s": row.get("elapsed_s", row.get("t")), "payload": row})
     for line in malformed:
         events.append({"schema_version": 1, "event_id": f"malformed-{len(events)}", "event_type": "trace.malformed_line",
             "sequence": len(events)+1, "episode_id": path.name, "payload": {"line": line}})
     if metrics:
         events.append({"schema_version": 1, "event_id": "trace-metrics", "event_type": "runtime.trace_metrics",
-            "sequence": len(events)+1, "episode_id": path.name, "game_id": path.name.rsplit("_", 1)[-1], "payload": metrics})
+            "sequence": len(events)+1, "episode_id": path.name,
+            "game_id": episode_game_id, "payload": metrics})
     return events, malformed
 
 
@@ -1210,15 +1219,205 @@ def _component_effectiveness_report(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _objective_reward_pipeline(events_by_episode: dict[str, list[dict[str, Any]]]
+                              ) -> dict[str, dict[str, Any]]:
+    """Summarize the first objective-reward stage lacking attributable learning."""
+    from collections import Counter
+    reports: dict[str, dict[str, Any]] = {}
+    objective_event_types = {
+        "model.request", "strategic.request", "reward.indicator_discovery_eligibility",
+        "capability.indicator_discovery", "reward.indicators_discovered", "reward.pipeline",
+        "reward.measurement_skipped", "reward.indicator_measurement", "reward.objective_event",
+        "learning.objective_reward",
+    }
+    for events in events_by_episode.values():
+        for event in events:
+            game = str(event.get("game_id") or "unknown")
+            row = reports.setdefault(game, {
+                "discovery_attempts": 0, "definitions_proposed": 0,
+                "discovery_eligibility_checks": 0,
+                "discovery_blockers": Counter(),
+                "definitions_accepted": 0, "indicator_definitions_registered": 0,
+                "measurements": 0, "valid_measurements": 0,
+                "measurement_skips": 0, "stop_reasons": Counter(),
+                "objective_rewards": 0, "attributed_rewards": 0,
+                "learning_updates": 0, "missing_visual_pairs": 0,
+                "evidence_event_ids": [], "objective_pipeline_observed": False,
+            })
+            kind = event.get("event_type")
+            payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+            if kind in objective_event_types and (
+                    kind not in {"model.request", "strategic.request"} or
+                    payload.get("request_type") == "indicator_discovery"):
+                row["objective_pipeline_observed"] = True
+            if kind in {"model.request", "strategic.request"} and payload.get("request_type") == "indicator_discovery":
+                row["discovery_attempts"] += 1
+            elif kind == "reward.indicator_discovery_eligibility":
+                row["discovery_eligibility_checks"] += 1
+                for reason in payload.get("stop_reasons", ()):
+                    row["discovery_blockers"][str(reason)] += 1
+            elif kind == "capability.indicator_discovery":
+                row["definitions_proposed"] += int(payload.get("proposed_count") or 0)
+                row["definitions_accepted"] += int(payload.get("accepted_count") or 0)
+            elif kind == "reward.indicators_discovered":
+                registration = payload.get("registration") if isinstance(payload.get("registration"), dict) else {}
+                ids = payload.get("indicator_ids") or registration.get("indicator_ids") or []
+                row["indicator_definitions_registered"] = max(
+                    row["indicator_definitions_registered"], len(ids))
+            elif kind == "reward.pipeline":
+                row["indicator_definitions_registered"] = max(
+                    row["indicator_definitions_registered"],
+                    int(payload.get("indicator_definitions_registered") or 0))
+                row["measurements"] += int(payload.get("measurement_count") or 0)
+                row["valid_measurements"] += int(payload.get("valid_measurement_count") or 0)
+                skips = payload.get("measurement_skips") or []
+                row["measurement_skips"] += len(skips)
+                for skip in skips:
+                    reason = str(skip.get("reason") or "measurement_skipped")
+                    row["stop_reasons"][reason] += 1
+            elif kind == "reward.indicator_measurement":
+                row["measurements"] += 1
+                row["valid_measurements"] += int(payload.get("valid") is True)
+                if payload.get("valid") is not True:
+                    row["stop_reasons"][str(payload.get("reason") or "measurement_invalid")] += 1
+            elif kind == "reward.measurement_skipped":
+                row["measurement_skips"] += 1
+                row["stop_reasons"][str(payload.get("reason") or "measurement_skipped")] += 1
+            elif kind in {"reward.objective_event", "learning.objective_reward"}:
+                row["objective_rewards"] += 1
+                if payload.get("attributed_execution_ids") or payload.get("attributed_trial_ids"):
+                    row["attributed_rewards"] += 1
+                if kind == "learning.objective_reward":
+                    row["learning_updates"] += 1
+            if kind in {"capability.indicator_discovery", "reward.indicators_discovered",
+                        "reward.indicator_discovery_eligibility", "reward.pipeline",
+                        "reward.measurement_skipped", "reward.indicator_measurement",
+                        "reward.objective_event", "learning.objective_reward"}:
+                event_id = event.get("event_id")
+                if event_id and len(row["evidence_event_ids"]) < 32:
+                    row["evidence_event_ids"].append(event_id)
+    for row in reports.values():
+        row["stop_reasons"] = dict(row["stop_reasons"])
+        row["discovery_blockers"] = dict(row["discovery_blockers"])
+        if not row["objective_pipeline_observed"]:
+            row["stop_stage"] = "not_exercised_or_not_instrumented"
+        elif row["indicator_definitions_registered"] == 0:
+            row["stop_stage"] = "indicator_discovery_or_registration"
+            if row["definitions_proposed"] == 0:
+                row["stop_reasons"].setdefault("no_indicator_definition_proposed", 1)
+            elif row["definitions_accepted"] == 0:
+                row["stop_reasons"].setdefault("indicator_definition_validation_or_registration_rejected", 1)
+        elif row["valid_measurements"] == 0:
+            row["stop_stage"] = "measurement_applicability_or_extraction"
+            if not row["stop_reasons"]:
+                row["stop_reasons"]["no_valid_measurement_recorded"] = 1
+        elif row["objective_rewards"] == 0:
+            row["stop_stage"] = "objective_change_confirmation"
+            row["stop_reasons"].setdefault("no_reward_event_created", 1)
+        elif row["attributed_rewards"] == 0:
+            row["stop_stage"] = "action_trial_or_execution_attribution"
+            row["stop_reasons"].setdefault("reward_has_no_action_execution_or_trial_link", 1)
+        elif row["learning_updates"] == 0:
+            row["stop_stage"] = "learning_eligibility_or_application"
+            row["stop_reasons"].setdefault("attributed_reward_not_applied_to_learning", 1)
+        else:
+            row["stop_stage"] = "complete"
+    return reports
+
+
+def _objective_reward_pipeline_report(report: dict[str, dict[str, Any]]) -> str:
+    lines = ["## Objective reward pipeline", "",
+        "Counts use runtime trace events. The stop stage identifies where this run first lacked evidence for attributable learning; games with no objective-pipeline telemetry are marked not exercised or not instrumented. Evaluator score changes are excluded.",
+        "", "| Game | Discovery checks / requests | Proposed | Accepted | Registered | Discovery blockers | Measurements valid / total | Skips | Rewards attributed / total | Learning updates | First stop stage | Stop reasons | Evidence events |",
+        "|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---|---|---|"]
+    for game, row in sorted(report.items()):
+        reasons = ", ".join(f"{reason}={count}" for reason, count in row["stop_reasons"].items()) or "none recorded"
+        blockers = ", ".join(f"{reason}={count}" for reason, count in row["discovery_blockers"].items()) or "none recorded"
+        refs = ", ".join(row["evidence_event_ids"][:8]) or "none"
+        lines.append(f"| {game} | {row['discovery_eligibility_checks']} / {row['discovery_attempts']} | {row['definitions_proposed']} | {row['definitions_accepted']} | {row['indicator_definitions_registered']} | {blockers} | {row['valid_measurements']} / {row['measurements']} | {row['measurement_skips']} | {row['attributed_rewards']} / {row['objective_rewards']} | {row['learning_updates']} | {row['stop_stage']} | {reasons} | {refs} |")
+    if not report:
+        lines.append("| no runtime reward events | 0 / 0 | 0 | 0 | 0 | no events | 0 / 0 | 0 | 0 / 0 | 0 | not_exercised_or_not_instrumented | no reward pipeline events recorded | none |")
+    return "\n".join(lines) + "\n"
+
+
+def _lifecycle_confirmation_gates(events_by_episode: dict[str, list[dict[str, Any]]]
+                                 ) -> dict[str, dict[str, Any]]:
+    from collections import Counter
+    reports: dict[str, dict[str, Any]] = {}
+    for events in events_by_episode.values():
+        for event in events:
+            game = str(event.get("game_id") or "unknown")
+            kind = event.get("event_type")
+            payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+            row = reports.setdefault(game, {"decision_states": Counter(),
+                "rejection_gates": Counter(), "gate_samples": [],
+                "gate_diagnostics_recorded": 0, "lifecycle_evidence_events": 0})
+            if kind == "agent.decision":
+                lifecycle = (payload.get("hybrid") or {}).get("lifecycle") or {}
+                if lifecycle.get("state"):
+                    row["decision_states"][lifecycle["state"]] += 1
+            if kind != "lifecycle.evidence":
+                continue
+            row["lifecycle_evidence_events"] += 1
+            gates = payload.get("confirmation_gates")
+            if isinstance(gates, dict):
+                row["gate_diagnostics_recorded"] += 1
+                for reason in gates.get("rejection_gates", ()):
+                    row["rejection_gates"][str(reason)] += 1
+            if (payload.get("state") in {"title", "uncertain", "unknown"} and
+                    len(row["gate_samples"]) < 8):
+                row["gate_samples"].append({
+                    "observation_id": payload.get("observation_id"),
+                    "source_frame_id": payload.get("source_frame_id"),
+                    "state": payload.get("state"),
+                    "source_timestamp_uncertain": payload.get("source_timestamp_uncertain"),
+                    "confirmation_gates": gates,
+                    "evidence": payload.get("evidence", [])[:8],
+                })
+    for row in reports.values():
+        row["decision_states"] = dict(row["decision_states"])
+        row["rejection_gates"] = dict(row["rejection_gates"])
+        row["diagnostic_status"] = ("available" if row["gate_diagnostics_recorded"] else
+            "missing_runtime_gate_diagnostics")
+    return reports
+
+
+def _lifecycle_confirmation_gates_report(report: dict[str, dict[str, Any]]) -> str:
+    lines = ["## Lifecycle active-state confirmation gates", "",
+        "Runtime gate diagnostics identify frame freshness, timestamp confidence, episode/scene matching, post-dispatch ordering, activity streaks, OCR freshness and stronger terminal evidence. Historical runs without these fields remain explicitly unresolved.",
+        "", "| Game | Active decisions | Title | Uncertain | Gate diagnostics | Most common rejection gates | Sample evidence |",
+        "|---|---:|---:|---:|---:|---|---|"]
+    for game, row in sorted(report.items()):
+        states = row["decision_states"]
+        gates = ", ".join(f"{name}={count}" for name, count in
+            sorted(row["rejection_gates"].items(), key=lambda item: (-item[1], item[0]))[:5])
+        samples = "; ".join(
+            f"{sample.get('observation_id')} {sample.get('state')}: " +
+            (", ".join(sample.get("confirmation_gates", {}).get("rejection_gates", []))
+             if isinstance(sample.get("confirmation_gates"), dict) else
+             "; ".join(sample.get("evidence", [])))
+            for sample in row["gate_samples"][:3]) or "no unresolved transition evidence sampled"
+        lines.append(f"| {game} | {states.get('active', 0)} | {states.get('title', 0)} | {states.get('uncertain', 0)} | {row['diagnostic_status']} ({row['gate_diagnostics_recorded']}) | {gates or 'no exact rejection gate recorded'} | {samples} |")
+    return "\n".join(lines) + "\n"
+
+
 def _visual_decision_assessment_report(investigation: dict[str, Any]) -> str:
     """Render bounded Codex visual judgements without blending them into deterministic counts."""
     assessments = list(investigation.get("decision_assessments") or [])
     assessments.extend(row for issue in investigation.get("issues", [])
         for row in issue.get("decision_assessments", []))
+    pair_by_observation: dict[tuple[str, str], dict[str, Any]] = {}
+    for window in investigation.get("component_trace_windows", []):
+        pair = window.get("action_screenshot_pair") or {}
+        if pair.get("pre_action") or pair.get("post_action"):
+            pair_by_observation[(str(window.get("observation_id")),
+                                 str(window.get("component")))] = pair
     unique = {}
     for row in assessments:
-        unique.setdefault((row.get("event_id"), row.get("component"),
-                           row.get("classification"), row.get("reason")), row)
+        enriched = dict(row)
+        enriched["action_screenshot_pair"] = pair_by_observation.get((
+            str(row.get("observation_id")), str(row.get("component"))))
+        unique[(row.get("event_id"), row.get("component"))] = enriched
     assessments = list(unique.values())
     if not assessments:
         return ("## LLM visual decision assessments (sampled)\n\n"
@@ -1229,17 +1428,22 @@ def _visual_decision_assessment_report(investigation: dict[str, Any]) -> str:
         counts[(row.get("game_id", "unknown"), row.get("component", "unknown"))][
             row.get("classification", "inconclusive")] += 1
     lines = ["## LLM visual decision assessments (sampled)", "",
-        "These bounded semantic reviews are not included in deterministic component totals. They use cited screenshots and trace intervals; score-only changes cannot establish causality.",
+        "These bounded semantic reviews are not included in deterministic component totals. Visual appropriateness is judged from the actual pre-action and post-action pair when retained; causal outcome remains separate, and score-only changes cannot establish causality.",
         "", "| Game | Component | Sampled | Effective | Ineffective | Erroneous | Inconclusive |", "|---|---|---:|---:|---:|---:|---:|"]
     for (game, component), values in sorted(counts.items()):
         lines.append(f"| {game} | {component} | {sum(values.values())} | {values['effective']} | {values['ineffective']} | {values['erroneous']} | {values['inconclusive']} |")
     lines += ["", "### Evidence-cited assessments", "",
-        "| Game | Component | Quality | Confidence | Causal status | Decision / observation | Reason | Evidence and screenshots |",
-        "|---|---|---|---:|---|---|---|---|"]
+        "| Game | Component | Visual appropriateness | Outcome | Confidence | Causal status | Decision / observation | Visual evidence basis | Evidence and screenshots |",
+        "|---|---|---|---|---:|---|---|---|---|"]
     for row in assessments:
+        pair = row.get("action_screenshot_pair") or {}
+        pair_refs = [item.get("path") for item in pair.values()
+                     if isinstance(item, dict) and item.get("path")]
         refs = ", ".join([*row.get("evidence_references", []),
-                           *row.get("screenshot_paths", [])]) or "none supplied"
-        lines.append(f"| {row.get('game_id')} | {row.get('component')} | {row.get('classification')} | {row.get('confidence')} | {row.get('causal_status')} | `{row.get('event_id')}` / `{row.get('observation_id')}` | {row.get('reason')} | {refs} |")
+                           *row.get("screenshot_paths", []), *pair_refs]) or "none supplied"
+        visual = row.get("visual_appropriateness", "unclear")
+        basis = row.get("visual_evidence_basis") or row.get("reason")
+        lines.append(f"| {row.get('game_id')} | {row.get('component')} | {visual} | {row.get('classification')} | {row.get('confidence')} | {row.get('causal_status')} | `{row.get('event_id')}` / `{row.get('observation_id')}` | {basis} | {refs} |")
     return "\n".join(lines) + "\n"
 
 
@@ -1251,18 +1455,30 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
                 for episode in effectiveness.get("episodes", [])}
     windows = []
     for game, game_report in sorted(effectiveness.get("per_game", {}).items()):
-        chosen = [row for component in game_report.get("components", {}).values()
-                  for row in component.get("decision_records", [])
-                  if row.get("classification") in {"erroneous", "ineffective"}
-                  or row.get("recommendation_assessed_independently")]
-        chosen.extend(game_report.get("action_sequence_assessments", []))
-        chosen.sort(key=lambda row: (
-            0 if row.get("screenshot_ref") else 1,
-            0 if row.get("classification") == "erroneous" else
-            1 if row.get("recommendation_assessed_independently") else
-            2 if row.get("classification") == "ineffective" else 3,
-            (row.get("decision_event") or {}).get("sequence", 0)))
-        chosen = chosen[:max_windows_per_game]
+        by_component = {}
+        for component_name, component in game_report.get("components", {}).items():
+            rows = [{**row, "component": component_name}
+                    for row in component.get("decision_records", [])
+                    if row.get("classification") in {"erroneous", "ineffective"}
+                    or row.get("recommendation_assessed_independently")]
+            rows.sort(key=lambda row: (
+                0 if row.get("screenshot_ref") else 1,
+                0 if row.get("classification") == "erroneous" else
+                1 if row.get("recommendation_assessed_independently") else
+                2 if row.get("classification") == "ineffective" else 3,
+                (row.get("decision_event") or {}).get("sequence", 0)))
+            by_component[component_name] = rows
+        chosen = []
+        component_names = [name for name in ("cpu", "tactical_llm", "strategic_llm")
+                           if by_component.get(name)]
+        for index in range(max((len(by_component[name]) for name in component_names), default=0)):
+            for component_name in component_names:
+                rows = by_component[component_name]
+                if index < len(rows) and len(chosen) < max_windows_per_game:
+                    chosen.append(rows[index])
+        if len(chosen) < max_windows_per_game:
+            chosen.extend(game_report.get("action_sequence_assessments", [])[
+                :max_windows_per_game-len(chosen)])
         for decision in chosen:
             episode_id = next((episode_id for episode_id in game_report.get("episodes", [])
                 if episode_id in episodes and decision.get("decision_event", {}).get("event_id") in {
@@ -1282,6 +1498,104 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
                 event["payload"].get("observation_id") == decision.get("observation_id")), None)
             if source_decision is not None:
                 decision_payload = source_decision["payload"]
+            observation_screenshots: dict[str, dict[str, Any]] = {}
+            for event in events:
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                kind = event.get("event_type")
+                if kind == "observation.available":
+                    observation_id = payload.get("observation_id") or (event.get("correlations") or {}).get("observation_id")
+                    screenshot = payload.get("screenshot")
+                elif kind == "evidence.screenshot_retained":
+                    observation_id = payload.get("observation_id") or (event.get("correlations") or {}).get("observation_id")
+                    screenshot = payload.get("path")
+                else:
+                    continue
+                if not observation_id or not isinstance(screenshot, str):
+                    continue
+                episode_dir = root / "episodes" / episode_id if root is not None else None
+                candidates = ([root / screenshot, episode_dir / screenshot]
+                              if root is not None and episode_dir is not None else [])
+                image_path = next((path for path in candidates if path.is_file()), None)
+                if image_path is not None:
+                    observation_screenshots[str(observation_id)] = {
+                        "observation_id": str(observation_id),
+                        "frame_id": payload.get("frame_id"),
+                        "path": image_path.relative_to(root).as_posix(),
+                    }
+            action_pair = {"pre_action": None, "post_action": None, "missing": []}
+            decision_observation = str(decision.get("observation_id") or
+                decision_payload.get("observation_id") or "")
+            trial_id = decision.get("trial_id")
+            retained_pairs = [event for event in events
+                if event.get("event_type") == "abti.visual_action_pair" and
+                isinstance(event.get("payload"), dict) and
+                event["payload"].get("pre_action_observation_id") == decision_observation]
+            retained_pair = retained_pairs[0] if retained_pairs else None
+            if retained_pair is not None:
+                pair_payload = retained_pair["payload"]
+                action_pair["pre_action"] = observation_screenshots.get(str(decision_observation))
+                action_pair["post_action"] = observation_screenshots.get(
+                    str(pair_payload.get("post_action_observation_id")))
+                action_pair["execution_ids"] = pair_payload.get("execution_ids", [])
+                if action_pair["pre_action"] is None:
+                    action_pair["missing"].append("pre_action_screenshot_not_retained")
+                if action_pair["post_action"] is None:
+                    action_pair["missing"].append("post_action_screenshot_not_retained")
+            matching_executions = [event for event in events
+                if event.get("event_type") == "action.execution_feedback" and
+                isinstance(event.get("payload"), dict) and
+                event["payload"].get("actual_input") is True and
+                ((trial_id and event["payload"].get("candidate_trial_id") == trial_id) or
+                 event["payload"].get("pre_action_observation_id") == decision_observation)]
+            # Prefer a sampled execution with a retained pre-action frame so the
+            # visual assessor receives an exact pair rather than an unrelated
+            # first execution whose screenshots were intentionally omitted.
+            execution = next((event for event in matching_executions
+                if observation_screenshots.get(str((event.get("payload") or {}).get(
+                    "pre_action_observation_id")))), None)
+            if execution is None and matching_executions:
+                execution = matching_executions[0]
+            if retained_pair is not None and action_pair["pre_action"] and action_pair["post_action"]:
+                pass
+            elif execution is None:
+                action_pair["missing"].append("confirmed_execution_not_linked_to_decision")
+            else:
+                execution_payload = execution["payload"]
+                pre_id = execution_payload.get("pre_action_observation_id")
+                action_pair["pre_action"] = observation_screenshots.get(str(pre_id))
+                if action_pair["pre_action"] is None:
+                    action_pair["missing"].append("pre_action_screenshot_not_retained")
+                execution_trial = (trial_id or execution_payload.get("candidate_trial_id") or
+                                   (execution.get("correlations") or {}).get("trial_id"))
+                ended_trial = next((event for event in events
+                    if event.get("event_type") == "learning.action_trial" and
+                    isinstance(event.get("payload"), dict) and
+                    event["payload"].get("event") in {"completed", "ended", "interrupted"} and
+                    (event["payload"].get("trial_id") == execution_trial or
+                     (event.get("correlations") or {}).get("trial_id") == execution_trial) and
+                    event.get("sequence", 0) >= execution.get("sequence", 0)), None)
+                post_id = None
+                paired_post = next((event for event in events
+                    if event.get("event_type") == "observation.available" and
+                    isinstance(event.get("payload"), dict) and
+                    event["payload"].get("paired_execution_id") ==
+                        execution_payload.get("execution_id")), None)
+                if paired_post is not None:
+                    post_id = (paired_post.get("payload") or {}).get("observation_id")
+                if ended_trial is not None:
+                    post_id = post_id or ((ended_trial.get("correlations") or {}).get("observation_id") or
+                               (ended_trial.get("payload") or {}).get("observation_id"))
+                if not post_id:
+                    next_observation = next((event for event in events
+                        if event.get("event_type") == "observation.available" and
+                        event.get("sequence", 0) > execution.get("sequence", 0)), None)
+                    if next_observation is not None:
+                        post_payload = next_observation.get("payload") or {}
+                        post_id = post_payload.get("observation_id") or (
+                            (next_observation.get("correlations") or {}).get("observation_id"))
+                action_pair["post_action"] = observation_screenshots.get(str(post_id)) if post_id else None
+                if action_pair["post_action"] is None:
+                    action_pair["missing"].append("post_action_screenshot_not_retained")
             source_frame = decision_payload.get("source_frame_id")
             screenshot_context = []
             episode_dir = (root / "episodes" / episode_id) if root is not None else None
@@ -1350,10 +1664,21 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
             windows.append({"game_id": game, "episode_id": episode_id,
                 "classification": decision.get("classification"), "reason": decision.get("reason"),
                 "observation_id": decision.get("observation_id"),
+                "component": decision.get("component"),
+                "action_screenshot_pair": action_pair,
                 "screenshot_ref": decision.get("screenshot_ref") or (
                     screenshot_context[0]["path"] if screenshot_context else None),
                 "screenshot_context": screenshot_context, "events": compact})
-    return windows
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for window in windows:
+        grouped[window["game_id"]].append(window)
+    balanced = []
+    game_ids = sorted(grouped)
+    for index in range(max((len(grouped[game]) for game in game_ids), default=0)):
+        for game in game_ids:
+            if index < len(grouped[game]) and len(balanced) < 24:
+                balanced.append(grouped[game][index])
+    return balanced
 
 
 def _compact_component_context(report: dict[str, Any]) -> dict[str, Any]:
@@ -1605,6 +1930,8 @@ def _investigate(data: dict[str, Any], model: str, reasoning: str, timeout_s: in
             for row in data["checks"]], "references": data["references"], "trace_summary": data["trace_summary"], "per_game": compact_games,
         "component_effectiveness": _compact_component_context(
             data.get("component_effectiveness", {})),
+        "objective_reward_pipeline": data.get("objective_reward_pipeline", {}),
+        "lifecycle_confirmation_gates": data.get("lifecycle_confirmation_gates", {}),
         "component_trace_windows": data.get("component_trace_windows", []),
         "relevant_source_files": ["agents/gga_adapter.py", "harnesses/hybrid.py",
             "harnesses/cpu/adaptive_explorer.py", "harnesses/tactical.py",
@@ -1835,6 +2162,9 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     trace=_deterministic_report(data["checks"])
     if data.get("component_effectiveness"):
         trace += "\n" + _component_effectiveness_report(data["component_effectiveness"])
+    trace += "\n" + _objective_reward_pipeline_report(data.get("objective_reward_pipeline", {}))
+    trace += "\n" + _lifecycle_confirmation_gates_report(
+        data.get("lifecycle_confirmation_gates", {}))
     trace += "\n" + _visual_decision_assessment_report(investigation)
     coverage = data.get("original_checklist_coverage", [])
     if coverage:
@@ -1935,6 +2265,8 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
     trace_summary, per_game = _summarize_trace(events_by_episode, malformed)
     component_effectiveness = analyze_component_effectiveness(events_by_episode)
     component_trace_windows = _component_trace_windows(events_by_episode, component_effectiveness, root=root)
+    objective_reward_pipeline = _objective_reward_pipeline(events_by_episode)
+    lifecycle_confirmation_gates = _lifecycle_confirmation_gates(events_by_episode)
     games=_result_games(results)
     score_distributions = _score_distributions(results, config.get("games"))
     for game,row in games.items():
@@ -1960,6 +2292,8 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
     data["score_distributions"] = score_distributions
     data["component_effectiveness"] = component_effectiveness
     data["component_trace_windows"] = component_trace_windows
+    data["objective_reward_pipeline"] = objective_reward_pipeline
+    data["lifecycle_confirmation_gates"] = lifecycle_confirmation_gates
     # Save deterministic evidence before any external investigation starts.
     evidence_dir = root / "abti"
     if report_label:
@@ -1982,5 +2316,6 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
                          output=evidence_dir / 'staged-investigation', timeout_s=timeout_s,
                          total_budget_s=total_budget_s, max_issues=max_issues,
                          refresh=refresh_classification, rerun=rerun_issues))
+    investigation["component_trace_windows"] = component_trace_windows
     _write_reports(root, data, investigation, report_label=report_label)
     return data

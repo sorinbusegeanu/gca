@@ -1,0 +1,260 @@
+{
+  "benchmark": "blarg_v1025_ocr_freshness_60s",
+  "issues": [
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack demonstrated gameplay outcomes",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Blarglike; prior register reports all four games",
+      "evidence": "T-05 recorded 197 recommendations, 8 changed CPU decisions, and 0 attributable outcomes. The sampled windows mostly report recommendations rejected without an execution outcome. This indicates limited demonstrated effectiveness, not an established functional defect.",
+      "source": "V10.2.5 ABTI T-05 and component_decision_windows; ABTI issue register",
+      "root_cause": "Tactical influence and recommendation outcomes are rarely linked to evidence that can establish gameplay benefit.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Do selected tactical recommendations produce useful outcomes when their physical execution and post-action evidence are attributable?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 recorded 197 recommendations, 8 changed CPU decisions, and 0 attributable outcomes. The sampled windows mostly report recommendations rejected without an execution outcome. This indicates limited demonstrated effectiveness, not an established functional defect.",
+      "classification_source": "V10.2.5 ABTI T-05 and component_decision_windows; ABTI issue register",
+      "classification_root_cause": "Tactical influence and recommendation outcomes are rarely linked to evidence that can establish gameplay benefit.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization is slow",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "Blarglike; prior register reports all games",
+      "evidence": "E-05 reports a validated objective delay of 30.33 seconds and actionable guidance delay of 30.34 seconds, exceeding its 15- and 20-second targets. Objective initialization itself passed the 60-second threshold. E-06 found no applicable guidance-followed-by-attributed-progress associations; that alone does not establish incorrect strategic advice.",
+      "source": "V10.2.5 ABTI E-05 and E-06; ABTI issue register",
+      "root_cause": "Strategic startup is operational but takes longer than the recorded targets; the trace does not establish why progress was absent.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which startup stages account for the delay, and does reducing it improve matched gameplay outcomes?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-05 reports a validated objective delay of 30.33 seconds and actionable guidance delay of 30.34 seconds, exceeding its 15- and 20-second targets. Objective initialization itself passed the 60-second threshold. E-06 found no applicable guidance-followed-by-attributed-progress associations; that alone does not establish incorrect strategic advice.",
+      "classification_source": "V10.2.5 ABTI E-05 and E-06; ABTI issue register",
+      "classification_root_cause": "Strategic startup is operational but takes longer than the recorded targets; the trace does not establish why progress was absent.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-03",
+      "title": "Visual change does not establish objective action effects",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Blarglike; prior register reports all games",
+      "evidence": "The sampled CPU trial for ArrowRight records visual change, but no objective progress, tracked entities, or confirmed action/entity relationship. S-02 reports zero confirmed player identity observations. This run does not establish whether the action advanced the objective.",
+      "source": "V10.2.5 trace excerpts and ABTI S-02; ABTI issue register",
+      "root_cause": "Available visual and spatial evidence does not reliably connect actions to objective-relevant state changes.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can the current spatial and action-effect capabilities establish source-grounded player identity and objective-relevant action effects in gameplay?",
+      "functions": [
+        "F2",
+        "F3",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The sampled CPU trial for ArrowRight records visual change, but no objective progress, tracked entities, or confirmed action/entity relationship. S-02 reports zero confirmed player identity observations. This run does not establish whether the action advanced the objective.",
+      "classification_source": "V10.2.5 trace excerpts and ABTI S-02; ABTI issue register",
+      "classification_root_cause": "Available visual and spatial evidence does not reliably connect actions to objective-relevant state changes.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective indicators do not produce measured reward learning",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Blarglike; prior register reports all games",
+      "evidence": "V10.2.5 records zero objective reward events and zero CPU updates; V82-02 through V82-10 have insufficient evidence. This run cannot determine whether indicator extraction failed, indicators were unavailable, or no qualifying progress occurred.",
+      "source": "V10.2.5 ABTI V82-02–V82-10; ABTI issue register",
+      "root_cause": "The supplied trace lacks indicator measurements and attributable reward events needed to identify the cause.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Did objective indicators fail to register or measure, or did this episode lack observable qualifying progress?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "V10.2.5 records zero objective reward events and zero CPU updates; V82-02 through V82-10 have insufficient evidence. This run cannot determine whether indicator extraction failed, indicators were unavailable, or no qualifying progress occurred.",
+      "classification_source": "V10.2.5 ABTI V82-02–V82-10; ABTI issue register",
+      "classification_root_cause": "The supplied trace lacks indicator measurements and attributable reward events needed to identify the cause.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V81-03",
+      "title": "Blarglike score regression versus historical context",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Blarglike",
+      "evidence": "The current score is 0.0, equal to the compatible V10.2.4 comparison and lower than the historical V10.2 score of 0.1121. The historical reference is explicitly marked incompatible, so this does not establish a version regression or its cause.",
+      "source": "V10.2.5 benchmark references and regression record; ABTI issue register",
+      "root_cause": "The available comparison is either unchanged under the compatible profile or protocol-incompatible for the earlier score.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Does a compatible repeated comparison establish a score change and trace-supported behavioral cause?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The current score is 0.0, equal to the compatible V10.2.4 comparison and lower than the historical V10.2 score of 0.1121. The historical reference is explicitly marked incompatible, so this does not establish a version regression or its cause.",
+      "classification_source": "V10.2.5 benchmark references and regression record; ABTI issue register",
+      "classification_root_cause": "The available comparison is either unchanged under the compatible profile or protocol-incompatible for the earlier score.",
+      "registered_issue_evidence": "## V81-03 · Score regressions\n\nAgainst V8.0-corrected, Asteroid Capitalist fell from 640 to 300 and Cavebots\nfrom 223 to 165. Acceptance requires matched trace intervals that explain the\nbehavioral differences and a regression test for any confirmed defect.",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-01",
+      "title": "Stagnation can end CPU action trials and cancel execution",
+      "category": "DEFECT",
+      "severity": "critical",
+      "affected_games": "All four games in prior register; current Blarglike trace does not demonstrate the historical failure",
+      "evidence": "The issue register records historical stagnation-driven trial endings and cancellations and says the correction is implemented but live confirmation is pending. V10.2.5 reports zero execution errors and no qualifying action-starvation gaps; it neither reproduces nor closes the issue.",
+      "source": "ABTI issue register; V10.2.5 R-05 and R-09",
+      "root_cause": "Previously observed trial lifecycle behavior prematurely ended CPU trials and cancelled actions; current runtime evidence is insufficient to verify the correction.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V10.2.5",
+      "investigation_priority": "medium",
+      "investigation_question": "Does a compatible live run confirm that CPU trials and physical actions persist without stagnation-driven cancellation?",
+      "functions": [
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The issue register records historical stagnation-driven trial endings and cancellations and says the correction is implemented but live confirmation is pending. V10.2.5 reports zero execution errors and no qualifying action-starvation gaps; it neither reproduces nor closes the issue.",
+      "classification_source": "ABTI issue register; V10.2.5 R-05 and R-09",
+      "classification_root_cause": "Previously observed trial lifecycle behavior prematurely ended CPU trials and cancelled actions; current runtime evidence is insufficient to verify the correction.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V889-02",
+      "title": "Lifecycle confirmation remains uncertain despite gameplay activity",
+      "category": "CAPABILITY_GAP",
+      "severity": "critical",
+      "affected_games": "All four games in prior register; Blarglike in current run",
+      "evidence": "The current trace spends 6.73% of sampled lifecycle time uncertain and reports no confirmed player identity; however, it spends 91.25% active and no recovery exhaustion. The prior issue remains open pending live confirmation of active-state handling and CPU fallback under uncertainty.",
+      "source": "V10.2.5 ABTI S-02, E-01, and per-game lifecycle summary; ABTI issue register",
+      "root_cause": "Visual lifecycle and player identity evidence remain incomplete, although this run does not show the historical recovery-exhaustion pattern.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Do uncertain observations still permit appropriate CPU control while fresh visual evidence confirms active gameplay?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The current trace spends 6.73% of sampled lifecycle time uncertain and reports no confirmed player identity; however, it spends 91.25% active and no recovery exhaustion. The prior issue remains open pending live confirmation of active-state handling and CPU fallback under uncertainty.",
+      "classification_source": "V10.2.5 ABTI S-02, E-01, and per-game lifecycle summary; ABTI issue register",
+      "classification_root_cause": "Visual lifecycle and player identity evidence remain incomplete, although this run does not show the historical recovery-exhaustion pattern.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Objective indicator measurements and reward attribution remain unverified",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "All four games in prior register; Blarglike in current run",
+      "evidence": "The current run has zero objective reward events and zero measured indicator records, with V82 checks largely insufficient-evidence. The prior register says end-to-end reward attribution remains live-unverified; this evidence does not distinguish a runtime defect from missing qualifying observations.",
+      "source": "V10.2.5 ABTI V82-02–V82-10; ABTI issue register",
+      "root_cause": "No measurement or attribution evidence in this run establishes whether the implemented pipeline failed or lacked a qualifying opportunity.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Can a retained gameplay trace demonstrate fresh indicator measurement, physical-dispatch attribution, and any resulting learning update?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The current run has zero objective reward events and zero measured indicator records, with V82 checks largely insufficient-evidence. The prior register says end-to-end reward attribution remains live-unverified; this evidence does not distinguish a runtime defect from missing qualifying observations.",
+      "classification_source": "V10.2.5 ABTI V82-02–V82-10; ABTI issue register",
+      "classification_root_cause": "No measurement or attribution evidence in this run establishes whether the implemented pipeline failed or lacked a qualifying opportunity.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "ABTI action and tactical outcome evidence remains incomplete",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "All four games in prior register; Blarglike in current run",
+      "evidence": "V10.2.5 reports complete deterministic trace integrity and action accounting, but T-05 has zero outcomes and R-13 has insufficient terminal execution evidence. This does not show an accounting fault; it leaves outcome attribution unresolved.",
+      "source": "V10.2.5 ABTI T-05, R-12, R-13; ABTI issue register",
+      "root_cause": "The run has no attributed tactical outcomes and lacks terminal execution evidence for the R-13 assessment.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can future retained evidence reconcile terminal action execution with physically dispatched actions and attributed outcomes?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "V10.2.5 reports complete deterministic trace integrity and action accounting, but T-05 has zero outcomes and R-13 has insufficient terminal execution evidence. This does not show an accounting fault; it leaves outcome attribution unresolved.",
+      "classification_source": "V10.2.5 ABTI T-05, R-12, R-13; ABTI issue register",
+      "classification_root_cause": "The run has no attributed tactical outcomes and lacks terminal execution evidence for the R-13 assessment.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

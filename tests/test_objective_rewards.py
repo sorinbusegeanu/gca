@@ -355,6 +355,46 @@ def test_held_input_overlapping_measurement_interval_can_be_attributed(tmp_path)
     asyncio.run(run())
 
 
+def test_objective_reward_attribution_matches_expected_control_key_in_action_kinds(tmp_path):
+    async def run():
+        engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)
+        paths = [tmp_path / f"expected-control-{i}.png" for i in range(5)]
+        for path, width in zip(paths, (10, 10, 25, 25, 25)):
+            frame(path, width)
+        engine.register([ProgressIndicator.from_mapping(indicator(extraction_parameters={
+            "foreground_ranges": [{"lower": [220, 0, 0], "upper": [255, 40, 40]}],
+            "attribution_mode": "action_dependent",
+            # Existing discovery responses use this field for both canonical
+            # action kinds and named controls such as ArrowRight.
+            "expected_action_kinds": ["ArrowRight"]}),
+            observation_id="discovery", screenshot_path=str(paths[0]))])
+        origin = time.monotonic()
+        rewards = []
+        for step, path in enumerate(paths):
+            outcome = None
+            if step == 2:
+                outcome = ActionOutcome(actions=({"action": "press_key", "key": "ArrowRight"},),
+                    execution_events=({"execution_id": "exec-arrow", "candidate_id": "right",
+                        "trial_id": "trial-arrow", "context_key": "scene|active",
+                        "state": "completed"},),
+                    input_events=({"execution_id": "exec-arrow", "action_index": 0,
+                        "candidate_id": "right", "trial_id": "trial-arrow",
+                        "action": {"action": "press_key", "key": "ArrowRight"},
+                        "input_dispatch_monotonic_s": origin + .39},))
+            obs = HarnessObservation(step, step * .2, screenshot_path=path,
+                episode_id="ep", observation_id=f"control-{step}",
+                captured_at_monotonic_s=origin + step * .2, action_outcome=outcome)
+            engine.record_executions(obs, scene_id="ep:0")
+            rewards.extend(engine.observe(obs, scene_id="ep:0", objective_ids={"primary"},
+                lifecycle_state="active"))
+            await asyncio.sleep(.04)
+        event = next(item for item in rewards if item.classification == "beneficial")
+        assert event.attributed_execution_ids == ("exec-arrow",)
+        assert event.candidate_id == "right"
+        assert event.learning_eligible
+    asyncio.run(run())
+
+
 def test_official_frame_clock_supports_attribution_when_host_capture_time_is_uncertain(tmp_path):
     async def run():
         engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)
@@ -503,6 +543,17 @@ def test_reward_pipeline_has_no_evaluator_state_interface():
     assert "score_reader" not in ObjectiveRewardEngine.__init__.__code__.co_varnames
 
 
+def test_reward_engine_clears_measurement_evidence_when_no_indicators_are_registered():
+    engine = ObjectiveRewardEngine(enabled=True)
+    engine.last_measurements = [SimpleNamespace(observation_id="old")]
+    observation = HarnessObservation(1, .2, screenshot_path="frame.jpg",
+        episode_id="ep", observation_id="current")
+
+    engine.observe(observation, scene_id="scene", lifecycle_state="active")
+
+    assert engine.last_measurements == []
+
+
 def test_uncertain_lifecycle_measures_only_with_indicator_specific_visible_anchor(tmp_path):
     async def run():
         paths = [tmp_path / f"uncertain-{i}.png" for i in range(3)]
@@ -521,6 +572,8 @@ def test_uncertain_lifecycle_measures_only_with_indicator_specific_visible_ancho
         engine.observe(no_anchor, scene_id="s", objective_ids={"primary"},
             lifecycle_state="uncertain")
         assert engine.last_skips[0]["reason"] == "lifecycle_state_not_applicable:uncertain"
+        assert engine.last_skips[0]["required_anchors"] == ["Score HUD"]
+        assert engine.last_skips[0]["visible_anchors"] == []
 
         for step, path in enumerate(paths[1:], 1):
             obs = HarnessObservation(step, step * .2, screenshot_path=path, episode_id="ep",
@@ -581,21 +634,31 @@ def test_reward_reset_preserves_skip_reason_counter_shape(tmp_path):
     assert engine.metrics["skip_reasons"] == {"lifecycle_state_not_applicable:title": 1}
 
 
-def test_required_anchors_are_all_required_and_alternatives_use_token_matches(tmp_path):
+def test_required_anchors_gate_uncertain_states_and_alternatives_use_token_matches(tmp_path):
     from harnesses.rewards import ObjectiveRewardEngine
     path = tmp_path / "anchors.png"; frame(path, 10)
     definition = ProgressIndicator.from_mapping(indicator(applicability_conditions={
-        "lifecycle_states": ["active"],
+        "lifecycle_states": ["active", "uncertain"],
         "required_anchors": ["health bar", "score counter"],
+        "uncertain_state_anchors": ["gameplay indicator"],
         "any_anchors": ["battery icon", "energy meter"]}),
         observation_id="obs", screenshot_path=str(path))
     engine = ObjectiveRewardEngine(enabled=True)
     kwargs = dict(scene_id="s", lifecycle_state="active", objective_ids={"primary"},
         has_screenshot=True)
+    required_only = ProgressIndicator.from_mapping(indicator(applicability_conditions={
+        "lifecycle_states": ["active"],
+        "required_anchors": ["health bar", "score counter"]}),
+        observation_id="obs", screenshot_path=str(path))
+    assert engine._applicability_reason(required_only, **kwargs,
+        visible_anchors=set()) is None  # confirmed active; region extraction is OCR-independent
+    uncertain_kwargs = {**kwargs, "lifecycle_state": "uncertain"}
+    assert engine._applicability_reason(definition, **uncertain_kwargs,
+        visible_anchors={"gameplay indicator", "health bar", "score counter", "battery icon"}) is None
     assert engine._applicability_reason(definition, **kwargs,
-        visible_anchors={"health bar", "score counter", "battery icon"}) is None
-    assert engine._applicability_reason(definition, **kwargs,
-        visible_anchors={"health bar", "battery icon"}) == "required_visual_anchor_missing"
+        visible_anchors={"health bar", "battery icon"}) is None
+    assert engine._applicability_reason(definition, **uncertain_kwargs,
+        visible_anchors={"gameplay indicator", "battery icon"}) == "required_visual_anchor_missing"
     assert engine._applicability_reason(definition, **kwargs,
         visible_anchors={"health bar", "score counter", "batteries backup"}) == "alternative_visual_anchor_missing"
     assert not engine._anchor_matches({"score"}, {"scoreboard"})

@@ -43,6 +43,7 @@ from gca.gga_benchmark import (
     input_event_confirms_action_dispatch,
     attach_physical_input_origin,
     _evidence_priority,
+    _confirmed_pair_execution_ids,
 )
 
 
@@ -150,6 +151,8 @@ def test_entity_tracking_trace_includes_detector_configuration_and_progress():
 def test_entity_discovery_source_screenshot_outranks_ordinary_evidence():
     capture = SimpleNamespace(metadata={"frame_id": 7})
     assert _evidence_priority("entity_discovery_source", capture, "episode:7") == 97
+    assert _evidence_priority("abti_visual_pair:episode:7:pre", capture,
+        "episode:7") == 82
     assert _evidence_priority("action_rejection_or_learning", capture, "episode:8") < 97
     assert _evidence_priority("initial_state", capture, "episode:0") == 100
     assert _evidence_priority("final_state", capture, "episode:9") > 97
@@ -160,6 +163,19 @@ def test_entity_discovery_source_screenshot_outranks_ordinary_evidence():
     assert _evidence_priority("entity_tracking_source:moved:player", capture,
         "episode:7") > _evidence_priority("entity_tracking_source:moved:environment", capture,
         "episode:7")
+
+
+def test_abti_visual_pair_requires_physical_dispatch_from_sampled_observation():
+    input_events = [
+        {"execution_id": "old-held", "source_observation_id": "obs-old",
+            "input_dispatch_monotonic_s": 10.0},
+        {"execution_id": "not-dispatched", "source_observation_id": "obs-current"},
+        {"execution_id": "new-dispatch", "source_observation_id": "obs-current",
+            "input_dispatch_monotonic_s": 12.0},
+    ]
+
+    assert _confirmed_pair_execution_ids("obs-current", input_events) == ["new-dispatch"]
+    assert _confirmed_pair_execution_ids("obs-unrelated", input_events) == []
 
 
 def test_priority_evidence_victim_and_physical_tactical_dispatch_deduplication():
@@ -240,7 +256,7 @@ def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
-def test_unversioned_standard_gga_dry_run_resolves_v1021_and_spatial_capabilities(tmp_path, capsys):
+def test_unversioned_standard_gga_dry_run_resolves_v1024_and_spatial_capabilities(tmp_path, capsys):
     import asyncio
     import json
     from dataclasses import fields
@@ -250,7 +266,7 @@ def test_unversioned_standard_gga_dry_run_resolves_v1021_and_spatial_capabilitie
         "--output", str(tmp_path / "default-v102")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V10.2.1"
+    assert config["benchmark_version"] == "V10.2.8"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300

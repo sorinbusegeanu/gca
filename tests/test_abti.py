@@ -1538,7 +1538,7 @@ def test_benchmark_cli_streams_game_progress_and_captures_logs(tmp_path, monkeyp
     assert (run/"abti/investigation.log").read_text().count("Codex progress line")==5
 
 
-def test_abti_default_and_explicit_v1021_forward_same_single_run_profile(tmp_path, monkeypatch):
+def test_abti_default_and_explicit_v1022_forward_same_single_run_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
     commands = []
     class FakeProcess:
@@ -1550,7 +1550,7 @@ def test_abti_default_and_explicit_v1021_forward_same_single_run_profile(tmp_pat
     monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
     # Exit at the mocked gameplay failure; this test only verifies invocation.
     assert abti_cli.main(["benchmark", "--run-id", "default"]) == 1
-    assert abti_cli.main(["benchmark", "--version", "V10.2.1", "--runs", "1",
+    assert abti_cli.main(["benchmark", "--version", "V10.2.2", "--runs", "1",
                           "--run-id", "explicit"]) == 1
     def semantic_args(command):
         result = []
@@ -1566,7 +1566,7 @@ def test_abti_default_and_explicit_v1021_forward_same_single_run_profile(tmp_pat
         return result
     assert semantic_args(commands[0]) == semantic_args(commands[1])
     for command in commands:
-        assert command[command.index("--benchmark-version") + 1] == "V10.2.1"
+        assert command[command.index("--benchmark-version") + 1] == "V10.2.2"
         assert command[command.index("--runs") + 1] == "1"
         assert command[command.index("--duration-s") + 1] == "300"
         assert command[command.index("--artifact-profile") + 1] == "lean"
@@ -1638,7 +1638,7 @@ def test_abti_forwards_explicit_600_second_duration(tmp_path, monkeypatch):
     assert abti_cli.main(["benchmark", "--duration", "600", "--run-id", "long"]
         ) == 1
     assert commands[0][commands[0].index("--duration-s") + 1] == "600"
-    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V10.2.1"
+    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V10.2.2"
 
 
 def test_abti_forwards_selected_game_and_lists_official_games(tmp_path, monkeypatch, capsys):

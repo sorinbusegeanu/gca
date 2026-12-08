@@ -319,6 +319,95 @@ def test_visual_assessment_report_separates_llm_samples_from_deterministic_count
     assert "decision-1" in report and "screenshots/000000100.jpg" in report
 
 
+def test_objective_reward_pipeline_reports_first_zero_reward_stop_stage():
+    from tools.abti.analysis import _objective_reward_pipeline
+
+    trace = [
+        _event(1, "capability.indicator_discovery", {"proposed_count": 2,
+            "accepted_count": 2, "outcome": "accepted"}),
+        _event(2, "reward.indicators_discovered", {"indicator_ids": ["score", "lives"]}),
+        _event(3, "reward.measurement_skipped", {"indicator_id": "score",
+            "reason": "required_visual_anchor_missing"}),
+        _event(4, "reward.measurement_skipped", {"indicator_id": "lives",
+            "reason": "required_visual_anchor_missing"}),
+    ]
+
+    report = _objective_reward_pipeline({"ep-1": trace})["test_game"]
+
+    assert report["indicator_definitions_registered"] == 2
+    assert report["measurement_skips"] == 2
+    assert report["stop_stage"] == "measurement_applicability_or_extraction"
+    assert report["stop_reasons"] == {"required_visual_anchor_missing": 2}
+
+
+def test_objective_reward_pipeline_does_not_infer_failure_without_pipeline_evidence():
+    from tools.abti.analysis import _objective_reward_pipeline
+
+    report = _objective_reward_pipeline({"ep-1": [
+        _event(1, "agent.decision", {"selected_execution_mode": "cpu"}),
+    ]})["test_game"]
+
+    assert report["objective_pipeline_observed"] is False
+    assert report["stop_stage"] == "not_exercised_or_not_instrumented"
+    assert report["stop_reasons"] == {}
+
+
+def test_load_episode_uses_recorded_game_id_for_synthetic_trace_metrics(tmp_path):
+    import json
+    from tools.abti.analysis import _load_episode
+
+    episode = tmp_path / "run_01_asteroid_capitalist"
+    episode.mkdir()
+    event = _event(1, "agent.decision", {"observation_id": "obs-1"})
+    event["game_id"] = "asteroid_capitalist"
+    (episode / "trace.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+    (episode / "trace_metrics.json").write_text('{"events_written":1}', encoding="utf-8")
+
+    events, malformed = _load_episode(episode)
+
+    assert malformed == []
+    assert events[-1]["event_type"] == "runtime.trace_metrics"
+    assert events[-1]["game_id"] == "asteroid_capitalist"
+
+
+def test_load_legacy_episode_resolves_official_game_id_with_underscores(tmp_path):
+    import json
+    from tools.abti.analysis import _load_episode
+
+    episode = tmp_path / "run_01_asteroid_capitalist"
+    episode.mkdir()
+    (episode / "trace.jsonl").write_text("", encoding="utf-8")
+    (episode / "observations.jsonl").write_text('{"elapsed_s":1}\n', encoding="utf-8")
+    for name in ("decisions", "actions", "inputs", "states", "macros",
+                 "model_requests", "model_responses"):
+        (episode / f"{name}.jsonl").write_text("", encoding="utf-8")
+    (episode / "trace_metrics.json").write_text('{"events_written":1}', encoding="utf-8")
+
+    events, malformed = _load_episode(episode)
+
+    assert malformed == []
+    assert {event["game_id"] for event in events} == {"asteroid_capitalist"}
+
+
+def test_lifecycle_report_marks_historical_missing_gate_diagnostics_unresolved():
+    from tools.abti.analysis import _lifecycle_confirmation_gates
+
+    trace = [
+        _event(1, "lifecycle.evidence", {"observation_id": "obs-32",
+            "state": "uncertain", "source_frame_id": 32,
+            "source_timestamp_uncertain": True,
+            "evidence": ["no positive gameplay or lifecycle evidence"]}),
+        _event(2, "agent.decision", {"hybrid": {"lifecycle": {"state": "uncertain"}}}),
+    ]
+
+    report = _lifecycle_confirmation_gates({"ep-1": trace})["test_game"]
+
+    assert report["diagnostic_status"] == "missing_runtime_gate_diagnostics"
+    assert report["decision_states"]["uncertain"] == 1
+    assert report["gate_samples"][0]["evidence"] == [
+        "no positive gameplay or lifecycle evidence"]
+
+
 def test_component_trace_windows_resolve_nearest_retained_pre_and_post_frames(tmp_path):
     from tools.abti.analysis import _component_trace_windows
 
@@ -340,6 +429,81 @@ def test_component_trace_windows_resolve_nearest_retained_pre_and_post_frames(tm
         {"path": "episodes/ep-1/screenshots/000000096.jpg", "frame_id": 96, "offset_frames": -4},
         {"path": "episodes/ep-1/screenshots/frame-000000108.jpg", "frame_id": 108, "offset_frames": 8},
     ]
+
+
+def test_component_trace_windows_pair_actual_action_pre_and_post_observations(tmp_path):
+    from tools.abti.analysis import _component_trace_windows
+
+    episode_dir = tmp_path / "episodes" / "ep-1" / "screenshots"
+    episode_dir.mkdir(parents=True)
+    (episode_dir / "frame-000000100.jpg").write_bytes(b"pre")
+    (episode_dir / "frame-000000112.jpg").write_bytes(b"post")
+    trace = [
+        _event(1, "observation.available", {"observation_id": "obs-before",
+            "frame_id": 100, "screenshot": "screenshots/frame-000000100.jpg"},
+            obs="obs-before"),
+        _event(2, "agent.decision", {"observation_id": "obs-before",
+            "source_frame_id": 100}, obs="obs-before"),
+        _event(3, "action.execution_feedback", {"execution_id": "exec-1",
+            "candidate_trial_id": "trial-1", "pre_action_observation_id": "obs-before",
+            "owner": "cpu", "actual_input": True, "state": "completed"},
+            obs="obs-before", trial_id="trial-1", execution_id="exec-1"),
+        _event(4, "observation.available", {"observation_id": "obs-after",
+            "frame_id": 112, "screenshot": "screenshots/frame-000000112.jpg"},
+            t=1, obs="obs-after"),
+        _event(5, "learning.action_trial", {"event": "completed", "trial_id": "trial-1",
+            "observed_effect": "objective_progress"}, t=1,
+            obs="obs-after", trial_id="trial-1"),
+    ]
+    effectiveness = {"episodes": [{"episode_id": "ep-1", "game_id": "game"}],
+        "per_game": {"game": {"episodes": ["ep-1"], "components": {"cpu": {
+            "decision_records": [{"classification": "ineffective", "reason": "test",
+                "observation_id": "obs-before", "trial_id": "trial-1",
+                "decision_event": {"event_id": "e2", "sequence": 2}}]}}}}}
+
+    windows = _component_trace_windows({"ep-1": trace}, effectiveness, root=tmp_path)
+
+    assert windows[0]["action_screenshot_pair"] == {
+        "pre_action": {"observation_id": "obs-before", "frame_id": 100,
+            "path": "episodes/ep-1/screenshots/frame-000000100.jpg"},
+        "post_action": {"observation_id": "obs-after", "frame_id": 112,
+            "path": "episodes/ep-1/screenshots/frame-000000112.jpg"},
+        "missing": [],
+    }
+
+
+def test_component_trace_windows_resolve_runtime_retained_visual_action_pair(tmp_path):
+    from tools.abti.analysis import _component_trace_windows
+
+    episode_dir = tmp_path / "episodes" / "ep-1" / "evidence"
+    episode_dir.mkdir(parents=True)
+    (episode_dir / "pre.jpg").write_bytes(b"pre")
+    (episode_dir / "post.jpg").write_bytes(b"post")
+    trace = [
+        _event(1, "agent.decision", {"observation_id": "obs-before",
+            "source_frame_id": 100}, obs="obs-before"),
+        _event(2, "evidence.screenshot_retained", {"observation_id": "obs-before",
+            "frame_id": 100, "path": "evidence/pre.jpg"}, obs="obs-before"),
+        _event(3, "evidence.screenshot_retained", {"observation_id": "obs-after",
+            "frame_id": 112, "path": "evidence/post.jpg"}, obs="obs-after"),
+        _event(4, "abti.visual_action_pair", {"pair_id": "pair-1",
+            "pre_action_observation_id": "obs-before",
+            "post_action_observation_id": "obs-after", "execution_ids": ["exec-1"]},
+            obs="obs-after"),
+    ]
+    effectiveness = {"episodes": [{"episode_id": "ep-1", "game_id": "game"}],
+        "per_game": {"game": {"episodes": ["ep-1"], "components": {"cpu": {
+            "decision_records": [{"classification": "ineffective", "reason": "test",
+                "observation_id": "obs-before", "decision_event": {"event_id": "e1",
+                    "sequence": 1}}]}}}}}
+
+    windows = _component_trace_windows({"ep-1": trace}, effectiveness, root=tmp_path)
+
+    pair = windows[0]["action_screenshot_pair"]
+    assert pair["pre_action"]["path"] == "episodes/ep-1/evidence/pre.jpg"
+    assert pair["post_action"]["path"] == "episodes/ep-1/evidence/post.jpg"
+    assert pair["execution_ids"] == ["exec-1"]
+    assert pair["missing"] == []
 
 
 def test_codex_windows_prioritize_rejected_llm_recommendations():

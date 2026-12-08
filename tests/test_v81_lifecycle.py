@@ -383,6 +383,54 @@ def test_numeric_hud_can_confirm_gameplay_after_transition_grace_expires():
     assert any("source-grounded numeric indicator 4" in item for item in decision.evidence)
 
 
+@pytest.mark.parametrize(("age_s", "expected_state"), [
+    (.2, "active"), (2.2, "active"), (3.1, "uncertain"),
+])
+def test_official_frame_ocr_confirms_hud_when_visual_worker_result_is_unavailable(
+        monkeypatch, age_s, expected_state):
+    """Official frames must provide OCR applicability when CPU features are pending."""
+    import asyncio
+    import harnesses.lifecycle as lifecycle
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from io import BytesIO
+    from PIL import Image
+
+    class OCRText(str):
+        full_frame_scan_complete = True
+
+    async def run():
+        monkeypatch.setattr(lifecycle, "_ocr_image",
+            lambda *_args: OCRText("Battery: 34 / 50 | Nutrients: 1 | Floor: 1 | Score: 1"))
+        image = BytesIO()
+        Image.new("RGB", (160, 90), "#202040").save(image, format="JPEG")
+        source_frame = preprocess_frame(CapturedFrame(10, "ep", 100.0, 100.0,
+            image.getvalue(), timestamp_uncertainty_s=.1))
+        current_frame_id = 10 + round(age_s * 20)
+        current_frame = preprocess_frame(CapturedFrame(current_frame_id, "ep",
+            100.0 + age_s, 100.0 + age_s,
+            image.getvalue(), timestamp_uncertainty_s=.1))
+        manager = VisualLifecycleManager(ocr_executable="tesseract")
+        source = replace(_observation(10, .2), observation_id="ep:10",
+            visual_frame=source_frame, captured_at_monotonic_s=100.0,
+            capture_timestamp_uncertain=True, public_info={"fps": 20}, scene_id="scene")
+        manager.observe(source, features=None, scene_id="scene")
+        assert manager._task is not None
+        await manager._task
+        current = replace(_observation(current_frame_id, .2 + age_s),
+            observation_id=f"ep:{current_frame_id}", visual_frame=current_frame,
+            captured_at_monotonic_s=100.0 + age_s,
+            capture_timestamp_uncertain=True, public_info={"fps": 20}, scene_id="scene")
+        decision = manager.observe(current, features=None, scene_id="scene")
+        assert decision.state == expected_state
+        if expected_state == "active":
+            assert manager._text_source is not None
+            assert manager._text_source.frame_id == 10
+        else:
+            assert manager._text_source is None
+
+    asyncio.run(run())
+
+
 def test_official_frame_order_counts_recovery_macro_dispatch_with_uncertain_capture():
     manager = VisualLifecycleManager(ocr_executable=None)
     manager.state = "title"
@@ -660,7 +708,8 @@ def test_mouse_button_hold_evidence_survives_discrete_window_then_expires_on_rel
 @pytest.mark.parametrize("age, before_dispatch, wrong_episode, wrong_scene, expected", [
     (.1, False, False, False, True),
     (.8, False, False, False, True),
-    (1.6, False, False, False, False),
+    (2.2, False, False, False, True),
+    (2.6, False, False, False, False),
     (.1, True, False, False, False),
     (.1, False, True, False, False),
     (.1, False, False, True, False),
@@ -728,12 +777,13 @@ def test_ocr_play_control_region_is_extracted_from_tesseract_word_box(tmp_path, 
         calls += 1
         if "tessedit_create_tsv=1" in args:
             return SimpleNamespace(returncode=0, stdout=tsv)
-        return SimpleNamespace(returncode=0, stdout=b"PLAY SETTINGS CREDITS")
+        return SimpleNamespace(returncode=0,
+            stdout=b"PLAY SETTINGS CREDITS" if args[4] == "11" else b"")
     monkeypatch.setattr(subprocess, "run", fake_run)
     result = lifecycle._ocr_image(image, "tesseract")
     assert str(result) == "PLAY SETTINGS CREDITS"
     assert result.play_region == (.4, .5, .1, 40 / 600)
-    assert calls == 4
+    assert calls == 5
 
 
 @pytest.mark.parametrize(("full_frame_text", "expected_state"), [
@@ -767,6 +817,49 @@ def test_fast_hud_ocr_waits_for_full_frame_menu_and_terminal_scan(
     assert len(calls) >= 2
 
 
+def test_ocr_recognizes_terminal_banner_outside_the_hud_strip(tmp_path, monkeypatch):
+    """Terminal instructions in the lower playfield must outrank an active HUD."""
+    import harnesses.lifecycle as lifecycle
+    from io import BytesIO
+    from PIL import Image
+    from types import SimpleNamespace
+
+    source = tmp_path / "lower-terminal-banner.png"
+    Image.new("RGB", (1600, 1000), "black").save(source)
+    calls = []
+
+    def fake_tesseract(args, *, input, **kwargs):
+        calls.append(tuple(args))
+        image = Image.open(BytesIO(input))
+        # The lower-overlay scan is a wide, thresholded crop; other scans get
+        # empty OCR so the lifecycle result can only come from that source.
+        if 3.0 < image.width / image.height < 8.0 and image.height > 300:
+            output = b"== MISSION SUCCESS == Press 'R' to restart! =="
+        else:
+            output = b""
+        return SimpleNamespace(returncode=0, stdout=output)
+
+    monkeypatch.setattr(lifecycle.subprocess, "run", fake_tesseract)
+    result = lifecycle._ocr_image(source, "tesseract")
+
+    assert lifecycle.VisualLifecycleManager.classify_text(str(result)) == "success"
+    assert any("--psm" in args for args in calls)
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "active"
+    manager._text = str(result)
+    manager._text_source = lifecycle._OcrResult(str(result), "ep:1", 1, now, False,
+        .2, "scene", "abcd", "ep", str(source))
+    observation = replace(_observation(1), captured_at_monotonic_s=now, scene_id="scene")
+    decision = manager.observe(observation, features=_features("abcd"),
+        public_instructions="Use arrow keys to move.", allowed_keys={"ArrowUp"},
+        lifecycle_keys=set(), scene_id="scene")
+
+    assert decision.state == "success"
+    assert decision.action == {"action": "press_key", "key": "r", "duration": 0.05}
+
+
 def test_cavebots_captured_title_crop_recovers_play_control_missed_by_full_frame_ocr(
         monkeypatch):
     import subprocess
@@ -790,7 +883,8 @@ def test_cavebots_captured_title_crop_recovers_play_control_missed_by_full_frame
         # This reproduces the actual full-frame result: title decoration is
         # found, while the small menu words are missed after downscaling.
         return SimpleNamespace(returncode=0,
-            stdout=b"CaveBots\nCae |\nCems |\nL054 build 1\n")
+            stdout=(b"CaveBots\nCae |\nCems |\nL054 build 1\n"
+                    if len(calls) == 1 else b""))
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     result = lifecycle._ocr_image(image_path, "tesseract")
@@ -802,7 +896,7 @@ def test_cavebots_captured_title_crop_recovers_play_control_missed_by_full_frame
     assert result.play_region[0] == pytest.approx(.4716, abs=.002)
     assert result.play_region[1] == pytest.approx(.355, abs=.002)
     assert result.play_region[3] == pytest.approx(.0311, abs=.002)
-    assert len(calls) == 4
+    assert len(calls) == 5
 
 
 def test_cavebots_ocr_grounded_play_region_produces_lifecycle_click():
@@ -1854,9 +1948,13 @@ def test_scene_change_invalidates_old_dispatch_and_new_scene_input_can_qualify()
         dispatch=now + .39, held={"keys": ["ArrowRight"]})
     assert first.state != "active"
     assert manager._gameplay_activity_streak == 1
+    assert first.confirmation_gates["activity_streak"] == 1
+    assert "two_frame_activity_or_title_transition_confirmation_not_reached" in \
+        first.confirmation_gates["rejection_gates"]
     second = observe(6, now + .5, "scene-b", difference=.12,
         held={"keys": ["ArrowRight"]})
     assert second.state == "active"
+    assert second.confirmation_gates["accepted_active_confirmation"]
 
 
 def test_unrelated_held_key_and_released_input_do_not_extend_dispatch_evidence():

@@ -29,6 +29,28 @@ from gca.gga import load_practice_games
 from gca.gga_benchmark import _game_context
 
 
+def test_tactical_request_context_uses_recent_confirmed_dispatches_when_effects_are_missing():
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    event = {
+        "event": "keydown", "execution_id": "execution-1", "action_index": 0,
+        "physical_dispatch_id": "dispatch-1", "candidate_id": "candidate-right",
+        "action": {"action": "press_key", "key": "ArrowRight", "duration": .05},
+        "input_dispatch_monotonic_s": 10.0,
+    }
+    outcome = SimpleNamespace(input_events=(event,))
+    harness._record_tactical_dispatches(SimpleNamespace(action_outcome=outcome))
+    harness._record_tactical_dispatches(SimpleNamespace(action_outcome=outcome))
+    harness.last_trace = {"action_effects": []}
+
+    recent = harness._recent_tactical_action_context()
+
+    assert len(recent) == 1
+    assert "ArrowRight" in recent[0]
+    assert "effect not yet assessed" in recent[0]
+    assert "execution-1" in recent[0]
+
+
 def test_context_size_metrics_report_components_and_attached_image_bytes(tmp_path):
     image = tmp_path / "context.jpg"
     Image.new("RGB", (12, 10), "black").save(image)
@@ -245,18 +267,22 @@ def test_objective_initialization_context_omits_historical_action_ledger(tmp_pat
     assert all(entry.type == "text" for entry in entries)
 
 
-def test_initial_objective_pause_requires_inflight_discrete_controls():
+def test_initial_objective_pause_tracks_discovery_phase_not_request_identity():
     harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
         response_mode="v8.1-coaching")
     harness._task = SimpleNamespace(done=lambda: False)
-    harness._task_request_type = "objective_understanding"
+    harness._task_request_type = "minimal_coaching"
+    harness._objective_discovery_phase_started_s = 100.0
+    harness._discrete_objective_next_action_s = 102.0
     harness._game = SimpleNamespace(player=SimpleNamespace(controls=SimpleNamespace(
         input_semantics={"ArrowUp": "discrete", "ArrowDown": "discrete"})))
     assert harness._initial_objective_pending_for_discrete_controls()
 
     harness._task_request_type = "lifecycle_recovery"
+    assert harness._initial_objective_pending_for_discrete_controls()
+    harness.strategic_state = {"objective_model": {"primary": {"text": "Reach exit"}}}
     assert not harness._initial_objective_pending_for_discrete_controls()
-    harness._task_request_type = "objective_understanding"
+    harness.strategic_state = {}
     harness._game.player.controls.input_semantics["ArrowUp"] = "continuous"
     assert not harness._initial_objective_pending_for_discrete_controls()
 
@@ -267,6 +293,8 @@ def test_initial_objective_discrete_pause_is_bounded_and_resumes_at_safe_cadence
     harness._task = SimpleNamespace(done=lambda: False)
     harness._task_request_id = "objective-request"
     harness._task_request_type = "objective_understanding"
+    harness._objective_discovery_phase_started_s = 100.0
+    harness._discrete_objective_next_action_s = 102.0
     harness._game = SimpleNamespace(player=SimpleNamespace(controls=SimpleNamespace(
         input_semantics={"ArrowUp": "discrete", "ArrowDown": "discrete"})))
     now = [100.0]
@@ -280,11 +308,105 @@ def test_initial_objective_discrete_pause_is_bounded_and_resumes_at_safe_cadence
     now[0] += 0.2
     assert not harness._should_pause_initial_objective_discrete_input()
     now[0] += 0.5
-    assert harness._should_pause_initial_objective_discrete_input()
-    now[0] += 1.6
     assert not harness._should_pause_initial_objective_discrete_input()
 
     harness._task_request_type = "lifecycle_recovery"
+    assert not harness._should_pause_initial_objective_discrete_input()
+
+
+def test_objective_discovery_grace_survives_replacement_strategic_requests(monkeypatch):
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1-coaching")
+    harness._task = SimpleNamespace(done=lambda: False)
+    harness._task_request_id = "replacement-coaching"
+    harness._task_request_type = "minimal_coaching"
+    harness._objective_discovery_phase_started_s = 100.0
+    harness.strategic_state = {}
+    harness._game = SimpleNamespace(player=SimpleNamespace(controls=SimpleNamespace(
+        input_semantics={"ArrowUp": "discrete", "ArrowDown": "discrete"})))
+    now = [101.9]
+    monkeypatch.setattr("harnesses.hybrid.time.monotonic", lambda: now[0])
+
+    assert harness._initial_objective_pending_for_discrete_controls()
+    assert harness._should_pause_initial_objective_discrete_input()
+    now[0] = 102.1
+    assert not harness._should_pause_initial_objective_discrete_input()
+    # A decision permission does not restart the cadence; only confirmed input
+    # dispatch does that.
+    now[0] = 102.2
+    assert not harness._should_pause_initial_objective_discrete_input()
+
+
+def test_discrete_fallback_gate_checks_ownership_and_limits_one_action():
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1-coaching")
+    harness._objective_discovery_phase_started_s = 10.0
+    harness._discrete_objective_next_action_s = 12.0
+    harness.strategic_state = {}
+    harness._game = SimpleNamespace(player=SimpleNamespace(controls=SimpleNamespace(
+        input_semantics={"ArrowUp": "discrete", "ArrowDown": "discrete"})))
+    observation = HarnessObservation(step_index=9, t=1.8, episode_id="episode",
+        observation_id="episode:9")
+    plan = ActionPlan([{"action": "press_key", "key": "ArrowUp", "duration": .05},
+        {"action": "press_key", "key": "ArrowDown", "duration": .05}])
+
+    owned, owned_permit = harness._gate_initial_objective_discrete_fallback(
+        plan, observation, controller_owned=True)
+    assert owned is plan
+    assert not owned_permit
+    assert harness._discrete_objective_pending_observation_id is None
+
+    selected, permitted = harness._gate_initial_objective_discrete_fallback(
+        plan, observation, controller_owned=False)
+    assert permitted
+    assert len(selected.actions) == 1
+    assert selected.actions[0]["key"] == "ArrowUp"
+    assert harness._discrete_objective_pending_observation_id == "episode:9"
+
+
+def test_discrete_fallback_cadence_advances_only_after_confirmed_input_dispatch(monkeypatch):
+    from harnesses.base import ActionOutcome
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1-coaching")
+    harness._objective_discovery_phase_started_s = 10.0
+    harness._discrete_objective_next_action_s = 12.0
+    harness._discrete_objective_pending_observation_id = "episode:9"
+    harness.strategic_state = {}
+    harness._game = SimpleNamespace(player=SimpleNamespace(controls=SimpleNamespace(
+        input_semantics={"ArrowUp": "discrete", "ArrowDown": "discrete"})))
+    now = [12.1]
+    monkeypatch.setattr("harnesses.hybrid.time.monotonic", lambda: now[0])
+    dispatched = HarnessObservation(step_index=10, t=2.0, episode_id="episode",
+        observation_id="episode:10", action_outcome=ActionOutcome(input_events=(
+            {"event": "keydown", "source_observation_id": "episode:9",
+             "input_dispatch_monotonic_s": 12.1},)))
+
+    harness._confirm_discrete_objective_fallback_dispatch(dispatched)
+
+    assert harness._discrete_objective_pending_observation_id is None
+    assert harness._discrete_objective_next_action_s == pytest.approx(14.1)
+    assert harness._should_pause_initial_objective_discrete_input()
+    now[0] = 14.2
+    assert not harness._should_pause_initial_objective_discrete_input()
+
+
+def test_failed_discrete_fallback_dispatch_does_not_consume_cadence(monkeypatch):
+    from harnesses.base import ActionOutcome
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1-coaching")
+    harness._objective_discovery_phase_started_s = 10.0
+    harness._discrete_objective_next_action_s = 12.0
+    harness._discrete_objective_pending_observation_id = "episode:9"
+    harness.strategic_state = {}
+    monkeypatch.setattr("harnesses.hybrid.time.monotonic", lambda: 12.1)
+    failed = HarnessObservation(step_index=10, t=2.0, episode_id="episode",
+        observation_id="episode:10", action_outcome=ActionOutcome(
+            completed=False, errors=("dispatch failed",)))
+
+    harness._confirm_discrete_objective_fallback_dispatch(failed)
+
+    assert harness._discrete_objective_pending_observation_id is None
+    assert harness._discrete_objective_next_action_s == 12.0
     assert not harness._should_pause_initial_objective_discrete_input()
 
 
@@ -392,7 +514,8 @@ def test_tactical_mouse_candidate_stays_normalized_until_explorer_execution():
     harness = object.__new__(HybridHarness)
     captured = {}
     explorer = SimpleNamespace(viewport=(640, 480), _allowed_keys=set(), _allow_mouse=True,
-        action_candidates=lambda: (),
+        action_candidates=lambda: [{"id": "click:center", "action": {
+            "action": "click", "x": .5, "y": .25, "coordinate_space": "normalized"}}],
         register_tactical_candidate=lambda action, **kwargs: captured.update(action=action) or "tactical:mouse")
     harness.explorer = explorer
     harness._current_entity_evidence = lambda: []
@@ -401,10 +524,47 @@ def test_tactical_mouse_candidate_stays_normalized_until_explorer_execution():
         "action": "click", "x": .5, "y": .25}}, entity_id=None)
     candidate_id, candidate, error = harness._resolve_tactical_recommendation(
         recommendation, observation, "scene")
-    assert error is None and candidate_id == "tactical:mouse"
+    assert error is None and candidate_id == "click:center"
     assert candidate["x"] == .5 and candidate["y"] == .25
     assert candidate["coordinate_space"] == "normalized"
-    assert captured["action"]["x"] == .5
+    assert not captured
+
+
+def test_tactical_direct_action_must_match_a_current_cpu_candidate():
+    """A structured action cannot bypass the supplied candidate snapshot."""
+    from types import SimpleNamespace
+
+    candidates = [
+        {"id": "cpu:right", "action": {"action": "press_key", "key": "ArrowRight",
+            "duration": .05}},
+    ]
+    registered = []
+    explorer = SimpleNamespace(
+        viewport=(640, 480), _allowed_keys={"ArrowRight"}, _allow_mouse=True,
+        action_candidates=lambda: candidates,
+        register_tactical_candidate=lambda action, **kwargs:
+            registered.append(action) or "synthetic:unexpected",
+    )
+    harness = object.__new__(HybridHarness)
+    harness.explorer = explorer
+    harness._current_entity_evidence = lambda: []
+    observation = HarnessObservation(step_index=1, t=.2, episode_id="ep", observation_id="o1")
+
+    valid = SimpleNamespace(kind="action", candidate_id=None, entity_id=None,
+        proposal={"action": {"action": "press_key", "key": "ArrowRight"}})
+    candidate_id, action, reason = harness._resolve_tactical_recommendation(valid,
+        observation, "scene")
+    assert (candidate_id, action, reason) == (
+        "cpu:right", candidates[0]["action"], None)
+    assert not registered
+
+    ungrounded = SimpleNamespace(kind="action", candidate_id=None, entity_id=None,
+        proposal={"action": {"action": "mouse_move", "x": 0, "y": 0}})
+    candidate_id, action, reason = harness._resolve_tactical_recommendation(ungrounded,
+        observation, "scene")
+    assert candidate_id is None and action is None
+    assert reason == "action_not_in_current_candidate_set"
+    assert not registered
 
 
 def test_entity_worker_publishes_scaled_viewport_geometry_and_velocity():
@@ -2191,3 +2351,26 @@ def test_initial_indicator_discovery_is_not_blocked_by_reserved_coaching(monkeyp
 
     assert selected == "indicator_discovery"
     assert harness.objective_reward_engine.indicators == {}
+
+
+def test_indicator_discovery_eligibility_emits_specific_blocking_gate_once():
+    events = []
+    harness = object.__new__(HybridHarness)
+    harness.objective_reward_mode = "coach"
+    harness.objective_reward_engine = SimpleNamespace(
+        indicators={}, extraction_health={}, rediscovery_diagnostics=lambda: [])
+    harness.strategic_state = {}
+    harness._reward_discovery_attempts = 0
+    harness._reward_discovery_last_request_s = 0.0
+    harness._strategic_requests_since_coaching = 0
+    harness.metrics = {}
+    harness.trace_writer = SimpleNamespace(emit=lambda *args, **kwargs: events.append(args))
+
+    harness._emit_indicator_discovery_eligibility(
+        HarnessObservation(0, .2, episode_id="ep", observation_id="obs-1"), None)
+    harness._emit_indicator_discovery_eligibility(
+        HarnessObservation(1, .4, episode_id="ep", observation_id="obs-2"), None)
+
+    assert len(events) == 1
+    assert events[0][0] == "reward.indicator_discovery_eligibility"
+    assert events[0][1]["stop_reasons"] == ["objective_model_unavailable"]

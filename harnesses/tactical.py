@@ -221,7 +221,11 @@ def build_tactical_context(*, objective: str, guidance: str = "",
                            spatial_context: str = "",
                            recent: tuple[str, ...] = (),
                            candidates: tuple[tuple[int, dict[str, Any]], ...]) -> str:
-    lines = [f"Goal: {objective[:120] or 'make useful progress'}."]
+    objective_text = str(objective).strip()[:512] or "make useful progress"
+    goal_line = f"Goal: {objective_text}"
+    if not goal_line.endswith((".", "!", "?")):
+        goal_line += "."
+    lines = [goal_line]
     if guidance:
         lines.append(f"Tactic: {guidance[:150]}.")
     lines.extend(f"Mechanic: {item[:90]}" for item in mechanics[:3])
@@ -785,8 +789,11 @@ class TacticalWorker:
             tuple(dict(item) for item in entities), tuple(ui_regions), previous_image,
             bool(allow_mouse),
             time.monotonic())
-        # A newer frame invalidates a completed but not-yet-consumed older answer.
-        self.recommendation = None
+        # Keep a completed answer available until the harness arbitrates it.
+        # The normal TTL, episode/scene/objective checks and candidate lookup in
+        # take_valid() decide whether it is still applicable. Clearing here
+        # creates a race when inference completes between take_valid() and this
+        # new request submission: the just-completed recommendation is lost.
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run_pending())
 
@@ -1007,7 +1014,13 @@ class TacticalWorker:
             except Exception as exc:
                 if generation != self._generation:
                     continue
-                self.set_available(False, f"{type(exc).__name__}: {exc}"[:300])
+                # A returned but malformed model response is a validation
+                # failure, not evidence that the inference endpoint is down.
+                # Keep the endpoint available and continue with CPU arbitration;
+                # transport failures (no response object) still trigger the
+                # normal health-check backoff.
+                if response is None:
+                    self.set_available(False, f"{type(exc).__name__}: {exc}"[:300])
                 self.metrics["requests"] += 1
                 self.metrics["errors"] += 1
                 self.metrics["invalid"] += 1

@@ -283,6 +283,49 @@ def test_adapter_periodically_persists_in_progress_trace_metrics(tmp_path, monke
     adapter.close()
 
 
+def test_sampled_action_retains_exact_post_action_screenshot(tmp_path, monkeypatch):
+    from agents.gga_adapter import GGAAgentAdapter
+    from harnesses.base import ActionOutcome
+
+    monkeypatch.setenv("GCA_GGA_TRACE_ROOT", str(tmp_path / "traces"))
+    monkeypatch.setenv("GCA_GGA_RUN_ID", "paired-screenshots")
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=SimpleNamespace(metrics={}))
+    adapter.episode_id = "ep"
+    adapter.current_game_id = "game"
+    adapter._open_trace("game")
+    trace_writer = adapter._trace
+    trace_events = []
+    adapter._trace = SimpleNamespace(events=trace_events,
+        emit=lambda kind, payload, **kwargs: trace_events.append((kind, payload, kwargs)))
+
+    pre = tmp_path / "pre.jpg"; pre.write_bytes(_jpeg())
+    pre_obs = SimpleNamespace(screenshot_path=pre, frame_number=4, observation_id="ep:4", t=1.0)
+    pre_ref = adapter._retain_pre_action_screenshot(pre_obs)
+    assert pre_ref is not None
+    pre_event = next(payload for kind, payload, _ in trace_events
+        if kind == "evidence.screenshot_retained")
+    assert pre_event["observation_id"] == "ep:4"
+    assert pre_event["role"] == "pre_action"
+    assert Path(adapter._trace_root / pre_ref).read_bytes() == _jpeg()
+    execution = {"execution_id": "exec", "observation_id": "ep:4",
+        "pre_action_screenshot_ref": pre_ref}
+    post = tmp_path / "post.jpg"; post.write_bytes(_jpeg())
+    post_obs = SimpleNamespace(screenshot_path=post, frame_number=5, observation_id="ep:5",
+        t=1.2, capture_timestamp_uncertain=True,
+        action_outcome=ActionOutcome(input_events=({"execution_id": "exec"},)))
+    post_ref = adapter._selected_screenshot(post_obs, 1.2, force=True)
+    adapter._trace_observation(post_obs, post_ref, paired_execution=execution)
+    event = next(payload for kind, payload, _ in trace_events
+        if kind == "observation.available")
+    assert Path(adapter._trace_root / post_ref).read_bytes() == _jpeg()
+    assert event["screenshot_role"] == "post_action"
+    assert event["paired_execution_id"] == "exec"
+    assert event["paired_pre_action_observation_id"] == "ep:4"
+    adapter._trace = trace_writer
+    adapter._close_trace(); adapter.close()
+
+
 def test_official_decision_trace_preserves_structured_lifecycle_state():
     harness = SimpleNamespace(last_trace={
         "lifecycle": {"state": "active", "transition": False, "confidence": .9,

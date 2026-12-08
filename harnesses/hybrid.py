@@ -2030,6 +2030,7 @@ class HybridHarness:
         # trial after the one-shot recommendation has been consumed.
         self._tactical_trial_provenance: dict[str, dict[str, Any]] = {}
         self._tactical_dispatches_by_execution: dict[str, dict[str, Any]] = {}
+        self._tactical_input_history: list[dict[str, Any]] = []
         self._tactical_outcome_stats: dict[str, dict[str, float]] = {}
         self._tactical_last_cpu_choice: str | None = None
         self._tactical_last_changed_decision = False
@@ -2076,6 +2077,7 @@ class HybridHarness:
         self._mechanics_entity_seen: set[tuple[str, str]] = set()
         self._reward_discovery_last_request_s = 0.0
         self._reward_discovery_attempts = 0
+        self._last_indicator_discovery_eligibility_signature = None
         self._entity_discovery_last_request_s = 0.0
         self._entity_discovery_attempts = 0
         self._last_lifecycle_request_s = 0.0
@@ -2212,9 +2214,9 @@ class HybridHarness:
         self._task: asyncio.Task | None = None
         self._task_request_id: str | None = None
         self._task_request_type: str | None = None
-        self._discrete_objective_pause_request_id: str | None = None
-        self._discrete_objective_pause_started_s: float | None = None
+        self._objective_discovery_phase_started_s: float | None = None
         self._discrete_objective_next_action_s: float | None = None
+        self._discrete_objective_pending_observation_id: str | None = None
         self._proposal: StrategicProposal | None = None
         self._screenshot_lease_owners: dict[str, str] = {}
         self._last_minimal_coaching: dict[str, Any] | None = None
@@ -2904,6 +2906,63 @@ class HybridHarness:
         self._last_capability_route_reason = "ordinary_gameplay_coaching"
         return "minimal_coaching"
 
+    def _emit_indicator_discovery_eligibility(self, observation: HarnessObservation,
+                                              selected_request_type: str | None) -> None:
+        """Record why discovery was selected or blocked, without exposing evaluator state."""
+        if self.objective_reward_mode == "disabled":
+            return
+        now = time.monotonic()
+        engine = self.objective_reward_engine
+        has_objective = bool(self.strategic_state.get("objective_model"))
+        healthy = any(int(row.get("valid_count", 0)) > 0 or
+            row.get("last_successful_at") is not None
+            for row in engine.extraction_health.values())
+        discovery_needed = not engine.indicators or not healthy or bool(engine.rediscovery_diagnostics())
+        attempts_limit = 5
+        retry_delay = (min(90.0, 30.0 * (2 ** self._reward_discovery_attempts))
+            if self._reward_discovery_attempts else 0.0)
+        cooldown_ready = now - self._reward_discovery_last_request_s >= retry_delay
+        blockers = []
+        if not has_objective:
+            blockers.append("objective_model_unavailable")
+        elif not discovery_needed:
+            blockers.append("registered_indicators_healthy")
+        elif self._reward_discovery_attempts >= attempts_limit:
+            blockers.append("discovery_attempt_limit_reached")
+        elif not cooldown_ready:
+            blockers.append("discovery_retry_cooldown")
+        elif self._reward_discovery_attempts > 0 and self._strategic_requests_since_coaching >= 2:
+            blockers.append("strategic_request_priority_limit")
+        elif selected_request_type != "indicator_discovery":
+            blockers.append("another_strategic_request_selected")
+        status = {
+            "stage": "discovery_eligibility",
+            "observation_id": observation.observation_id,
+            "objective_model_available": has_objective,
+            "registered_indicator_count": len(engine.indicators),
+            "healthy_indicator_count": sum(int(row.get("valid_count", 0)) > 0 or
+                row.get("last_successful_at") is not None
+                for row in engine.extraction_health.values()),
+            "discovery_needed": discovery_needed,
+            "attempts": self._reward_discovery_attempts,
+            "attempt_limit": attempts_limit,
+            "retry_cooldown_ready": cooldown_ready,
+            "selected_request_type": selected_request_type,
+            "eligible_and_selected": not blockers,
+            "stop_reasons": blockers,
+        }
+        signature = json.dumps({key: value for key, value in status.items()
+            if key != "observation_id"}, sort_keys=True, default=str)
+        if signature == getattr(self, "_last_indicator_discovery_eligibility_signature", None):
+            return
+        self._last_indicator_discovery_eligibility_signature = signature
+        self.metrics.setdefault("indicator_discovery_eligibility", []).append(status)
+        writer = getattr(self, "trace_writer", None)
+        if writer is not None:
+            writer.emit("reward.indicator_discovery_eligibility", status,
+                elapsed_s=observation.t,
+                correlations={"observation_id": observation.observation_id})
+
     def _refresh_strategic_request_eligibility(self,
             observation: HarnessObservation) -> None:
         """Age eligible V8.1c requests while the single inference slot is busy."""
@@ -3323,6 +3382,7 @@ class HybridHarness:
         await self.tactical_worker.finish_episode()
         self.tactical_worker.reset_episode()
         self._tactical_dispatches_by_execution.clear()
+        self._tactical_input_history.clear()
         self._tactical_trial_provenance.clear()
         self._tactical_outcome_stats.clear()
         self._tactical_recommendations_seen = 0
@@ -3335,6 +3395,7 @@ class HybridHarness:
         self._episode_id = None
         self._game = context.game
         self._closed = False
+        self._last_indicator_discovery_eligibility_signature = None
         self.lifecycle_manager.reset()
         self.rejection_feedback = RejectionFeedback(enabled=self.action_rejection_enabled)
         self.visual_knowledge.clear()
@@ -3366,6 +3427,9 @@ class HybridHarness:
         self._task = None
         self._task_request_id = None
         self._task_request_type = None
+        self._objective_discovery_phase_started_s = None
+        self._discrete_objective_next_action_s = None
+        self._discrete_objective_pending_observation_id = None
         self.metrics = self._new_metrics()
         if self.spatial_worker is not None:
             self.spatial_worker.reset()
@@ -3504,37 +3568,103 @@ class HybridHarness:
         return self.explorer._decision_index
 
     def _initial_objective_pending_for_discrete_controls(self) -> bool:
-        if (self._task is None or self._task.done() or
-                self._task_request_type != "objective_understanding"):
+        if self._objective_discovery_phase_started_s is None:
+            return False
+        objective_model = (getattr(self, "strategic_state", {}) or {}).get("objective_model")
+        if (isinstance(objective_model, dict) and
+                isinstance(objective_model.get("primary"), dict) and
+                str(objective_model["primary"].get("text") or "").strip()):
             return False
         controls = getattr(getattr(self._game, "player", None), "controls", None)
         semantics = getattr(controls, "input_semantics", {}) or {}
         return bool(semantics) and all(kind == "discrete" for kind in semantics.values())
 
     def _should_pause_initial_objective_discrete_input(self) -> bool:
-        """Briefly protect costly discrete controls, then keep exploring at low rate."""
+        """Pause until startup grace or the next dispatch-anchored fallback slot."""
         if not self._initial_objective_pending_for_discrete_controls():
-            self._discrete_objective_pause_request_id = None
-            self._discrete_objective_pause_started_s = None
+            self._objective_discovery_phase_started_s = None
             self._discrete_objective_next_action_s = None
+            self._discrete_objective_pending_observation_id = None
             return False
-        request_id = self._task_request_id or "initial-objective"
+        if self._discrete_objective_pending_observation_id is not None:
+            return True
         now = time.monotonic()
-        if self._discrete_objective_pause_request_id != request_id:
-            self._discrete_objective_pause_request_id = request_id
-            self._discrete_objective_pause_started_s = now
-            self._discrete_objective_next_action_s = now + 2.0
-            return True
         next_action_s = self._discrete_objective_next_action_s
-        if next_action_s is not None and now < next_action_s:
-            return True
-        # A single discrete move can consume a scarce resource. Keep a bounded
-        # two-second cadence while slow objective reasoning remains in flight.
-        self._discrete_objective_next_action_s = now + 2.0
-        return False
+        if next_action_s is None:
+            phase_started = self._objective_discovery_phase_started_s
+            next_action_s = (float(phase_started) if phase_started is not None else now) + 2.0
+            self._discrete_objective_next_action_s = next_action_s
+        return now < next_action_s
+
+    def _gate_initial_objective_discrete_fallback(self, plan: ActionPlan,
+            observation: HarnessObservation, *, controller_owned: bool
+            ) -> tuple[ActionPlan, bool]:
+        """Gate eligible CPU fallback plans, allowing one physical discrete input."""
+        # Ownership and action availability must be resolved before consulting
+        # or mutating the objective-discovery cadence.
+        if controller_owned or not plan.actions:
+            return plan, False
+        if not self._initial_objective_pending_for_discrete_controls():
+            return plan, False
+        controls = getattr(getattr(self._game, "player", None), "controls", None)
+        semantics = getattr(controls, "input_semantics", {}) or {}
+        first = plan.actions[0]
+        kind = str(first.get("action") or "") if isinstance(first, dict) else ""
+        if kind not in {"press_key", "key_down", "press_keys", "set_keys", "hold_keys", "tap"}:
+            return plan, False
+        raw_keys = first.get("keys", ()) if kind in {
+            "press_keys", "set_keys", "hold_keys"} else (first.get("key"),)
+        keys = (raw_keys,) if isinstance(raw_keys, str) else tuple(raw_keys or ())
+        keys = tuple(str(key) for key in keys if key)
+        if not keys or any(semantics.get(key) != "discrete" for key in keys):
+            return plan, False
+        if self._should_pause_initial_objective_discrete_input():
+            return ActionPlan.empty(), False
+        self._discrete_objective_pending_observation_id = observation.observation_id
+        return ActionPlan(list(plan.actions[:1])), True
+
+    def _confirm_discrete_objective_fallback_dispatch(self,
+            observation: HarnessObservation) -> None:
+        pending_observation_id = self._discrete_objective_pending_observation_id
+        if pending_observation_id is None:
+            return
+        self._discrete_objective_pending_observation_id = None
+        outcome = observation.action_outcome
+        if outcome is None or not outcome.completed:
+            return
+        confirmed = next((event for event in outcome.input_events
+            if event.get("source_observation_id") == pending_observation_id and
+            str(event.get("event") or "").casefold() in {"keydown", "key_down"}), None)
+        if confirmed is None:
+            return
+        try:
+            dispatched_at = float(confirmed.get("input_dispatch_monotonic_s"))
+        except (TypeError, ValueError, OverflowError):
+            dispatched_at = time.monotonic()
+        if not math.isfinite(dispatched_at):
+            dispatched_at = time.monotonic()
+        self._discrete_objective_next_action_s = dispatched_at + 2.0
+        self.metrics.setdefault("objective_discrete_fallback_dispatches", 0)
+        self.metrics["objective_discrete_fallback_dispatches"] += 1
+        writer = getattr(self, "trace_writer", None)
+        if writer is not None:
+            payload = {"source_observation_id": pending_observation_id,
+                "observation_id": observation.observation_id,
+                "execution_id": confirmed.get("execution_id"),
+                "dispatch_id": confirmed.get("physical_dispatch_id") or confirmed.get("event_id"),
+                "dispatched_at_monotonic_s": dispatched_at,
+                "next_action_at_monotonic_s": self._discrete_objective_next_action_s,
+                "state": "effective_input_confirmed"}
+            writer.emit("strategy.discrete_input_fallback", payload,
+                elapsed_s=observation.t,
+                correlations={key: payload[key] for key in (
+                    "source_observation_id", "observation_id", "execution_id", "dispatch_id")
+                    if payload.get(key)}, critical=True)
 
     async def decide(self, observation: HarnessObservation) -> ControllerProposal:
         decision_started = time.monotonic()
+        self._confirm_discrete_objective_fallback_dispatch(observation)
+        self._record_tactical_dispatches(observation)
         self._submit_visual_observation(observation)
         self._tactical_event_game_time_s = observation.t
         if self._closed:
@@ -3950,6 +4080,59 @@ class HybridHarness:
                             not event.attributed_trial_ids):
                         self._emit_v81_event("objective_unexplained_change", observation,
                             scene_id, (event.evidence, f"indicator={event.indicator_id}"))
+            writer = getattr(self, "trace_writer", None)
+            current_indicators = list(self.objective_reward_engine.indicators.values())
+            if writer is not None and self.objective_reward_mode != "disabled":
+                reward_records = [item for item in self.metrics.get("objective_reward_events", [])
+                    if item.get("source_observation_id") == observation.observation_id]
+                skip_records = list(self.objective_reward_engine.last_skips[:12])
+                measurement_records = [asdict(item) for item in
+                    self.objective_reward_engine.last_measurements
+                    if item.observation_id == observation.observation_id][:12]
+                if current_indicators or reward_records or skip_records or measurement_records:
+                    if not current_indicators:
+                        stop_stage = "indicator_discovery_or_registration"
+                    elif skip_records or not any(row.get("valid") for row in measurement_records):
+                        stop_stage = "measurement_applicability_or_extraction"
+                    elif not reward_records:
+                        stop_stage = "objective_change_confirmation"
+                    elif not any(row.get("attributed_execution_ids") or
+                                 row.get("attributed_trial_ids") for row in reward_records):
+                        stop_stage = "action_trial_or_execution_attribution"
+                    elif not any(row.get("applied_to_learning") for row in reward_records):
+                        stop_stage = "learning_eligibility_or_application"
+                    else:
+                        stop_stage = "complete"
+                    pipeline = {
+                        "observation_id": observation.observation_id,
+                        "scene_id": scene_id,
+                        "lifecycle_state": lifecycle_state,
+                        "objective_ids": sorted(objective_ids),
+                        "visible_anchors": sorted(anchors)[:12],
+                        "discovery_request_ids": sorted(set(
+                            self._indicator_discovery_request_by_id.values()))[:8],
+                        "indicator_definitions_registered": len(current_indicators),
+                        "measurement_count": len(measurement_records),
+                        "valid_measurement_count": sum(row.get("valid") is True
+                            for row in measurement_records),
+                        "measurements": [{key: row.get(key) for key in (
+                            "indicator_id", "observation_id", "valid", "reason", "confidence",
+                            "lifecycle_state", "visible_anchors", "capture_timestamp_uncertain")}
+                            for row in measurement_records],
+                        "measurement_skips": skip_records,
+                        "rewards": [{key: row.get(key) for key in (
+                            "reward_event_id", "indicator_id", "classification", "reward",
+                            "attributed_execution_ids", "attributed_trial_ids",
+                            "attributed_dispatch_ids", "attribution_confidence",
+                            "learning_eligible", "applied_to_learning")}
+                            for row in reward_records[:12]],
+                        "stop_stage": stop_stage,
+                        "stop_reasons": sorted({str(row.get("reason") or "unknown")
+                            for row in skip_records})[:12],
+                    }
+                    writer.emit("reward.pipeline", pipeline, elapsed_s=observation.t,
+                        correlations={"observation_id": observation.observation_id},
+                        critical=bool(reward_records))
             # Program predicates also run when reward extraction is disabled;
             # lifecycle/entity conditions remain useful in that configuration.
             self._evaluate_active_programs(observation, scene_id)
@@ -4383,7 +4566,8 @@ class HybridHarness:
                         "frame_id": str(source_recognition.get("source_frame_id") or ""),
                         "episode_id": str(source_recognition.get("source_episode_id") or "")},
                     critical=True)
-        if lifecycle_decision.transition or positive_gameplay or visual_matches:
+        if (lifecycle_decision.transition or positive_gameplay or visual_matches or
+                lifecycle_decision.state != "active"):
             lifecycle_event = {"phase": "lifecycle_evaluated",
                 "observation_id": observation.observation_id,
                 "source_episode_id": observation.episode_id,
@@ -4395,6 +4579,8 @@ class HybridHarness:
                 "scene_id": current_scene_id, "previous_state": lifecycle_state_before,
                 "state": lifecycle_decision.state, "transition": lifecycle_decision.transition,
                 "positive_gameplay_evidence": positive_gameplay,
+                "confirmation_gates": copy.deepcopy(
+                    lifecycle_decision.confirmation_gates or {}),
                 "visual_signature_ids": [match.get("signature_id") for match in visual_matches],
                 "evidence": list(lifecycle_decision.evidence),
                 "action": lifecycle_decision.action,
@@ -5103,38 +5289,38 @@ class HybridHarness:
                     elapsed_s=observation.t,
                     correlations={"observation_id": observation.observation_id})
 
-        if (not lifecycle_control and not controller_owned_at_observation and
-                generated_controller_id is None and macro_proposal is None and
-                self._should_pause_initial_objective_discrete_input()):
-            selected_plan = ActionPlan.empty()
-            immediate_used = False
-            controller_release_inputs = True
-            self.metrics.setdefault("objective_initialization_input_pauses", 0)
-            self.metrics["objective_initialization_input_pauses"] += 1
-            if writer is not None:
-                writer.emit("strategy.discrete_input_pause", {
-                    "request_id": self._task_request_id,
-                    "request_type": self._task_request_type,
-                    "observation_id": observation.observation_id,
-                    "pause_elapsed_s": (time.monotonic() -
-                        (self._discrete_objective_pause_started_s or time.monotonic())),
-                    "next_action_interval_s": 2.0,
-                    "reason": "bounded startup grace while initial objective is pending"},
-                    elapsed_s=observation.t,
-                    correlations={"request_id": self._task_request_id,
-                        "observation_id": observation.observation_id})
-        elif (self._initial_objective_pending_for_discrete_controls() and
-                not lifecycle_control and not controller_owned_at_observation and
-                generated_controller_id is None and macro_proposal is None and writer is not None):
-            writer.emit("strategy.discrete_input_fallback", {
-                "request_id": self._task_request_id,
-                "request_type": self._task_request_type,
-                "observation_id": observation.observation_id,
-                "reason": "bounded discrete action cadence while initial objective is pending",
-                "next_action_interval_s": 2.0},
-                elapsed_s=observation.t,
-                correlations={"request_id": self._task_request_id,
-                    "observation_id": observation.observation_id})
+        discrete_fallback_plan, _fallback_permitted = (
+            self._gate_initial_objective_discrete_fallback(selected_plan, observation,
+                controller_owned=bool(lifecycle_control or generated_controller_id is not None or
+                    macro_proposal is not None or immediate_used)))
+        if discrete_fallback_plan is not selected_plan:
+            if not discrete_fallback_plan.actions:
+                self.metrics.setdefault("objective_initialization_input_pauses", 0)
+                self.metrics["objective_initialization_input_pauses"] += 1
+                controller_release_inputs = True
+                if writer is not None:
+                    writer.emit("strategy.discrete_input_pause", {
+                        "request_id": self._task_request_id,
+                        "request_type": self._task_request_type,
+                        "observation_id": observation.observation_id,
+                        "next_action_interval_s": 2.0,
+                        "reason": "startup grace, dispatch cadence, or awaiting dispatch confirmation"},
+                        elapsed_s=observation.t,
+                        correlations={"request_id": self._task_request_id,
+                            "observation_id": observation.observation_id})
+            else:
+                selected_plan = discrete_fallback_plan
+                if writer is not None:
+                    writer.emit("strategy.discrete_input_fallback", {
+                        "request_id": self._task_request_id,
+                        "request_type": self._task_request_type,
+                        "observation_id": observation.observation_id,
+                        "action": selected_plan.actions[0],
+                        "state": "selected_awaiting_effective_dispatch",
+                        "next_action_interval_s": 2.0},
+                        elapsed_s=observation.t,
+                        correlations={"request_id": self._task_request_id,
+                            "observation_id": observation.observation_id})
 
         program = self.lifecycle_manager._recovery_program
         if program is not None and not program.macro and (
@@ -5505,6 +5691,84 @@ class HybridHarness:
                 ("request_id", "observation_id", "episode_id") if payload.get(key)},
             critical=event_type in {"tactical.request", "tactical.response"})
 
+    def _record_tactical_dispatches(self, observation: HarnessObservation) -> None:
+        """Retain confirmed physical actions even when visual effect assessment lags."""
+        outcome = observation.action_outcome
+        if outcome is None:
+            return
+        seen = {str(item.get("dispatch_key")) for item in self._tactical_input_history}
+        for event in outcome.input_events or ():
+            if not isinstance(event, dict):
+                continue
+            event_kind = str(event.get("event") or "").casefold()
+            if event_kind not in {"keydown", "key_down", "mousedown", "mouse_down", "mousemove", "mouse_move"}:
+                continue
+            execution_id = str(event.get("execution_id") or "")
+            action_index = event.get("action_index")
+            dispatch_key = (f"{execution_id}:{action_index}" if execution_id and
+                action_index is not None else str(event.get("physical_dispatch_id") or
+                    event.get("event_id") or f"{execution_id}:{event_kind}:{event.get('key')}"))
+            if dispatch_key in seen:
+                continue
+            action = event.get("action")
+            if not isinstance(action, dict):
+                if event_kind in {"keydown", "key_down"} and event.get("key"):
+                    action = {"action": "press_key", "key": event["key"]}
+                elif event_kind in {"mousedown", "mouse_down"}:
+                    action = {"action": "click", "x": event.get("x"), "y": event.get("y")}
+                else:
+                    continue
+            self._tactical_input_history.append({
+                "dispatch_key": dispatch_key,
+                "execution_id": execution_id or None,
+                "candidate_id": event.get("candidate_id"),
+                "action": dict(action),
+                "dispatched_at_monotonic_s": event.get("input_dispatch_monotonic_s"),
+            })
+            seen.add(dispatch_key)
+        self._tactical_input_history = self._tactical_input_history[-64:]
+
+    def _recent_tactical_action_context(self) -> tuple[str, ...]:
+        """Return measured outcomes plus recent confirmed dispatches with unknown effects labeled."""
+        from harnesses.tactical import describe_action
+        recent: list[str] = []
+        represented_executions: set[str] = set()
+        for effect in (self.last_trace.get("action_effects") or ())[-5:]:
+            if not isinstance(effect, dict):
+                continue
+            actions = effect.get("actions") or ()
+            name = ", ".join(describe_action(action) for action in actions
+                             if isinstance(action, dict)) or "action"
+            outcome = str(effect.get("objective_progress") or effect.get("assessment") or
+                          effect.get("program_reason") or "uncertain")
+            if effect.get("errors"):
+                outcome = "failed: " + "; ".join(map(str, effect["errors"][:2]))
+            elif effect.get("completed") is False:
+                outcome = "not completed: " + outcome
+            recent.append(f"{name} -> {outcome[:70]}")
+            if effect.get("execution_id"):
+                represented_executions.add(str(effect["execution_id"]))
+        dispatch_context: list[str] = []
+        for dispatch in reversed(self._tactical_input_history):
+            execution_id = str(dispatch.get("execution_id") or "")
+            if execution_id and execution_id in represented_executions:
+                continue
+            action = dispatch.get("action")
+            if not isinstance(action, dict):
+                continue
+            candidate = str(dispatch.get("candidate_id") or "")
+            suffix = (f"; candidate {candidate}" if candidate else "")
+            if execution_id:
+                suffix += f"; execution {execution_id}"
+            dispatch_context.append(
+                f"executed {describe_action(action)} -> effect not yet assessed{suffix}")
+            if execution_id:
+                represented_executions.add(execution_id)
+            if len(recent) + len(dispatch_context) >= 5:
+                break
+        recent.extend(reversed(dispatch_context))
+        return tuple(recent[-5:])
+
     def _submit_tactical_request(self, observation: HarnessObservation,
                                   cpu: ControllerProposal, scene_id: str,
                                   cpu_preferred_candidate_id: str | None = None) -> None:
@@ -5611,19 +5875,7 @@ class HybridHarness:
         obstacles = tuple(relative_text(item) for item in tracks
             if any(word in str(item.get("semantic_role", "")).casefold()
                    for word in ("obstacle", "wall", "blocked")))[:2]
-        recent = []
-        for effect in (self.last_trace.get("action_effects") or ())[-5:]:
-            if isinstance(effect, dict):
-                actions = effect.get("actions") or ()
-                name = ", ".join(describe_action(action) for action in actions
-                                 if isinstance(action, dict)) or "action"
-                outcome = str(effect.get("objective_progress") or effect.get("assessment") or
-                              effect.get("program_reason") or "uncertain")
-                if effect.get("errors"):
-                    outcome = "failed: " + "; ".join(map(str, effect["errors"][:2]))
-                elif effect.get("completed") is False:
-                    outcome = "not completed: " + outcome
-                recent.append(f"{name} -> {outcome[:70]}")
+        recent = self._recent_tactical_action_context()
         candidates = list(self.explorer.action_candidates())
         by_id = {str(item["id"]): dict(item["action"]) for item in candidates}
         ordered: list[str] = []
@@ -5703,7 +5955,30 @@ class HybridHarness:
                 # coordinates in the candidate pool; convert a validation copy
                 # once at the executor boundary in AdaptiveExplorer.decide().
                 action["coordinate_space"] = "normalized"
-            semantic = "action:" + hashlib.sha256(json.dumps(action, sort_keys=True).encode()).hexdigest()[:20]
+            # Structured tactical output may contain a free-form action even
+            # though inference only saw a bounded candidate snapshot.  Do not
+            # let this branch manufacture an executable action (for example an
+            # ungrounded mouse_move at 0,0). Resolve it to an action that was
+            # actually offered for this observation and retain that candidate's
+            # execution parameters and identity.
+            try:
+                proposal_for_match = self._canonical_tactical_action(action, viewport)
+            except (ValueError, TypeError, KeyError) as exc:
+                return None, None, f"action_validation_failed:{type(exc).__name__}:{str(exc)[:120]}"
+            for candidate_id, candidate_action in current.items():
+                try:
+                    candidate_for_match = self._canonical_tactical_action(candidate_action, viewport)
+                except (ValueError, TypeError, KeyError):
+                    continue
+                proposed_duration = proposal_for_match.get("duration")
+                candidate_duration = candidate_for_match.get("duration")
+                if proposed_duration is None:
+                    proposal_for_match.pop("duration", None)
+                    candidate_for_match.pop("duration", None)
+                if (proposal_for_match == candidate_for_match and
+                        (proposed_duration is None or proposed_duration == candidate_duration)):
+                    return candidate_id, dict(current[candidate_id]), None
+            return None, None, "action_not_in_current_candidate_set"
         elif recommendation.kind == "entity":
             ident = str(recommendation.entity_id or "")
             track = next((item for item in tracks if str(item.get("track_id")) == ident and
@@ -5805,6 +6080,25 @@ class HybridHarness:
             return None, None, str(getattr(self.explorer, "last_candidate_registration_error",
                 "candidate_registration_failed"))
         return candidate_id, validated, None
+
+    def _canonical_tactical_action(self, action: Mapping[str, Any],
+                                   viewport: tuple[int, int]) -> dict[str, Any]:
+        """Normalize an action to comparable executor semantics for candidate matching."""
+        candidate = dict(action)
+        coordinate_space = candidate.pop("coordinate_space", None)
+        if coordinate_space == "normalized":
+            for name in ("x", "x1", "x2", "from_x"):
+                if name in candidate:
+                    candidate[name] = min(viewport[0] - 1, max(0.0,
+                        float(candidate[name]) * viewport[0]))
+            for name in ("y", "y1", "y2", "from_y"):
+                if name in candidate:
+                    candidate[name] = min(viewport[1] - 1, max(0.0,
+                        float(candidate[name]) * viewport[1]))
+        return dict(validate_competition_actions([candidate],
+            allowed_keys=self.explorer._allowed_keys,
+            allow_clicks=self.explorer._allow_mouse, viewport=viewport,
+            max_actions=1).actions[0])
 
     def _tactical_direction_action(self, direction: str) -> dict[str, Any] | None:
         options = {"left": ("ArrowLeft", "a"), "right": ("ArrowRight", "d"),
@@ -9066,6 +9360,10 @@ class HybridHarness:
                 isinstance(invalidations, (list, tuple)) and
                 "objective_model" in invalidations and update.get("objective_model") is None):
             self.strategic_state["objective_model"] = next_model
+            if self._objective_discovery_phase_started_s is not None:
+                self._objective_discovery_phase_started_s = None
+                self._discrete_objective_next_action_s = None
+                self._discrete_objective_pending_observation_id = None
         if update.get("initial_approach"):
             self.strategic_state["initial_approach"] = {
                 "text": str(update["initial_approach"])[:240],
@@ -9499,6 +9797,7 @@ class HybridHarness:
         candidates = self.explorer.action_candidates()
         if self.response_mode in V81_MINIMAL_MODES:
             request_type = self._select_v81c_request_type(observation)
+            self._emit_indicator_discovery_eligibility(observation, request_type)
             self._schedule_minimal(observation, candidates, request_type)
             return
         if self.response_mode in {"v6-structured", "compact-structured", *V7_RESPONSE_MODES}:
@@ -9859,6 +10158,11 @@ class HybridHarness:
         if request_type == "objective_understanding":
             self._objective_init_last_request_s = time.monotonic()
             self._objective_init_attempts += 1
+            if (self._objective_discovery_phase_started_s is None and
+                    not (self.strategic_state.get("objective_model") or {}).get("primary")):
+                self._objective_discovery_phase_started_s = self._objective_init_last_request_s
+                self._discrete_objective_next_action_s = (
+                    self._objective_discovery_phase_started_s + 2.0)
             init_metrics = self.metrics.setdefault("objective_initialization", {})
             if init_metrics.get("objective_request_scheduled_at_monotonic_s") is None:
                 init_metrics["objective_request_scheduled_at_monotonic_s"] = (

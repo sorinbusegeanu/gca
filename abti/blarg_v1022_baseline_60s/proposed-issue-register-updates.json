@@ -1,0 +1,124 @@
+{
+  "benchmark": "blarg_v1022_baseline_60s",
+  "issues": [
+    {
+      "issue_id": "V889-02",
+      "title": "Lifecycle remains uncertain during active gameplay",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "Lifecycle was uncertain for 58.2 of 59.4 seconds (98%); no input-grounded player identity was confirmed across 295 spatial updates despite 289 physical inputs. S-02 says identity accuracy needs annotated fixtures, so the trace establishes missing confirmation, not inaccurate perception.",
+      "source": "E-01, S-02, and per-game lifecycle metrics in the supplied V10.2.2 evidence.",
+      "root_cause": "The existing lifecycle and spatial capabilities did not establish sufficiently reliable active-play or player-identity evidence in this episode; the evidence does not identify a specific implementation fault.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Why did the active game remain uncertain after repeated physical inputs, and which public visual cues can reliably confirm player identity and active play?",
+      "functions": [
+        "F2",
+        "F3",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Lifecycle was uncertain for 58.2 of 59.4 seconds (98%); no input-grounded player identity was confirmed across 295 spatial updates despite 289 physical inputs. S-02 says identity accuracy needs annotated fixtures, so the trace establishes missing confirmation, not inaccurate perception.",
+      "classification_source": "E-01, S-02, and per-game lifecycle metrics in the supplied V10.2.2 evidence.",
+      "classification_root_cause": "The existing lifecycle and spatial capabilities did not establish sufficiently reliable active-play or player-identity evidence in this episode; the evidence does not identify a specific implementation fault.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization is slow",
+      "category": "OPTIMIZATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "E-05 records a 10.28-second objective request delay, 33.12 seconds to validated objective, and 33.12 seconds to actionable guidance, exceeding the recorded 2/15/20-second targets. The objective was initialized within the episode; the trace shows latency, not a correctness failure.",
+      "source": "E-05 in the supplied V10.2.2 evidence; prior issue-register entry V887-04.",
+      "root_cause": "Strategic initialization and validation took longer than the recorded targets; the supplied evidence does not isolate which stage dominated.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which initialization stage accounts for most of the delay, and can it be reduced without displacing urgent gameplay work?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7",
+        "V12"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-05 records a 10.28-second objective request delay, 33.12 seconds to validated objective, and 33.12 seconds to actionable guidance, exceeding the recorded 2/15/20-second targets. The objective was initialized within the episode; the trace shows latency, not a correctness failure.",
+      "classification_source": "E-05 in the supplied V10.2.2 evidence; prior issue-register entry V887-04.",
+      "classification_root_cause": "Strategic initialization and validation took longer than the recorded targets; the supplied evidence does not isolate which stage dominated.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations rarely change decisions and have no attributed outcomes",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "T-05 records 200 recommendations, 9 changed CPU decisions, and zero attributed outcomes. The supplied windows include tactical proposals that were not selected and one that changed the CPU choice, but do not provide a linked outcome demonstrating benefit or harm. This is not evidence that the tactical model itself made incorrect recommendations.",
+      "source": "T-05 and supplied component decision windows; prior issue-register entry V889-05.",
+      "root_cause": "The run demonstrates limited decision influence and lacks outcome attribution; it does not establish whether recommendations were poor, arbitration was too restrictive, or useful outcomes were simply unobserved.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For fresh recommendations that change selection, what action is physically executed and what linked visual or objective outcome follows?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9",
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 records 200 recommendations, 9 changed CPU decisions, and zero attributed outcomes. The supplied windows include tactical proposals that were not selected and one that changed the CPU choice, but do not provide a linked outcome demonstrating benefit or harm. This is not evidence that the tactical model itself made incorrect recommendations.",
+      "classification_source": "T-05 and supplied component decision windows; prior issue-register entry V889-05.",
+      "classification_root_cause": "The run demonstrates limited decision influence and lacks outcome attribution; it does not establish whether recommendations were poor, arbitration was too restrictive, or useful outcomes were simply unobserved.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V887-03",
+      "title": "Strategic guidance effectiveness remains unverified",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "E-06 reports 27 applicable guidance events and zero followed by attributed objective progress, while V82-02 through V82-10 have insufficient evidence and no objective reward events were recorded. The analysis explicitly treats these as temporal associations, not causal findings.",
+      "source": "E-06 and V82-02–V82-10 in the supplied V10.2.2 evidence; prior issue-register entry V887-03.",
+      "root_cause": "No valid objective measurements or attributed reward events support a judgment about guidance effectiveness in this run.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can a future run produce valid objective measurements and dispatch-linked rewards that distinguish ineffective guidance from missing measurement coverage?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7",
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 reports 27 applicable guidance events and zero followed by attributed objective progress, while V82-02 through V82-10 have insufficient evidence and no objective reward events were recorded. The analysis explicitly treats these as temporal associations, not causal findings.",
+      "classification_source": "E-06 and V82-02–V82-10 in the supplied V10.2.2 evidence; prior issue-register entry V887-03.",
+      "classification_root_cause": "No valid objective measurements or attributed reward events support a judgment about guidance effectiveness in this run.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

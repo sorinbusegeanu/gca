@@ -39,7 +39,8 @@ _OVERLAY = re.compile(r"\b(pause|paused|resume|continue|settings|confirm|cancel|
 _LOADING = re.compile(r"\b(loading|please wait|connecting|starting|preparing)\b", re.I)
 _ACTIVE_HUD = re.compile(r"\b(?:score|health|lives?|battery|energy|floor|level)\s*[:#]?\s*\d+", re.I)
 _REJECTION = re.compile(r"\b(can't|cannot|invalid|not allowed|can't use|cannot use|blocked|no space|can't dig|cannot dig|failed interaction)\b", re.I)
-_PRESS_KEY = re.compile(r"\bpress\s+(space(?:bar)?|enter|return|escape|esc|[a-z])\b", re.I)
+_PRESS_KEY = re.compile(
+    r"\bpress\s+['\"`]?(space(?:bar)?|enter|return|escape|esc|[a-z])['\"`]?(?=\s|$)", re.I)
 _KEY_START = re.compile(
     r"\bpress\s+(any\s+key|space(?:bar)?|enter|return|escape|esc|[a-z])"
     r"\s+to\s+(?:start|begin|play)\b", re.I)
@@ -71,6 +72,7 @@ class LifecycleDecision:
     # short-lived source state without overriding the current state selected
     # from newer evidence.
     source_recognition: dict[str, Any] | None = None
+    confirmation_gates: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -460,9 +462,20 @@ def _ocr_image(path: Any, executable: str) -> str:
         Image.Resampling.LANCZOS)).enhance(3.0)
     center_buffer = BytesIO()
     center.save(center_buffer, format="PNG", optimize=False)
+    # Pixel-font games often place success, failure, or restart messages over
+    # the lower playfield. The full-frame sparse scan loses these small glyphs,
+    # while the centered crop misses messages aligned to the left edge. Scan a
+    # broad lower overlay band with nearest-neighbor enlargement and a binary
+    # threshold so the original pixel glyphs remain legible to OCR.
+    banner = source.crop((0, round(height * .55), width, round(height * .82)))
+    banner = banner.resize((max(1, banner.width * 3), max(1, banner.height * 3)),
+        Image.Resampling.NEAREST)
+    banner = ImageOps.grayscale(banner).point(lambda value: 255 if value > 155 else 0)
+    banner_buffer = BytesIO()
+    banner.save(banner_buffer, format="PNG", optimize=False)
     fast_hud_text = ""
     full_frame_scan_complete = False
-    hud_result = full_result = center_result = None
+    hud_result = full_result = center_result = banner_result = None
     def run_ocr(payload: bytes, psm: str, timeout: float):
         try:
             return subprocess.run([executable, "stdin", "stdout", "--psm", psm],
@@ -470,10 +483,11 @@ def _ocr_image(path: Any, executable: str) -> str:
                 timeout=timeout, check=False)
         except (OSError, subprocess.TimeoutExpired):
             return None
-    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="lifecycle-ocr") as pool:
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="lifecycle-ocr") as pool:
         hud_future = pool.submit(run_ocr, hud_buffer.getvalue(), "6", .75)
         full_future = pool.submit(run_ocr, full_buffer.getvalue(), "11", 1.5)
         center_future = pool.submit(run_ocr, center_buffer.getvalue(), "6", .8)
+        banner_future = pool.submit(run_ocr, banner_buffer.getvalue(), "6", .8)
         try:
             hud_result = hud_future.result(timeout=1.0)
         except FutureTimeout:
@@ -484,6 +498,10 @@ def _ocr_image(path: Any, executable: str) -> str:
             pass
         try:
             center_result = center_future.result(timeout=.9)
+        except FutureTimeout:
+            pass
+        try:
+            banner_result = banner_future.result(timeout=.9)
         except FutureTimeout:
             pass
     if hud_result is not None:
@@ -505,6 +523,9 @@ def _ocr_image(path: Any, executable: str) -> str:
     center_text = (center_result.stdout.decode("utf-8", errors="replace")
         if center_result is not None and isinstance(center_result.stdout, bytes) else
         center_result.stdout if center_result is not None else "")
+    banner_text = (banner_result.stdout.decode("utf-8", errors="replace")
+        if banner_result is not None and isinstance(banner_result.stdout, bytes) else
+        banner_result.stdout if banner_result is not None else "")
     # Recover compact menu labels from their source pixels. The resized sparse
     # scan often drops small pixel-font controls even when the full title is
     # readable, so inspect the central menu area independently and map its
@@ -556,7 +577,7 @@ def _ocr_image(path: Any, executable: str) -> str:
     localized_menu_text = (menu_crop_text if play_region and
                            not _PLAY_MENU.search(text) else "")
     base_text = "\n".join(item for item in
-        (fast_hud_text, text, localized_menu_text) if item)
+        (fast_hud_text, text, localized_menu_text, banner_text) if item)
     # Restrict the extra OCR pass to lifecycle cues, and use it only when the
     # existing OCR paths did not already classify the source frame. This keeps
     # noisy center-board OCR from overriding clear menu or HUD evidence.
@@ -682,6 +703,30 @@ class _OcrResult:
     play_region: tuple[float, float, float, float] | None = None
     numeric_indicator: dict[str, Any] | None = None
     full_frame_scan_complete: bool = True
+
+
+def _frame_perceptual_hash(frame: Any) -> str | None:
+    """Fingerprint a captured source frame even when CPU features are pending."""
+    try:
+        image = getattr(frame, "grayscale_image", None)
+        if callable(image):
+            image = image()
+        else:
+            rgb_image = getattr(frame, "rgb_image", None)
+            if callable(rgb_image):
+                image = rgb_image().convert("L")
+            elif isinstance(frame, (str, Path)):
+                with Image.open(frame) as opened:
+                    image = opened.convert("L")
+            else:
+                return None
+        image = image.convert("L").resize((96, 54), Image.Resampling.BILINEAR)
+        small = image.resize((8, 8), Image.Resampling.BILINEAR)
+        pixels = list(small.tobytes())
+        mean = sum(pixels) / len(pixels)
+        return f"{sum((1 << (63 - index)) for index, value in enumerate(pixels) if value >= mean):016x}"
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
 
 
 def _dispatch_events(observation) -> tuple[dict[str, Any], ...]:
@@ -810,16 +855,16 @@ class VisualLifecycleManager:
     MAX_ATTEMPTS = 3
     RETRY_BACKOFF_S = 1.0
     TRANSITION_GRACE_S = 1.0
-    OCR_MAX_AGE_S = 2.0
+    OCR_MAX_AGE_S = 3.0
     # Source-frame OCR runs asynchronously and may take several 200 ms
     # observation periods. A slightly wider window is safe because the caller
     # also requires a same-scene, same-episode frame with a near-identical
     # perceptual hash before applying a result.
-    # Tesseract's full-frame and source-glyph scans can finish about 0.8 s
-    # after capture at the official four-frame observation cadence. Results
-    # remain constrained by the two-second retention limit, frame ordering,
-    # episode/scene identity, and the source/current perceptual-hash check.
-    OCR_CURRENT_MAX_AGE_S = 1.5
+    # Full-frame OCR on dense official screenshots can take about two seconds.
+    # Allow that bounded delay while requiring ordered source frames, matching
+    # episode/scene identity, a three-second retention limit, and a close visual
+    # fingerprint before applying a delayed result.
+    OCR_CURRENT_MAX_AGE_S = 2.5
     POST_DISPATCH_GAMEPLAY_EVIDENCE_S = 8.0
     OCR_STARTUP_WINDOW_S = 5.0
     OCR_STARTUP_INTERVAL_S = 0.20
@@ -1011,7 +1056,8 @@ class VisualLifecycleManager:
                    if current_capture is not None and src.captured_at_monotonic_s is not None
                    else now - src.captured_at_monotonic_s
                    if src.captured_at_monotonic_s is not None else float("inf"))
-            current_hash = getattr(features, "perceptual_hash", None)
+            current_hash = (getattr(features, "perceptual_hash", None) or
+                            _frame_perceptual_hash(frame))
             try:
                 visual_distance = ((int(src.perceptual_hash, 16) ^ int(current_hash, 16)).bit_count() / 64.0
                                    if src.perceptual_hash and current_hash else float("inf"))
@@ -1046,7 +1092,8 @@ class VisualLifecycleManager:
                                  getattr(frame, "frame_id", None), captured,
                                  timestamp_uncertain,
                                  float(getattr(observation, "t", 0.0)), scene_id,
-                                 getattr(features, "perceptual_hash", None),
+                                 (getattr(features, "perceptual_hash", None) or
+                                  _frame_perceptual_hash(path)),
                                  getattr(observation, "episode_id", None),
                                  str(getattr(observation, "screenshot_archive_path", None) or
                                      getattr(observation, "screenshot_path", None) or "") or None)
@@ -1389,6 +1436,15 @@ class VisualLifecycleManager:
         # must satisfy the same source-frame, episode, scene, freshness and
         # post-dispatch checks.
         text_state = self.classify_text(self._text) if ocr_after_dispatch and ocr_fresh_for_current else None
+        # A terminal-state instruction in the current screenshot can authorize
+        # its named recovery key even when that key is absent from ordinary
+        # gameplay controls. This is narrowly scoped to OCR-confirmed lifecycle
+        # text and still passes through the canonical action validator.
+        visible_recovery = (_PRESS_KEY.search(self._text) if text_state in
+            {"title", "failure", "success", "overlay"} else None)
+        if visible_recovery and (_SUCCESS.search(self._text) or _FAIL.search(self._text) or
+                _START.search(self._text) or _OVERLAY.search(self._text)):
+            lifecycle.add(self._canonical(visible_recovery.group(1)))
         ranked = []
         for item in visual_matches:
             source_frame = item.get("source_frame_id")
@@ -2110,10 +2166,85 @@ class VisualLifecycleManager:
             self._ownership_timed_out = False
         escalate = (state in {"uncertain", "unknown", "recovery", "recovery_exhausted", "success"} or
                     self._ownership_timed_out or recovery_failed or (state != "active" and actionable and action is None))
+        confirmation_gates = {
+            "official_frame_order": official_frame_order,
+            "capture_timestamp_uncertain": capture_uncertain,
+            "feature_timestamp_uncertain": feature_uncertain,
+            "feature_valid": feature_valid,
+            "feature_episode_matches": feature_episode == observation.episode_id,
+            "feature_scene_matches": feature_scene == scene_id,
+            "feature_age_s": (round(float(current_capture) - float(feature_capture), 4)
+                if current_capture is not None and feature_capture is not None else None),
+            "duplicate_or_out_of_order": duplicate_or_out_of_order,
+            "confirmed_input_interval": confirmed_input_interval,
+            "activity_streak": self._gameplay_activity_streak,
+            "activity_streak_required": 2,
+            "start_frame_hash_changed": start_transition_frame,
+            "start_activity_streak": self._lifecycle_start_activity_streak,
+            "start_streak_required": 2,
+            "ocr_source_current": ocr_source_current,
+            "ocr_after_dispatch": ocr_after_dispatch,
+            "ocr_fresh_for_current": ocr_fresh_for_current,
+            "ocr_frame_age_s": (round(ocr_frame_age, 4) if math.isfinite(ocr_frame_age) else None),
+            "active_hud": active_hud,
+            "positive_gameplay_evidence": positive_gameplay_evidence,
+            "activity_confirmation": activity_confirmation,
+            "start_transition_confirmation": start_transition_confirmation,
+            "positive_capture_is_current": positive_is_current,
+            "pending_dispatch_is_future": pending_dispatch_is_future,
+            "protected_terminal_or_overlay": protected_current_state,
+            "accepted_active_confirmation": bool(state == "active" and (
+                positive_gameplay_evidence or activity_can_confirm or active_hud or
+                numeric_active_hud)),
+        }
+        gate_failures = []
+        active_hud_candidate = bool(self._text and _ACTIVE_HUD.search(self._text))
+        if active_hud_candidate and not active_hud:
+            if not ocr_source_current:
+                gate_failures.append("ocr_source_not_current_by_timestamp_or_frame_order")
+            elif not ocr_fresh_for_current:
+                gate_failures.append("ocr_source_outside_current_frame_freshness_window")
+            elif not ocr_after_dispatch:
+                gate_failures.append("ocr_source_does_not_follow_latest_dispatch")
+            if not ocr_source or not ocr_source.full_frame_scan_complete:
+                gate_failures.append("ocr_full_frame_scan_not_complete")
+            if _START.search(self._text) or _FAIL.search(self._text) or _SUCCESS.search(self._text) or _LOADING.search(self._text) or _OVERLAY.search(self._text) or _MENU_CONTEXT.search(self._text):
+                gate_failures.append("ocr_text_contains_non_gameplay_or_terminal_context")
+            if visual_blocks_active:
+                gate_failures.append("active_hud_blocked_by_terminal_or_overlay_signature")
+        if not (positive_gameplay_evidence or active_hud or numeric_active_hud or activity_can_confirm):
+            if not feature_valid:
+                gate_failures.append("feature_frame_not_fresh_valid_or_same_episode_scene")
+            if feature_uncertain:
+                gate_failures.append("feature_timestamp_uncertain_without_official_frame_order")
+            if duplicate_or_out_of_order:
+                gate_failures.append("duplicate_or_out_of_order_feature_frame")
+            if not confirmed_input_interval:
+                gate_failures.append("no_confirmed_post_dispatch_gameplay_input_interval")
+            if not activity_confirmation and not start_transition_confirmation:
+                gate_failures.append("two_frame_activity_or_title_transition_confirmation_not_reached")
+            if (self.state in {"title", "uncertain"} and self._awaiting_transition and
+                    not start_transition_confirmation):
+                if not reference_hash:
+                    gate_failures.append("pre_dispatch_title_reference_frame_missing")
+                elif not start_transition_frame:
+                    gate_failures.append("post_dispatch_frame_did_not_differ_from_title_reference")
+                elif self._lifecycle_start_activity_streak < 2:
+                    gate_failures.append("two_distinct_post_dispatch_title_transition_frames_not_confirmed")
+        if visual and normalize_lifecycle_label(visual.get("label")) == "active" and not positive_gameplay_evidence:
+            gate_failures.append("active_visual_signature_did_not_pass_state_arbitration")
+        if pending_dispatch_is_future:
+            gate_failures.append("pending_lifecycle_dispatch_occurs_after_evidence_capture")
+        if protected_current_state:
+            gate_failures.append("current_terminal_loading_or_overlay_evidence_blocks_active")
+        if not (positive_gameplay_evidence or activity_can_confirm or active_hud or numeric_active_hud):
+            gate_failures.append("no_positive_active_gameplay_evidence")
+        confirmation_gates["rejection_gates"] = gate_failures
         return LifecycleDecision(state, action, transition, recovery_failed,
             state_evidence_confidence,
             tuple(evidence), control_required=control_required, escalate=escalate,
-            source_recognition=source_recognition)
+            source_recognition=source_recognition,
+            confirmation_gates=confirmation_gates)
 
 
 class RejectionFeedback:

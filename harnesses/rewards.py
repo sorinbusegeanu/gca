@@ -949,6 +949,7 @@ class ObjectiveRewardEngine:
                 visible_anchors: set[str] | None = None) -> list[RewardEvent]:
         """Schedule current screenshot work and return only already-finished results."""
         self.last_skips = []
+        self.last_measurements = []
         if not self.enabled or not self.indicators or not (observation.visual_frame is not None or observation.screenshot_path):
             return []
         now = time.monotonic(); screenshot = str(observation.screenshot_archive_path or observation.screenshot_path or
@@ -976,7 +977,6 @@ class ObjectiveRewardEngine:
         self._last_scene_id = scene_id
         self._last_lifecycle_state = lifecycle_state
         emitted: list[RewardEvent] = []
-        self.last_measurements = []
         for key, task in list(self._pending.items()):
             if not task.done():
                 continue
@@ -1143,15 +1143,13 @@ class ObjectiveRewardEngine:
                 # Temporal proximity alone is insufficient: the indicator must
                 # declare action semantics that can explain this transition.
                 def explains(row):
-                    action = row.get("action")
-                    action_kind = action.get("action") if isinstance(action, dict) else action
-                    return (str(row.get("candidate_id")) in expected_ids or
-                            str(action_kind) in expected_kinds)
+                    return self._action_matches_expected(row, expected_ids, expected_kinds)
                 eligible = [row for row in eligible if explains(row)]
             else:
                 # Mixed/passive progression remains an observation unless a
                 # specific expected action explains the transition.
-                eligible = [row for row in eligible if str(row.get("candidate_id")) in expected_ids]
+                eligible = [row for row in eligible if self._action_matches_expected(
+                    row, expected_ids, expected_kinds)]
             if uncertain_transition_time:
                 # Keep the observed change and its provenance, but uncertain
                 # capture timing cannot support a causal execution claim.
@@ -1240,7 +1238,19 @@ class ObjectiveRewardEngine:
                     reasons[reason] = int(reasons.get(reason, 0)) + 1
                     self.last_skips.append({"indicator_id": ident,
                         "observation_id": observation.observation_id,
-                        "lifecycle_state": lifecycle_state, "reason": reason})
+                        "lifecycle_state": lifecycle_state, "reason": reason,
+                        "scene_id": scene_id,
+                        "objective_id": indicator.objective_id,
+                        "visible_anchors": sorted(visible_anchors)[:12],
+                        "required_anchors": sorted(set(
+                            indicator.applicability_conditions.get("required_anchors", ())))[:12],
+                        "alternative_anchors": sorted(set(
+                            indicator.applicability_conditions.get("any_anchors", ())))[:12],
+                        "uncertain_state_anchors": sorted(set(
+                            indicator.applicability_conditions.get("uncertain_state_anchors", ())))[:12],
+                        "screenshot_available": True,
+                        "extraction_method": indicator.extraction_method,
+                        "indicator_revision": indicator.revision})
                     continue
                 self.extraction_health[ident]["last_applicable"] = True
                 self.extraction_health[ident]["last_inapplicable_at"] = None
@@ -1342,6 +1352,26 @@ class ObjectiveRewardEngine:
                 return False
         return bool(required)
 
+    @staticmethod
+    def _action_matches_expected(row: dict[str, Any], expected_ids: set[str],
+                                 expected_kinds: set[str]) -> bool:
+        if str(row.get("candidate_id") or "") in expected_ids:
+            return True
+        action = row.get("action")
+        if not isinstance(action, dict):
+            return str(action or "") in expected_kinds
+        observed = {str(action.get("action") or "")}
+        for key in ("key", "button"):
+            if action.get(key) is not None:
+                observed.add(str(action[key]))
+        for name in ("keys", "buttons"):
+            values = action.get(name, ())
+            if isinstance(values, str):
+                values = (values,)
+            if isinstance(values, (list, tuple, set)):
+                observed.update(str(value) for value in values)
+        return bool(observed.intersection(expected_kinds))
+
     def _applicability_reason(self, indicator: ProgressIndicator, *, scene_id: str | None,
                     lifecycle_state: str | None, objective_ids: set[str] | None,
                     visible_anchors: set[str], has_screenshot: bool) -> str | None:
@@ -1368,7 +1398,14 @@ class ObjectiveRewardEngine:
         if scenes and scene_id not in scenes:
             return "scene_not_applicable"
         required = set(conditions.get("required_anchors", []))
-        if required and not self._anchor_matches(required, visible_anchors):
+        # A confirmed active lifecycle state is itself the current scene gate.
+        # Requiring OCR/signature text as a second gate made OCR-optional visual
+        # indicators impossible to measure, even when the VLM had grounded the
+        # indicator region in the current episode. Retain anchor checks while
+        # lifecycle is uncertain, where an anchor is needed to justify applying
+        # an active-only indicator at all.
+        if (required and current_state == "uncertain" and
+                not self._anchor_matches(required, visible_anchors)):
             return "required_visual_anchor_missing"
         alternatives = set(conditions.get("any_anchors", []))
         if alternatives and not any(self._anchor_matches({anchor}, visible_anchors)

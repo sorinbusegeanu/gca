@@ -11,13 +11,30 @@ import queue as queue_module
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from tools.codex_session import CodexSession
 
 ROOT = Path(__file__).resolve().parents[2]
+MAX_PARALLEL_INVESTIGATIONS = 4
+MAX_ISSUE_WINDOWS = 6
+MAX_ISSUE_WINDOW_EVENTS = 12
+MAX_PRIOR_ASSESSMENTS = 12
+MAX_INVESTIGATION_PROMPT_BYTES = 800_000
+MIN_INVESTIGATION_TIMEOUT_S = 90
 CATEGORIES = {'DEFECT', 'CAPABILITY_GAP', 'ROADMAP', 'OPTIMIZATION', 'INVESTIGATION'}
 SEVERITIES = {'critical', 'high', 'medium', 'low'}
+CLASSIFICATION_GUIDANCE = (
+    "Classify by the observed cause, not by the nearest roadmap label. DEFECT means an existing, "
+    "implemented capability behaves incorrectly, violates its contract, or regresses; recommend a "
+    "correction to the current implementation version. CAPABILITY_GAP means an existing capability "
+    "works as designed but is not sufficiently effective. ROADMAP means the necessary capability is "
+    "not implemented and is explicitly planned for a future milestone. OPTIMIZATION means an "
+    "operational capability may be improved without a verified correctness failure. INVESTIGATION "
+    "means available evidence does not yet establish the cause. Do not classify a functional defect "
+    "in an implemented component as ROADMAP merely because related improvements are planned later."
+)
 ISSUE_FIELDS = ('issue_id', 'title', 'category', 'severity', 'functions', 'affected_games',
     'evidence', 'source', 'root_cause', 'roadmap_milestone', 'target_version',
     'blocks_progression', 'needs_investigation', 'investigation_priority', 'investigation_question',
@@ -43,6 +60,39 @@ def atomic_json(path, value):
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def allocate_issue_timeouts(issues, complexity_by_id, *, available_s, max_call_s,
+                            minimum_s=MIN_INVESTIGATION_TIMEOUT_S):
+    """Give higher-severity, evidence-heavy issues more of the shared wall budget."""
+    if not issues or available_s <= 0 or max_call_s <= 0:
+        return {}
+    severity_weight = {'critical': 4.0, 'high': 3.0, 'medium': 2.0, 'low': 1.0}
+    weights = {issue['issue_id']: severity_weight.get(issue.get('severity'), 1.0) *
+        max(1.0, float(complexity_by_id.get(issue['issue_id'], 1.0))) for issue in issues}
+    largest = max(weights.values())
+    floor = min(float(minimum_s), float(available_s), float(max_call_s))
+    return {ident: min(float(max_call_s), float(available_s),
+        max(floor, float(available_s) * weight / largest))
+        for ident, weight in weights.items()}
+
+
+def run_parallel_jobs(jobs, *, max_workers=MAX_PARALLEL_INVESTIGATIONS):
+    """Yield keyed results as a bounded pool completes independent jobs."""
+    jobs = list(jobs)
+    if not jobs:
+        return
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(jobs))) as pool:
+        futures = {}
+        for job in jobs:
+            if len(job) == 2:
+                key, function = job
+                args, kwargs = (), {}
+            else:
+                key, function, args, kwargs = job
+            futures[pool.submit(function, *args, **kwargs)] = key
+        for future in as_completed(futures):
+            yield futures[future], future.result()
 
 
 def file_digest(path):
@@ -79,13 +129,16 @@ DECISION_ASSESSMENT_SCHEMA = {'type': 'object', 'additionalProperties': False,
         'confidence': {'type': 'number', 'minimum': 0, 'maximum': 1},
         'causal_status': {'type': 'string', 'enum': ['demonstrated', 'associated', 'unresolved']},
         'reason': _string(), 'evidence_references': {'type': 'array', 'items': _string()},
-        'screenshot_paths': {'type': 'array', 'items': _string()}},
+        'screenshot_paths': {'type': 'array', 'items': _string()},
+        'visual_appropriateness': {'type': 'string', 'enum': ['appropriate', 'inappropriate', 'unclear']},
+        'visual_evidence_basis': _string()},
     'required': ['game_id', 'event_id', 'observation_id', 'component', 'classification',
-        'confidence', 'causal_status', 'reason', 'evidence_references', 'screenshot_paths']}
+        'confidence', 'causal_status', 'reason', 'evidence_references', 'screenshot_paths',
+        'visual_appropriateness', 'visual_evidence_basis']}
 CLASSIFICATION_SCHEMA = {'type': 'object', 'additionalProperties': False,
     'properties': {'issues': {'type': 'array', 'items': ISSUE_SCHEMA},
         'decision_assessments': {'type': 'array', 'items': DECISION_ASSESSMENT_SCHEMA,
-            'maxItems': 16}}, 'required': ['issues', 'decision_assessments']}
+            'maxItems': 24}}, 'required': ['issues', 'decision_assessments']}
 INVESTIGATION_FIELDS = ('status', 'confirmed_evidence', 'root_cause', 'confidence', 'source',
                         'correction', 'test', 'acceptance', 'updated_classification', 'uncertainties',
                         'decision_assessments')
@@ -101,7 +154,7 @@ INVESTIGATION_SCHEMA = {'type': 'object', 'additionalProperties': False,
     'properties': {**{name: _string() for name in INVESTIGATION_FIELDS
                       if name != 'decision_assessments'},
                    'decision_assessments': {'type': 'array', 'items': DECISION_ASSESSMENT_SCHEMA,
-                       'maxItems': 12},
+                       'maxItems': 24},
                    'status': {'type': 'string', 'enum': ['complete', 'incomplete']},
                    'updated_classification': CLASSIFICATION_UPDATE_SCHEMA},
     'required': list(INVESTIGATION_FIELDS)}
@@ -202,13 +255,16 @@ def _version_in(value, versions):
     return bool(found) and all(version in versions for version in found)
 
 
-def validate_classification(value, versions):
+def validate_classification(value, versions, current_version=None):
     value.setdefault('decision_assessments', [])
     validate(value, CLASSIFICATION_SCHEMA)
     register = (ROOT/'docs/abti-issues.md').read_text(encoding='utf-8')
     for issue in value['issues']:
-        if issue['target_version'] != 'Unresolved' and issue['target_version'] not in versions:
-            raise ValueError(f"{issue['issue_id']}: target_version {issue['target_version']!r} is absent from the authoritative roadmap")
+        allowed_targets = set(versions)
+        if issue['category'] == 'DEFECT' and current_version:
+            allowed_targets.add(current_version)
+        if issue['target_version'] != 'Unresolved' and issue['target_version'] not in allowed_targets:
+            raise ValueError(f"{issue['issue_id']}: target_version {issue['target_version']!r} is absent from the authoritative roadmap and current benchmark version")
         if not _version_in(issue['roadmap_milestone'], versions):
             raise ValueError(f"{issue['issue_id']}: roadmap_milestone {issue['roadmap_milestone']!r} is unresolved or invalid")
         for candidate in issue['candidate_roadmap_associations']:
@@ -223,8 +279,8 @@ def validate_classification(value, versions):
                 raise ValueError(f"{issue['issue_id']}: registered target {registered.group(2)!r} is absent from the authoritative roadmap")
 
 
-def validate_and_consolidate_classification(value, versions):
-    validate_classification(value, versions)
+def validate_and_consolidate_classification(value, versions, current_version=None):
+    validate_classification(value, versions, current_version)
     unique = {}
     for issue in value['issues']:
         ident = issue['issue_id']
@@ -249,11 +305,14 @@ def validate_and_consolidate_classification(value, versions):
     return value
 
 
-def validate_investigation(value, versions):
+def validate_investigation(value, versions, current_version=None):
     validate(value, INVESTIGATION_SCHEMA)
     update = value['updated_classification']
-    if update['target_version'] != 'Unresolved' and update['target_version'] not in versions:
-        raise ValueError(f"updated_classification.target_version {update['target_version']!r} is absent from the authoritative roadmap")
+    allowed_targets = set(versions)
+    if update['category'] == 'DEFECT' and current_version:
+        allowed_targets.add(current_version)
+    if update['target_version'] != 'Unresolved' and update['target_version'] not in allowed_targets:
+        raise ValueError(f"updated_classification.target_version {update['target_version']!r} is absent from the authoritative roadmap and current benchmark version")
     if not _version_in(update['roadmap_milestone'], versions):
         raise ValueError(f"updated_classification.roadmap_milestone {update['roadmap_milestone']!r} is unresolved or invalid")
 
@@ -295,6 +354,38 @@ def _registered_issue_excerpt(register, issue_id):
     end = re.search(r'^##\s+', register[heading.end():], flags=re.MULTILINE)
     stop = heading.end() + end.start() if end else len(register)
     return register[heading.start():stop].strip()
+
+
+def _compact_prior_investigation(value):
+    """Bound cached narrative and assessment data before embedding it in a prompt."""
+    if not isinstance(value, dict):
+        return None
+    result = {key: str(value.get(key) or "")[:8000] for key in (
+        "status", "confirmed_evidence", "root_cause", "confidence", "source",
+        "correction", "test", "acceptance", "uncertainties")}
+    assessments = []
+    for row in (value.get("decision_assessments") or [])[-MAX_PRIOR_ASSESSMENTS:]:
+        if not isinstance(row, dict):
+            continue
+        assessments.append({key: (str(row.get(key))[:1000] if row.get(key) is not None else None)
+            for key in ("game_id", "event_id", "observation_id", "component", "classification",
+                        "confidence", "causal_status", "visual_appropriateness",
+                        "visual_evidence_basis", "reason", "evidence_references", "screenshot_paths")})
+    result["decision_assessments"] = assessments
+    classification = value.get("updated_classification")
+    if isinstance(classification, dict):
+        result["updated_classification"] = {
+            key: (str(classification.get(key) or "")[:4000]
+                if key in {"justification", "category", "severity", "functions",
+                           "roadmap_milestone", "target_version"}
+                else classification.get(key))
+            for key in ("category", "severity", "functions", "roadmap_milestone",
+                        "target_version", "blocks_progression", "justification")
+            if key in classification
+        }
+    else:
+        result["updated_classification"] = None
+    return result
 
 
 def _compact_trace_event(row):
@@ -447,11 +538,13 @@ def _issue_evidence_context(data, root, issue):
         row.get('game_id', ''), row.get('observation_id', '')))
     return {'per_game_metrics': game_rows, 'relevant_checks': checks[:20],
             'trace_events': traces[:60], 'screenshots': sorted(set(screenshots))[:20],
-            'component_decision_windows': windows[:12],
+            'component_decision_windows': [{**window,
+                'events': (window.get('events') or [])[:MAX_ISSUE_WINDOW_EVENTS]}
+                for window in windows[:MAX_ISSUE_WINDOWS]],
             'source_excerpt': source_context}
 
 
-def _classification_decision_windows(data, limit=8):
+def _classification_decision_windows(data, limit=24):
     """Compact sampled weak decisions with retained screenshots for Stage 2 review."""
     windows = []
     relevant = {'agent.decision', 'input.dispatched', 'action.execution_feedback',
@@ -460,13 +553,55 @@ def _classification_decision_windows(data, limit=8):
     for row in data.get('component_trace_windows', []):
         events = [event for event in row.get('events', []) if event.get('event_type') in relevant]
         windows.append({key: row.get(key) for key in (
-            'game_id', 'episode_id', 'classification', 'reason', 'observation_id', 'screenshot_ref',
-            'screenshot_context')}
+            'game_id', 'episode_id', 'classification', 'reason', 'observation_id', 'component',
+            'screenshot_ref', 'screenshot_context', 'action_screenshot_pair')}
             | {'events': events[:12]})
     windows.sort(key=lambda row: (not bool(row.get('screenshot_ref')),
         row.get('classification') not in {'erroneous', 'ineffective'},
         row.get('game_id', ''), row.get('observation_id', '')))
     return windows[:limit]
+
+
+def _investigate_issue_worker(*, issue, prompt, prior_result, previous_item,
+                              versions, current_version, model, reasoning, output, timeout_s):
+    """Run one independent read-only investigation and persist its result."""
+    begin = time.monotonic()
+    item = dict(previous_item)
+    try:
+        response = codex_call(prompt, INVESTIGATION_SCHEMA, model, reasoning,
+                              output/'calls'/issue['issue_id'], timeout_s)
+        validate_investigation(response, versions, current_version)
+        if response['status'] == 'complete':
+            for field in ('confirmed_evidence', 'root_cause', 'confidence', 'source',
+                          'correction', 'test', 'acceptance'):
+                if not response[field].strip():
+                    raise ValueError(f"{issue['issue_id']}: completed investigation has empty {field}")
+        response = _merge_investigation(prior_result, response)
+        file = output/'issues'/f"{issue['issue_id']}.json"
+        if prior_result and prior_result != response:
+            history_file = output/'issues'/f"{issue['issue_id']}.history.json"
+            history = load(history_file) or []
+            entry = {'fingerprint': previous_item.get('fingerprint'),
+                     'recorded_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                     'result': prior_result}
+            if entry not in history:
+                history.append(entry)
+            atomic_json(history_file, history)
+        atomic_json(file, response)
+        item.update(status=response['status'], last_attempt_status=response['status'])
+        return response, item, time.monotonic()-begin
+    except Exception as exc:
+        item.update(status='timed_out' if isinstance(exc, TimeoutError) else 'failed',
+                    error=f'{type(exc).__name__}: {exc}')
+        item['last_attempt_status'] = item['status']
+        if prior_result:
+            try:
+                validate_investigation(prior_result, versions, current_version)
+                item['retained_previous_result'] = True
+                return prior_result, item, time.monotonic()-begin
+            except ValueError:
+                pass
+        return None, item, time.monotonic()-begin
 
 
 def run(data, root, references, *, model, reasoning, output, timeout_s=180,
@@ -497,6 +632,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
         isinstance(previous.get('investigations'), dict))
     previous_classification = load(output/'classification.json')
     versions = roadmap_versions(docs_text := (ROOT/'docs/roadmap.md').read_text(encoding='utf-8'))
+    current_version = str((stable_data.get('benchmark', {}).get('config') or {}).get('benchmark_version') or '') or None
     prior_classification_stage = (previous.get('stages') or {}).get('classification', {})
     classification_docs = ('docs/roadmap.md', 'docs/design/functional-mapping.md', 'docs/abti-issues.md')
     prior_revisions = previous.get('roadmap_register_revisions') or {}
@@ -507,7 +643,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
         isinstance(previous_classification, dict))
     if previous_classification:
         try:
-            validate_classification(previous_classification, versions)
+            validate_classification(previous_classification, versions, current_version)
         except ValueError:
             previous_classification = None
             classification_reusable = False
@@ -539,7 +675,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
         manifest['stages'].get('classification', {}).get('status') == 'complete' else None)
     if classification:
         try:
-            validate_classification(classification, versions)
+            validate_classification(classification, versions, current_version)
         except ValueError:
             classification = None
     classification_freshness = 'current' if classification is not None else 'unavailable'
@@ -574,19 +710,19 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
             }
             classifier_docs = {name: docs.get(name, '')[:24000] for name in (
                 'docs/roadmap.md', 'docs/design/functional-mapping.md', 'docs/abti-issues.md')}
-            prompt = ('Classify benchmark findings using the evidence and roadmap. Reuse issue IDs in the register; '
+            prompt = (CLASSIFICATION_GUIDANCE + '\nClassify benchmark findings using the evidence and roadmap. Reuse issue IDs in the register; '
                       'consolidate duplicate causes, distinguish candidate roadmap associations from established dependencies. '
                       'Use only supplied evidence. Return all relevant unresolved and previously observed issues. '
                       'Use exact version labels from the authoritative roadmap, and use Unresolved when no version is supported. '
-                      f'Valid roadmap version labels are: {", ".join(sorted(versions))}. Benchmark profile labels such as V10.2 '
-                      'are not roadmap milestones unless explicitly listed. '
-                      'Also independently assess supplied component_decision_windows for semantic gameplay quality. screenshot_context lists the nearest retained frames and their frame offset from the decision; they are contextual evidence, not exact decision-time images. Use read-only access to inspect the referenced images and trace evidence before returning a semantic classification. Return up to 16 decision_assessments only where trace and retained screenshot evidence support a judgment. Include exact event and observation references, screenshot paths, confidence 0..1 and causal_status. Score associations alone do not establish causality; use inconclusive when frames or outcomes are unavailable. Keep these sampled LLM judgments separate from deterministic component totals. Return an empty array when evidence is insufficient. Never modify files or run gameplay.\n' + json.dumps({'evidence': compact_evidence,
+                      f'Valid roadmap milestone labels are: {", ".join(sorted(versions))}. '
+                      f'The current benchmark version is {current_version or "unavailable"}; DEFECT target_version may use that exact current version to identify a corrective patch, while roadmap_milestone must remain a roadmap milestone. '
+                      'Independently judge whether tactical recommendations and CPU actions were appropriate for the actual game state. Inspect action_screenshot_pair.pre_action and post_action images first; these images are linked to the confirmed physical execution and its outcome observation. If either is absent, use the listed missing reasons and mark visual_appropriateness=unclear. Do not infer appropriateness from acceptance, execution success, score change or outcome alone. Distinguish decision quality from whether the physical action caused a later effect. Also review strategic decisions where the evidence supports it. Return up to 24 decision_assessments, balanced across games and CPU/tactical components, only where trace and retained screenshot evidence support a judgment. Include exact event and observation references, pre/post screenshot paths, confidence 0..1, causal_status, visual_appropriateness and visual_evidence_basis. Keep sampled LLM judgments separate from deterministic component totals. Return an empty array when evidence is insufficient. Never modify files or run gameplay.\n' + json.dumps({'evidence': compact_evidence,
                       'roadmap_and_functional_map_and_issue_register': classifier_docs}, ensure_ascii=False))
             stage['context_bytes'] = len(prompt.encode('utf-8'))
             try:
                 classification = codex_call(prompt, CLASSIFICATION_SCHEMA, model, reasoning,
                     output/'calls'/'classification', min(timeout_s, total_budget_s))
-                classification = validate_and_consolidate_classification(classification, versions)
+                classification = validate_and_consolidate_classification(classification, versions, current_version)
             except ValueError as validation_error:
                 # Roadmap/schema validation is deterministic. Give the model
                 # one bounded correction attempt with the precise rejection;
@@ -595,10 +731,10 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                 atomic_json(manifest_path, manifest)
                 retry_prompt = (prompt + '\nThe previous structured result was rejected by deterministic validation: '
                     + str(validation_error) + '\nCorrect only the invalid classification fields and return the complete '
-                    'classification again. Use one of the exact valid roadmap version labels above or Unresolved.')
+                    'classification again. Use a valid roadmap milestone; DEFECT target_version may be the exact current benchmark version above, otherwise use a valid roadmap target or Unresolved.')
                 classification = codex_call(retry_prompt, CLASSIFICATION_SCHEMA, model, reasoning,
                     output/'calls'/'classification-retry-2', min(timeout_s, total_budget_s))
-                classification = validate_and_consolidate_classification(classification, versions)
+                classification = validate_and_consolidate_classification(classification, versions, current_version)
             # Keep prior findings as provenance instead of silently replacing
             # evidence when a classifier refines an existing issue.
             history_path = output/'classification-history.json'
@@ -641,6 +777,8 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
     reused_ids = set()
     new_investigation_calls = 0
     investigation_seconds = 0.0
+    pending = []
+    max_new_calls = max(0, int(max_issues))
     for issue in ranked:
         ident = issue['issue_id']
         file = output/'issues'/f'{ident}.json'
@@ -654,14 +792,14 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                   previous_item.get('status') in {'complete', 'incomplete'} else None)
         if cached and ident not in rerun:
             try:
-                validate_investigation(cached, versions)
+                validate_investigation(cached, versions, current_version)
                 results[ident] = cached
                 reused_ids.add(ident)
                 continue
             except ValueError as exc:
                 previous_item = {**previous_item, 'cache_validation_error': str(exc)}
         remaining = total_budget_s - (time.monotonic()-started)
-        if new_investigation_calls >= max_issues or remaining <= 0:
+        if len(pending) >= max_new_calls or remaining <= 30:
             prior_status = previous_item.get('status')
             history = list(previous_item.get('attempt_history') or [])
             if not history and prior_status in {'complete', 'incomplete', 'failed', 'timed_out'}:
@@ -671,7 +809,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                 'last_attempt_status': previous_item.get('last_attempt_status') or
                     (prior_status if prior_status in {'complete', 'incomplete', 'failed', 'timed_out'} else None),
                 'attempt_history': history,
-                'deferred_reason': 'issue_call_limit' if new_investigation_calls >= max_issues else 'total_time_budget',
+                'deferred_reason': 'issue_call_limit' if len(pending) >= max_new_calls else 'total_time_budget',
                 'fingerprint': issue_key}
             atomic_json(manifest_path, manifest)
             continue
@@ -682,63 +820,68 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
                 'complete', 'incomplete', 'failed', 'timed_out'}:
             item['attempt_history'].append({key: previous_item.get(key) for key in
                 ('status', 'duration_s', 'attempts', 'error', 'context_bytes')})
+        issue_context = _issue_evidence_context(stable_data, root, issue)
+        prompt = ('Investigate this one issue read-only. Inspect only directly relevant trace intervals, '
+                  'screenshots and implementation. Do not modify files or run gameplay. Resolve exactly the '
+                  'investigation_question; avoid re-summarizing unrelated benchmark statistics. Report evidence, '
+                  'root cause confidence, concrete correction and measurable acceptance. Retain useful partial '
+                  'results. From the supplied component_decision_windows, return at most 24 semantic decision_assessments only where screenshot and trace evidence supports a judgment. For CPU/tactical decisions inspect the exact pre_action and post_action images in action_screenshot_pair; report visual_appropriateness and visual_evidence_basis separately from causal outcome. If either image is absent, mark appropriateness unclear. Cite exact event IDs, observation IDs and screenshot paths from supplied artifacts. A failed result is not automatically an erroneous decision; score deltas alone are association, not causality. Use inconclusive when evidence is insufficient and state causal_status as demonstrated, associated or unresolved. Do not claim evidence you did not inspect. '
+                  f'Mark incomplete if confirmation is unavailable. Current benchmark version: {current_version or "unavailable"}. For a DEFECT, updated_classification.target_version may use that exact version for a current corrective patch; roadmap_milestone must be an authoritative roadmap label. Return updated_classification as a structured object with category, severity, functions, roadmap_milestone, target_version, blocks_progression and justification; use Unresolved when no supported association exists. A proposal never changes the persistent register.\n' + json.dumps({'issue': issue,
+                  'artifact_root': str(root), 'reference_roots': [str(p) for p in references],
+                  'prior_investigation': _compact_prior_investigation(prior_result),
+                  'register_evidence': _registered_issue_excerpt(docs.get('docs/abti-issues.md', ''), ident),
+                  'issue_evidence': issue_context}, ensure_ascii=False))
+        if len(prompt.encode('utf-8')) > MAX_INVESTIGATION_PROMPT_BYTES:
+            item.update({'status': 'deferred', 'context_bytes': len(prompt.encode('utf-8')),
+                'deferred_reason': 'context_budget'})
+            manifest['investigations'][ident] = item
+            atomic_json(manifest_path, manifest)
+            continue
+        item['context_bytes'] = len(prompt.encode('utf-8'))
         manifest['investigations'][ident] = item
+        pending.append({'issue': issue, 'ident': ident, 'file': file,
+            'previous_item': item, 'prior_result': prior_result, 'issue_key': issue_key,
+            'prompt': prompt, 'complexity': min(4.0, 1.0 +
+                __import__('math').log2(max(1, len(issue_context.get('traces', [])) +
+                    len(issue_context.get('screenshots', [])))))})
         atomic_json(manifest_path, manifest)
-        begin = time.monotonic()
-        new_investigation_calls += 1
-        try:
-            prompt = ('Investigate this one issue read-only. Inspect only directly relevant trace intervals, '
-                      'screenshots and implementation. Do not modify files or run gameplay. Resolve exactly the '
-                      'investigation_question; avoid re-summarizing unrelated benchmark statistics. Report evidence, '
-                      'root cause confidence, concrete correction and measurable acceptance. Retain useful partial '
-                      'results. From the supplied component_decision_windows, return at most 12 semantic decision_assessments only where screenshot and trace evidence supports a judgment. Cite exact event IDs, observation IDs and screenshot paths from supplied artifacts. A failed result is not automatically an erroneous decision; score deltas alone are association, not causality. Use inconclusive when evidence is insufficient and state causal_status as demonstrated, associated or unresolved. Do not claim evidence you did not inspect. '
-                      'results and mark incomplete if confirmation is unavailable. Return updated_classification as '
-                      'a structured object with category, severity, functions, roadmap_milestone, target_version, '
-                      'blocks_progression and justification; use Unresolved when the authoritative roadmap has no '
-                      'supported association. A proposal never changes the persistent register.\n' + json.dumps({'issue': issue,
-                      'artifact_root': str(root), 'reference_roots': [str(p) for p in references],
-                      'prior_investigation': prior_result,
-                      'register_evidence': _registered_issue_excerpt(docs.get('docs/abti-issues.md', ''), ident),
-                      'issue_evidence': _issue_evidence_context(stable_data, root, issue)}, ensure_ascii=False))
-            item['context_bytes'] = len(prompt.encode('utf-8'))
-            response = codex_call(prompt, INVESTIGATION_SCHEMA, model, reasoning,
-                                  output/'calls'/ident, min(timeout_s, remaining))
-            validate_investigation(response, versions)
-            if response['status'] == 'complete':
-                for field in ('confirmed_evidence', 'root_cause', 'confidence', 'source',
-                              'correction', 'test', 'acceptance'):
-                    if not response[field].strip():
-                        raise ValueError(f'{ident}: completed investigation has empty {field}')
-            response = _merge_investigation(prior_result, response)
-            if prior_result and prior_result != response:
-                history_file = output/'issues'/f'{ident}.history.json'
-                history = load(history_file) or []
-                entry = {'fingerprint': previous_item.get('fingerprint'),
-                         'recorded_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-                         'result': prior_result}
-                if entry not in history:
-                    history.append(entry)
-                atomic_json(history_file, history)
-            atomic_json(file, response)
-            results[ident] = response
-            item['status'] = response['status']
-            item['last_attempt_status'] = response['status']
-        except Exception as exc:
-            item.update(status='timed_out' if isinstance(exc, TimeoutError) else 'failed',
-                        error=f'{type(exc).__name__}: {exc}')
-            item['last_attempt_status'] = item['status']
-            if prior_result:
-                try:
-                    validate_investigation(prior_result, versions)
-                    results[ident] = prior_result
-                    item['retained_previous_result'] = True
-                except ValueError:
-                    pass
-        item['duration_s'] = round(time.monotonic()-begin, 3)
-        item['attempt_history'].append({key: item.get(key) for key in
-            ('status', 'duration_s', 'attempts', 'error', 'context_bytes')})
-        investigation_seconds += item['duration_s']
+
+    remaining = max(0.0, total_budget_s - (time.monotonic()-started) - 30.0)
+    complexity = {row['ident']: row['complexity'] for row in pending}
+    timeout_allocations = allocate_issue_timeouts(
+        [row['issue'] for row in pending], complexity,
+        available_s=remaining, max_call_s=timeout_s)
+    if pending and remaining > 0:
+        new_investigation_calls = len(pending)
+        jobs = []
+        for row in pending:
+            timeout = timeout_allocations.get(row['ident'], min(timeout_s, remaining))
+            kwargs = {'issue': row['issue'], 'prompt': row['prompt'],
+                'prior_result': row['prior_result'], 'previous_item': row['previous_item'],
+                'versions': versions, 'current_version': current_version,
+                'model': model, 'reasoning': reasoning,
+                'output': output, 'timeout_s': timeout}
+            row['previous_item']['allocated_timeout_s'] = timeout
+            manifest['investigations'][row['ident']]['allocated_timeout_s'] = timeout
+            jobs.append((row, _investigate_issue_worker, (), kwargs))
         atomic_json(manifest_path, manifest)
+        for row, result in run_parallel_jobs(jobs, max_workers=MAX_PARALLEL_INVESTIGATIONS):
+            try:
+                response, item, elapsed = result
+            except Exception as exc:
+                response = None
+                elapsed = 0.0
+                item = {**row['previous_item'], 'status': 'failed',
+                        'last_attempt_status': 'failed',
+                        'error': f'{type(exc).__name__}: {exc}'}
+            item['duration_s'] = round(elapsed, 3)
+            item.setdefault('attempt_history', []).append({key: item.get(key) for key in
+                ('status', 'duration_s', 'attempts', 'error', 'context_bytes')})
+            if response is not None:
+                results[row['ident']] = response
+            manifest['investigations'][row['ident']] = item
+            investigation_seconds += elapsed
+            atomic_json(manifest_path, manifest)
     all_issues = []
     for issue in issues:
         issue = dict(issue)
@@ -798,16 +941,24 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=180,
         'investigation_duration_s': round(investigation_seconds, 3),
         'cumulative_investigation_duration_s': round(cumulative_investigation_seconds, 3),
         'new_investigation_calls': new_investigation_calls,
+        'parallel_investigation_workers': min(MAX_PARALLEL_INVESTIGATIONS, new_investigation_calls),
+        'investigation_timeout_allocations_s': {
+            row['ident']: timeout_allocations.get(row['ident']) for row in pending},
         'reused_investigations': len(reused_ids),
         'remaining_total_budget_s': max(0.0, round(total_budget_s-(time.monotonic()-started), 3)),
         'trace_analysis': 'See classified issues and individual investigation records.',
         'evidence_limitations': [], 'failure_reason': classification_failure,
         'duration_s': round(time.monotonic()-started, 3)}
-    manifest['stages']['investigations'] = {'status': status, 'count': len(statuses)}
+    manifest['stages']['investigations'] = {'status': status, 'count': len(statuses),
+        'parallel_workers': result['parallel_investigation_workers'],
+        'timeout_allocations_s': result['investigation_timeout_allocations_s']}
     manifest['stages']['consolidation'] = {'status': 'complete', 'output': 'consolidated.json'}
     manifest['budget'] = {
         'total_limit_s': total_budget_s, 'per_call_timeout_s': timeout_s,
         'new_issue_call_limit': max_issues, 'new_issue_calls': new_investigation_calls,
+        'parallel_workers': result['parallel_investigation_workers'],
+        'consolidation_reserve_s': 30,
+        'issue_timeout_allocations_s': result['investigation_timeout_allocations_s'],
         'reused_investigations': len(reused_ids),
         'total_recorded_issue_calls': result['total_recorded_issue_calls'],
         'classification_duration_s': result['classification_duration_s'],

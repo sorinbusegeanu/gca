@@ -26,13 +26,24 @@ def test_tactical_context_builder_accepts_compact_spatial_estimates():
     assert "player_track_id" in context
 
 
-def test_tactical_profile_is_sglang_bf16_and_v1021_is_current_default():
+def test_tactical_context_preserves_complete_gameplay_and_scoring_instructions():
+    instructions = (
+        "Traverse a turn-based dungeon, gathering nutrients from flowers and batteries "
+        "for power, and take the stairs down before the battery runs out. "
+        "Score is the current floor number times the nutrients gathered.")
+    context = build_tactical_context(objective=instructions, candidates=())
+    assert context.startswith(f"Goal: {instructions}\n")
+    assert "before the battery runs out" in context
+    assert "floor number times the nutrients gathered" in context
+
+
+def test_tactical_profile_is_sglang_bf16_and_v1024_is_current_default():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V10.2.1"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.8"
     profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True
@@ -579,7 +590,8 @@ def test_hybrid_validates_and_registers_safe_action_proposals_and_maps_target_co
     harness.explorer._allowed_keys = {"ArrowRight", "ArrowLeft"}
     harness.explorer._continuous_keys = set()
     harness.explorer._allow_mouse = True
-    harness.explorer.candidates = []
+    harness.explorer.candidates = [{"_candidate_key": "cpu:right", "action": "press_key",
+        "key": "ArrowRight"}]
     harness._current_entity_evidence = lambda: []
     observation = SimpleNamespace(episode_id="episode-a")
     action_rec = SimpleNamespace(kind="action", candidate_id=None,
@@ -602,8 +614,7 @@ def test_hybrid_validates_and_registers_safe_action_proposals_and_maps_target_co
         entity_id=None)
     _candidate, edge_action, reason = harness._resolve_tactical_recommendation(
         edge_rec, observation, "scene")
-    assert reason is None and edge_action["x"] == 1.0 and edge_action["y"] == 1.0
-    assert edge_action["coordinate_space"] == "normalized"
+    assert edge_action is None and reason == "action_not_in_current_candidate_set"
     invalid_rec = SimpleNamespace(kind="action", candidate_id=None,
         proposal={"kind":"action", "action":{"action":"press_key", "key":"flying"}},
         entity_id=None)
@@ -682,7 +693,7 @@ def test_unavailable_tactical_endpoint_has_terminal_request_record_without_stati
 
 def test_worker_expires_stale_or_context_changed_recommendations():
     async def scenario():
-        worker = TacticalWorker(TacticalConfig(enabled=True), _FakeClient())
+        worker = TacticalWorker(TacticalConfig(enabled=True), _FakeClient(response="1"))
         observation = _observation()
         candidates = (("left", {"action": "press_key", "key": "ArrowLeft"}),
                       ("right", {"action": "press_key", "key": "ArrowRight"}))
@@ -699,6 +710,28 @@ def test_worker_expires_stale_or_context_changed_recommendations():
         assert worker.take_valid(observation, scene_id="scene-1", objective="goal-1",
             current_candidates=current, now_s=13.0) is None
         assert worker.metrics["expired"] == 1
+        await worker.close()
+    asyncio.run(scenario())
+
+
+def test_new_tactical_submission_does_not_erase_completed_unconsumed_recommendation():
+    async def scenario():
+        worker = TacticalWorker(TacticalConfig(enabled=True), _FakeClient(response="1"))
+        observation = _observation()
+        candidates = (("left", {"action": "press_key", "key": "ArrowLeft"}),)
+        worker.submit(observation, objective="collect", objective_id="goal-1",
+            scene_id="scene-1", candidates=candidates)
+        await worker._task
+        completed = worker.recommendation
+        assert completed is not None
+
+        # A recommendation can finish after the current decision's arbitration
+        # point but before the next frame is submitted. Keep it for take_valid()
+        # to accept or reject using its TTL and current context.
+        worker.submit(_observation("episode-1", 2, capture_s=10.2),
+            objective="collect", objective_id="goal-1", scene_id="scene-1",
+            candidates=candidates)
+        assert worker.recommendation is completed
         await worker.close()
     asyncio.run(scenario())
 
@@ -724,6 +757,20 @@ def test_worker_failure_keeps_cpu_path_unblocked_and_episode_reset_isolated():
         assert worker.recommendation.episode_id == "episode-new"
         assert worker.metrics["recoveries"] == 1
         assert worker.metrics["submitted"] == 1
+        await worker.close()
+    asyncio.run(scenario())
+
+
+def test_malformed_tactical_response_is_validation_failure_not_endpoint_outage():
+    async def scenario():
+        worker = TacticalWorker(TacticalConfig(enabled=True), _FakeClient(response="not-an-action"))
+        worker.submit(_observation(), objective="survive", candidates=(
+            ("left", {"action": "press_key", "key": "ArrowLeft"}),))
+        await worker._task
+        assert worker.metrics["invalid"] == 1
+        assert worker.metrics["errors"] == 1
+        assert worker.available is True
+        assert worker.recommendation is None
         await worker.close()
     asyncio.run(scenario())
 

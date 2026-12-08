@@ -1,0 +1,117 @@
+{
+  "benchmark": "blarg_v1028_recent_action_context_60s",
+  "issues": [
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization is too slow",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "In the 60-second run, the first committed objective appeared at 30.23 seconds; actionable guidance was available at 29.95 seconds. Both exceeded the supplied 15-second objective and 20-second guidance targets. This repeats the registered initialization concern, but this single-game run does not establish a cause.",
+      "source": "E-05; first recorded objective timing; run blarg_v1028_recent_action_context_60s",
+      "root_cause": "Not established by the supplied evidence.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which stages account for the delay between the first observation, objective request, validated objective, and actionable guidance?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V12: adaptive reasoning budgets and progress-triggered reassessment may help, but the evidence does not establish this as a dependency."
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "In the 60-second run, the first committed objective appeared at 30.23 seconds; actionable guidance was available at 29.95 seconds. Both exceeded the supplied 15-second objective and 20-second guidance targets. This repeats the registered initialization concern, but this single-game run does not establish a cause.",
+      "classification_source": "E-05; first recorded objective timing; run blarg_v1028_recent_action_context_60s",
+      "classification_root_cause": "Not established by the supplied evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V887-03",
+      "title": "Persistent strategic guidance has no demonstrated objective progress",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "E-06 observed 38 applicable guidance events and zero followed by attributed objective progress within 20 seconds. The report explicitly describes temporal association only; V82 objective reward checks also have zero events. This does not establish that guidance caused the low score or that guidance itself was incorrect.",
+      "source": "E-06; V82-01 through V82-10; score 2 and normalized score 0.0011099",
+      "root_cause": "Unresolved: the run lacks objective reward measurements and attributable outcomes needed to assess guidance effectiveness.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Can fresh objective indicators and attributed reward events be produced, and does following guidance then predict objective progress?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V12: adaptive policy reassessment may be relevant if progress evidence becomes available; no dependency is demonstrated."
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 observed 38 applicable guidance events and zero followed by attributed objective progress within 20 seconds. The report explicitly describes temporal association only; V82 objective reward checks also have zero events. This does not establish that guidance caused the low score or that guidance itself was incorrect.",
+      "classification_source": "E-06; V82-01 through V82-10; score 2 and normalized score 0.0011099",
+      "classification_root_cause": "Unresolved: the run lacks objective reward measurements and attributable outcomes needed to assess guidance effectiveness.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V889-02",
+      "title": "Lifecycle remains uncertain despite interactive gameplay",
+      "category": "CAPABILITY_GAP",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The episode spent 21.21% of sampled lifecycle time uncertain while 70.03% was active. Screenshot pairs show an active game state during the sampled decisions, but the supplied evidence does not establish that uncertain lifecycle state caused inappropriate actions or reduced score.",
+      "source": "E-01; per-game lifecycle_state_percent; retained frames 40–72",
+      "root_cause": "Lifecycle confirmation was incomplete in this episode; the evidence does not identify why.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which fresh visual or input-linked evidence was unavailable when lifecycle remained uncertain, and did that state alter action selection?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The episode spent 21.21% of sampled lifecycle time uncertain while 70.03% was active. Screenshot pairs show an active game state during the sampled decisions, but the supplied evidence does not establish that uncertain lifecycle state caused inappropriate actions or reduced score.",
+      "classification_source": "E-01; per-game lifecycle_state_percent; retained frames 40–72",
+      "classification_root_cause": "Lifecycle confirmation was incomplete in this episode; the evidence does not identify why.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-05",
+      "title": "Tactical recommendation latency and outcome evidence remain incomplete",
+      "category": "OPTIMIZATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "T-04 reports capture-to-arbitration p95 of 1.107 seconds and 160 successful requests out of 164. T-05 records seven changed CPU decisions but zero outcome records. The trace does not show a violated recommendation freshness limit or a correctness failure; the benchmark’s single episode is insufficient to determine whether latency or tactical influence affected score.",
+      "source": "T-04; T-05; R-06; tactical recommendation counters",
+      "root_cause": "No verified defect established. Outcome attribution is absent, and the operational latency may be worth reducing.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Do fresh tactical recommendations improve action outcomes when paired with confirmed physical execution and attributed post-action evidence?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V12: adaptive reasoning budgets may be relevant to operational latency, but no dependency is established."
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "T-04 reports capture-to-arbitration p95 of 1.107 seconds and 160 successful requests out of 164. T-05 records seven changed CPU decisions but zero outcome records. The trace does not show a violated recommendation freshness limit or a correctness failure; the benchmark’s single episode is insufficient to determine whether latency or tactical influence affected score.",
+      "classification_source": "T-04; T-05; R-06; tactical recommendation counters",
+      "classification_root_cause": "No verified defect established. Outcome attribution is absent, and the operational latency may be worth reducing.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

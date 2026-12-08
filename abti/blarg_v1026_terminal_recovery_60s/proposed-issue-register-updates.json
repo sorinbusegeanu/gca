@@ -1,0 +1,85 @@
+{
+  "benchmark": "blarg_v1026_terminal_recovery_60s",
+  "issues": [
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization is too slow",
+      "category": "OPTIMIZATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The validated objective and actionable guidance first appeared at 28.26 seconds (E-05), exceeding the roadmap’s 15-second objective and 20-second guidance targets. The run’s first committed objective was recorded at 28.51 seconds. This continues the registered initialization issue; the 60-second single-game run does not establish a cause or score impact.",
+      "source": "V10.2.6 ABTI E-05; episode trace episodes/blarg_v1026_terminal_recovery_60s_r01_01_blarglike_blarglike/trace.jsonl",
+      "root_cause": "Not established by the supplied evidence.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which request scheduling or response-validation stages account for the delay to validated objective and actionable guidance?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The validated objective and actionable guidance first appeared at 28.26 seconds (E-05), exceeding the roadmap’s 15-second objective and 20-second guidance targets. The run’s first committed objective was recorded at 28.51 seconds. This continues the registered initialization issue; the 60-second single-game run does not establish a cause or score impact.",
+      "classification_source": "V10.2.6 ABTI E-05; episode trace episodes/blarg_v1026_terminal_recovery_60s_r01_01_blarglike_blarglike/trace.jsonl",
+      "classification_root_cause": "Not established by the supplied evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack demonstrated outcome effectiveness",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "T-05 reports 174 recommendations, 24 changed CPU selections, 203 dispatches, and zero outcomes. E-06 found no applicable strategic guidance followed by attributed objective progress. These measures do not establish that tactical recommendations were inappropriate or that they caused the score; the retained screenshot pairs do not link a confirmed execution to several of the sampled tactical decisions.",
+      "source": "V10.2.6 ABTI T-05 and E-06; component_decision_windows and linked screenshots",
+      "root_cause": "The supplied evidence does not establish why selected tactical recommendations lack attributable outcomes.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Can a selected tactical recommendation be linked to its exact physical action, retained pre/post observations, and subsequent objective-aligned outcome?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 reports 174 recommendations, 24 changed CPU selections, 203 dispatches, and zero outcomes. E-06 found no applicable strategic guidance followed by attributed objective progress. These measures do not establish that tactical recommendations were inappropriate or that they caused the score; the retained screenshot pairs do not link a confirmed execution to several of the sampled tactical decisions.",
+      "classification_source": "V10.2.6 ABTI T-05 and E-06; component_decision_windows and linked screenshots",
+      "classification_root_cause": "The supplied evidence does not establish why selected tactical recommendations lack attributable outcomes.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V889-02",
+      "title": "Lifecycle uncertainty persists despite visible active gameplay",
+      "category": "CAPABILITY_GAP",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Lifecycle uncertainty occupied 26.94% of sampled time. Retained frame 40 is a sparse transition view; frames 44 onward show an active playfield, and frames 292/296 show a mission-success screen. The run otherwise reports 62.96% active and 8.08% success. This supports a remaining lifecycle-confirmation gap, but does not show that the game stayed uncertain throughout active play or that the gap caused the score.",
+      "source": "V10.2.6 ABTI per_game lifecycle_state_percent; retained screenshots frame-000000040.jpg, frame-000000044.jpg, frame-000000292.jpg and frame-000000296.jpg",
+      "root_cause": "Not established by the supplied evidence.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which active-play observations were left uncertain, and what lifecycle evidence was available to the classifier at those times?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Lifecycle uncertainty occupied 26.94% of sampled time. Retained frame 40 is a sparse transition view; frames 44 onward show an active playfield, and frames 292/296 show a mission-success screen. The run otherwise reports 62.96% active and 8.08% success. This supports a remaining lifecycle-confirmation gap, but does not show that the game stayed uncertain throughout active play or that the gap caused the score.",
+      "classification_source": "V10.2.6 ABTI per_game lifecycle_state_percent; retained screenshots frame-000000040.jpg, frame-000000044.jpg, frame-000000292.jpg and frame-000000296.jpg",
+      "classification_root_cause": "Not established by the supplied evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

@@ -908,10 +908,12 @@ class GGAAgentAdapter:
             self._report_runtime_failure(f"trace_initialization:{game_id}", exc,
                                          fallback="continue gameplay without trace")
 
-    def _selected_screenshot(self, observation: HarnessObservation, elapsed_s: float) -> str | None:
-        if elapsed_s - self._selected_screenshot_elapsed < 5.0:
+    def _selected_screenshot(self, observation: HarnessObservation, elapsed_s: float, *,
+                             force: bool = False) -> str | None:
+        if not force and elapsed_s - self._selected_screenshot_elapsed < 5.0:
             return None
-        self._selected_screenshot_elapsed = elapsed_s
+        if not force:
+            self._selected_screenshot_elapsed = elapsed_s
         target = self._trace_root / "episodes" / f"{self._run_id}_{self.current_game_id}" / "screenshots" / (
             f"frame-{observation.frame_number:09d}.jpg")
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -922,7 +924,22 @@ class GGAAgentAdapter:
             LOGGER.exception("Unable to retain selected screenshot for game %s", self.current_game_id)
             return None
 
-    def _trace_observation(self, observation: HarnessObservation, screenshot_ref: str | None) -> None:
+    def _retain_pre_action_screenshot(self, observation: HarnessObservation) -> str | None:
+        """Persist and trace the exact frame used to choose an impending action."""
+        screenshot_ref = self._selected_screenshot(observation, observation.t, force=True)
+        self._current_screenshot_ref = screenshot_ref
+        if screenshot_ref and self._trace is not None:
+            self._trace.emit("evidence.screenshot_retained", {
+                "observation_id": observation.observation_id,
+                "frame_id": observation.frame_number,
+                "path": screenshot_ref,
+                "role": "pre_action",
+            }, elapsed_s=observation.t,
+                correlations={"observation_id": observation.observation_id}, critical=True)
+        return screenshot_ref
+
+    def _trace_observation(self, observation: HarnessObservation, screenshot_ref: str | None,
+                           *, paired_execution: Mapping[str, Any] | None = None) -> None:
         self._current_screenshot_ref = screenshot_ref
         writer = self._trace
         if writer is None:
@@ -942,14 +959,22 @@ class GGAAgentAdapter:
                     correlations={key: execution_event[key] for key in
                         ("execution_id", "candidate_id") if execution_event.get(key)},
                     critical=True)
-        writer.emit("observation.available", {
+        observation_event = {
             "observation_id": observation.observation_id,
             "frame_id": observation.frame_number,
             "elapsed_s": observation.t,
             "screenshot": screenshot_ref,
             "capture_timestamp_uncertain": observation.capture_timestamp_uncertain,
             "capture_timestamp_source": "official_gga_frame_delivery",
-        }, elapsed_s=observation.t,
+        }
+        if (screenshot_ref and paired_execution and observation.action_outcome and
+                observation.action_outcome.input_events):
+            observation_event.update({
+                "screenshot_role": "post_action",
+                "paired_execution_id": paired_execution.get("execution_id"),
+                "paired_pre_action_observation_id": paired_execution.get("observation_id"),
+            })
+        writer.emit("observation.available", observation_event, elapsed_s=observation.t,
             correlations={"observation_id": observation.observation_id})
         # The official runner may SIGTERM its persistent agent with only a
         # 250 ms grace period after the last episode. Keep a current, explicitly
@@ -1360,8 +1385,11 @@ class GGAAgentAdapter:
             scene_id=f"{self.episode_id}:{self._scene_generation}",
             last_execution=last_execution)
         self._scene_generation += bool((dict(getattr(obs, "last_action", {}) or {}).get("dropped") or ()))
-        screenshot_ref = self._selected_screenshot(observation, observation.t)
-        self._trace_observation(observation, screenshot_ref)
+        paired_post = bool(last_execution and last_execution.get("pre_action_screenshot_ref") and
+            observation.action_outcome and observation.action_outcome.input_events)
+        screenshot_ref = self._selected_screenshot(observation, observation.t, force=paired_post)
+        self._trace_observation(observation, screenshot_ref,
+            paired_execution=last_execution if paired_post else None)
         started = time.monotonic()
         future = self.loop.submit(self._decide(observation))
         try:
@@ -1385,6 +1413,8 @@ class GGAAgentAdapter:
             latency_s=latency, status="completed_within_budget",
             started_monotonic_s=started)
         actions, mode, macro_proposal = self._program_for(proposal, observation)
+        if actions:
+            self._retain_pre_action_screenshot(observation)
         try:
             action, execution = self._tool_action(actions, observation=observation,
                 proposal=proposal, mode=mode, macro_proposal=macro_proposal, tools=tools)
@@ -1408,6 +1438,7 @@ class GGAAgentAdapter:
             self._report_runtime_failure("action_dispatch", exc,
                 fallback="execute preselected CPU action in the same decision interval")
             execution["fallback_reason"] = f"{type(exc).__name__}: {exc}"
+        execution["pre_action_screenshot_ref"] = getattr(self, "_current_screenshot_ref", None)
         self._previous_execution = execution
         if self._trace is not None:
             decision = getattr(proposal, "decision", proposal)

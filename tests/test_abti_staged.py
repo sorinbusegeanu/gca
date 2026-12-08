@@ -6,6 +6,67 @@ import pytest
 from tools.abti import staged
 
 
+def test_classification_guidance_keeps_implemented_defects_in_current_version():
+    guidance = staged.CLASSIFICATION_GUIDANCE
+    assert "implemented capability behaves incorrectly" in guidance
+    assert "recommend a correction to the current implementation version" in guidance
+    assert "necessary capability is not implemented" in guidance
+    assert "not classify a functional defect" in guidance
+
+
+def test_current_patch_version_is_valid_defect_target_but_not_roadmap_milestone():
+    classification = {
+        "issues": [issue("BUG-TEST")],
+        "decision_assessments": [],
+    }
+    classification["issues"][0]["roadmap_milestone"] = "V10.2"
+    classification["issues"][0]["target_version"] = "V10.2.2"
+    versions = {"V8.2", "V10.2", "V10.3"}
+
+    staged.validate_classification(classification, versions, current_version="V10.2.2")
+
+    classification["issues"][0]["roadmap_milestone"] = "V10.2.2"
+    with pytest.raises(ValueError, match="roadmap_milestone"):
+        staged.validate_classification(classification, versions, current_version="V10.2.2")
+
+
+def test_current_patch_target_is_not_accepted_for_non_defect_classification():
+    classification = {"issues": [issue("GAP-TEST")], "decision_assessments": []}
+    classification["issues"][0].update(category="CAPABILITY_GAP",
+        roadmap_milestone="V10.2", target_version="V10.2.2")
+
+    with pytest.raises(ValueError, match="target_version"):
+        staged.validate_classification(classification, {"V8.2", "V10.2"}, current_version="V10.2.2")
+from threading import Barrier
+
+
+def test_issue_timeout_allocation_prioritizes_severity_and_evidence_complexity():
+    issues = [
+        {"issue_id": "critical", "severity": "critical"},
+        {"issue_id": "low", "severity": "low"},
+    ]
+
+    allocations = staged.allocate_issue_timeouts(
+        issues, {"critical": 3.0, "low": 1.0}, available_s=600, max_call_s=360)
+
+    assert allocations["critical"] == 360
+    assert allocations["low"] == 90
+    assert all(value >= 90 for value in allocations.values())
+
+
+def test_parallel_issue_jobs_overlap():
+    barrier = Barrier(2)
+
+    def meet():
+        barrier.wait(timeout=2)
+        return "done"
+
+    results = list(staged.run_parallel_jobs(
+        [("one", meet), ("two", meet)], max_workers=2))
+
+    assert dict(results) == {"one": "done", "two": "done"}
+
+
 def issue(ident, blocker=False):
     return dict(issue_id=ident, title='Example', category='DEFECT', severity='high', functions=['F2'],
         affected_games='game', evidence='trace event', source='harnesses/hybrid.py', root_cause='unknown',
@@ -121,7 +182,9 @@ def test_investigation_schema_validates_semantic_decision_assessment_evidence():
     value['decision_assessments'] = [{"game_id": "asteroid_capitalist", "event_id": "e1",
         "observation_id": "obs-1", "component": "cpu", "classification": "ineffective",
         "confidence": 0.8, "causal_status": "associated", "reason": "No movement followed input.",
-        "evidence_references": ["e1", "e2"], "screenshot_paths": ["screenshots/frame.jpg"]}]
+        "evidence_references": ["e1", "e2"], "screenshot_paths": ["screenshots/frame.jpg"],
+        "visual_appropriateness": "inappropriate",
+        "visual_evidence_basis": "The player moved away from the visible target."}]
     staged.validate(value, staged.INVESTIGATION_SCHEMA)
     value['decision_assessments'][0]['confidence'] = 1.1
     with pytest.raises(ValueError, match='above maximum'):
@@ -133,7 +196,9 @@ def test_classification_persists_sampled_semantic_decisions(tmp_path, monkeypatc
         "observation_id": "obs-1", "component": "cpu", "classification": "ineffective",
         "confidence": .8, "causal_status": "associated", "reason": "No progress is visible.",
         "evidence_references": ["decision-1", "trial-1"],
-        "screenshot_paths": ["episodes/a/screenshots/frame.jpg"]}
+        "screenshot_paths": ["episodes/a/screenshots/frame.jpg"],
+        "visual_appropriateness": "unclear",
+        "visual_evidence_basis": "The screenshot pair is incomplete."}
 
     def fake(prompt, schema, model, reasoning, directory, timeout):
         assert "component_decision_windows" in prompt
@@ -169,6 +234,30 @@ def test_issue_evidence_context_includes_matching_component_decision_windows(tmp
     target = issue("V1", False) | {"affected_games": "Asteroid Capitalist"}
     context = staged._issue_evidence_context(data, tmp_path, target)
     assert [row['observation_id'] for row in context['component_decision_windows']] == ["obs-1"]
+
+
+def test_issue_evidence_context_bounds_repeated_visual_windows_and_prior_assessments(tmp_path):
+    windows = [{"game_id": "asteroid_capitalist", "observation_id": f"obs-{index}",
+        "events": [{"event_id": f"event-{event}"} for event in range(30)]}
+        for index in range(30)]
+    data = dataset() | {"per_game": {}, "checks": [], "component_trace_windows": windows}
+    target = issue("V1", False) | {"affected_games": "all"}
+
+    context = staged._issue_evidence_context(data, tmp_path, target)
+
+    assert len(context["component_decision_windows"]) == staged.MAX_ISSUE_WINDOWS
+    assert all(len(row["events"]) == staged.MAX_ISSUE_WINDOW_EVENTS
+        for row in context["component_decision_windows"])
+    compact = staged._compact_prior_investigation({"decision_assessments": [
+        {"event_id": str(index), "reason": "x" * 5000} for index in range(40)],
+        "updated_classification": {"justification": "y" * 50000,
+            "functions": ["f" * 10000 for _ in range(100)]}})
+    assert len(compact["decision_assessments"]) == staged.MAX_PRIOR_ASSESSMENTS
+    assert len(compact["decision_assessments"][0]["reason"]) == 1000
+    compact_json = __import__("json").dumps(compact)
+    assert len(compact_json.encode()) < 100_000
+    assert len(compact["updated_classification"]["justification"]) == 4000
+    assert len(compact["updated_classification"]["functions"]) == 4000
 
 
 def test_roadmap_parser_and_classification_accept_three_part_versions():
