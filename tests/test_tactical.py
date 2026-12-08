@@ -26,13 +26,13 @@ def test_tactical_context_builder_accepts_compact_spatial_estimates():
     assert "player_track_id" in context
 
 
-def test_tactical_profile_is_sglang_bf16_and_v102_is_current_default():
+def test_tactical_profile_is_sglang_bf16_and_v1021_is_current_default():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V10.2"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.1"
     profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True

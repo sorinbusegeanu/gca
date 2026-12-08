@@ -144,6 +144,25 @@ def test_abti_v102_profile_validation_uses_complete_resolved_capabilities():
         "controller_effectiveness_monitoring",
     ):
         assert enabled[name] is True
+
+
+def test_abti_v1021_profile_validation_uses_same_resolved_profile():
+    from gca.gga_benchmark import _version_execution_profile
+    from tools.abti.checks import _profile_mismatches
+
+    profile = _version_execution_profile("V10.2.1")
+    config = standard_config() | {
+        "benchmark_version": "V10.2.1", "hybrid_config": profile["hybrid_config"],
+        "hybrid_response_mode": profile["response_mode"],
+        "objective_reward_mode": profile["objective_reward_mode"],
+        "model_thinking": profile["model_thinking"],
+        "artifact_profile": profile["artifact_profile"],
+        "runtime": {"name": profile["runtime"]},
+        "capabilities": dict(profile["capabilities"]),
+        "repeat_seed_policy": "same base seed for every repetition",
+        "duration_s_per_game": 300.0,
+    }
+    assert _profile_mismatches(config) == []
     config["capabilities"]["controller_effectiveness_monitoring"] = False
     assert any(item["field"] == "capabilities" for item in _profile_mismatches(config))
 
@@ -1519,7 +1538,7 @@ def test_benchmark_cli_streams_game_progress_and_captures_logs(tmp_path, monkeyp
     assert (run/"abti/investigation.log").read_text().count("Codex progress line")==5
 
 
-def test_abti_default_and_explicit_v102_forward_same_single_run_profile(tmp_path, monkeypatch):
+def test_abti_default_and_explicit_v1021_forward_same_single_run_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
     commands = []
     class FakeProcess:
@@ -1531,7 +1550,7 @@ def test_abti_default_and_explicit_v102_forward_same_single_run_profile(tmp_path
     monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
     # Exit at the mocked gameplay failure; this test only verifies invocation.
     assert abti_cli.main(["benchmark", "--run-id", "default"]) == 1
-    assert abti_cli.main(["benchmark", "--version", "V10.2", "--runs", "1",
+    assert abti_cli.main(["benchmark", "--version", "V10.2.1", "--runs", "1",
                           "--run-id", "explicit"]) == 1
     def semantic_args(command):
         result = []
@@ -1547,7 +1566,7 @@ def test_abti_default_and_explicit_v102_forward_same_single_run_profile(tmp_path
         return result
     assert semantic_args(commands[0]) == semantic_args(commands[1])
     for command in commands:
-        assert command[command.index("--benchmark-version") + 1] == "V10.2"
+        assert command[command.index("--benchmark-version") + 1] == "V10.2.1"
         assert command[command.index("--runs") + 1] == "1"
         assert command[command.index("--duration-s") + 1] == "300"
         assert command[command.index("--artifact-profile") + 1] == "lean"
@@ -1619,7 +1638,7 @@ def test_abti_forwards_explicit_600_second_duration(tmp_path, monkeypatch):
     assert abti_cli.main(["benchmark", "--duration", "600", "--run-id", "long"]
         ) == 1
     assert commands[0][commands[0].index("--duration-s") + 1] == "600"
-    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V10.2"
+    assert commands[0][commands[0].index("--benchmark-version") + 1] == "V10.2.1"
 
 
 def test_abti_forwards_selected_game_and_lists_official_games(tmp_path, monkeypatch, capsys):

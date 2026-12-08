@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2"
+DEFAULT_CURRENT_VERSION = "V10.2.1"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -618,6 +618,16 @@ _VERSION_EXECUTION_PROFILES["V10.2"] = {
     # previous 128-token cap truncated these replies before the decision closed.
     "tactical_max_output_tokens": 256,
     "profile_description": "V10.1 with complete spatial planning and monitored generated controllers",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.0"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"]),
+    "profile_description": "V10.2.0 patch baseline",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.1"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.0"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.0"]["capabilities"]),
+    "profile_description": "V10.2.1 with the Blarglike startup action-starvation correction",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

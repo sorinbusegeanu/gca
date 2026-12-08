@@ -35,7 +35,7 @@ def test_benchmark_cli_enables_capabilities_by_default_and_accepts_ablation():
 def test_v883_profile_enables_tactical_vlm_and_lean_artifacts_by_default():
     from gca.benchmark import parser
     from gca.gga_benchmark import DEFAULT_CURRENT_VERSION, _version_execution_profile
-    assert DEFAULT_CURRENT_VERSION == "V10.2"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.1"
     profile = _version_execution_profile("V8.8.4")
     assert profile["model"] == "gpt-6-luna"
     assert profile["reasoning_effort"] == "medium"
@@ -47,7 +47,7 @@ def test_v883_profile_enables_tactical_vlm_and_lean_artifacts_by_default():
     assert parser().parse_args(["--suite", "gga-practice", "--no-tactical-vlm"]).tactical_vlm is False
 
 
-def test_default_version_is_v102_with_every_declared_spatial_capability_enabled():
+def test_default_version_is_v1021_with_every_declared_spatial_capability_enabled():
     from dataclasses import fields
     from gca.benchmark import parser
     from gca.gga import OFFICIAL_GAME_ORDER
@@ -55,9 +55,13 @@ def test_default_version_is_v102_with_every_declared_spatial_capability_enabled(
         _resolve_version_execution_profile, _version_execution_profile)
     from tools.abti.cli import _parser as abti_parser
 
-    assert DEFAULT_CURRENT_VERSION == "V10.2"
-    assert abti_parser().parse_args(["benchmark"]).version == "V10.2"
-    profile = _version_execution_profile("V10.2")
+    assert DEFAULT_CURRENT_VERSION == "V10.2.1"
+    assert abti_parser().parse_args(["benchmark"]).version == "V10.2.1"
+    baseline = _version_execution_profile("V10.2.0")
+    profile = _version_execution_profile("V10.2.1")
+    assert baseline["capabilities"] == profile["capabilities"]
+    assert baseline["hybrid_config"] == profile["hybrid_config"]
+    assert baseline["response_mode"] == profile["response_mode"]
     expected = {
         "spatial_world_model", "autonomous_object_discovery",
         "robust_spatial_correlation", "visual_navigation_reconstruction",
@@ -67,7 +71,7 @@ def test_default_version_is_v102_with_every_declared_spatial_capability_enabled(
     assert expected <= set(profile["capabilities"])
     assert all(profile["capabilities"][name] is True for name in expected)
 
-    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2"])
+    args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.1"])
     assert _resolve_version_execution_profile(args, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == profile["hybrid_config"]
     assert set(profile["capabilities"]) == {item.name for item in fields(CapabilityConfig)}

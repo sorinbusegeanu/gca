@@ -44,6 +44,7 @@ Follow an incremental, experiment-driven approach inspired by VISTA.
 - For gameplay performance improvements, benchmark regressions and iterative ABTI corrective development, use the [`gca-score-optimization`](.agents/skills/gca-score-optimization/SKILL.md) skill. Treat measurable gameplay score improvement as the primary experimental objective and capability validation as supporting evidence.
 - Introduce additional abstractions and complexity when justified by demonstrated requirements.
 - Use [`docs/roadmap.md`](docs/roadmap.md) as the authoritative version sequence, scope and acceptance record. Preserve historical revision and benchmark identities; propose roadmap scope changes for owner review rather than inferring approval from an ABTI finding.
+- Increment the active development version whenever changing code or fixing a bug. Use semantic patch increments for corrections within the same capability scope (for example, `V10.2.0` to `V10.2.1`); use a new minor version for a new capability milestone and a major version only for an approved breaking change. Register each new benchmark profile, make it the current default when it supersedes the active profile, and update its experiment record and regression tests. Preserve older profile labels, configurations, benchmark artifacts and result rows; never rewrite historical results. Record gameplay performance as unvalidated until the corresponding benchmark has actually run.
 
 ## 4. Repository guidelines
 

@@ -3,7 +3,7 @@ set -euo pipefail
 
 allowed_path() {
     case "$1" in
-        .gitignore|*/.gitignore|AGENTS.md|README.md|pyproject.toml|uv.lock|git_push_all.sh|abti/*|agents/*|benchmark/*|catalog/*|datasets/*|docs/*|env/*|gca/*|games/*|harnesses/*|src/*|tests/*|tools/*|scripts/*) return 0 ;;
+        .gitignore|*/.gitignore|AGENTS.md|README.md|pyproject.toml|uv.lock|git_push_all.sh|.agents/*|abti/*|agents/*|benchmark/*|catalog/*|datasets/*|docs/*|env/*|gca/*|games/*|harnesses/*|src/*|tests/*|tools/*|scripts/*) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -28,7 +28,7 @@ check_outgoing_history
 # Stage all repository project content accepted by allowed_path().
 stage_paths=()
 for path in .gitignore AGENTS.md README.md pyproject.toml uv.lock git_push_all.sh \
-            abti agents benchmark catalog datasets docs env gca games harnesses src tests tools scripts; do
+            .agents abti agents benchmark catalog datasets docs env gca games harnesses src tests tools scripts; do
     if [[ -e "$path" ]] && ! git check-ignore -q -- "$path"; then
         stage_paths+=("$path")
     fi

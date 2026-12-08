@@ -5103,9 +5103,9 @@ class HybridHarness:
                     elapsed_s=observation.t,
                     correlations={"observation_id": observation.observation_id})
 
-        if (self._should_pause_initial_objective_discrete_input() and
-                not lifecycle_control and not controller_owned_at_observation and
-                generated_controller_id is None and macro_proposal is None):
+        if (not lifecycle_control and not controller_owned_at_observation and
+                generated_controller_id is None and macro_proposal is None and
+                self._should_pause_initial_objective_discrete_input()):
             selected_plan = ActionPlan.empty()
             immediate_used = False
             controller_release_inputs = True
