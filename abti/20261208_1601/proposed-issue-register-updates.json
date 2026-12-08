@@ -1,0 +1,256 @@
+{
+  "benchmark": "20261208_1601",
+  "issues": [
+    {
+      "issue_id": "V887-04",
+      "title": "Validated objective initialization exceeds the latency target",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "ABTI E-05 cites initialization event d0b30d12bbe54c0684fb8cbac64cf8d9: objective validation took 19.267s against the 15s target, and actionable guidance took 19.269s against the 20s target. The run reports three inference calls averaging 16.07s. This shows slow initialization, but does not establish that request prioritization caused the delay.",
+      "source": "Trace: `episodes/20261208_1601_r01_01_blarglike_blarglike/trace.jsonl`, event `d0b30d12bbe54c0684fb8cbac64cf8d9`, line 1270; request-correlated validation event at line 1267. Reference: `data/experiments/V10.2.22/20261208_1257/abti/staged-investigation/evidence-package.json`, retained objective-stage timings. Relevant source functions: `HybridAgent._select_strategic_request` in `harnesses/hybrid.py` (objective-priority selection and eligibility scoring); request preparation and initialization accounting in the strategic request construction and objective initialization paths in the same module. Roadmap label checked: V8.8.7, “Strategic objective initialization and guidance management.”",
+      "root_cause": "The measured delay is dominated by model inference, not request scheduling, preparation, validation, or commit. The traces do not establish why inference took this long or whether changing scheduling reduces total delay. Across the two retained runs, eligible wait was approximately 1.4ms while inference was approximately 19 seconds. Scheduling changes alone are not supported as the correction.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Across retained request-stage traces, which stage contributes most to late objective validation, and does changing scheduling reduce that delay?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI E-05 cites initialization event d0b30d12bbe54c0684fb8cbac64cf8d9: objective validation took 19.267s against the 15s target, and actionable guidance took 19.269s against the 20s target. The run reports three inference calls averaging 16.07s. This shows slow initialization, but does not establish that request prioritization caused the delay.",
+      "classification_source": "data/experiments/V10.2.25/20261208_1601/abti/staged-investigation/evidence-package.json (E-05; source function reference was not supplied). Existing register entry: docs/abti-issues.md, V887-04.",
+      "classification_root_cause": "Unresolved whether model inference latency, request scheduling, or another stage dominates the initialization delay. The objective did initialize successfully.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode `20261208_1601_r01_01_blarglike_blarglike`, objective request `74c62b4f56a040f39da97b30ae885754` came from observation `gga-1:blarglike:8`. It was scheduled after 0.01481s, waited eligible for 0.00147s, took 0.00026s to prepare, 19.18776s in inference, 0.00096s to validate, and 0.06201s to commit. Validation completed at event `d0b30d12bbe54c0684fb8cbac64cf8d9` (trace line 1270); the objective initialized successfully after 19.26745s, exceeding the 15s target. The retained V10.2.22 evidence reports a similar 19.08789s validation delay, with 18.96206s in inference and only 0.00143s eligible wait. Both traces therefore identify inference as the dominant measured stage; they do not test a scheduling change.",
+      "confidence": "High that inference dominates the measured delay in both retained traces; low that any scheduling change would reduce it, because no scheduling comparison was run.",
+      "correction": "Measure and reduce the objective request’s inference latency at the inference/backend boundary. Preserve the existing mandatory objective priority; add a bounded initialization deadline with a clearly marked provisional fallback only if that behavior is valid for the existing interface. Compare the same request and inference configuration with and without any proposed scheduling change before attributing latency gains to scheduling.",
+      "test": "Add a deterministic trace replay test using request-stage timings that asserts objective validation delay is computed from the scheduled request and that inference time is identified as the dominant stage when it exceeds all other stages. Add a controlled scheduling comparison with identical model, prompt, episode conditions, and inference backend; report per-stage latency and avoid claiming a scheduling effect without a measured reduction.",
+      "acceptance": "Across a predeclared repeated Blarglike sample using the same inference configuration, at least 95% of mandatory objective requests validate within 15 seconds; report median and p95 inference, eligible-wait, preparation, validation, and commit latency separately. Any scheduling change is accepted as a latency improvement only if its controlled comparison reduces objective-validation p95 and does not increase missed or failed initialization.",
+      "updated_classification": {
+        "category": "OPTIMIZATION",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F5"
+        ],
+        "roadmap_milestone": "V8.8.7",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The objective initializes successfully, but misses its stated latency target. Repeated traces show inference dominates and provide no evidence that changing scheduling reduces delay. Retain the issue as an optimization investigation; the evidence does not establish a defect, a scheduling correction, or a progression blocker."
+      },
+      "uncertainties": "Previously established: No retained trace provides an experiment that changes scheduling while holding inference conditions constant. The inference cause (backend latency, service contention, request execution, or another inference-stage factor) remains unresolved. No exact pre/post screenshot pair was inspected, so no semantic decision effectiveness or causal gameplay outcome is assessed.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-03",
+      "title": "Strategic guidance has no attributed progress evidence",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "E-06 reports 40 applicable guidance events and zero followed by attributed objective progress. Its samples include guidance event 0723c8576d274a278e6ae1a161848d61 and subsequent events, but the check explicitly describes temporal association only. The objective reward pipeline recorded no rewards or measurements; the discovery attempt was cancelled, with blockers objective_model_unavailable and another_strategic_request_selected.",
+      "source": "Trace: data/experiments/V10.2.25/20261208_1601/episodes/20261208_1601_r01_01_blarglike_blarglike/trace.jsonl, lines 1288, 1308, 1327, 13, 1290, 2711, 3438. Source functions: harnesses/hybrid.py::_emit_indicator_discovery_eligibility (around line 2981) and its call site around line 10080; tools/abti/checks.py::_strategic_checks (around line 537; E-06 association logic), which only counts beneficial rewards carrying attributed execution IDs. No screenshot is needed to answer this instrumentation and attribution question; no semantic decision assessment is supported.",
+      "root_cause": "Unresolved for guidance effectiveness. The attributable outcome evidence is absent because no valid objective reward was produced. The trace confirms reward-discovery gates were blocked at sampled opportunities, but does not establish why an indicator discovery attempt was cancelled or whether the pipeline would complete in a run with sufficient opportunity.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Can guidance be evaluated using valid objective indicators and attributable physical-dispatch outcomes in a run where the reward pipeline completes?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 reports 40 applicable guidance events and zero followed by attributed objective progress. Its samples include guidance event 0723c8576d274a278e6ae1a161848d61 and subsequent events, but the check explicitly describes temporal association only. The objective reward pipeline recorded no rewards or measurements; the discovery attempt was cancelled, with blockers objective_model_unavailable and another_strategic_request_selected.",
+      "classification_source": "data/experiments/V10.2.25/20261208_1601/abti/staged-investigation/evidence-package.json (E-06; G5 and V82 checks; source function reference was not supplied). Existing register entry: docs/abti-issues.md, V887-03.",
+      "classification_root_cause": "Unresolved. Missing attributed reward and indicator evidence prevents judging guidance quality or its effect; zero associations alone do not demonstrate ineffective guidance.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In run 20261208_1601_r01_01_blarglike_blarglike, trace episodes/20261208_1601_r01_01_blarglike_blarglike/trace.jsonl records guidance event 0723c8576d274a278e6ae1a161848d61 at line 1288 (observation gga-1:blarglike:296): guidance was accepted and applicable, and modified candidate scores. Events ea7d8620d62940ce991a0291bbafb4c8 and da18d8db76bd4760947e37ce5d587c65 are at lines 1308 and 1327. The compact evidence reports 40 applicable guidance events and zero attributed beneficial objective progress within the 20-second window. The reward pipeline did not complete: discovery eligibility at line 13 was blocked by objective_model_unavailable; later checks at lines 1290 and 2711 were blocked by another_strategic_request_selected; discovery became eligible at line 3438. There are no recorded objective-reward or measurement events in the trace. The evidence therefore cannot establish guidance quality or its effect.",
+      "confidence": "High that this run cannot answer the effectiveness question; low on any conclusion about guidance quality or causal effect.",
+      "correction": "On a future run, ensure indicator discovery receives an opportunity when objective-model support is available, record whether the attempt completes or is cancelled and its reason, and retain valid indicator measurements linked to physical-dispatch IDs. Evaluate guidance only after those attributed outcomes exist; keep temporal association separate from causal claims.",
+      "test": "Add or extend focused regression coverage for E-06: accepted/applicable guidance without a completed reward pipeline must remain insufficient for effectiveness conclusions; a valid beneficial reward linked to a physical dispatch inside the configured horizon must be counted; an unlinked reward or one outside the horizon must not be counted. Test the reward-discovery scheduling gate for the observed blocker reasons. Do not run gameplay as part of this investigation.",
+      "acceptance": "In a retained Blarglike run where the reward pipeline completes, record at least one valid indicator measurement and an objective reward attributable to a physical dispatch. E-06 must report the exact guidance and reward event IDs and the configured time window, classify only valid attributed beneficial outcomes as associations, and state that association is not causation. Report the number of eligible guidance events, attributed outcome events, and exclusions by reason; do not infer success from configuration or score.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F5",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The question requires a run with completed objective-reward measurement and physical-dispatch attribution. This artifact lacks both, so the investigation remains unresolved. V8.2 is the authoritative objective-aligned reward extraction milestone; the evidence does not support reclassifying this as a defect or setting a corrective patch target."
+      },
+      "uncertainties": "The evidence package describes a cancelled discovery attempt with blockers objective_model_unavailable and another_strategic_request_selected, while the sampled raw trace lines expose eligibility blockers but do not establish the cancelled attempt's terminal event or root cause. No screenshot-based semantic assessment or causal assessment is warranted.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V883-01",
+      "title": "Objective indicator discovery and reward learning remain unverified",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Blarglike; prior register scope: all four games",
+      "evidence": "This run recorded one indicator-discovery attempt, cancelled; zero definitions proposed or accepted, zero measurements, zero objective rewards, and zero learning updates. The listed blockers were objective_model_unavailable (one) and another_strategic_request_selected (two). V82-01 reports 0/0 discoveries, so it does not establish an invalid discovery result.",
+      "source": "Trace: episodes/20261208_1601_r01_01_blarglike_blarglike/trace.jsonl, lines 13, 1266, 1290, 2711, 3438–3441, and 5535–5536. Screenshots: episodes/20261208_1601_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg and frame-000000764.jpg. Source functions: harnesses/hybrid.py::_select_v81c_request_type, _emit_indicator_discovery_eligibility, _schedule, _commit_strategic_update, and the strategic response handler around line 10900. The production proposal registration path emits reward.indicators_discovered from _commit_strategic_update; this run never exercised it for indicator_discovery. Roadmap and issue register describe V8.2 as the objective-reward milestone and retain V883-01 pending end-to-end gameplay evidence.",
+      "root_cause": "Unresolved whether a completed indicator-discovery response is proposed, accepted, registered, and followed by reward learning: this run contains no completed indicator_discovery response to evaluate. It does show late scheduling and cancellation. The selected request used observation gga-1:blarglike:764; its screenshot, frame-000000764.jpg, visibly shows Battery 0 and MISSION SUCCESS, so this trace does not establish a valid opportunity to complete discovery during active gameplay.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "When discovery runs to completion, are definitions proposed and registered, and do fresh measurements produce attributed rewards and learning updates?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "This run recorded one indicator-discovery attempt, cancelled; zero definitions proposed or accepted, zero measurements, zero objective rewards, and zero learning updates. The listed blockers were objective_model_unavailable (one) and another_strategic_request_selected (two). V82-01 reports 0/0 discoveries, so it does not establish an invalid discovery result.",
+      "classification_source": "data/experiments/V10.2.25/20261208_1601/abti/staged-investigation/evidence-package.json (G5 and V82-01–10; source function reference was not supplied). Existing register entry: docs/abti-issues.md, V883-01.",
+      "classification_root_cause": "Unresolved whether the remaining gap is model availability, request selection, or extraction/validation behavior; this run did not produce a proposal to inspect.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In run 20261208_1601_r01_01_blarglike_blarglike, discovery eligibility at observation gga-1:blarglike:8 found the objective model unavailable (trace event e9d93ce154e74651995f2c0bddccdbbb, line 13). An objective_understanding response later completed with zero proposed or accepted indicators (event cf61c87b97f94452ad15665bf4c283e7, line 1266). Eligibility events at observations gga-1:blarglike:296 and :612 reported other strategic requests selected (events ada2276c7c36483ca97bbcf77e9b501e and 87d9809a696f4359ac064e11bf8e870c). At observation gga-1:blarglike:764, indicator_discovery was finally selected and routed (events 92ef4ef555f64bb19691a2012e39449c and 575ea878ef134d6382f2326d26384d64). Its request 96075c78c471482682a71cb1c711046b was cancelled at episode process exit (model.response event a26bad7670454062aee79c5a66a70c17, line 5535); no discovery result followed. The deterministic evidence reports zero registered definitions, measurements, objective rewards, attributed rewards, or learning updates.",
+      "confidence": "High that the run did not validate the requested end-to-end path; insufficient evidence to identify a defect in completed-response extraction, registration, measurement, attribution, or learning.",
+      "correction": "For a subsequent authorized validation, ensure indicator discovery is selected early enough in active gameplay to finish before episode termination, and preserve request-to-response-to-registration correlation. If it is repeatedly delayed behind optional strategic work, adjust scheduling priority or reserve an active-gameplay opportunity. Do not infer a registration or reward-pipeline defect from this cancelled request.",
+      "test": "Add or use a focused regression covering the completed indicator_discovery path: a valid proposal is accepted and registered with its source observation and request ID; fresh measurements reference the registered indicator; an objective reward references a physical-dispatch record; and the learning update is emitted. Add a scheduler/replay case showing a due discovery is selected during active play and its cancellation is recorded distinctly when the episode ends first.",
+      "acceptance": "A retained active-play trace must contain a completed indicator_discovery request with proposed_count > 0 and registered_count > 0, followed by at least two fresh valid measurements for a registered indicator, at least one attributed objective reward linked to a physical-dispatch trace record, and at least one corresponding learning update. Report any stage that remains unobserved as unresolved; this investigation run does not meet these criteria.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The issue remains open because the only indicator_discovery request in this run was cancelled before a response. Scheduling delay is observed, but end-to-end discovery and reward-learning behavior after completion remains untested; a defect classification or corrective patch target is unsupported."
+      },
+      "uncertainties": "The compact and retrieved evidence does not include a completed indicator_discovery response or a corresponding registration event. Thus it cannot determine whether a completed response would contain valid definitions, whether fresh measurements would be extracted, or whether reward attribution would trigger learning. Screenshot evidence for the final request shows a terminal screen, limiting conclusions about discovery quality.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V886-03",
+      "title": "Action-effect learning lacks confirmed entity/action relationships",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Blarglike; prior register scope: all games",
+      "evidence": "The supplied trace samples show action trials without confirmed relationships: event 0b7b8a71b8944c6aa1211e26cfef69fc records candidate_unavailable for a tracked flower approach; events 1a65e27ac95545c3a2718362d61e8236 and b0d0c9fdba2442318c3fbb96c144a3d4 record expected effects without corresponding confirmed outcomes. The run reports 119 rejection penalties, but no objective-learning updates.",
+      "source": "Trace: data/experiments/V10.2.25/20261208_1601/episodes/20261208_1601_r01_01_blarglike_blarglike/trace.jsonl, lines 4246–4308. Relevant functions: harnesses/cpu/adaptive_explorer.py:update_visual_candidates (candidate validation), trial interruption logic near line 1195, and _end_active_trial; harnesses/hybrid.py spatial-world-state emission near line 8340.",
+      "root_cause": "Confirmed for these samples: the trials ran after the episode context had reached lifecycle=success, and both terminated because their candidates became unavailable. This leaves no repeated, attributable target-state evidence. The traces do not establish whether the general action-effect attribution mechanism fails during active gameplay.",
+      "roadmap_milestone": "V8.8.6",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For fresh, uniquely dispatched actions near tracked entities, do retained traces confirm repeated target-state changes after accounting for idle environmental motion?",
+      "functions": [
+        "F3",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "medium_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied trace samples show action trials without confirmed relationships: event 0b7b8a71b8944c6aa1211e26cfef69fc records candidate_unavailable for a tracked flower approach; events 1a65e27ac95545c3a2718362d61e8236 and b0d0c9fdba2442318c3fbb96c144a3d4 record expected effects without corresponding confirmed outcomes. The run reports 119 rejection penalties, but no objective-learning updates.",
+      "classification_source": "data/experiments/V10.2.25/20261208_1601/abti/staged-investigation/evidence-package.json (component decision windows; source function reference was not supplied). Existing register entry: docs/abti-issues.md, V886-03.",
+      "classification_root_cause": "The supplied evidence does not establish whether action-effect attribution failed or whether these trials lacked sufficient outcome evidence.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The retained trace does not confirm repeated target-state changes after fresh actions near tracked entities. In episode gga-1:blarglike, flower approach trial 96412e861d54414d9c2a0e1b46a71342 dispatched ArrowUp twice (event IDs 1388b1ee1d904fbfaf8195387d115fe4 and e2fa790d7e49496c83548e3575b74f19), then ended as candidate_unavailable (event 0b7b8a71b8944c6aa1211e26cfef69fc). The subsequent ArrowUp navigation trial b0d0c9fdba2442318c3fbb96c144a3d4 had a confirmed dispatch (6ce8075620614bdc83e7e0c893100c6a) and also ended candidate_unavailable (event 8fcdbbfcbd324deea09d8c91a44a95bf). Both trials’ contexts report lifecycle=success. The exact pre/post screenshots at observations gga-1:blarglike:932 and :940 show the same player location and mission-success overlay; the frames show minor flower sprite animation, which is not evidence of a target-state change caused by action. Nearby spatial.world_state records report no camera displacement and stable navigation occupancy, but do not provide per-target state or idle-motion controls. Thus the requested relationship is unconfirmed.",
+      "confidence": "High that these trace samples do not establish repeated action-linked target changes; low on any broader mechanism-level diagnosis.",
+      "correction": "Keep the investigation open. For a follow-up corrective proposal, gate action-effect trials and relationship updates on an active episode, and require repeated target-linked pre/post observations plus matched idle-motion evidence before confirming a relationship. Do not treat candidate_unavailable or sprite animation as confirmation.",
+      "test": "Add a focused regression test with an episode already in terminal success: dispatched actions must not create confirmed action-effect relationships. Add a separate active-episode fixture with repeated uniquely dispatched actions and matched idle observations; assert that confirmation occurs only when the tracked target’s state changes consistently beyond idle motion. No tests were run during this read-only investigation.",
+      "acceptance": "On retained active-episode traces, evaluate at least two fresh, uniquely dispatched repetitions for the same action and tracked target, each with exact pre/post observations and an idle comparison. Confirm a relationship only when both repetitions show the same target-state change exceeding the idle baseline; otherwise record inconclusive. Terminal-success traces must produce zero confirmed relationships.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F3",
+          "F4",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The supplied samples answer the investigation question negatively, but contain no active-game repeated trials with target-state and idle-motion evidence to justify a defect classification or roadmap association. This proposal does not change the persistent register."
+      },
+      "uncertainties": "Previously established: The retained sample does not show whether action-effect attribution succeeds during active gameplay. Spatial summaries omit per-target state, and no idle-motion control was retained for these actions.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-02",
+      "title": "Lifecycle state remains uncertain for much of the episode",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Blarglike; prior register scope: all four games",
+      "evidence": "The run reports 28.8s (48.48%) in uncertain lifecycle state, 9.6s active, and 19.8s success. Lifecycle uncertainty check E-01 passes its 50% threshold, and the supplied evidence does not identify a missed active transition. Screenshots at observations gga-1:blarglike:648 and :940 show a mission-success overlay.",
+      "source": "data/experiments/V10.2.25/20261208_1601/abti/staged-investigation/evidence-package.json (E-01, per_game lifecycle state; source function reference was not supplied). Existing register entry: docs/abti-issues.md, V889-02.",
+      "root_cause": "Unresolved. The duration breakdown alone does not establish incorrect lifecycle classification; retained evidence shows success was recognized in at least some frames.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Do retained frames show interactive gameplay during uncertain intervals, and if so, which lifecycle evidence failed to confirm it?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run reports 28.8s (48.48%) in uncertain lifecycle state, 9.6s active, and 19.8s success. Lifecycle uncertainty check E-01 passes its 50% threshold, and the supplied evidence does not identify a missed active transition. Screenshots at observations gga-1:blarglike:648 and :940 show a mission-success overlay.",
+      "classification_source": "data/experiments/V10.2.25/20261208_1601/abti/staged-investigation/evidence-package.json (E-01, per_game lifecycle state; source function reference was not supplied). Existing register entry: docs/abti-issues.md, V889-02.",
+      "classification_root_cause": "Unresolved. The duration breakdown alone does not establish incorrect lifecycle classification; retained evidence shows success was recognized in at least some frames.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendation outcomes remain unobserved",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Blarglike; prior register scope: all four games",
+      "evidence": "T-05 reports 293 recommendations, one selected, one changed CPU decision, two dispatched, and zero outcomes. The supplied tactical windows for observations gga-1:blarglike:76, :648, and :940 are classified inconclusive because the recommendation was rejected without an execution outcome. Each has retained pre/post screenshots, but they do not establish that a tactical recommendation caused the displayed state.",
+      "source": "data/experiments/V10.2.25/20261208_1601/abti/staged-investigation/evidence-package.json (T-05 and component_decision_windows; source function reference was not supplied). Existing register entry: docs/abti-issues.md, V889-05.",
+      "root_cause": "Unresolved. The provided windows lack an executed tactical action with an attributable outcome.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can a fresh recommendation be selected, physically dispatched, and linked to a subsequent observation and attributable outcome?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 reports 293 recommendations, one selected, one changed CPU decision, two dispatched, and zero outcomes. The supplied tactical windows for observations gga-1:blarglike:76, :648, and :940 are classified inconclusive because the recommendation was rejected without an execution outcome. Each has retained pre/post screenshots, but they do not establish that a tactical recommendation caused the displayed state.",
+      "classification_source": "data/experiments/V10.2.25/20261208_1601/abti/staged-investigation/evidence-package.json (T-05 and component_decision_windows; source function reference was not supplied). Existing register entry: docs/abti-issues.md, V889-05.",
+      "classification_root_cause": "Unresolved. The provided windows lack an executed tactical action with an attributable outcome.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}
