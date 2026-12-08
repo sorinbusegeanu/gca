@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.29"
+DEFAULT_CURRENT_VERSION = "V10.2.34"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -777,6 +777,26 @@ _VERSION_EXECUTION_PROFILES["V10.2.28"] = {
 _VERSION_EXECUTION_PROFILES["V10.2.29"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.28"],
     "profile_description": "V10.2.29 forwards the compact low-effort objective initialization profile through the official GGA adapter while preserving medium effort for subsequent strategic requests",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.30"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.29"],
+    "profile_description": "V10.2.30 safely reacquires source-grounded player templates outside stale seed regions using unique appearance matches and records identity evidence for ABTI",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.31"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.30"],
+    "profile_description": "V10.2.31 bounds full-frame player-template reacquisition by downsampling to 640 pixels and a single scale, preserving viewport coordinates and conservative match validation",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.32"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.31"],
+    "profile_description": "V10.2.32 schedules behavior development from current gameplay opportunities, instantiates the six reusable behaviors from validated tracks/mechanics/navigation, preserves productive behavior selection, and traces the behavior lifecycle",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.33"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.32"],
+    "profile_description": "V10.2.33 retries missing player discovery despite accepted non-player detectors and completes reusable behavior target, obstacle, arbitration, dispatch and ABTI lifecycle handling",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.34"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.33"],
+    "profile_description": "V10.2.34 keeps validated player-template perception available in uncertain lifecycle states within the same scene, allowing active-state confirmation and behavior prerequisites without granting gameplay input ownership",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

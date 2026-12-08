@@ -657,7 +657,8 @@ def canonical_actions_to_gga(
     actions = expanded
     if not actions:
         tool, params = "skip", {}
-    elif len(actions) > 1 or actions[0].get("action") in {"set_keys", "key_chunk", "type"}:
+    elif len(actions) > 1 or actions[0].get("action") in {
+            "press_keys", "set_keys", "key_chunk", "type"}:
         steps = [_sequence_step(action, width, height) for action in actions]
         if not steps or len(steps) > int(getattr(protocol, "MAX_STEPS", 200)):
             raise ValueError("GCA action program exceeds official GGA sequence limits")

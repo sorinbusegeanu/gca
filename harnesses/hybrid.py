@@ -415,7 +415,7 @@ When a short sequence of actions would be more effective, provide a macro using 
 
 Base recommendations on the current screen and observed action outcomes.
 
-When proposing an executable program, you may include `program_definition` with its objective, expected visible progress, applicable scene/lifecycle/entity/objective and observable completion/failure predicates. When a reusable closed-loop behavior is appropriate, you may include `reusable_behavior` using one of follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction or follow_path. Name only visible tracked entity types and documented controls. Both fields are optional; omit them when unsupported by evidence.
+Evaluate these reusable behaviors whenever tracked opportunities or learned mechanics support them: `follow_target` approaches a fresh target/resource; `avoid_threat` moves away from a fresh threat; `intercept_target` leads a moving target using estimated velocity; `maintain_position` corrects deviation from a useful visible region; `repeat_interaction` repeats a physically verified productive control; `follow_path` follows a current navigable path. State the prerequisites in the proposal: fresh player/target tracks, measured target motion, a grounded useful region, a validated interaction, or a current path, respectively. When one is applicable, return a structured `reusable_behavior` with objective, target entity type or region, documented controls, bounded parameters, and observable completion/failure conditions. Pair it with `program_definition` for expected visible progress and scene/lifecycle/entity/objective applicability. Omit it only when current evidence does not support the prerequisites.
 
 Return only the structured response. Keep the situation and goal concise."""
 
@@ -425,7 +425,7 @@ Continue a productive strategy while its objective and applicability remain vali
 
 Choose an intermediate objective that supports the primary objective. Do not repeat an unsuccessful approach under equivalent conditions unless new evidence or changed conditions make it relevant.
 
-Select the execution mechanism supported by comparable evidence: cpu for exploration, macro for confirmed action sequences, behavior for reactive tracked targets/threats/paths, or controller for complex closed-loop tasks. Treat small samples as uncertain and preserve bounded exploration. Continue productive active execution while the request is evaluated.
+Evaluate the six reusable behaviors before selecting an execution mechanism: `follow_target` approaches a fresh useful target, `avoid_threat` increases separation from a threat, `intercept_target` leads a moving target, `maintain_position` corrects drift from a useful region, `repeat_interaction` repeats a verified productive interaction, and `follow_path` follows a current navigation route. Require the corresponding fresh player/target, motion, region, learned interaction, or route evidence. For an applicable behavior, return `execution_mechanism=behavior`, its structured `reusable_behavior` definition, and a paired `program_definition` with expected progress, applicability, completion and failure conditions. Select cpu for exploration, macro for confirmed fixed sequences, and controller only for more complex closed-loop tasks. Treat small samples as uncertain. Continue a productive behavior while it remains applicable and progresses.
 
 When the objective changes, return its existing addressed_objective_id. A behavior definition must use current tracked entities, documented controls, and explicit completion/failure conditions. A macro must use the supplied command definitions. Return only the structured response."""
 
@@ -541,7 +541,7 @@ V81C_PROMPTS = {
     "indicator_discovery": "Use the accepted objectives, public instructions and current screenshot. Find visible HUD or playfield indicators whose changes show objective progress, setbacks, or terminal outcomes. Return progress_indicators using the supplied schema. Each region is [x,y,width,height] normalized to 0..1. objective_id must be 'primary' or an ID present in the accepted objective model. Use numeric_ocr for numeric/proportional/count values, color_fill for numeric/proportional bars, connected_components for counts, spatial_measurement for spatial values, visual_template for boolean/categorical/event states, and region_change only for explicitly objective-related transitions. Use a supported reward_direction for the value_type. Give concise visual evidence and current observation provenance where the schema requests it. Never use evaluator scores. Return an empty list only when no visible, measurable indicator can be identified; do not invent values or controls.",
     "entity_discovery": "Inspect the current screenshot and public game controls. When CPU-discovered track boxes are supplied, enrich those tracks using their stable track IDs when they match visible entities. Describe at most six visually distinctive entities useful for objective progress, survival, or interaction. Include a player only when the controlled entity is clearly visible in this exact screenshot; instructions alone do not establish its visible location. Assign semantic_role=player when the screenshot and public controls together identify the controlled physical entity. The structured semantic_role is the classification; visual_evidence describes visible pixels and need not repeat words such as player, controlled, avatar, or character. Do not omit a source-grounded player only because those words are absent. Distinguish the entity from cursor or reticle graphics using the actual screenshot and pointer position. Player definitions must use recognition_method=template and a tight template_region around the complete visible entity, separate from cursor/reticle graphics. Broad color or edge segmentation alone is not specific enough to preserve player identity. If the controlled entity cannot be isolated, omit the player and return grounded definitions so discovery can retry with a later frame. Never describe a cursor, crosshair, reticle, hover highlight, selection marker, HUD text, or background texture as a player. An actionable role must be a specific visible object or object class the instructions say can be acted on; do not label terrain/background as a target without explaining actionability. Prioritize whichever required role is listed as missing. When visible, include moving entities, threats, and newly actionable objects even when player and target roles are already known. Preserve accurate accepted definitions and correct supplied validation feedback. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible distinguishing characteristics, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. Both search_region and template_region use normalized [x, y, width, height] coordinates relative to the full screenshot. x and y are in [0,1); width and height must be positive; x + width and y + height must each be <= 1. Express min_area/max_area in original screenshot pixels. For template matching, ensure these bounds contain the full template_region crop area because that crop defines the matched bounding box. In applicability, use exact current scene IDs and lifecycle_states only from unknown, uncertain, title, overlay, loading, active, failure, success, recovery, recovery_exhausted; use the lifecycle state supported by the current screenshot; if uncertain, use uncertain rather than assuming active. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give a valid template_region in this screenshot. Do not invent entities or use evaluator state.",
     "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable predicate: indicator_change (increase/decrease/change), target_state, entity_appearance, entity_disappearance, entity_movement (minimum distance), rejection, or lifecycle_transition. State the expected outcome and bounded observation window. Proposed actions are not evidence until the candidate's physical dispatch is observed; unavailable evidence must remain uncertain.",
-    "controller_development": "Develop a short execution program that advances the current gameplay goal. Use a macro when a fixed action sequence is sufficient. Use a closed-loop controller when actions must depend on changing visual observations. When useful, also return one compact reusable_behavior configuration (follow_target, avoid_threat, intercept_target, maintain_position, repeat_interaction, or follow_path) tied to a currently recognized entity or visible region, with only documented controls and measurable completion/failure predicates. Include a program_definition with its objective, expected visible progress, applicability, and completion/failure predicates. Omit either definition when evidence is insufficient. Ground proposals in the current screenshot, available controls and established action effects. Return the execution program and expected observable outcome.",
+    "controller_development": "Develop a short execution program for the current gameplay goal. Evaluate all six reusable behaviors: follow_target approaches a fresh useful target; avoid_threat increases distance from a fresh threat; intercept_target leads a moving target using measured velocity; maintain_position corrects deviation from a useful visible region; repeat_interaction repeats an interaction with confirmed positive outcomes; follow_path follows a current valid navigation path. Require fresh, source-grounded prerequisites and documented controls. When applicable, return execution_mode=behavior with a structured reusable_behavior (type, objective, target entity or region, controls, parameters, completion and failure conditions) and program_definition (expected visible progress and applicability). Otherwise choose CPU exploration, a supported macro, or a closed-loop controller based on evidence. Ground every proposal in current observations and observed action outcomes.",
     "strategy_reassessment": V85_STRATEGY_REASSESSMENT_PROMPT,
 }
 OBJECTIVE_INIT_V2_PROMPT = (
@@ -1000,22 +1000,34 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
     elif request_type == "controller_development":
         mode = raw.get("execution_mode")
         controller_value = raw.get("controller")
-        if mode not in {"cpu", "macro", "controller"}:
-            raise ValueError("execution_mode must be cpu, macro, or controller")
+        if mode not in {"cpu", "macro", "behavior", "controller"}:
+            raise ValueError("execution_mode must be cpu, macro, behavior, or controller")
         if mode == "cpu" and (raw.get("macro") or controller_value is not None):
             raise ValueError("cpu mode requires an empty macro and null controller")
         if mode == "macro" and (not raw.get("macro") or controller_value is not None):
             raise ValueError("macro mode requires a nonempty macro and null controller")
+        if mode == "behavior" and (raw.get("macro") or controller_value is not None or
+                not isinstance(raw.get("reusable_behavior"), dict) or
+                not isinstance(raw.get("program_definition"), dict)):
+            raise ValueError("behavior mode requires a reusable_behavior and program_definition, with no macro/controller")
         if mode == "controller" and (raw.get("macro") or not isinstance(controller_value, dict)):
             raise ValueError("controller mode requires a controller and an empty macro")
         source = {"situation": "Developing an executable gameplay strategy",
                   "goal": raw.get("expected_outcome", "Advance gameplay"),
                   "preferred_actions": [], "ineffective_actions": [],
-                  "execution_mode": mode, "macro": raw.get("macro", []),
+                  # The legacy coach contract owns CPU/macro/controller modes;
+                  # the structured behavior proposal is activated alongside CPU
+                  # guidance and its explicit strategy-selection metadata.
+                  "execution_mode": "cpu" if mode == "behavior" else mode,
+                  "macro": raw.get("macro", []),
                   "controller": controller_value,
                   "program_definition": raw.get("program_definition"),
                   "reusable_behavior": raw.get("reusable_behavior"),
                   "controller_decision": "replace" if mode == "controller" else "continue"}
+        if mode == "behavior":
+            strategy_selection = {"execution_mechanism": "behavior",
+                "addressed_objective_id": raw.get("addressed_objective_id"),
+                "approach": raw.get("expected_outcome", "")}
     elif request_type == "strategy_reassessment":
         program_definition = raw.get("program_definition")
         reusable_behavior = raw.get("reusable_behavior")
@@ -1259,7 +1271,7 @@ def _cached_structured_schema(
                 "required": ["mechanics_hypotheses", "ineffective_actions", "macro"]}
         if request_type == "controller_development":
             return {"type": "object", "additionalProperties": False,
-                "properties": {"execution_mode": {"type": "string", "enum": ["cpu", "macro", "controller"]},
+                "properties": {"execution_mode": {"type": "string", "enum": ["cpu", "macro", "behavior", "controller"]},
                     "expected_outcome": {"type": "string", "maxLength": 300}, "macro": macro,
                     "program_definition": copy.deepcopy(_PROGRAM_DEFINITION_SCHEMA),
                     "reusable_behavior": copy.deepcopy(_REUSABLE_BEHAVIOR_SCHEMA),
@@ -2906,20 +2918,43 @@ class HybridHarness:
             entity_source_block is None and
             self._entity_discovery_attempts < 8 and
             now - self._entity_discovery_last_request_s >= entity_retry_delay and
-            (not self.visual_entity_descriptions or self._visual_entity_refinement_due() or
+            (player_definition_due or not self.visual_entity_descriptions or self._visual_entity_refinement_due() or
              periodic_entity_inventory_due))
         rejection_due = mandatory == "rejection_investigation"
         if rejection_due and "action_rejection" in kinds:
             mechanics_due = False
         lifecycle_due = mandatory == "lifecycle_recovery"
         controller_due = False
+        behavior_priority = 5.8
+        remaining_s = getattr(observation, "remaining_s", None)
         if (self.capabilities.reusable_behaviors and self._active_generated_runtime is None and
                 self._lifecycle_macro_proposal is None):
             effects = self.temporal_memory.summary(limit=5).get("effects", [])
             signatures = [json.dumps(item.get("actions", []), sort_keys=True) for item in effects]
-            controller_due = len(effects) >= 4 and bool(signatures) and len(set(signatures)) <= 2
+            repeated_interaction = len(effects) >= 3 and bool(signatures) and len(set(signatures)) <= 2
+            current_entities = self._current_entity_evidence()
+            opportunity_roles = {str(row.get("semantic_role", "")).casefold()
+                for row in current_entities if isinstance(row, dict)}
+            recognized_opportunity = bool(opportunity_roles & {
+                "target", "resource", "objective", "interactable", "threat", "enemy", "hazard"})
+            spatial = getattr(self, "spatial_world_model", None)
+            navigation_opportunity = bool(getattr(spatial, "_latest_snapshot", None) and
+                any(row.semantic_role in {"objective", "resource", "target"}
+                    for row in spatial._latest_snapshot.entities.values()))
+            active = self._active_reusable_behavior
+            productive_active = bool(active and self._active_behavior_progress.get("positive_rewards", 0) >
+                self._active_behavior_progress.get("negative_rewards", 0))
+            controller_due = bool((repeated_interaction or recognized_opportunity or navigation_opportunity)
+                and (remaining_s is None or float(remaining_s) >= 8.0)
+                and not productive_active)
+            if controller_due:
+                threat_present = bool(opportunity_roles & {"threat", "enemy", "hazard"})
+                # Relevant current opportunities receive a timely strategic slot;
+                # urgency rises when a threat exists or no productive behavior
+                # currently owns the opportunity.
+                behavior_priority = 5.8 + (1.1 if threat_present else 0.0) + (
+                    .3 if not active else 0.0) + (.4 if not productive_active else 0.0)
 
-        remaining_s = getattr(observation, "remaining_s", None)
         elapsed_s = float(getattr(observation, "t", 0.0) or 0.0)
         if objective_due:
             candidates_due_objective = True
@@ -2948,7 +2983,8 @@ class HybridHarness:
             (mechanics_due, "mechanics_discovery", 6.5 + min(1.0, unresolved_mechanics * .2), "unresolved mechanics affect action choice"),
             (rejection_due, "rejection_investigation", 5.5, "fresh rejection evidence needs attribution"),
             (lifecycle_due, "lifecycle_recovery", 5.0, "bounded lifecycle inspection while CPU continues"),
-            (controller_due, "controller_development", 4.8, "repeated action sequence may benefit from a reusable controller"),
+            (controller_due, "controller_development", behavior_priority,
+                "current target, threat, destination, resource or verified repeatable interaction supports reusable behavior development"),
             (entity_due, "entity_discovery",
                 21.5 if player_definition_due or provisional_discovery_due else 7.5,
                 "provisional tracks need semantic enrichment" if provisional_discovery_due and
@@ -3795,6 +3831,7 @@ class HybridHarness:
         decision_started = time.monotonic()
         self._confirm_discrete_objective_fallback_dispatch(observation)
         self._record_tactical_dispatches(observation)
+        self._trace_behavior_dispatches(observation)
         self._submit_visual_observation(observation)
         self._tactical_event_game_time_s = observation.t
         if self._closed:
@@ -4079,21 +4116,35 @@ class HybridHarness:
                         self._emit_v81_event("resource_change", observation, scene_id,
                             (f"indicator_id={event.indicator_id}",
                              f"classification={event.classification}"))
-                    if (self._active_reusable_behavior is not None and
-                            event.candidate_id == self.explorer._behavior_candidate_id and
+                    behavior_candidate = next((row for index, row in enumerate(self.explorer.candidates)
+                        if self.explorer._action_id(index, row) == event.candidate_id and
+                        str(row.get("_candidate_key", "")).startswith("behavior:")), None)
+                    if (behavior_candidate is not None and
                             event.classification in {"beneficial", "detrimental"}):
                         reward = max(-1.0, min(1.0, float(event.reward)))
                         key = "positive_rewards" if reward > 0 else "negative_rewards"
-                        self._active_behavior_progress[key] = float(
-                            self._active_behavior_progress.get(key, 0.0)) + abs(reward)
-                        self.metrics.setdefault("reusable_behavior_events", []).append({
+                        if (self._active_reusable_behavior is not None and
+                                event.candidate_id == self.explorer._strategic_behavior_candidate_id):
+                            self._active_behavior_progress[key] = float(
+                                self._active_behavior_progress.get(key, 0.0)) + abs(reward)
+                        behavior_event = {
                             "state": "progress" if reward > 0 else "regression",
-                            "behavior_type": self._active_reusable_behavior.get("behavior_type"),
-                            "objective": self._active_reusable_behavior.get("objective"),
+                            "behavior_type": behavior_candidate.get("_behavior_type"),
+                            "objective": behavior_candidate.get("_behavior_objective"),
+                            "objective_id": behavior_candidate.get("_behavior_objective_id"),
+                            "target_track_id": behavior_candidate.get("_behavior_target_track_id"),
                             "reward_event_id": event.reward_event_id,
                             "candidate_id": event.candidate_id, "reward": reward,
                             "confidence": event.confidence,
-                            "observation_id": event.source_observation_id})
+                            "observation_id": event.source_observation_id}
+                        self.metrics.setdefault("reusable_behavior_events", []).append(behavior_event)
+                        if writer is not None:
+                            writer.emit("behavior.lifecycle", behavior_event,
+                                elapsed_s=observation.t,
+                                correlations={"observation_id": event.source_observation_id,
+                                    "candidate_id": event.candidate_id,
+                                    "execution_id": next(iter(event.attributed_execution_ids), None),
+                                    "episode_id": observation.episode_id})
                         if (self._active_behavior_progress.get("negative_rewards", 0) >
                                 self._active_behavior_progress.get("positive_rewards", 0)):
                             self._evaluate_active_reusable_behavior(observation, scene_id, [])
@@ -4398,10 +4449,15 @@ class HybridHarness:
             self._update_visual_entity_candidates(observation, scene_id,
                 visual_matches=current_visual_matches)
             dynamic_rows = [row for row in self.explorer.candidates
-                if str(row.get("_candidate_key", "")).startswith(DYNAMIC_CANDIDATE_PREFIXES)]
+                if str(row.get("_candidate_key", "")).startswith(
+                    (*DYNAMIC_CANDIDATE_PREFIXES, "behavior:"))]
             dynamic_by_key = {str(row.get("_candidate_key")): row for row in dynamic_rows}
             previous_dynamic = getattr(self, "_traced_dynamic_candidate_keys", set())
-            added_dynamic = sorted(set(dynamic_by_key) - previous_dynamic)
+            previous_sources = getattr(self, "_traced_dynamic_candidate_sources", {})
+            added_dynamic = sorted(key for key, row in dynamic_by_key.items()
+                if key not in previous_dynamic or
+                (key.startswith("behavior:") and
+                 row.get("_behavior_source", "cpu_opportunity") != previous_sources.get(key)))
             removed_dynamic = sorted(previous_dynamic - set(dynamic_by_key))
             writer = getattr(self, "trace_writer", None)
             if (added_dynamic or removed_dynamic) and writer is not None:
@@ -4416,6 +4472,8 @@ class HybridHarness:
                         "track_id": row.get("_entity_track_id"),
                         "entity_type": row.get("_entity_type"),
                         "semantic_role": row.get("_entity_semantic_role"),
+                        "behavior_source": row.get("_behavior_source") or "cpu_opportunity",
+                        "behavior_type": row.get("_behavior_type"),
                         "action": action})
                 writer.emit("cpu.dynamic_candidate_pool", {
                     "added": candidates, "removed_candidate_keys": removed_dynamic,
@@ -4424,7 +4482,26 @@ class HybridHarness:
                 }, elapsed_s=observation.t,
                     correlations={"observation_id": observation.observation_id,
                                   "scene_id": scene_id})
+                for row in candidates:
+                    key = str(row.get("candidate_key") or "")
+                    if key.startswith("behavior:"):
+                        writer.emit("behavior.lifecycle", {
+                            "state": "candidate_available",
+                            "behavior_type": row.get("behavior_type") or key.split(":", 2)[1],
+                            "candidate_id": row.get("candidate_id"),
+                            "candidate_key": key,
+                            "target_track_id": row.get("track_id"),
+                            "target_entity_type": row.get("entity_type"),
+                            "source": row.get("behavior_source") or "cpu_opportunity",
+                            "source_observation_id": observation.observation_id,
+                        }, elapsed_s=observation.t, correlations={
+                            "observation_id": observation.observation_id,
+                            "candidate_id": row.get("candidate_id"),
+                            "scene_id": scene_id})
             self._traced_dynamic_candidate_keys = set(dynamic_by_key)
+            self._traced_dynamic_candidate_sources = {
+                key: row.get("_behavior_source") or "cpu_opportunity"
+                for key, row in dynamic_by_key.items() if key.startswith("behavior:")}
             visual_tracking_latency_s = max(0.0, time.monotonic() - tracking_started)
 
         cpu_started = time.monotonic()
@@ -4495,6 +4572,25 @@ class HybridHarness:
                 correlations={"observation_id": observation.observation_id,
                     "candidate_id": cpu.candidate_id,
                     "trial_id": cpu.candidate_trial_id,
+                    "episode_id": observation.episode_id})
+            if isinstance(selected_candidate, dict) and str(
+                    selected_candidate.get("_candidate_key", "")).startswith("behavior:"):
+                writer.emit("behavior.lifecycle", {
+                    "state": "selected",
+                    "behavior_type": selected_candidate.get("_behavior_type"),
+                    "objective": selected_candidate.get("_behavior_objective"),
+                    "objective_id": selected_candidate.get("_behavior_objective_id"),
+                    "target_track_id": selected_candidate.get("_behavior_target_track_id"),
+                    "candidate_key": selected_candidate.get("_candidate_key"),
+                    "candidate_id": cpu.candidate_id,
+                    "trial_id": cpu.candidate_trial_id,
+                    "action": cpu.decision.plan.actions[0] if cpu.decision.plan.actions else None,
+                    "expected_effect": selected_candidate.get("_behavior_expected_effect"),
+                    "selection_reason": cpu.reason,
+                    "observation_id": observation.observation_id,
+                }, elapsed_s=observation.t, correlations={
+                    "observation_id": observation.observation_id,
+                    "candidate_id": cpu.candidate_id, "trial_id": cpu.candidate_trial_id,
                     "episode_id": observation.episode_id})
         assessment_signal = getattr(self.explorer, "_last_signal", None)
         if writer is not None and assessment_signal is not None:
@@ -5938,6 +6034,56 @@ class HybridHarness:
             })
             seen.add(dispatch_key)
         self._tactical_input_history = self._tactical_input_history[-64:]
+
+    def _trace_behavior_dispatches(self, observation: HarnessObservation) -> None:
+        """Trace confirmed physical inputs belonging to selected behavior candidates."""
+        outcome = observation.action_outcome
+        if outcome is None:
+            return
+        writer = getattr(self, "trace_writer", None)
+        if writer is None:
+            return
+        candidates = {self.explorer._action_id(index, row): row
+            for index, row in enumerate(self.explorer.candidates)
+            if str(row.get("_candidate_key", "")).startswith("behavior:")}
+        feedback_by_execution = {str(item.get("execution_id")): item
+            for item in (outcome.execution_events or ()) if isinstance(item, dict) and
+            item.get("execution_id") and item.get("candidate_id")}
+        seen = getattr(self, "_traced_behavior_dispatch_ids", set())
+        for item in outcome.input_events or ():
+            if not isinstance(item, dict) or str(item.get("event") or "").casefold() not in {
+                    "keydown", "key_down", "mousedown", "mouse_down", "mousemove", "mouse_move"}:
+                continue
+            execution_id = str(item.get("execution_id") or "")
+            feedback = feedback_by_execution.get(execution_id, {})
+            candidate_id = str(item.get("candidate_id") or feedback.get("candidate_id") or "")
+            candidate = candidates.get(candidate_id)
+            if candidate is None:
+                continue
+            dispatch_id = str(item.get("physical_dispatch_id") or item.get("event_id") or
+                f"{execution_id}:{item.get('action_index')}:{item.get('event')}")
+            if dispatch_id in seen:
+                continue
+            payload = {"state": "physical_dispatch",
+                "behavior_type": candidate.get("_behavior_type"),
+                "objective": candidate.get("_behavior_objective"),
+                "objective_id": candidate.get("_behavior_objective_id"),
+                "target_track_id": candidate.get("_behavior_target_track_id"),
+                "source": candidate.get("_behavior_source", "cpu_opportunity"),
+                "candidate_id": candidate_id, "execution_id": execution_id or None,
+                "physical_dispatch_id": dispatch_id,
+                "episode_id": observation.episode_id,
+                "source_observation_id": item.get("source_observation_id"),
+                "observed_at_observation_id": observation.observation_id,
+                "input_event": item.get("event"), "key": item.get("key"),
+                "owner": item.get("owner") or item.get("controller_id") or "cpu"}
+            writer.emit("behavior.lifecycle", payload, elapsed_s=observation.t,
+                correlations={key: payload[key] for key in (
+                    "candidate_id", "execution_id", "physical_dispatch_id",
+                    "source_observation_id", "observed_at_observation_id",
+                    "episode_id") if payload.get(key)})
+            seen.add(dispatch_id)
+        self._traced_behavior_dispatch_ids = set(list(seen)[-1024:])
 
     def _recent_tactical_action_context(self) -> tuple[str, ...]:
         """Return measured outcomes plus recent confirmed dispatches with unknown effects labeled."""
@@ -7937,7 +8083,8 @@ class HybridHarness:
             failed_reason = "confirmed_objective_regression"
         indicators = {item.indicator_id: item.value for item in
             self.objective_reward_engine.last_measurements if item.valid}
-        completion = (True if self.explorer._behavior_state.get("complete") else
+        completion = (True if getattr(self.explorer, "_strategic_behavior_state", None) and
+            self.explorer._strategic_behavior_state.get("complete") else
             ExecutionProgressTracker.condition_met(
             behavior.get("completion_condition", {}), indicators=indicators,
             entities=entities, lifecycle_state=lifecycle))
@@ -7954,6 +8101,15 @@ class HybridHarness:
                 "elapsed_s": max(0.0, time.monotonic() - (self._active_behavior_started_s or time.monotonic())),
                 **self._active_behavior_progress}
             self.metrics.setdefault("reusable_behavior_events", []).append(record)
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("behavior.lifecycle", {**record,
+                    "candidate_id": self.explorer._strategic_behavior_candidate_id,
+                    "objective_id": objective_id, "scene_id": scene_id},
+                    elapsed_s=observation.t, correlations={
+                        "observation_id": observation.observation_id,
+                        "candidate_id": self.explorer._strategic_behavior_candidate_id,
+                        "scene_id": scene_id, "episode_id": observation.episode_id})
             self._active_reusable_behavior = None
             self._active_behavior_started_s = None
             self._active_behavior_progress = {}
@@ -8158,7 +8314,7 @@ class HybridHarness:
             for row in (visual_matches or ()) if row.get("kind") == "lifecycle"]
         lifecycle = matched_labels[0] if matched_labels else self.lifecycle_manager.state
         valid_types = {item.entity_type for item in getattr(self, "visual_entity_descriptions", ())
-            if not item.applicable_lifecycle_states or lifecycle in item.applicable_lifecycle_states}
+            if HybridHarness._entity_perception_lifecycle_applicable(item, lifecycle)}
         applicable_entities = []
         for item in entities:
             # Unlabelled CPU discoveries are visual evidence, not action
@@ -8412,6 +8568,7 @@ class HybridHarness:
                             "player_track_id": spatial_snapshot.player_track_id,
                             "player_identity_confidence": spatial_snapshot.player_identity_confidence,
                             "player_identity_provenance": spatial_snapshot.player_identity_provenance,
+                            "identity_diagnostics": spatial_snapshot.identity_diagnostics,
                             **spatial_capability_evidence(spatial_snapshot,
                                 navigation_suggestion=spatial_result.navigation,
                                 movement_cost_samples=spatial_result.movement_cost_samples),
@@ -8499,8 +8656,25 @@ class HybridHarness:
             str(row.get("_candidate_key", "")) for row in self.explorer.candidates
             if str(row.get("_candidate_key", "")).startswith(DYNAMIC_CANDIDATE_PREFIXES)
         }
+        objective_region = None
+        for row in entities:
+            if str(row.get("semantic_role", "")).casefold() != "objective":
+                continue
+            box = row.get("bbox")
+            if not isinstance(box, (list, tuple)) or len(box) != 4:
+                continue
+            try:
+                x1, y1, x2, y2 = (float(value) for value in box)
+                if x2 > x1 and y2 > y1:
+                    objective_region = (max(0.0, x1 / width), max(0.0, y1 / height),
+                        min(1.0, x2 / width) - max(0.0, x1 / width),
+                        min(1.0, y2 / height) - max(0.0, y1 / height))
+                    break
+            except (TypeError, ValueError):
+                continue
         self.explorer.update_visual_candidates(entities, player_position=player,
             player_velocity=player_velocity,
+            objective_region=objective_region,
             lifecycle_state=self.lifecycle_manager.state,
             health_value=float(health) if health is not None else None,
             health_indicator_id=health_measurement.indicator_id if health_measurement else None,
@@ -8513,8 +8687,13 @@ class HybridHarness:
                 "strategy": strategy_text or "unknown",
                 "mechanics": confirmed_mechanics,
                 "execution": execution_phase,
+                "execution_mechanism": getattr(self, "_selected_execution_mechanism", "cpu"),
                 "scene_id": scene_id,
                 "controls": sorted(self.explorer._allowed_keys)[:8],
+                "navigation_path": (navigation_suggestion.get("path")
+                    if navigation_suggestion else None),
+                "navigation_cell_size_px": (getattr(spatial, "last_grid", {}).get("cell_size_px", 32)
+                    if spatial is not None else 32),
                 "recent_outcome": (self.explorer.last_reward_updates[-1].get("reward_scope")
                     if self.explorer.last_reward_updates else "unknown"),
             },
@@ -8665,8 +8844,7 @@ class HybridHarness:
                 getattr(getattr(self, "lifecycle_manager", None), "state", None))
             descriptions = tuple(item for item in getattr(self, "visual_entity_descriptions", ())
                 if (not item.applicable_scenes or scene_id in item.applicable_scenes) and
-                   (not item.applicable_lifecycle_states or
-                    lifecycle_state in item.applicable_lifecycle_states))
+                   HybridHarness._entity_perception_lifecycle_applicable(item, lifecycle_state))
             if current_scene_id and scene_id != current_scene_id:
                 # VLM-defined semantic templates are scene-specific evidence.
                 # Do not learn from or publish a stale semantic detector result
@@ -9371,8 +9549,7 @@ class HybridHarness:
                     revisions.get(str(row.get("entity_type")))):
                 continue
             lifecycle_applicable = (description is not None and
-                (not description.applicable_lifecycle_states or
-                 lifecycle in description.applicable_lifecycle_states))
+                HybridHarness._entity_perception_lifecycle_applicable(description, lifecycle))
             role = str(row.get("semantic_role", "")).casefold()
             if (not math.isfinite(seen_at) or not math.isfinite(confidence) or
                     not 0.0 <= confidence <= 1.0 or missed < 0 or
@@ -9400,6 +9577,26 @@ class HybridHarness:
             entity["velocity"] = parsed_velocity
             output.append(entity)
         return output
+
+    @staticmethod
+    def _entity_perception_lifecycle_applicable(description: VisualEntityDescription,
+            lifecycle: str | None) -> bool:
+        """Allow validated player signatures to resolve uncertainty in their scene.
+
+        Entity signatures are also perception evidence. Requiring the lifecycle
+        manager to already say ``active`` before recognizing its validated
+        player template creates a deadlock: an uncertain state blocks the visual
+        evidence that could confirm active gameplay. This exception is limited
+        to player templates in ``uncertain``; action arbitration still enforces
+        lifecycle ownership and terminal/menu states do not inherit the match.
+        """
+        allowed = tuple(getattr(description, "applicable_lifecycle_states", ()) or ())
+        state = normalize_lifecycle_label(lifecycle)
+        if not allowed or state in allowed:
+            return True
+        return (state == "uncertain" and
+            description.semantic_role in {"player", "avatar"} and
+            description.recognition_method == "template" and "active" in allowed)
 
     def _schedule_mechanics_experiment(self, observation: HarnessObservation,
                                        scene_id: str | None) -> None:
@@ -9552,6 +9749,19 @@ class HybridHarness:
                 "state": "activated" if self._active_reusable_behavior else "cleared",
                 "behavior": copy.deepcopy(self._active_reusable_behavior),
                 "source_observation_id": proposal.request.observation_id})
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("behavior.lifecycle", {
+                    "state": "activated" if self._active_reusable_behavior else "cleared",
+                    "behavior": copy.deepcopy(self._active_reusable_behavior),
+                    "behavior_type": (self._active_reusable_behavior or {}).get("behavior_type"),
+                    "objective_id": update.get("scene_state", {}).get("addressed_objective_id"),
+                    "request_id": proposal.request.request_id,
+                    "proposal_id": proposal.proposal_id,
+                    "source_observation_id": proposal.request.observation_id,
+                }, correlations={"request_id": proposal.request.request_id,
+                    "proposal_id": proposal.proposal_id,
+                    "observation_id": proposal.request.observation_id})
         for item in (update.get("mechanics_hypotheses", ())
                      if self.capabilities.mechanics_experiments else ()):
             if not isinstance(item, dict):

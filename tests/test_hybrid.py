@@ -964,6 +964,66 @@ def test_v82_default_capabilities_route_mechanics_discovery_for_minimal_profile(
     assert harness._select_v81c_request_type(observation) == "controller_development"
 
 
+def test_current_visual_opportunity_schedules_behavior_development_before_episode_end():
+    from harnesses.base import HarnessObservation
+    from harnesses.capabilities import CapabilityConfig
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", capabilities=CapabilityConfig(entity_discovery=False))
+    harness.lifecycle_enabled = False
+    harness.objective_reward_mode = "disabled"
+    harness._objective_init_attempts = 5
+    harness._entity_discovery_attempts = 8
+    harness.strategic_state["objective_model"] = {"current_id": "collect"}
+    harness._current_entity_evidence = lambda: [{"semantic_role": "resource", "entity_type": "coin"}]
+    observation = HarnessObservation(0, 2.0, remaining_s=25.0,
+        episode_id="episode", observation_id="opportunity")
+    assert harness._select_v81c_request_type(observation) == "controller_development"
+    assert "behavior development" in harness._last_capability_route_reason
+
+
+def test_behavior_development_is_not_started_when_inference_cannot_finish():
+    from harnesses.base import HarnessObservation
+    from harnesses.capabilities import CapabilityConfig
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", capabilities=CapabilityConfig(entity_discovery=False))
+    harness.lifecycle_enabled = False
+    harness.objective_reward_mode = "disabled"
+    harness._objective_init_attempts = 5
+    harness._entity_discovery_attempts = 8
+    harness.strategic_state["objective_model"] = {"current_id": "collect"}
+    harness._current_entity_evidence = lambda: [{"semantic_role": "resource", "entity_type": "coin"}]
+    observation = HarnessObservation(0, 58.0, remaining_s=2.0,
+        episode_id="episode", observation_id="late-opportunity")
+    assert harness._select_v81c_request_type(observation) != "controller_development"
+
+
+def test_controller_development_accepts_structured_behavior_proposals():
+    from harnesses.hybrid import (V81C_PROMPTS, V81C_RESPONSE_SCHEMA_VERSION,
+        adapt_v81_minimal_response)
+    definition = {"behavior_type": "follow_target", "objective": "collect the coin",
+        "target_entity_type": "coin", "target_region": None,
+        "controls": {"right": "ArrowRight"}, "parameters": {"duration_s": .2},
+        "completion_condition": {"kind": "entity_absent", "entity_type": "coin"},
+        "failure_condition": {}}
+    program = {"objective": "collect the coin", "expected_progress": ["coin gets closer"],
+        "applicability": {"lifecycle_states": ["active"], "entity_type": "coin"},
+        "completion_condition": {"kind": "entity_absent", "entity_type": "coin"},
+        "failure_condition": {}}
+    adapted = adapt_v81_minimal_response({"execution_mode": "behavior",
+        "expected_outcome": "The coin disappears after collection", "macro": [],
+        "controller": None, "program_definition": program,
+        "reusable_behavior": definition}, "controller_development", set())
+    assert adapted["execution_mode"] == "cpu"
+    assert adapted["reusable_behavior"] == definition
+    assert adapted["program_definition"] == program
+    assert adapted["_strategy_selection"]["execution_mechanism"] == "behavior"
+    schema = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":controller_development", set())
+    assert "behavior" in schema["properties"]["execution_mode"]["enum"]
+    assert all(name in V81C_PROMPTS["controller_development"] for name in (
+        "follow_target", "avoid_threat", "intercept_target", "maintain_position",
+        "repeat_interaction", "follow_path"))
+
+
 def test_missing_player_entity_discovery_outranks_routine_coaching():
     from harnesses.base import HarnessObservation
     from harnesses.hybrid import HybridHarness
@@ -1062,6 +1122,30 @@ def test_missing_player_discovery_retries_promptly_after_low_yield_response():
 
     # A still-required role should not inherit the diagnostic low-yield penalty
     # or the long backoff used once useful entity definitions exist.
+    assert harness._select_v81c_request_type(observation) == "entity_discovery"
+    assert harness._last_capability_route_reason == "missing player definition"
+
+
+def test_missing_player_discovery_retries_even_when_other_entity_definitions_exist(monkeypatch):
+    import time
+    from types import SimpleNamespace
+    from harnesses.base import HarnessObservation
+    from harnesses.hybrid import HybridHarness
+
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", objective_reward_mode="disabled")
+    harness.lifecycle_manager.state = "active"
+    harness._objective_init_attempts = 5
+    harness._entity_discovery_attempts = 1
+    harness._entity_discovery_last_request_s = time.monotonic() - 3.0
+    harness.strategic_state["objective_model"] = {"current_id": "primary"}
+    harness.visual_entity_descriptions = [SimpleNamespace(entity_type="pink_flower",
+        semantic_role="resource", applicable_lifecycle_states=("active",))]
+    monkeypatch.setattr(harness, "_visual_entity_refinement_due", lambda: False)
+    observation = HarnessObservation(1, 4.0, episode_id="episode",
+        observation_id="fresh-player-frame", screenshot_path="fresh-frame.jpg")
+
+    assert "player" in harness._missing_entity_discovery_roles()
     assert harness._select_v81c_request_type(observation) == "entity_discovery"
     assert harness._last_capability_route_reason == "missing player definition"
 
@@ -2622,3 +2706,34 @@ def test_indicator_discovery_eligibility_emits_specific_blocking_gate_once():
     assert len(events) == 1
     assert events[0][0] == "reward.indicator_discovery_eligibility"
     assert events[0][1]["stop_reasons"] == ["objective_model_unavailable"]
+
+
+def test_behavior_lifecycle_traces_confirmed_physical_dispatch():
+    from types import SimpleNamespace
+    from harnesses.cpu import AdaptiveExplorer
+
+    explorer = AdaptiveExplorer()
+    candidate = {"_candidate_key": "behavior:follow_target:coin:goal:coin-1",
+        "_behavior_type": "follow_target", "_behavior_objective": "collect coin",
+        "_behavior_objective_id": "goal", "_behavior_target_track_id": "coin-1",
+        "_behavior_source": "strategic_proposal", "action": "press_key", "key": "ArrowRight"}
+    explorer.candidates = [candidate]
+    candidate_id = explorer._action_id(0, candidate)
+    emitted = []
+    fake = SimpleNamespace(explorer=explorer,
+        trace_writer=SimpleNamespace(emit=lambda *args, **kwargs: emitted.append((args, kwargs))))
+    observation = SimpleNamespace(episode_id="episode-1", observation_id="obs-after",
+        t=2.0, action_outcome=SimpleNamespace(
+            input_events=[{"event": "keydown", "key": "ArrowRight", "execution_id": "exec-1",
+                "physical_dispatch_id": "dispatch-1", "source_observation_id": "obs-before",
+                "owner": "cpu"}],
+            execution_events=[{"execution_id": "exec-1", "candidate_id": candidate_id,
+                "state": "completed"}]))
+
+    HybridHarness._trace_behavior_dispatches(fake, observation)
+
+    assert len(emitted) == 1
+    assert emitted[0][0][0] == "behavior.lifecycle"
+    assert emitted[0][0][1]["state"] == "physical_dispatch"
+    assert emitted[0][0][1]["source"] == "strategic_proposal"
+    assert emitted[0][0][1]["physical_dispatch_id"] == "dispatch-1"

@@ -116,8 +116,26 @@ def follow_target(player, target, *, controls, duration=.2):
     return _movement_toward(player, target, controls, duration=duration)
 
 
-def avoid_threat(player, threat, *, controls, duration=.2):
-    """Parameterized action for moving directly away from a fresh threat."""
+def avoid_threat(player, threat, *, controls, duration=.2, obstacles=(),
+                 velocity=(0.0, 0.0), threat_velocity=(0.0, 0.0), viewport=None):
+    """Choose a short safe movement that avoids both a threat and obstacles."""
+    if player is None or threat is None:
+        return None
+    threat_rows = [(tuple(map(float, threat)), tuple(map(float, threat_velocity)))]
+    threat_rows.extend((tuple(map(float, position)), tuple(map(float, speed)))
+        for position, speed in obstacles)
+    bounds = ((0.0, 0.0, float(viewport[0] - 1), float(viewport[1] - 1))
+        if viewport and len(viewport) == 2 else None)
+    plan = plan_spatial_action(player, velocity, None, threat_rows,
+        controls=controls, horizon_s=.6, step_s=.2, collision_radius_px=24.0,
+        bounds=bounds)
+    if plan and isinstance(plan.get("action"), dict):
+        action = dict(plan["action"])
+        if action.get("action") == "wait":
+            return {"action": "wait", "duration": duration}
+        action["duration"] = duration
+        action["_predicted_threat_clearance_px"] = plan.get("minimum_threat_distance_px")
+        return action
     return _movement_toward(player, threat, controls, away=True, duration=duration)
 
 
@@ -178,13 +196,35 @@ def repeat_interaction(action: dict, *, allowed_keys=(), allow_mouse=True):
     if not isinstance(action, dict) or action.get("action") not in {
             "press_key", "press_keys", "click", "click_hold"}:
         return None
-    if action["action"] in {"press_key", "press_keys"}:
-        keys = action.get("keys", [action.get("key")] if action.get("key") else [])
-        if not keys or not set(keys).issubset(set(allowed_keys)):
+    kind = action["action"]
+    if kind == "press_key":
+        if (set(action) - {"action", "key", "duration"} or
+                not isinstance(action.get("key"), str) or
+                action["key"] not in set(allowed_keys)):
             return None
-    elif not allow_mouse:
+    elif kind == "press_keys":
+        keys = action.get("keys")
+        if (set(action) - {"action", "keys", "duration"} or
+                not isinstance(keys, (list, tuple)) or not keys or
+                any(not isinstance(key, str) for key in keys) or
+                len(set(keys)) != len(keys) or not set(keys).issubset(set(allowed_keys))):
+            return None
+    else:
+        if not allow_mouse or set(action) - {"action", "x", "y", "button", "duration", "coordinate_space"}:
+            return None
+        x, y = action.get("x"), action.get("y")
+        if (isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or x < 0 or
+                isinstance(y, bool) or not isinstance(y, (int, float)) or not math.isfinite(y) or y < 0 or
+                action.get("button", "left") not in {"left", "right", "middle"}):
+            return None
+    if "duration" in action and (isinstance(action["duration"], bool) or
+            not isinstance(action["duration"], (int, float)) or
+            not math.isfinite(action["duration"]) or not .05 <= action["duration"] <= .2):
         return None
-    return dict(action)
+    result = dict(action)
+    if kind in {"click", "click_hold"}:
+        result.setdefault("coordinate_space", "normalized" if max(result["x"], result["y"]) <= 1 else "pixels")
+    return result
 
 
 BEHAVIOR_TYPES = {"follow_target", "avoid_threat", "intercept_target",
@@ -215,6 +255,8 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
         raise ValueError("target_region must be a normalized nonempty rectangle")
     if kind in {"follow_target", "intercept_target", "avoid_threat"} and not entity:
         raise ValueError(f"{kind} requires target_entity_type")
+    if kind == "maintain_position" and region is None:
+        raise ValueError("maintain_position requires target_region")
     if kind == "avoid_threat" and not region and not entity:
         raise ValueError("avoid_threat requires a threat target")
     controls = value["controls"]
@@ -232,6 +274,8 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
     if len(parameters) > 8:
         raise ValueError("behavior parameters must be a bounded object")
     interaction = parameters.get("interaction")
+    if kind == "repeat_interaction" and interaction is None:
+        raise ValueError("repeat_interaction requires a documented interaction action")
     if isinstance(interaction, dict):
         parameters["interaction"] = {name: item for name, item in interaction.items()
                                      if item is not None}
@@ -268,6 +312,16 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
             raise ValueError(f"{name} must be a bounded predicate object")
         if condition and condition.get("kind") not in {"indicator", "lifecycle", "entity_present", "entity_absent"}:
             raise ValueError(f"{name} has an unsupported predicate")
+        if condition:
+            predicate_fields = {
+                "indicator": {"indicator_id", "operator", "value"},
+                "lifecycle": {"state"},
+                "entity_present": {"entity_type"},
+                "entity_absent": {"entity_type"},
+            }
+            missing = predicate_fields[condition["kind"]] - set(condition)
+            if missing:
+                raise ValueError(f"{name} {condition['kind']} predicate requires {sorted(missing)[0]}")
         conditions[name] = condition
     interaction = parameters.get("interaction")
     if interaction is not None and repeat_interaction(interaction,
@@ -280,6 +334,7 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
 
 
 def reusable_behavior_step(definition: dict, *, entities: list[dict], player=None,
+                           player_velocity=(0.0, 0.0),
                            controls: dict[str, str], allowed_keys=(), allow_mouse=True,
                            viewport=(1280, 720), state: dict | None = None) -> dict | None:
     """Execute one observation-scoped step of a validated reusable behavior."""
@@ -288,6 +343,8 @@ def reusable_behavior_step(definition: dict, *, entities: list[dict], player=Non
     params = definition["parameters"]
     entity_type = definition.get("target_entity_type")
     candidates = [item for item in entities if item.get("entity_type") == entity_type and
+        (definition.get("_target_track_id") is None or
+         str(item.get("track_id")) == str(definition.get("_target_track_id"))) and
         float(item.get("confidence", 0.0)) >= .45 and
         int(item.get("missed_observations", 0)) == 0 and
         float(item.get("freshness_s", 0.0)) <= .6]
@@ -296,8 +353,16 @@ def reusable_behavior_step(definition: dict, *, entities: list[dict], player=Non
         target = min(candidates, key=lambda item: math.dist(player, item["centroid"])) if player and candidates else target
         if target is None:
             return None
+        obstacles = [(row["centroid"], (0.0, 0.0)) for row in entities
+            if row.get("semantic_role") in {"obstacle", "wall", "blocker"} and
+            row.get("centroid") is not None and row is not target and
+            float(row.get("confidence", 0.0)) >= .45 and
+            int(row.get("missed_observations", 0)) == 0 and
+            float(row.get("freshness_s", 0.0)) <= .6]
         return avoid_threat(player, target["centroid"], controls=controls,
-                            duration=float(params.get("duration_s", .2)))
+            duration=float(params.get("duration_s", .2)), obstacles=obstacles,
+            velocity=tuple(player_velocity or (0.0, 0.0)),
+            threat_velocity=tuple(target.get("velocity") or (0.0, 0.0)), viewport=viewport)
     if kind in {"follow_target", "intercept_target"}:
         if target is None or player is None:
             return None
@@ -320,6 +385,21 @@ def reusable_behavior_step(definition: dict, *, entities: list[dict], player=Non
         return repeat_interaction(params.get("interaction", {}),
                                   allowed_keys=allowed_keys, allow_mouse=allow_mouse)
     if kind == "follow_path":
+        path_points = params.get("_path_points")
+        if isinstance(path_points, (list, tuple)):
+            try:
+                points = [(float(x), float(y)) for x, y in path_points[:128]
+                    if math.isfinite(float(x)) and math.isfinite(float(y))]
+            except (TypeError, ValueError):
+                points = []
+            step = follow_path_step(player, points,
+                FollowPathConfig(controls, lookahead_px=float(params.get("lookahead_px", 48))),
+                previous_progress_px=float(state.get("path_progress_px", 0.0)),
+                forward=str(params.get("forward", "increasing")))
+            if step.progress_px > 0:
+                state["path_progress_px"] = step.progress_px
+            state["complete"] = step.complete
+            return step.action
         image = params.get("image")
         ranges = params.get("path_color_ranges")
         if image is None or not ranges or player is None:

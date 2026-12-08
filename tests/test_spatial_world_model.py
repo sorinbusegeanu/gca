@@ -236,6 +236,8 @@ def test_validated_semantic_player_claim_bootstraps_identity_without_motion():
     assert snapshot.player_track_id == "avatar"
     assert snapshot.player_identity_confidence >= .6
     assert "semantic" in snapshot.player_identity_provenance
+    assert snapshot.identity_diagnostics["semantic_claims"]["accepted_count"] == 1
+    assert snapshot.identity_diagnostics["confirmation_reason"] == "validated_semantic_evidence"
 
 
 def test_conflicting_semantic_player_claims_remain_unresolved():
@@ -306,6 +308,34 @@ def test_semantic_identity_evidence_survives_unambiguous_track_id_reassociation(
     assert snapshot.player_identity_confidence >= .6
     assert snapshot.entities["cpu:new"].previous_position == (20.0, 24.0)
     assert snapshot.entities["cpu:new"].velocity[0] > 0
+    assert snapshot.identity_diagnostics["reassociation"]["accepted"] == [
+        {"from_track_id": "cpu:old", "to_track_id": "cpu:new"}]
+
+
+def test_identity_diagnostics_explain_motion_candidate_without_false_confirmation():
+    model = SpatialWorldModel(minimum_identity_observations=2)
+    screen = Image.new("RGB", (96, 64), "black")
+    model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id": "candidate-a", "centroid": (20, 24),
+            "confidence": .9, "semantic_role": "unknown"}])
+
+    snapshot = model.update_frame(screen, observation_id="o2", episode_id="ep", scene_id="s",
+        timestamp_s=1.2, entities=[{"track_id": "candidate-a", "centroid": (26, 24),
+            "confidence": .9, "semantic_role": "unknown"}], input_events=[{
+                "event_id": "dispatch-right", "input_dispatch_monotonic_s": 1.05,
+                "action": {"keys": ["ArrowRight"]}}])
+
+    diagnostics = snapshot.identity_diagnostics
+    assert diagnostics["confirmed_track_id"] is None
+    assert diagnostics["confirmation_reason"] == "insufficient_repeated_motion_responses"
+    sample = next(row for row in diagnostics["candidate_samples"]
+        if row["track_id"] == "candidate-a")
+    assert sample["semantic_role"] == "unknown"
+    assert sample["prior_position_available"] is True
+    assert sample["input_dispatch_ids"] == ["dispatch-right"]
+    assert sample["displacement_px"] == pytest.approx(6.0)
+    assert sample["input_motion_correlation"] == pytest.approx(1.0)
+    assert sample["identity_observations"] == 1
 
 
 def test_identity_correlation_considers_delayed_dispatch_before_later_direction_change():

@@ -174,6 +174,10 @@ class AdaptiveExplorer:
         self._sequence_preferences: dict[str, float] = {}
         self._behavior_candidate_id: str | None = None
         self._behavior_state: dict[str, Any] = {}
+        self._behavior_states: dict[str, dict[str, Any]] = {}
+        self._behavior_candidate_ids: set[str] = set()
+        self._strategic_behavior_candidate_id: str | None = None
+        self._strategic_behavior_state: dict[str, Any] | None = None
         self._objective_reward_event_ids: set[str] = set()
         self._recent_objective_by_candidate: dict[str, dict[str, Any]] = {}
         self.objective_reward_updates: list[dict[str, Any]] = []
@@ -310,6 +314,10 @@ class AdaptiveExplorer:
         self._tactical_behavior.clear()
         self._behavior_candidate_id = None
         self._behavior_state.clear()
+        self._behavior_states.clear()
+        self._behavior_candidate_ids.clear()
+        self._strategic_behavior_candidate_id = None
+        self._strategic_behavior_state = None
         self._objective_reward_event_ids.clear()
         self._recent_objective_by_candidate.clear()
         self.objective_reward_updates.clear()
@@ -673,42 +681,182 @@ class AdaptiveExplorer:
                 action["keys" if continuous else "key"] = [key] if continuous else key
                 prioritized.append((-1, 0.0, action))
         self._behavior_candidate_id = None
-        if reusable_behavior and generate_candidates:
+        self._behavior_candidate_ids = set()
+        self._strategic_behavior_candidate_id = None
+        self._strategic_behavior_state = None
+        if generate_candidates:
             from .behaviors import reusable_behavior_step
-            behavior_identity = (reusable_behavior.get("behavior_type"),
-                                 reusable_behavior.get("target_entity_type"),
-                                 reusable_behavior.get("target_region"))
-            if self._behavior_state.get("identity") != behavior_identity:
-                self._behavior_state.clear()
-                self._behavior_state["identity"] = behavior_identity
             key_aliases = {"up": ("ArrowUp", "w"), "down": ("ArrowDown", "s"),
                            "left": ("ArrowLeft", "a"), "right": ("ArrowRight", "d")}
-            controls = {}
-            for direction, aliases in key_aliases.items():
-                configured = reusable_behavior.get("controls", {}).get(direction)
-                key = configured if configured in self._allowed_keys else next(
-                    (item for item in aliases if item in self._allowed_keys), None)
-                if key:
-                    controls[direction] = key
-            params = dict(reusable_behavior.get("parameters", {}))
-            if reusable_behavior.get("behavior_type") == "follow_path" and (screenshot_path or visual_frame is not None):
-                from .perception import OBSERVATION_IMAGE_CACHE
-                params["image"] = OBSERVATION_IMAGE_CACHE.load(
-                    visual_frame if visual_frame is not None else screenshot_path)
-            behavior_for_step = {**reusable_behavior, "parameters": params}
-            action = reusable_behavior_step(behavior_for_step, entities=entities,
-                player=player_position, controls=controls, allowed_keys=self._allowed_keys,
-                allow_mouse=self._allow_mouse, viewport=self.viewport, state=self._behavior_state)
-            if action is not None:
-                target_identity = reusable_behavior.get("target_entity_type") or "region"
-                behavior_key = f"behavior:{reusable_behavior['behavior_type']}:{target_identity}"
-                action = {**action, "_candidate_key": behavior_key}
-                prioritized.append((-1, 0.0, action))
+            controls = {direction: next((key for key in aliases if key in self._allowed_keys), None)
+                for direction, aliases in key_aliases.items()}
+            controls = {direction: key for direction, key in controls.items() if key}
+            objective_text = str(supplied_context.get("objective") or "advance gameplay")
+            objective_key = self._current_objective_id or "primary"
+            definitions: list[tuple[dict[str, Any], str | None, int, float]] = []
+
+            def add_behavior(kind: str, entity_type: str | None, target_track: str | None,
+                             region: tuple[float, float, float, float] | None,
+                             params: dict[str, Any] | None, rank: int, distance: float = 0.0,
+                             *, source: str = "cpu_opportunity") -> None:
+                definition = {"behavior_type": kind, "objective": objective_text[:160],
+                    "target_entity_type": entity_type, "target_region": list(region) if region else None,
+                    "controls": controls, "parameters": dict(params or {}),
+                    "completion_condition": {}, "failure_condition": {},
+                    "_target_track_id": target_track, "_source": source}
+                if kind == "maintain_position" and region is None:
+                    return
+                if kind in {"follow_target", "intercept_target", "avoid_threat"} and not entity_type:
+                    return
+                definitions.append((definition, target_track, rank, distance))
+
+            # Instantiate only from current, validated visual opportunities.
+            # Strategic proposals are additive and use the same step executor.
+            if player_position is not None:
+                for entity in entities:
+                    role = str(entity.get("semantic_role", "")).casefold()
+                    entity_type = str(entity.get("entity_type") or role)
+                    track_id = str(entity.get("track_id") or "") or None
+                    distance = math.dist(player_position, entity["centroid"])
+                    if role in {"target", "resource", "objective", "interactable"}:
+                        add_behavior("follow_target", entity_type, track_id, None,
+                            {"duration_s": .2}, 1, distance)
+                        velocity = entity.get("velocity") or (0.0, 0.0)
+                        if math.hypot(float(velocity[0]), float(velocity[1])) >= 4.0:
+                            add_behavior("intercept_target", entity_type, track_id, None,
+                                {"duration_s": .2, "lookahead_s": .35}, 1, distance)
+                    elif role in {"threat", "enemy", "hazard"}:
+                        add_behavior("avoid_threat", entity_type, track_id, None,
+                            {"duration_s": .2}, -4 if distance < min(width, height) * .3 else -2, distance)
+                if objective_region is not None:
+                    try:
+                        region = tuple(float(value) for value in objective_region)
+                        if len(region) == 4:
+                            add_behavior("maintain_position", None, None, region,
+                                {"duration_s": .2, "tolerance_px": 12}, 1)
+                    except (TypeError, ValueError):
+                        pass
+
+            productive = supplied_context.get("productive_interactions", ())
+            productive_rows = [dict(row) for row in productive[:3]
+                if isinstance(row, dict)] if isinstance(productive, (list, tuple)) else []
+            # Existing causal/objective learning is the authoritative source for
+            # CPU-generated repeat interactions; never repeat an untested key.
+            for index, candidate in enumerate(self._base_candidates):
+                key = self._action_id(index, candidate)
+                learned = self._effect_preferences.get(key, 0.0) >= .1
+                if not learned:
+                    learned = any(float(values[1]) >= 2 and float(values[0]) > 0
+                        for (ctx, action_id), values in self.objective_reward_stats.items()
+                        if action_id == key)
+                if learned:
+                    productive_rows.append({name: value for name, value in candidate.items()
+                        if not name.startswith("_")})
+            for interaction in productive_rows[:3]:
+                add_behavior("repeat_interaction", None, None, None,
+                    {"interaction": interaction}, 0)
+
+            raw_path = supplied_context.get("navigation_path")
+            try:
+                cell_size = max(1, float(supplied_context.get("navigation_cell_size_px", 32)))
+                path_points = [(min(width - 1, (float(cell[0]) + .5) * cell_size),
+                                min(height - 1, (float(cell[1]) + .5) * cell_size))
+                    for cell in raw_path[:128]] if isinstance(raw_path, (list, tuple)) else []
+            except (TypeError, ValueError, IndexError):
+                path_points = []
+            if player_position is not None and len(path_points) >= 2:
+                add_behavior("follow_path", None, None, None,
+                    {"_path_points": path_points, "duration_s": .2, "lookahead_px": 48}, 0)
+
+            if isinstance(reusable_behavior, dict):
+                requested_target_track = reusable_behavior.get("_target_track_id")
+                matching_targets = [row for row in entities
+                    if row.get("entity_type") == reusable_behavior.get("target_entity_type") and
+                    row.get("semantic_role") in {"target", "resource", "objective", "interactable", "threat"}]
+                if requested_target_track is not None:
+                    matching_targets = [row for row in matching_targets
+                        if str(row.get("track_id")) == str(requested_target_track)]
+                elif reusable_behavior.get("target_region") is not None:
+                    region = reusable_behavior["target_region"]
+                    center = ((float(region[0]) + float(region[2]) / 2) * width,
+                              (float(region[1]) + float(region[3]) / 2) * height)
+                    matching_targets.sort(key=lambda row: math.dist(center, row["centroid"]))
+                    if (len(matching_targets) > 1 and
+                            math.isclose(math.dist(center, matching_targets[0]["centroid"]),
+                                math.dist(center, matching_targets[1]["centroid"]), abs_tol=1.0)):
+                        matching_targets = []
+                elif len(matching_targets) > 1:
+                    matching_targets = []
+                target_track = (str(matching_targets[0].get("track_id"))
+                    if matching_targets else None)
+                if reusable_behavior.get("target_entity_type") and target_track is None:
+                    candidate_rejections.append({"track_id": "strategic_behavior",
+                        "reason": "proposal_target_ambiguous_or_unavailable"})
+                if not reusable_behavior.get("target_entity_type") or target_track is not None:
+                    definitions.append(({**reusable_behavior, "_source": "strategic_proposal"},
+                        target_track, -1, 0.0))
+
+            for definition, target_track, rank, distance in definitions:
+                kind = str(definition["behavior_type"])
+                entity_type = definition.get("target_entity_type") or "region"
+                stable_target = target_track or (
+                    "region:" + ":".join(str(round(float(value), 3)) for value in definition["target_region"])
+                    if definition.get("target_region") else "general")
+                behavior_key = f"behavior:{kind}:{entity_type}:{objective_key}:{stable_target}"
+                state = self._behavior_states.setdefault(behavior_key, {})
+                if len(self._behavior_states) > 64:
+                    oldest = next((key for key in self._behavior_states if key != behavior_key), None)
+                    if oldest is not None:
+                        self._behavior_states.pop(oldest, None)
+                params = dict(definition.get("parameters", {}))
+                if kind == "follow_path" and (screenshot_path or visual_frame is not None):
+                    from .perception import OBSERVATION_IMAGE_CACHE
+                    params["image"] = OBSERVATION_IMAGE_CACHE.load(
+                        visual_frame if visual_frame is not None else screenshot_path)
+                behavior_for_step = {**definition, "parameters": params}
+                action = reusable_behavior_step(behavior_for_step, entities=entities,
+                    player=player_position, player_velocity=player_velocity or (0.0, 0.0),
+                    controls=controls, allowed_keys=self._allowed_keys,
+                    allow_mouse=self._allow_mouse, viewport=self.viewport, state=state)
+                if action is None:
+                    continue
+                action = {**action, "_candidate_key": behavior_key,
+                    "_behavior_type": kind, "_behavior_objective": definition.get("objective"),
+                    "_behavior_target_track_id": target_track,
+                    "_behavior_objective_id": objective_key,
+                    "_behavior_expected_effect": ("complete " + str(definition.get("objective", "objective")))[:160],
+                    "_behavior_source": definition.get("_source", "strategic_proposal")}
+                self._behavior_candidate_ids.add(behavior_key)
+                if definition.get("_source") == "strategic_proposal":
+                    self._strategic_behavior_candidate_id = behavior_key
+                    self._strategic_behavior_state = state
+                self._behavior_state = state
+                if target_track:
+                    action.update({"_entity_track_id": target_track,
+                        "_entity_type": entity_type,
+                        "_entity_semantic_role": next((str(row.get("semantic_role")) for row in entities
+                            if str(row.get("track_id")) == target_track), None)})
+                prioritized.append((rank, distance, action))
         prioritized.sort(key=lambda item: (item[0], item[1], item[2]["_candidate_key"]))
         max_actions = max(0, self.config.max_actions)
         base_candidates = self._base_candidates[:max_actions]
-        dynamic_limit = max(0, min(max_dynamic, max_actions))
-        dynamic = [item[2] for item in prioritized[:dynamic_limit]] if generate_candidates else []
+        behavior_rows = [item for item in prioritized
+            if str(item[2].get("_candidate_key", "")).startswith("behavior:")]
+        behavior_rows.sort(key=lambda item: (item[0], item[1], item[2]["_candidate_key"]))
+        representative_behaviors = []
+        represented_types = set()
+        for item in behavior_rows:
+            behavior_type = str(item[2].get("_behavior_type", ""))
+            if behavior_type and behavior_type not in represented_types:
+                representative_behaviors.append(item)
+                represented_types.add(behavior_type)
+        dynamic_limit = max(0, min(max(max_dynamic, len(representative_behaviors)), max_actions))
+        selected_behavior_keys = {item[2]["_candidate_key"] for item in representative_behaviors}
+        remaining_rows = [item for item in prioritized
+            if item[2].get("_candidate_key") not in selected_behavior_keys]
+        dynamic_rows = [*representative_behaviors,
+            *remaining_rows[:max(0, dynamic_limit - len(representative_behaviors))]]
+        dynamic = [item[2] for item in dynamic_rows] if generate_candidates else []
 
         # The primitive action space is intentionally full at activation. Reserve
         # room for grounded entity actions by dropping lower-priority key
@@ -812,10 +960,15 @@ class AdaptiveExplorer:
                     existing_keys.add(key)
                 else:
                     self._tactical_candidates.pop(key, None)
-        behavior_action_id = next((self._action_id(index, action)
+        behavior_action_ids = {self._action_id(index, action)
             for index, action in enumerate(self.candidates)
-            if str(action.get("_candidate_key", "")).startswith("behavior:")), None)
-        self._behavior_candidate_id = behavior_action_id
+            if str(action.get("_candidate_key", "")).startswith("behavior:")}
+        self._behavior_candidate_ids = behavior_action_ids
+        self._behavior_candidate_id = next(iter(sorted(behavior_action_ids)), None)
+        if self._strategic_behavior_candidate_id:
+            self._strategic_behavior_candidate_id = next((self._action_id(index, action)
+                for index, action in enumerate(self.candidates)
+                if str(action.get("_candidate_key", "")) == self._strategic_behavior_candidate_id), None)
         self.last_survival_signal = self.survival_assessor.observe(
             episode_id=candidate_episode_id or "episode", timestamp_s=float(timestamp_s or time.monotonic()),
             lifecycle_state=lifecycle_state, health_value=health_value,
@@ -847,6 +1000,7 @@ class AdaptiveExplorer:
             "obstacle": self._role_bucket(entities, player_position, {"obstacle", "wall", "blocker"}),
             "strategy": supplied.get("strategy") or "unknown",
             "execution": supplied.get("execution") or "unknown",
+            "execution_mechanism": supplied.get("execution_mechanism") or "unknown",
             "outcome": (self._last_outcome_label if time.monotonic() - self._last_outcome_at_s <= 3.0
                         else "unknown"),
             "controls": supplied.get("controls") or ",".join(sorted(self._allowed_keys)[:8]) or "unknown",
@@ -863,7 +1017,8 @@ class AdaptiveExplorer:
         self._context_dimensions = {str(key): self._context_value(value)
             for key, value in dimensions.items() if key in {
                 "objective", "lifecycle", "player", "target", "threat", "strategy",
-                "movement", "obstacle", "execution", "outcome", "controls", "health", "indicators", "mechanics"}}
+                "movement", "obstacle", "execution", "execution_mechanism", "outcome",
+                "controls", "health", "indicators", "mechanics"}}
         self._context_dimensions["navigation"] = ("available" if navigation_direction else "unavailable")
         generated_dynamic = [row for row in self.candidates
             if str(row.get("_candidate_key", "")).startswith(DYNAMIC_CANDIDATE_PREFIXES)]
@@ -1715,7 +1870,8 @@ class AdaptiveExplorer:
         tactical = min(.20, max(0.0, self._tactical_preference_weight)) if action_id == self._tactical_candidate_id else 0.0
         mechanics = min(.20, max(0.0, self._mechanics_preferences.get(action_id, 0.0)))
         causal_effect = min(.25, max(-.25, self._effect_preferences.get(action_id, 0.0)))
-        behavior = .25 if action_id == self._behavior_candidate_id else 0.0
+        behavior = .25 if (action_id == self._behavior_candidate_id or
+            str(action.get("_candidate_key", "")).startswith("behavior:")) else 0.0
         survival = self.last_survival_signal
         survival_component = (.35 if survival and (survival.health_loss or survival.threat_closing)
             and str(action.get("_candidate_key", "")).startswith("avoid:") else 0.0)
@@ -1792,14 +1948,49 @@ class AdaptiveExplorer:
             item["eligible"] = True
         self.last_selection_scores = sorted((dict(item) for item in score_by_id.values()),
             key=lambda item: (item["final_score"], item["candidate_id"]), reverse=True)
+        # A validated strategic behavior proposal is an explicit mechanism
+        # choice. Keep it eligible for continued execution after its initial
+        # physical-coverage trial, while still respecting current-context
+        # rejection penalties and candidate freshness from this observation.
+        if self._context_dimensions.get("execution_mechanism") == "behavior":
+            strategic_behavior = next((index for index in eligible
+                if self._action_id(index, self.candidates[index]) ==
+                    self._strategic_behavior_candidate_id), None)
+            if strategic_behavior is not None:
+                candidate_id = self._action_id(strategic_behavior,
+                    self.candidates[strategic_behavior])
+                self._candidate_contexts[candidate_id] = context
+                for row in self.last_selection_scores:
+                    if row["candidate_id"] == candidate_id:
+                        row["rationale"] = "strategic behavior proposal: applicable and executable"
+                        break
+                return strategic_behavior, "strategic behavior proposal: applicable and executable"
+        # Preserve an applicable behavior after its objective outcomes establish
+        # productivity. This gate follows rejection filtering, so a learned
+        # behavior cannot bypass current-context penalties.
+        productive_behaviors = [index for index in eligible
+            if str(self.candidates[index].get("_candidate_key", "")).startswith("behavior:") and
+            (lambda stat: stat[1] >= 2 and stat[0] > 0)(self._objective_stat(
+                context, self._action_id(index, self.candidates[index])))]
+        if productive_behaviors:
+            selected_index = max(productive_behaviors, key=lambda index:
+                (score_by_id[self._action_id(index, self.candidates[index])]["final_score"], -index))
+            candidate_id = self._action_id(selected_index, self.candidates[selected_index])
+            self._candidate_contexts[candidate_id] = context
+            for row in self.last_selection_scores:
+                if row["candidate_id"] == candidate_id:
+                    row["rationale"] = "productive behavior: objective progress confirmed"
+                    break
+            return selected_index, "productive behavior: objective progress confirmed"
         # Grounded entity actions are a separate capability from primitive
         # coverage. Give each eligible entity-derived action one physical trial
         # before primitive coverage can consume the remainder of a short episode.
         # Physical-dispatch confirmation, rather than proposal, clears this
         # first-trial priority.
         entity_candidates = [index for index in eligible
-            if str(self.candidates[index].get("_candidate_key", "")).startswith(
-                DYNAMIC_CANDIDATE_PREFIXES) and
+            if (str(self.candidates[index].get("_candidate_key", "")).startswith(
+                DYNAMIC_CANDIDATE_PREFIXES) or
+                str(self.candidates[index].get("_candidate_key", "")).startswith("behavior:")) and
             self._action_id(index, self.candidates[index]) not in
                 self._physically_dispatched_candidate_ids]
         if entity_candidates:
@@ -2013,10 +2204,15 @@ class AdaptiveExplorer:
             intent = {"press_key": "test a discrete control",
                       "set_keys": "apply directional control",
                       "click": "activate a visual target"}.get(action, "advance objective")
-        target = (candidate.get("_entity_track_id") or candidate.get("_entity_type") or
+        target = (candidate.get("_behavior_target_track_id") or
+                  candidate.get("_entity_track_id") or candidate.get("_entity_type") or
                   candidate.get("_tactical_entity_id"))
-        return {"behavior": intent, "target_id": str(target) if target else None,
-                "expected_effect": AdaptiveExplorer._expected_effect(candidate)}
+        return {"behavior": intent,
+                "behavior_type": candidate.get("_behavior_type"),
+                "behavior_objective": candidate.get("_behavior_objective"),
+                "target_id": str(target) if target else None,
+                "expected_effect": (candidate.get("_behavior_expected_effect") or
+                    AdaptiveExplorer._expected_effect(candidate))}
 
     def _end_active_trial(self, reason: str, replacement: str | None = None) -> None:
         if self._active_trial_candidate_id is None:

@@ -221,6 +221,7 @@ class SpatialSnapshot:
     processing_ms: float
     camera_following: bool = False
     camera_follow_confidence: float = 0.0
+    identity_diagnostics: Mapping[str, Any] = field(default_factory=dict)
 
     def player_claim_valid(self, track_id: str, *, minimum_confidence: float = .6) -> bool:
         current = self.entities.get(track_id)
@@ -548,8 +549,9 @@ class SpatialWorldModel:
                 all(math.isfinite(value) for value in (*a, *b)) and
                 sum(abs(left - right) for left, right in zip(a, b)) / len(a) <= 28.0)
 
-    def _reassociate_tracks(self, rows: list[Mapping[str, Any]], timestamp: float) -> None:
+    def _reassociate_tracks(self, rows: list[Mapping[str, Any]], timestamp: float) -> list[dict[str, str]]:
         """Transfer history only for one-to-one, appearance-supported ID changes."""
+        accepted: list[dict[str, str]] = []
         present = {str(row.get("track_id")) for row in rows if row.get("track_id") is not None}
         old_ids = [track_id for track_id, prior in self._previous_positions.items()
                    if track_id not in present and 0 < timestamp - prior[2] <= self.max_identity_gap_s]
@@ -596,6 +598,8 @@ class SpatialWorldModel:
                     mapping[new_id] = mapping.pop(old_id)
             if self._player_track_id == old_id:
                 self._player_track_id = new_id
+            accepted.append({"from_track_id": old_id, "to_track_id": new_id})
+        return accepted
 
     def update_frame(self, image: Any, *, observation_id: str, episode_id: str,
                      scene_id: str | None, timestamp_s: float,
@@ -689,25 +693,50 @@ class SpatialWorldModel:
                                  self.camera_follow_confidence >= .65)
         identity_correlations: dict[str, list[float]] = {}
         identity_delays: dict[str, list[float]] = {}
+        candidate_samples: list[dict[str, Any]] = []
         raw_entities = [row for row in entities if isinstance(row, Mapping)]
-        self._reassociate_tracks(raw_entities, timestamp)
+        reassociations = self._reassociate_tracks(raw_entities, timestamp)
         entities_by_id = {str(row.get("track_id")): row for row in raw_entities
                           if row.get("track_id") is not None}
         validated_claim_ids: set[str] = set()
+        semantic_claim_diagnostics: dict[str, Any] = {
+            "accepted_count": 0, "rejected_count": 0, "rejected_reasons": {},
+            "accepted_track_ids": [], "rejected_samples": []}
         for claim in self._pending_semantic_player_claims:
             track_id = str(claim["track_id"])
             row = entities_by_id.get(track_id)
             age = timestamp - float(claim["timestamp_s"])
             row_source = (row.get("source_observation_id") or row.get("observation_id")
                           if row is not None else None)
-            if (claim["episode_id"] == episode_id and claim.get("scene_id") == scene_id and
-                    0 <= age <= .6 and row is not None and
-                    (claim["observation_id"] == observation_id or
-                     claim["observation_id"] == row_source)):
+            reject_reason = None
+            if claim["episode_id"] != episode_id:
+                reject_reason = "episode_mismatch"
+            elif claim.get("scene_id") != scene_id:
+                reject_reason = "scene_mismatch"
+            elif not 0 <= age <= .6:
+                reject_reason = "stale_or_future_claim"
+            elif row is None:
+                reject_reason = "track_not_present"
+            elif not (claim["observation_id"] == observation_id or
+                      claim["observation_id"] == row_source):
+                reject_reason = "source_observation_mismatch"
+            if reject_reason is None:
                 self._semantic_identity_confidence[track_id] = max(
                     self._semantic_identity_confidence.get(track_id, 0.0),
                     float(claim["confidence"]))
                 validated_claim_ids.add(track_id)
+                if track_id not in semantic_claim_diagnostics["accepted_track_ids"]:
+                    semantic_claim_diagnostics["accepted_count"] += 1
+                    semantic_claim_diagnostics["accepted_track_ids"].append(track_id)
+            else:
+                semantic_claim_diagnostics["rejected_count"] += 1
+                reasons = semantic_claim_diagnostics["rejected_reasons"]
+                reasons[reject_reason] = reasons.get(reject_reason, 0) + 1
+                if len(semantic_claim_diagnostics["rejected_samples"]) < 4:
+                    semantic_claim_diagnostics["rejected_samples"].append({
+                        "track_id": track_id, "reason": reject_reason,
+                        "source_observation_id": claim.get("observation_id"),
+                        "age_s": round(age, 3)})
         self._pending_semantic_player_claims = [claim for claim in
             self._pending_semantic_player_claims
             if 0 <= timestamp - float(claim["timestamp_s"]) <= .6 and
@@ -727,6 +756,11 @@ class SpatialWorldModel:
                 continue
             semantic_role = str(raw.get("semantic_role", "unknown")).casefold()
             appearance = raw.get("appearance_signature", raw.get("appearance", raw.get("mean_rgb")))
+            if (semantic_role in {"player", "avatar"} and confidence >= .7 and
+                    0 <= timestamp - captured_at <= .6):
+                if track_id not in semantic_claim_diagnostics["accepted_track_ids"]:
+                    semantic_claim_diagnostics["accepted_count"] += 1
+                    semantic_claim_diagnostics["accepted_track_ids"].append(track_id)
             self._track_semantics[track_id] = semantic_role
             if appearance is not None:
                 self._track_appearances[track_id] = appearance
@@ -842,14 +876,51 @@ class SpatialWorldModel:
                                     distance_px=observed_norm)
                     if weighted_correlations:
                         total_weight = sum(weight for _, weight in weighted_correlations)
-                        identity_correlations.setdefault(track_id, []).append(
-                            sum(value * weight for value, weight in weighted_correlations) /
-                            max(total_weight, 1e-9))
+                        correlation = (sum(value * weight for value, weight in weighted_correlations) /
+                                       max(total_weight, 1e-9))
+                        identity_correlations.setdefault(track_id, []).append(correlation)
+                        candidate_samples.append({
+                            "track_id": track_id, "semantic_role": semantic_role,
+                            "source_observation_id": (raw.get("source_observation_id") or
+                                raw.get("observation_id") or observation_id),
+                            "prior_position_available": True,
+                            "displacement_px": round(observed_norm, 3),
+                            "input_dispatch_ids": [event.get("event_id") or
+                                event.get("execution_id") for _, event in commands
+                                if event.get("event_id") or event.get("execution_id")][:4],
+                            "input_motion_correlation": round(correlation, 4),
+                            "identity_observations": self._identity_observations.get(track_id, 0) + 1,
+                            "semantic_confidence": round(self._semantic_identity_confidence.get(
+                                track_id, 0.0), 4)})
                 elif held_transition and current_held_vector == (0.0, 0.0):
                     prior_speed = math.hypot(*prior[1])
                     if prior_speed >= 4.0 and observed_norm / max(track_dt, 1e-3) <= prior_speed * .45:
                         identity_correlations.setdefault(track_id, []).append(.7)
                         identity_delays.setdefault(track_id, []).append(track_dt)
+                        candidate_samples.append({
+                            "track_id": track_id, "semantic_role": semantic_role,
+                            "source_observation_id": (raw.get("source_observation_id") or
+                                raw.get("observation_id") or observation_id),
+                            "prior_position_available": True,
+                            "displacement_px": round(observed_norm, 3),
+                            "input_dispatch_ids": [], "input_motion_correlation": .7,
+                            "identity_observations": self._identity_observations.get(track_id, 0) + 1,
+                            "semantic_confidence": round(self._semantic_identity_confidence.get(
+                                track_id, 0.0), 4),
+                            "evidence": "held_input_release_deceleration"})
+            if (semantic_role in {"unknown", "player", "avatar"} and
+                    not any(item.get("track_id") == track_id for item in candidate_samples)):
+                candidate_samples.append({
+                    "track_id": track_id, "semantic_role": semantic_role,
+                    "source_observation_id": (raw.get("source_observation_id") or
+                        raw.get("observation_id") or observation_id),
+                    "prior_position_available": bool(prior),
+                    "displacement_px": (round(math.dist((x, y), prior[0]), 3) if prior else None),
+                    "input_dispatch_ids": [], "input_motion_correlation": None,
+                    "identity_observations": self._identity_observations.get(track_id, 0),
+                    "semantic_confidence": round(self._semantic_identity_confidence.get(
+                        track_id, 0.0), 4),
+                    "evidence": "stationary_or_no_causal_dispatch"})
         for track_id, correlations in identity_correlations.items():
             score = sum(correlations) / len(correlations)
             self._identity_scores[track_id] = self._identity_scores.get(track_id, 0.0) + score
@@ -914,6 +985,50 @@ class SpatialWorldModel:
             self._player_last_seen_s = timestamp
         elif self._player_last_seen_s is not None and timestamp - self._player_last_seen_s > self.max_identity_gap_s:
             self._player_track_id = None
+        for sample in candidate_samples:
+            track_id = str(sample["track_id"])
+            sample["identity_observations"] = self._identity_observations.get(track_id, 0)
+            sample["motion_identity_score"] = round(self._identity_scores.get(track_id, 0.0), 4)
+            sample["identity_confidence"] = round(identity_confidences.get(track_id, 0.0), 4)
+            sample["confirmed"] = bool(
+                self._player_track_id == track_id and
+                identity_confidences.get(track_id, 0.0) >= .6)
+            sample["decision_reason"] = (
+                "confirmed_semantic_or_motion_evidence" if sample["confirmed"] else
+                "insufficient_repeated_motion_responses" if
+                    self._identity_observations.get(track_id, 0) < self.minimum_identity_observations and
+                    self._semantic_identity_confidence.get(track_id, 0.0) < .6 else
+                "semantic_or_motion_evidence_below_threshold")
+        if self._player_track_id and identity_confidences.get(self._player_track_id, 0.0) >= .6:
+            confirmation_reason = (
+                "validated_semantic_evidence" if
+                self._semantic_identity_confidence.get(self._player_track_id, 0.0) >= .6 else
+                "confirmed_input_motion_correlation")
+        elif len({key for key, value in identity_confidences.items() if value >= .6}) > 1:
+            confirmation_reason = "conflicting_identity_candidates"
+        elif any(sample.get("input_motion_correlation") is not None
+                 for sample in candidate_samples):
+            confirmation_reason = "insufficient_repeated_motion_responses"
+        elif semantic_claim_diagnostics["rejected_count"]:
+            confirmation_reason = "semantic_claim_rejected_or_stale"
+        else:
+            confirmation_reason = "no_validated_semantic_or_motion_evidence"
+        identity_diagnostics = {
+            "confirmed_track_id": (self._player_track_id if
+                identity_confidences.get(self._player_track_id, 0.0) >= .6 else None),
+            "confirmation_reason": confirmation_reason,
+            "semantic_claims": semantic_claim_diagnostics,
+            "reassociation": {"accepted": reassociations},
+            "candidate_samples": sorted(candidate_samples, key=lambda sample: (
+                sample.get("track_id") != self._player_track_id,
+                -float(sample.get("semantic_confidence") or 0.0),
+                -int(sample.get("identity_observations") or 0),
+                -abs(float(sample.get("input_motion_correlation") or 0.0)),
+                str(sample.get("track_id"))))[:6],
+            "entity_role_counts": {
+                role: sum(entity.semantic_role == role for entity in entity_rows.values())
+                for role in sorted({entity.semantic_role for entity in entity_rows.values()})},
+        }
         snapshot = SpatialSnapshot(episode_id, scene_id, observation_id, timestamp,
             camera.displacement, camera.confidence, entity_rows, self._player_track_id,
             identity_confidence if self._player_track_id else 0.0,
@@ -925,7 +1040,8 @@ class SpatialWorldModel:
              "confirmed_input_motion_correlation" if self._player_track_id else
              "insufficient_input_motion_evidence"),
             changed, (perf_counter() - started) * 1000.0,
-            self.camera_following, self.camera_follow_confidence)
+            self.camera_following, self.camera_follow_confidence,
+            identity_diagnostics)
         retained_positions = {key: value for key, value in self._previous_positions.items()
             if timestamp - value[2] <= self.max_identity_gap_s}
         retained_positions.update(current_positions)

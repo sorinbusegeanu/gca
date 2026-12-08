@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import pytest
 from dataclasses import replace
 from pathlib import Path
 
@@ -1112,3 +1113,163 @@ def test_primitive_candidates_receive_physical_execution_coverage_before_reuse()
         assert candidate_id in explorer._physically_dispatched_candidate_ids
     assert selected_indices == list(range(len(explorer._base_candidates)))
     assert len(set(selected_indices)) == len(explorer._base_candidates)
+
+
+def test_visual_opportunities_instantiate_all_applicable_reusable_behaviors():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=32))
+    explorer.viewport = (400, 200)
+    now = time.monotonic()
+    player = {"track_id": "p1", "entity_type": "avatar", "semantic_role": "player",
+        "centroid": (40, 40), "confidence": .95, "missed_observations": 0,
+        "captured_at_monotonic_s": now, "velocity": (0.0, 0.0)}
+    target = {"track_id": "coin-1", "entity_type": "coin", "semantic_role": "resource",
+        "centroid": (180, 40), "confidence": .9, "missed_observations": 0,
+        "captured_at_monotonic_s": now, "velocity": (10.0, 0.0)}
+    threat = {"track_id": "hazard-1", "entity_type": "hazard", "semantic_role": "threat",
+        "centroid": (40, 100), "confidence": .9, "missed_observations": 0,
+        "captured_at_monotonic_s": now, "velocity": (0.0, -10.0)}
+    explorer._allowed_keys = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"}
+    explorer._base_candidates = [{"_candidate_key": "primitive:left", "action": "press_key", "key": "ArrowLeft"}]
+    explorer.candidates = list(explorer._base_candidates)
+    context = {"objective": "collect coins", "scene_id": "scene-1",
+        "navigation_path": [(1, 1), (3, 1)], "navigation_cell_size_px": 40,
+        "productive_interactions": [{"action": "press_key", "key": "Space"}]}
+    explorer.update_visual_candidates([player, target, threat], player_position=player["centroid"],
+        player_velocity=player["velocity"], timestamp_s=now, objective_id="objective-1",
+        objective_region=(.3, .3, .2, .2), scene_id="scene-1", episode_id="episode-1",
+        gameplay_context=context)
+    keys = {row.get("_candidate_key") for row in explorer.candidates}
+    behavior_keys = {key for key in keys if key.startswith("behavior:")}
+    for kind in ("follow_target", "avoid_threat", "intercept_target",
+                 "maintain_position", "repeat_interaction", "follow_path"):
+        assert any(key.startswith(f"behavior:{kind}:") for key in behavior_keys), kind
+
+
+def test_behavior_identity_is_stable_across_action_changes_and_beats_primitive_coverage():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=8))
+    explorer._base_candidates = [
+        {"_candidate_key": "primitive:left", "action": "press_key", "key": "ArrowLeft"},
+        {"_candidate_key": "primitive:right", "action": "press_key", "key": "ArrowRight"}]
+    candidate = {"_candidate_key": "behavior:follow_target:coin:goal:coin-1",
+        "action": "press_key", "key": "ArrowRight", "_behavior_objective_id": "goal"}
+    explorer.candidates = [*explorer._base_candidates, candidate]
+    behavior_id = explorer._action_id(2, candidate)
+    context = "ctx|objective=goal"
+    explorer.objective_reward_stats[(context, behavior_id)] = [2.0, 2.0, 2.0]
+    index, reason = explorer._select(context, force_explore=False)
+    assert index == 2
+    assert "productive behavior" in reason
+    changed = {**candidate, "key": "ArrowUp"}
+    assert explorer._action_id(2, changed) == behavior_id
+
+
+def test_strategic_behavior_selection_survives_coverage_and_primitive_exploration():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=8))
+    explorer._base_candidates = [
+        {"_candidate_key": "primitive:left", "action": "press_key", "key": "ArrowLeft"},
+        {"_candidate_key": "primitive:right", "action": "press_key", "key": "ArrowRight"}]
+    player = {"track_id": "player-1", "entity_type": "player", "semantic_role": "player",
+        "centroid": (40.0, 40.0), "velocity": (0.0, 0.0), "confidence": .95,
+        "missed_observations": 0, "captured_at_monotonic_s": time.monotonic()}
+    target = {"track_id": "coin-1", "entity_type": "coin", "semantic_role": "resource",
+        "centroid": (180.0, 40.0), "velocity": (0.0, 0.0), "confidence": .9,
+        "missed_observations": 0, "captured_at_monotonic_s": time.monotonic()}
+    proposal = {"behavior_type": "follow_target", "objective": "collect coin",
+        "target_entity_type": "coin", "controls": {"right": "ArrowRight"},
+        "parameters": {"duration_s": .2}, "completion_condition": {}, "failure_condition": {},
+        "_target_track_id": "coin-1"}
+    explorer.update_visual_candidates([player, target], player_position=player["centroid"],
+        timestamp_s=time.monotonic(), objective_id="collect", scene_id="scene-1",
+        gameplay_context={"execution_mechanism": "behavior"}, reusable_behavior=proposal)
+    behavior_index = next(index for index, candidate in enumerate(explorer.candidates)
+        if candidate.get("_behavior_source") == "strategic_proposal")
+    behavior_id = explorer._action_id(behavior_index, explorer.candidates[behavior_index])
+    assert explorer._strategic_behavior_candidate_id == behavior_id
+    explorer._physically_dispatched_candidate_ids.add(behavior_id)
+
+    # With strategic behavior ownership, the next proposal must continue to
+    # select that behavior even after coverage no longer applies.
+    selected, rationale = explorer._select("ctx|objective=collect", force_explore=True)
+    assert explorer._action_id(selected, explorer.candidates[selected]) == behavior_id
+    assert "strategic behavior" in rationale
+
+
+def test_strategic_behavior_uses_target_region_to_resolve_same_type_entities():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=12))
+    explorer.viewport = (400, 200)
+    explorer._allowed_keys = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"}
+    now = time.monotonic()
+    player = {"track_id": "player", "entity_type": "player", "semantic_role": "player",
+        "centroid": (30.0, 100.0), "velocity": (0.0, 0.0), "confidence": .95,
+        "missed_observations": 0, "captured_at_monotonic_s": now}
+    left = {"track_id": "coin-left", "entity_type": "coin", "semantic_role": "resource",
+        "centroid": (100.0, 100.0), "velocity": (0.0, 0.0), "confidence": .9,
+        "missed_observations": 0, "captured_at_monotonic_s": now}
+    right = {**left, "track_id": "coin-right", "centroid": (330.0, 100.0)}
+    proposal = {"behavior_type": "follow_target", "objective": "collect right coin",
+        "target_entity_type": "coin", "target_region": [.75, .35, .2, .3],
+        "controls": {"right": "ArrowRight"}, "parameters": {"duration_s": .2},
+        "completion_condition": {}, "failure_condition": {}}
+    explorer._base_candidates = [{"_candidate_key": "primitive:left",
+        "action": "press_key", "key": "ArrowLeft"}]
+    explorer.update_visual_candidates([player, left, right], player_position=player["centroid"],
+        timestamp_s=now, objective_id="collect", gameplay_context={
+            "execution_mechanism": "behavior"}, reusable_behavior=proposal)
+    candidate = next(row for row in explorer.candidates
+        if row.get("_behavior_source") == "strategic_proposal")
+    assert candidate["_behavior_target_track_id"] == "coin-right"
+
+
+@pytest.mark.parametrize(("kind", "role", "target_velocity", "expected_key"), [
+    ("follow_target", "resource", (0.0, 0.0), "ArrowRight"),
+    ("avoid_threat", "threat", (0.0, 0.0), "ArrowLeft"),
+    ("intercept_target", "resource", (30.0, 0.0), "ArrowRight"),
+    ("maintain_position", "objective", (0.0, 0.0), "ArrowRight"),
+    ("repeat_interaction", "none", (0.0, 0.0), "Space"),
+    ("follow_path", "none", (0.0, 0.0), "ArrowRight"),
+])
+def test_each_reusable_behavior_is_instantiated_selected_and_dispatch_confirmed(
+        kind, role, target_velocity, expected_key):
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=16))
+    explorer.viewport = (400, 200)
+    explorer._allowed_keys = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"}
+    now = time.monotonic()
+    player = {"track_id": "p1", "entity_type": "player", "semantic_role": "player",
+        "centroid": (40.0, 40.0), "velocity": (0.0, 0.0), "confidence": .95,
+        "missed_observations": 0, "captured_at_monotonic_s": now}
+    entities = [player]
+    if role != "none":
+        track = {"track_id": "target-1", "entity_type": "coin" if role != "threat" else "hazard",
+            "semantic_role": role, "centroid": ((60.0, 40.0) if role == "threat" else
+                (180.0, 40.0) if role != "objective" else (300.0, 40.0)),
+            "velocity": target_velocity, "confidence": .9, "missed_observations": 0,
+            "captured_at_monotonic_s": now}
+        entities.append(track)
+    explorer._base_candidates = [{"_candidate_key": "primitive:left",
+        "action": "press_key", "key": "ArrowLeft"}]
+    explorer.candidates = list(explorer._base_candidates)
+    context = {"objective": "advance to the visible destination", "scene_id": "scene-1"}
+    if kind == "repeat_interaction":
+        context["productive_interactions"] = [{"action": "press_key", "key": "Space"}]
+    if kind == "follow_path":
+        context.update({"navigation_path": [(1, 1), (4, 1)],
+            "navigation_cell_size_px": 40})
+    explorer.update_visual_candidates(entities,
+        player_position=player["centroid"] if kind != "repeat_interaction" else None,
+        objective_region=(.65, .15, .2, .2) if kind == "maintain_position" else None,
+        timestamp_s=now, objective_id="objective-1", scene_id="scene-1",
+        episode_id="episode-1", gameplay_context=context)
+    behavior = next(row for row in explorer.candidates
+        if row.get("_behavior_type") == kind)
+    explorer._base_candidates = [explorer._base_candidates[0]]
+    explorer.candidates = [explorer._base_candidates[0], behavior]
+    index, rationale = explorer._select("ctx|objective=objective-1", force_explore=False)
+    assert index == 1 and "entity-candidate coverage" in rationale
+    selected = explorer.candidates[index]
+    action_keys = ([selected["key"]] if selected.get("key") else selected.get("keys", []))
+    assert expected_key in action_keys
+    candidate_id = explorer._action_id(index, selected)
+    explorer._active_trial_action = index
+    explorer._active_trial_candidate_id = candidate_id
+    explorer._active_trial_id = f"trial-{kind}"
+    assert explorer.confirm_physical_dispatch(candidate_id, f"trial-{kind}", now + .1)

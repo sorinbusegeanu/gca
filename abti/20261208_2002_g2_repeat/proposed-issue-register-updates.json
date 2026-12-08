@@ -1,0 +1,91 @@
+{
+  "benchmark": "20261208_2002_g2_repeat",
+  "issues": [
+    {
+      "issue_id": "V889-03",
+      "title": "Objective progress is measured but action-linked reward attribution remains absent",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run recorded 164 indicator measurements and 103 objective rewards, but zero attributed rewards and zero objective-learning updates. One measurement stop reason was `reward_has_no_action_execution_or_trial_link`; V82-05 and V82-06 remain insufficient evidence. This establishes missing attribution in this run but not whether the cause is a defect in reward linkage, an intentionally unlinked visual change, or another source-level condition. Trace evidence includes events 5bdefc5e564f45328ee54f1522e5fdde, 87d59879e8184861ad89104028cbc161, aa8b4350eed34a26ad39a570a2890411 and 0b5d25c7f5564fe7bbd45a4dc07e3630; functional diagnostics report 103 rewards, 0 attributed, 0 updates.",
+      "source": "harnesses/rewards.py (`_action_matches_expected`, line 1503); harnesses/hybrid.py (`_record_tactical_reward`, line 6475). The supplied evidence does not identify which source path prevented attribution.",
+      "root_cause": "Unresolved: objective reward events lack sufficient action-trial or physical-execution linkage for learning. The evidence does not establish whether that is incorrect runtime behavior or correctly conservative handling of ambiguous attribution.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "High: determine whether any confirmed objective-change event has a uniquely attributable dispatch/trial and trace the missing linkage through reward emission.",
+      "investigation_question": "For each of the 32 reward events, is there a preceding confirmed physical dispatch and unique action trial that should have been linked, and if so, where is that linkage lost?",
+      "functions": [
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run recorded 164 indicator measurements and 103 objective rewards, but zero attributed rewards and zero objective-learning updates. One measurement stop reason was `reward_has_no_action_execution_or_trial_link`; V82-05 and V82-06 remain insufficient evidence. This establishes missing attribution in this run but not whether the cause is a defect in reward linkage, an intentionally unlinked visual change, or another source-level condition. Trace evidence includes events 5bdefc5e564f45328ee54f1522e5fdde, 87d59879e8184861ad89104028cbc161, aa8b4350eed34a26ad39a570a2890411 and 0b5d25c7f5564fe7bbd45a4dc07e3630; functional diagnostics report 103 rewards, 0 attributed, 0 updates.",
+      "classification_source": "harnesses/rewards.py (`_action_matches_expected`, line 1503); harnesses/hybrid.py (`_record_tactical_reward`, line 6475). The supplied evidence does not identify which source path prevented attribution.",
+      "classification_root_cause": "Unresolved: objective reward events lack sufficient action-trial or physical-execution linkage for learning. The evidence does not establish whether that is incorrect runtime behavior or correctly conservative handling of ambiguous attribution.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10.2.31-BLARG-LIFECYCLE",
+      "title": "Long inter-dispatch gaps coincide with repeated lifecycle interruptions",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Five inter-dispatch gaps exceeded one second, with a maximum of 5.2 seconds and five gameplay interruptions. No execution errors or timeouts occurred; CPU actions were suppressed by lifecycle 49 times. The evidence does not show whether a held action covered those gaps or whether lifecycle gating suppressed otherwise executable actions. Trace references from the finding include d2aaab6caa794a989e0a25d1e74e2fd0, 195110108e0240ecb12ab6d12bc980ce, 6857c8e9292f4bc5b2f783570d26ae55, c9aebb0b3bab4a14b163340c7301b729 and b83f1c616b6d48a2a7a3d4c29309880e.",
+      "source": "harnesses/hybrid.py (lifecycle/action arbitration; relevant implementation line not established by supplied evidence).",
+      "root_cause": "Unresolved: the available summary does not distinguish held-input coverage from lifecycle suppression or a decision path returning no action.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "Medium: reconcile the five gaps with terminal action execution and lifecycle decision events.",
+      "investigation_question": "For each gap, was an action still held, or was an executable action suppressed/omitted by the lifecycle and decision path?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Five inter-dispatch gaps exceeded one second, with a maximum of 5.2 seconds and five gameplay interruptions. No execution errors or timeouts occurred; CPU actions were suppressed by lifecycle 49 times. The evidence does not show whether a held action covered those gaps or whether lifecycle gating suppressed otherwise executable actions. Trace references from the finding include d2aaab6caa794a989e0a25d1e74e2fd0, 195110108e0240ecb12ab6d12bc980ce, 6857c8e9292f4bc5b2f783570d26ae55, c9aebb0b3bab4a14b163340c7301b729 and b83f1c616b6d48a2a7a3d4c29309880e.",
+      "classification_source": "harnesses/hybrid.py (lifecycle/action arbitration; relevant implementation line not established by supplied evidence).",
+      "classification_root_cause": "Unresolved: the available summary does not distinguish held-input coverage from lifecycle suppression or a decision path returning no action.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10.2.31-SPATIAL-PLAYER",
+      "title": "Spatial player identity remains unconfirmed in the matched Blarglike run",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The player track has identity confidence 0.0 and provenance `insufficient_input_motion_evidence`; only two player-position samples are summarized. Spatial snapshots ran 297 times and the run recorded 162 confirmed identity observations in the aggregate check, so this evidence alone does not establish that the current matching implementation violated its contract. Events 6600740c67804d829503bc8618b8aced (reported player position), a20818966aa4437a8e4897719fad97ab, c0b5a48a378641ada3edfa653e1981a7 and cc5ca2bb319243559bf04ebac862a8bc are cited in the supplied package.",
+      "source": "harnesses/cpu/spatial.py (`player_claim_valid`, line 226; `observe_semantic_player`, line 512); harnesses/hybrid.py (`_spatial_semantic_player_claims`, line 9285).",
+      "root_cause": "Unresolved: the run records low-confidence player identity despite spatial tracking, but does not include annotated visual ground truth to establish a false match or lost supported evidence.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "Medium: compare retained player claims with source screenshots and supported input-motion evidence before attributing a defect.",
+      "investigation_question": "Did any player identity claim in the trace contradict source-grounded visual or repeated input-motion evidence, or is conservative rejection appropriate for these observations?",
+      "functions": [
+        "F2",
+        "F3"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The player track has identity confidence 0.0 and provenance `insufficient_input_motion_evidence`; only two player-position samples are summarized. Spatial snapshots ran 297 times and the run recorded 162 confirmed identity observations in the aggregate check, so this evidence alone does not establish that the current matching implementation violated its contract. Events 6600740c67804d829503bc8618b8aced (reported player position), a20818966aa4437a8e4897719fad97ab, c0b5a48a378641ada3edfa653e1981a7 and cc5ca2bb319243559bf04ebac862a8bc are cited in the supplied package.",
+      "classification_source": "harnesses/cpu/spatial.py (`player_claim_valid`, line 226; `observe_semantic_player`, line 512); harnesses/hybrid.py (`_spatial_semantic_player_claims`, line 9285).",
+      "classification_root_cause": "Unresolved: the run records low-confidence player identity despite spatial tracking, but does not include annotated visual ground truth to establish a false match or lost supported evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

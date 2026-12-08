@@ -1,0 +1,203 @@
+{
+  "benchmark": "20261208_1938",
+  "issues": [
+    {
+      "issue_id": "V102-01",
+      "title": "Player identity is lost despite enabled spatial reacquisition",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "Player identity remained unresolved across 297 spatial updates although the capability was enabled; the trace includes four identity-confirmation events (32332b546a87461faffe94242df8bf7c, 2d56ef776822400986597a77faf47131, 9899009db902404c806e424c6d5c6d7a, 14740221eb8641e0b3e87be87785a3e6) and later unresolved identity. The run also records missing tracked resource positions and only one reacquisition. No normalized-score effect is isolated: V10.2.29 scored identically in this matched single-game comparison.",
+      "source": "harnesses/cpu/spatial.py: SpatialModel.update_frame identity evidence accumulation and confidence selection (around lines 820–1039); SpatialSnapshot.player_claim_valid and capability_evidence (around lines 226–265); harnesses/cpu/tracking.py: ObjectTracker._associate (around lines 1480–1647). The spatial identity code accepts semantic claims separately; the tracking association’s template threshold does not itself establish that a claim reached the spatial model.",
+      "root_cause": "The evidence does not show a player-template match failing. It shows the spatial identity gates received neither a valid semantic player claim nor causal input-motion evidence at these observations. The input-motion path only accumulates identity evidence when there is a prior position, a causal dispatch or held-input transition, and observed displacement; it needs repeated evidence (default minimum_identity_observations=2). The cited observations therefore could not pass the identity confidence gate. The alleged four prior confirmations are not present in these four referenced events, so what happened before them is unresolved. Spatial candidates were provisional inputs to identity scoring; no stale or provisional candidate was emitted as the player identity.",
+      "roadmap_milestone": "V10",
+      "target_version": "V10.2.30",
+      "investigation_priority": "high",
+      "investigation_question": "Which player-template or track-association gate prevented fresh identity from being emitted after the four confirmed observations, and did spatial candidates consume stale or provisional identity instead?",
+      "functions": [
+        "F2",
+        "F3",
+        "F6"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Player identity remained unresolved across 297 spatial updates although the capability was enabled; the trace includes four identity-confirmation events (32332b546a87461faffe94242df8bf7c, 2d56ef776822400986597a77faf47131, 9899009db902404c806e424c6d5c6d7a, 14740221eb8641e0b3e87be87785a3e6) and later unresolved identity. The run also records missing tracked resource positions and only one reacquisition. No normalized-score effect is isolated: V10.2.29 scored identically in this matched single-game comparison.",
+      "classification_source": "harnesses/cpu/tracking.py:ObjectTracker._update_impl (lines 464–670), ObjectTracker._template_matches (lines 812–1278); harnesses/cpu/spatial.py:spatial snapshot identity output (around lines 1134–1161).",
+      "classification_root_cause": "The evidence confirms identity loss after earlier confirmations, but does not identify which reacquisition gate or source match failed. Since reacquisition is implemented and enabled in V10.2.30, treat this as a current implementation defect rather than an unimplemented roadmap capability.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The four cited trace IDs are spatial.world_state events at observations gga-1:blarglike:1180, :1184, :1188 and :1192. None confirms identity: each has player_track_id=null, confidence=0, confirmed_track_id=null, zero accepted semantic claims and confirmation_reason=no_validated_semantic_or_motion_evidence. Their candidate samples are unknown-role provisional tracks; the samples report zero displacement, empty input_dispatch_ids, and stationary_or_no_causal_dispatch. Reassociation accepted 17–18 provisional track-ID changes, but did not emit a player identity or position.",
+      "confidence": "High for the cited events and the gate behavior; moderate for attributing the broader 297-update failure, because these four events alone do not establish the full episode history or why semantic claims and causal motion evidence were absent.",
+      "correction": "Trace and correct the handoff that should supply fresh, source-grounded player identity: either pass a validated player-template match as a semantic claim tied to the current track, or preserve the causal dispatch-to-track motion evidence across reassociation. Keep stale claims and provisional entity counts ineligible for confirmed identity.",
+      "test": "Add focused tests for (1) a fresh template reacquisition producing a current-track semantic claim that yields a confirmed player ID and fresh position, and (2) a provisional or stale claim plus stationary candidates and no causal dispatch remaining unresolved. Verify the tested claim’s track ID survives any reassociation mapping.",
+      "acceptance": "On the positive fixture, the current snapshot emits the reacquired track ID with identity confidence >=0.6 and player_position_available=true with freshness <=0.6 seconds. On the negative fixture, player_track_id remains unconfirmed and player_position_available=false. In a retained blarglike trace, every emitted player ID must map to a fresh current entity or a still-valid identity gap; no provisional candidate may be promoted without validated semantic or repeated causal motion evidence.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F3",
+          "F6"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "V10.2.30",
+        "blocks_progression": true,
+        "justification": "The runtime emits no player identity or position at the cited updates despite repeated spatial processing. The observed gates explain why those candidates were not promoted, but the evidence does not establish why valid semantic or causal motion evidence was unavailable. V10 is the authoritative milestone supplied for this issue; this is a proposed classification only."
+      },
+      "uncertainties": "Previously established: The cited event IDs do not substantiate the description that four confirmations occurred; all four are unresolved snapshots. The retained evidence cited here does not determine whether earlier identity was confirmed and later lost, whether player-template detection failed, or whether an upstream semantic-claim or dispatch-correlation handoff failed. The supplied screenshots are from observations 8, 12, 32 and 40, so they do not visually establish the scene at observations 1180–1192. No decision-quality or causal gameplay outcome assessment is supported.\n\nValidation gap: Completion validation: completed investigation lacks an exact trace event or observation reference",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective rewards remain unattributed to actions",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The enabled coach-mode pipeline produced 51 objective rewards and 110 measurements, including 70 valid measurements, but zero rewards were attributed and zero objective-learning updates occurred. The supplied evidence names reward events 23ac257e63e24a22b59b2cf25a2f5295, 55b877a2a2e144c0a6b1d9f84c07331f, 26fff2d7eaf34ac0aa7c38e7a6fdb474, d2ded22ecf0b4abfa69ffe9e319ca2d9, and 42d5cb2603144b9e886fdbd1c0932376. The only recorded stop-reason sample for this path is reward_has_no_action_execution_or_trial_link; evidence does not establish whether missing links are a producer defect or correctly conservative attribution.",
+      "source": "harnesses/rewards.py:ObjectiveRewardEngine.record_executions (around 903), ObjectiveRewardEngine.observe (around 961 and attribution eligibility logic around 1269–1360), ObjectiveRewardEngine._action_matches_expected (1503); harnesses/hybrid.py caller around 3981; tools/abti/analysis.py finding construction around 2703–2709. Trace: episodes/20261208_1938_r01_01_blarglike_blarglike/trace.jsonl, including reward events 66da10907a2b459c81987d0367c76e1 and c79d6579dd4c4a5c811f2fb8bdf41371, measurements 4776–4807, dispatches 4743, 4772, and 4800, and trials 4787–4788.",
+      "root_cause": "Unresolved at the internal eligibility boundary. For confirmed battery changes, measurement and physical dispatch/trial records are present in the trace, but ObjectiveRewardEngine emits no candidate, trial, execution, or dispatch link. The 40 uncertain extraction rewards lack usable objective values, and the mission_success record lacks a prior observation reference. The trace does not establish whether action outcome history was missing at record_executions, or a timing, scene, action-semantic, or ambiguity filter excluded candidate dispatches.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For each reward event, which source measurements and physical dispatches were eligible, and at what step was a candidate, trial, or execution reference absent?",
+      "functions": [
+        "F1",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The enabled coach-mode pipeline produced 51 objective rewards and 110 measurements, including 70 valid measurements, but zero rewards were attributed and zero objective-learning updates occurred. The supplied evidence names reward events 23ac257e63e24a22b59b2cf25a2f5295, 55b877a2a2e144c0a6b1d9f84c07331f, 26fff2d7eaf34ac0aa7c38e7a6fdb474, d2ded22ecf0b4abfa69ffe9e319ca2d9, and 42d5cb2603144b9e886fdbd1c0932376. The only recorded stop-reason sample for this path is reward_has_no_action_execution_or_trial_link; evidence does not establish whether missing links are a producer defect or correctly conservative attribution.",
+      "classification_source": "harnesses/rewards.py:ObjectiveRewardEngine.observe (around line 961) and record_executions (around line 903); tools/abti/analysis.py:objective_reward_unattributed finding construction (lines 2703–2709).",
+      "classification_root_cause": "Unresolved. Reward changes are detected, but the supplied trace summary does not show a candidate, trial, or physical execution link for attribution. Do not convert this evidence gap into a capability-gap disposition or claim an implementation defect without identifying the broken link.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode gga-1:blarglike, the 51 reward.objective_event records had no context_key, candidate_id, attributed execution, physical dispatch, or trial reference. Of these, 40 were uncertain extraction results (21 nutrients, 19 score), 10 were confirmed detrimental battery changes, and one was a beneficial mission_success change. For example, battery changed 11→10 between measurement observations gga-1:blarglike:996 and :1000; physical dispatches at gameplay times 49.8 and 50.0 carry candidate action:0d44223ff9a2d01f, trial 0fd12c92aab4482bb47ca41b50e920f6, and execution IDs in input.dispatched/action.execution_feedback. The reward event 6ac1ebe7c6170623e04aa4d1 has none of those references. The later battery transition also has measurements and dispatches, but its reward output is unlinked. Thus the physical dispatch producer recorded IDs, while the reward engine’s attribution result did not preserve them. Evidence does not expose which internal eligibility filter removed them. Indexed IDs 23ac257e63e24a22b59b2cf25a2f5295 and 26fff2d7eaf34ac0aa7c38e7a6fdb474 are discovery-eligibility records; 55b877a2a2e144c0a6b1d9f84c07331f and 42d5cb2603144b9e886fdbd1c0932376 are discovery records, not reward events. Screenshot paths supplied by the index: episodes/20261208_1938_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg, frame-000000164.jpg, and frame-000000372.jpg. They do not correspond to the sampled reward transitions, so semantic gameplay decisions were not assessed.",
+      "confidence": "High that reward outputs are unlinked; low on the specific internal cause.",
+      "correction": "At the attribution boundary, record a bounded per-reward diagnostic that lists measurement observation IDs, candidate eligible physical dispatch IDs, trial/execution IDs, and the first rejection reason (timestamp availability/window, scene/episode mismatch, action semantics, or multiple trials). Then correct the failing link at its producer or filter, retaining conservative no-attribution when evidence is genuinely ambiguous.",
+      "test": "Add focused ObjectiveRewardEngine tests using synthetic observations and action_outcome histories: a confirmed transition with one matching certain dispatch must retain candidate, trial, execution, and physical-dispatch references; missing action_outcome, uncertain timing, wrong scene, mismatched action semantics, and multiple candidate trials must each report their specific rejection reason and remain unattributed. Include an instrumentation assertion that each emitted reward has a diagnostic record.",
+      "acceptance": "For deterministic fixtures, all unique eligible dispatches and their trial/execution IDs are visible in the emitted diagnostic, and single-trial eligible transitions are attributed exactly once. Ambiguous or ineligible transitions remain unattributed with an explicit reason. On a retained benchmark artifact, every confirmed reward has a traceable measurement chain and attribution decision; extraction-uncertain rewards remain explicitly unlearned. Gameplay score impact remains unvalidated until a benchmark runs.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "Trace evidence confirms missing attribution output despite physical dispatch and trial evidence for sampled confirmed battery changes, but does not identify which internal producer or eligibility filter broke the link. The issue remains an investigation under the authoritative V8.2 objective-aligned reward extraction milestone; no defect disposition or patch target is supported yet."
+      },
+      "uncertainties": "Previously established: Only sampled trace rows and the supplied index screenshots were inspected. The trace does not serialize ObjectiveRewardEngine.execution_history or candidate rejection diagnostics, so the exact failing attribution step remains unknown. Screenshot evidence does not cover the sampled reward transitions.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations have little demonstrated decision influence or outcome evidence",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The tactical model completed 296/296 recommendations with 293 arbitration-age samples, but T-05 reports only one selected recommendation, zero changed CPU decisions, two dispatches, and zero outcomes. This run does not establish whether the recommendations were inappropriate, whether arbitration limited influence, or whether outcome linkage was unavailable.",
+      "source": "`harnesses/hybrid.py:_tactical_selection_event` computes `changed_cpu_decision` by comparing the CPU preferred candidate with the tactical candidate. `harnesses/hybrid.py:record_tactical_dispatch` emits recommendation dispatches keyed by execution ID. `harnesses/hybrid.py:_record_tactical_reward` emits `tactical.outcome` only when a reward links to an attributed execution. `tools/abti/checks.py` T-05 separately counts selected recommendations, changed decisions, dispatches and outcomes. Trace: `episodes/20261208_1938_r01_01_blarglike_blarglike/trace.jsonl`, especially the cited event IDs and trial completion.",
+      "root_cause": "The apparent selection did not change the CPU decision: the tactical candidate and CPU preferred candidate were identical. The dispatch records are linked to that request and trial, but they represent two distinct physical executions from two source observations, not two changed CPU decisions. The trial has a terminal observation link at 976, but no explicit tactical outcome/reward attribution, so tactical benefit remains unestablished. No policy defect is confirmed by this evidence.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which recommendation was selected, what action did it change or dispatch, and what source observation and outcome observation are linked to it?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The tactical model completed 296/296 recommendations with 293 arbitration-age samples, but T-05 reports only one selected recommendation, zero changed CPU decisions, two dispatches, and zero outcomes. This run does not establish whether the recommendations were inappropriate, whether arbitration limited influence, or whether outcome linkage was unavailable.",
+      "classification_source": "tools/abti/checks.py:T-05 tactical decision influence and outcome check; the supplied summary contains counts but no event IDs for the selected recommendation or dispatches.",
+      "classification_root_cause": "Unresolved: aggregate influence counts do not link a specific recommendation to a physical action and resulting observation.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The selected recommendation was request `b12624ddcf3a47ffa2fae52bb482afff`, candidate `action:0d44223ff9a2d01f` = `press_key ArrowDown` (50 ms). Its valid response was event `c4a3e7b3e3214beea5d961cecf588732` (source observation `gga-1:blarglike:964`, selected alias 2). Recommendation event `5a5cb455d87747829f9af5326fdd2410` and selection event `b260ffed718647eba501771c25640c04` refer to observation `gga-1:blarglike:968`. The selection was marked true, but the candidate equaled the CPU preferred candidate and `changed_cpu_decision` was false. The associated action trial was `7c63e2fef7474b4d8186e22370fdf63b`. Two physical `ArrowDown` dispatches are linked to the same request and trial: execution `ab1d7a51b21d4fc0abf0d72b4b4a0f4d` from source observation `gga-1:blarglike:968` (input event `fffa5db34e6c40cd9e04836ccde2ee93`) and execution `8c8b982222af4e8691a05beee4d6a895` from `gga-1:blarglike:972` (input event `851cdfa92f5d4fcabf9ecb4086274258`). Both feedback records say completed with actual input. The trial completed at observation `gga-1:blarglike:976`, event `0f8965a08ef44e6ba695dcc519a862c4`, with termination reason `maximum_duration`; no linked `tactical.outcome` or attributed reward was found. Screenshots: `episodes/20261208_1938_r01_01_blarglike_blarglike/screenshots/frame-000000968.jpg`, `frame-000000972.jpg`, and `frame-000000976.jpg`. The 968-to-976 images show battery decreasing from 7 to 5 and the player lower on screen; the trial record does not identify this as an assessed effect or reward.",
+      "confidence": "High for recommendation, candidate, decision-change flag, dispatches and trial linkage; low for any gameplay-effect or tactical-causality claim.",
+      "correction": "For clearer attribution, preserve the source observation ID on each `tactical.recommendation_dispatch` record and report candidate agreement separately from tactical influence in T-05. Keep the two dispatches distinct by execution ID. Link the trial’s terminal observation to its outcome record when an assessed effect or attributed reward exists; do not infer an outcome from trial completion or visual change alone.",
+      "test": "Extend `tests/test_hybrid.py::test_tactical_selection_event_reflects_final_lifecycle_arbitration` with an equal-candidate case asserting `selected=true` and `changed_cpu_decision=false`. Add a focused ABTI fixture with one request, two distinct execution IDs and source observations, one shared trial ending at an observation, and no attributed reward; assert one selected recommendation, zero changed decisions, two physical dispatches, preserved source/terminal observation links, and zero tactical outcomes.",
+      "acceptance": "On the regression fixture, selection, influence, physical dispatch and outcome counts must remain distinct and match the events exactly; each execution must retain its own source observation, and the trial terminal observation must be traceable. A tactical outcome count may increase only when an explicitly linked assessed effect or reward is present. No gameplay-score claim is supported by this investigation.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F7",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The event chain resolves which recommendation was selected and how its candidate reached two physical inputs, while confirming no changed CPU decision and no attributable tactical outcome. This is an evidence/attribution follow-up to the authoritative V8.8.9 tactical outcome exploration milestone; the trace does not establish a corrective defect or a policy-quality failure."
+      },
+      "uncertainties": "Previously established: The response prompt describes a title-screen start objective, while the retained selected-action screenshot shows an active dungeon HUD. This suggests stale objective context, but the recommendation matched the CPU candidate and therefore did not change the decision. The screenshots and trial record do not establish that the tactical recommendation caused the player movement or that the movement was beneficial. No tactical outcome event or linked objective reward supports a causal effectiveness assessment.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V102-02",
+      "title": "One objective reward event violates temporal source-observation consistency",
+      "category": "DEFECT",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "V82-03 failed on one of 51 reward events; event b824c462a55d4611bdf4115d6a012787 is the reported failure. The check reports one invalid event and no duplicate IDs. This is a contract violation in the enabled reward pipeline; the supplied evidence does not identify whether the source observation is absent or identical to the prior observation.",
+      "source": "harnesses/rewards.py: ObjectiveRewardEngine.observe, first-event baseline handling around lines 1147–1168 and RewardEvent construction around lines 1341–1346. tools/abti/checks.py: temporal consistency predicate around lines 351–360. Trace evidence: sequence 5465–5466, event_id b824c462a55d4611bdf4115d6a012787. Observation ID: gga-1:blarglike:1084. Relevant screenshot reference: episodes/20261208_1938_r01_01_blarglike_blarglike/screenshots/frame-000001084.jpg (not inspected).",
+      "root_cause": "The invalid temporal provenance field is previous_observation_id. Producer logic explicitly synthesizes an absence baseline when a configured event-occurrence indicator first appears without a compatible confirmed baseline, but later serializes previous_observation_id as null whenever first_event_appearance is true. The ABTI check correctly flags this beneficial, non-uncertain event because it requires both IDs and distinct values. This is a reward-event production defect, not a trace-classification defect. The fabricated prior value false has no actual prior observation ID, so assigning an arbitrary observation would misrepresent provenance.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "V10.2.30",
+      "investigation_priority": "medium",
+      "investigation_question": "Which temporal provenance field is invalid in event b824c462a55d4611bdf4115d6a012787, and does the defect originate in reward-event production or trace classification?",
+      "functions": [
+        "F1",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "low_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "V82-03 failed on one of 51 reward events; event b824c462a55d4611bdf4115d6a012787 is the reported failure. The check reports one invalid event and no duplicate IDs. This is a contract violation in the enabled reward pipeline; the supplied evidence does not identify whether the source observation is absent or identical to the prior observation.",
+      "classification_source": "tools/abti/checks.py:objective reward temporal consistency check (lines 351–360); harnesses/rewards.py:ObjectiveRewardEngine.observe (around line 961).",
+      "classification_root_cause": "A non-uncertain reward record was emitted without valid distinct source and previous observation IDs, or the ABTI check received equivalent invalid provenance. The exact offending field values are not included in the supplied evidence.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Event b824c462a55d4611bdf4115d6a012787 is reward.objective_event, sequence 5466 in episodes/20261208_1938_r01_01_blarglike_blarglike/trace.jsonl. It records classification=beneficial, source_observation_id=gga-1:blarglike:1084, and previous_observation_id=null. The immediately preceding measurement_diagnostic, sequence 5465, says mission_success changed false→true at observation gga-1:blarglike:1084, with confirmation_count=1 and confirmation_required=2. No screenshot inspection was needed to resolve the null field; the compact index provides screenshot paths but no exact visual decision evidence.",
+      "confidence": "high",
+      "correction": "For a first-event appearance without a real compatible prior observation, preserve the event as uncertain or explicitly distinguish an unknown baseline from a measured transition; do not emit it as a beneficial/detrimental temporal change with null previous_observation_id. Keep the actual source observation ID. Do not invent a prior observation ID. If the contract instead intends to allow first-event records without prior IDs, revise the contract and check together to recognize an explicit baseline-unknown marker, while retaining safeguards against treating such an event as a confirmed transition.",
+      "test": "Add a focused ObjectiveRewardEngine.observe regression case for a configured event_occurrence indicator whose first eligible measurement equals target_value and has no compatible baseline. Assert the emitted record does not claim a confirmed directional change with missing previous_observation_id; preserve source_observation_id and verify serialized trace evidence passes the corresponding ABTI temporal check only when contractually valid. Also retain coverage for ordinary measured transitions with distinct nonempty source and previous IDs.",
+      "acceptance": "In the focused producer regression, no beneficial/detrimental objective event is emitted with a null, missing, or source-equal previous_observation_id. For a real transition, both IDs are present and distinct. The ABTI V82-03 check flags malformed provenance and accepts valid provenance; tests cover both cases. No gameplay benchmark is required to establish this provenance correction.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F1",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "V10.2.30",
+        "blocks_progression": false,
+        "justification": "Trace evidence confirms a producer-side null previous_observation_id on a non-uncertain beneficial event. This supports a current corrective patch classification, without altering the persistent register or claiming gameplay impact."
+      },
+      "uncertainties": "Previously established: The exact field defect is resolved. The event-indicator configuration and screenshot pixels were not retrieved because they are unnecessary to identify the null provenance field; visual appropriateness is therefore unclear. Whether the first appearance should be omitted, marked uncertain, or represented under an explicit unknown-baseline contract is a product semantics choice; the correction above avoids fabricating provenance while preserving that choice.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 from PIL import Image, ImageDraw
 
 from harnesses.cpu.behaviors import (FollowPathConfig, extract_path_centerline,
-    follow_path_step, reusable_behavior_step, validate_reusable_behavior)
+    avoid_threat, follow_path_step, reusable_behavior_step, validate_reusable_behavior)
 
 
 def test_follow_path_is_closed_loop_and_completes_at_endpoint():
@@ -18,6 +18,16 @@ def test_follow_path_has_no_action_without_recognized_control():
     step = follow_path_step((0, 0), [(100, 0)], FollowPathConfig({}))
     assert step.action is None
     assert "control" in step.reason
+
+
+def test_avoid_threat_routes_around_blocking_obstacle():
+    action = avoid_threat((50, 50), (100, 50),
+        controls={"right": "ArrowRight", "left": "ArrowLeft",
+                  "up": "ArrowUp", "down": "ArrowDown"},
+        obstacles=[((20, 50), (0, 0))], viewport=(200, 100))
+    keys = [action.get("key")] if action.get("key") else action.get("keys", [])
+    assert keys
+    assert "ArrowLeft" not in keys
 
 
 def test_follow_path_uses_nearest_forward_segment_and_progress():
@@ -100,6 +110,38 @@ def test_reusable_behavior_ignores_stale_or_missing_tracks():
         entities=[{"entity_type": "threat", "centroid": (30, 30),
                    "confidence": .8, "missed_observations": 1, "freshness_s": .1}],
         controls={}, allowed_keys=set()) is None
+
+
+def test_reusable_behavior_rejects_unexecutable_definitions_and_mouse_actions():
+    import pytest
+    base = {"behavior_type": "maintain_position", "objective": "hold a useful position",
+        "target_entity_type": None, "target_region": None, "controls": {}, "parameters": {},
+        "completion_condition": {}, "failure_condition": {}}
+    with pytest.raises(ValueError, match="target_region"):
+        validate_reusable_behavior(base)
+
+    repeat = {**base, "behavior_type": "repeat_interaction",
+        "parameters": {"interaction": {"action": "click"}}}
+    with pytest.raises(ValueError, match="interaction"):
+        validate_reusable_behavior(repeat, allow_mouse=True)
+
+    incomplete = {**base, "behavior_type": "follow_target", "target_entity_type": "resource",
+        "target_region": None, "controls": {"right": "ArrowRight"},
+        "completion_condition": {"kind": "indicator"}}
+    with pytest.raises(ValueError, match="indicator_id"):
+        validate_reusable_behavior(incomplete, allowed_keys={"ArrowRight"})
+
+
+def test_follow_path_behavior_accepts_validated_navigation_path_points():
+    definition = {"behavior_type": "follow_path", "objective": "reach the resource",
+        "target_entity_type": "resource", "target_region": None,
+        "controls": {"right": "ArrowRight"},
+        "parameters": {"_path_points": [(10, 10), (90, 10)], "duration_s": .2},
+        "completion_condition": {}, "failure_condition": {}}
+    action = reusable_behavior_step(definition, player=(10, 10), entities=[],
+        controls={"right": "ArrowRight"}, allowed_keys={"ArrowRight"},
+        viewport=(100, 100), state={})
+    assert action == {"action": "press_key", "key": "ArrowRight", "duration": .2}
 
 
 def test_auto_path_direction_persists_and_material_change_resets_progress():

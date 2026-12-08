@@ -673,6 +673,21 @@ def test_canonical_action_sequences_are_validated_by_official_runtime():
     protocol.validate(held.tool, held.params, 320, 200)
 
 
+def test_simultaneous_behavior_keys_use_official_sequence_tool():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+
+    action = canonical_actions_to_gga(
+        [{"action": "press_keys", "keys": ["ArrowLeft", "ArrowUp"], "duration": .2}],
+        runtime=runtime, width=320, height=200)
+
+    assert action.tool == "sequence"
+    assert action.params["steps"] == [
+        {"keys": ["ArrowLeft", "ArrowUp"], "buttons": [], "duration_ms": 200},
+        {"keys": [], "buttons": [], "duration_ms": 0},
+    ]
+    runtime.protocol.validate(action.tool, action.params, 320, 200)
+
+
 def test_typed_text_is_compiled_to_official_key_sequence():
     runtime = discover_official_gga_runtime(project_root=ROOT).activate()
 

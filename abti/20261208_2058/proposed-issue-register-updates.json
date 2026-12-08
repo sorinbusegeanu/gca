@@ -1,0 +1,52 @@
+{
+  "benchmark": "20261208_2058",
+  "issues": [
+    {
+      "issue_id": "Unresolved",
+      "title": "Reusable behavior not selected",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Finding blarglike:reusable_behavior_not_selected is marked observed_failure with frequency 2 and high_potential normalized-score impact. Evidence references 64125c63d9444176a0d43520718660ae and c822a0bf33ab467da1061ec695b8d5d1; the supplied recommendation calls for inspecting candidate scoring and arbitration. The cause is not established.",
+      "source": "Trace: episodes/20261208_2058_r01_01_blarglike_blarglike/trace.jsonl, lines 2821–2823 (events 64125c63d9444176a0d43520718660ae, c822a0bf33ab467da1061ec695b8d5d1, c16373831c43457c94b81455b2df1510). Source functions: `refresh_entity_candidates` and CPU selection trace emission in harnesses/hybrid.py; `AdaptiveExplorer._score_candidate` and its switching-cost calculation in harnesses/cpu/adaptive_explorer.py.",
+      "root_cause": "The reported failure is not supported as a general claim that reusable behavior was not selected: a reusable behavior was selected at the referenced observation. The competing intercept_target candidate was ranked below follow_target; its switching cost accounts for the score difference in this record. The trace does not establish that intercept_target should have won. Both were available and included in candidate_scores, but the emitted pool event reports candidate_count 0 and no `eligible` value is present in the compact candidate score rows, so formal eligibility and the complete arbitration details are not fully evidenced. The screenshot shows active gameplay, while the selected candidate metadata describes a “Begin the run” objective. That mismatch leaves semantic applicability uncertain; it does not establish why one of the two candidates should have been selected.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "High potential score impact; investigate the candidate scoring and arbitration chain first.",
+      "investigation_question": "Were the reusable behaviors applicable and eligible, and which candidate score or arbitration step prevented their selection?",
+      "functions": [
+        "F6",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Finding blarglike:reusable_behavior_not_selected is marked observed_failure with frequency 2 and high_potential normalized-score impact. Evidence references 64125c63d9444176a0d43520718660ae and c822a0bf33ab467da1061ec695b8d5d1; the supplied recommendation calls for inspecting candidate scoring and arbitration. The cause is not established.",
+      "classification_source": "Trace events 64125c63d9444176a0d43520718660ae and c822a0bf33ab467da1061ec695b8d5d1; repository source location was not included in the supplied evidence.",
+      "classification_root_cause": "Unknown; the evidence does not show why applicable reusable behaviors were not selected.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "At observation gga-1:blarglike:604, both reusable candidates were available: follow_target for flower_patch track entity:2623540d0d:flower_patch:131 (event 64125c63d9444176a0d43520718660ae) and intercept_target for track entity:2623540d0d:flower_patch:22 (event c822a0bf33ab467da1061ec695b8d5d1). The same observation’s CPU selection event c16373831c43457c94b81455b2df1510 selected the follow_target behavior, with trial c2a62a2485f84f7c880827cd1b3d61ec. Its score was 0.65; intercept_target scored 0.615; primitive candidates shown scored 0.365. The selected follow candidate was therefore not prevented from selection. The intercept candidate lost the ranking by 0.035, matching its recorded switching_cost of 0.035 while the selected candidate had zero switching cost. Screenshot: data/experiments/V10.2.34/20261208_2058/episodes/20261208_2058_r01_01_blarglike_blarglike/screenshots/frame-000000604.jpg.",
+      "confidence": "High that follow_target was selected and intercept_target lost on the recorded score ranking. Medium that switching cost fully explains the ranking difference. Low on whether either candidate’s objective and target were semantically appropriate to the screenshot.",
+      "correction": "Correct the finding’s evidence interpretation: distinguish “candidate available but not selected” from “no reusable behavior selected.” Preserve candidate score components that explain the ranking, including the behavior preference and eligibility, and report a specific rejection/ranking reason for each available behavior candidate. Separately verify objective and target freshness before treating an available candidate as semantically applicable; the screenshot and selected candidate’s “Begin the run” objective are inconsistent.",
+      "test": "Read-only investigation only; no test was run. Regression test proposal: construct a decision with two available behavior candidates where one is selected and the other loses solely because of the recorded switching cost. Assert that the trace records both as candidates, records the selected candidate and complete score components/eligibility, and identifies the losing candidate’s ranking reason. Add a stale-objective fixture where the screenshot-backed objective differs from candidate metadata and assert that applicability is marked uncertain or the candidate is excluded, rather than counted as a confirmed missed selection.",
+      "acceptance": "In a deterministic arbitration fixture, every available reusable behavior has an explicit eligibility state and a score breakdown whose components sum to its final score within 1e-6; the selected candidate matches the maximum eligible score, and each unselected candidate has a recorded ranking reason. For a stale or contradictory objective fixture, the report does not classify the behavior as semantically applicable without supporting evidence. Gameplay improvement remains unvalidated until a matched benchmark is run.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F6",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The cited trace demonstrates that a reusable behavior was selected and provides a plausible score-ranking explanation for the competing candidate, but does not establish semantic applicability or a defect. Retain the investigation classification pending complete eligibility/arbitration evidence and objective freshness validation."
+      },
+      "uncertainties": "Previously established: The referenced trace events lack a complete eligibility field and the dynamic pool record’s candidate_count is zero despite two following behavior-availability events. The single supplied screenshot cannot establish whether either flower_patch target or the “Begin the run” objective was applicable at this decision. No conclusion about gameplay effect or score causality is supported.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

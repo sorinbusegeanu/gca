@@ -548,7 +548,8 @@ class ObjectTracker:
         search_region = description.region
         local_track_search = False
         template_global_search = (description.recognition_method == "template" and
-            description.entity_type in self._template_global_search)
+            (description.entity_type in self._template_global_search or
+             (description.semantic_role == "player" and search_region is None)))
         if description.recognition_method == "template" and template_global_search:
             # Once a player template has been found, track it in a bounded
             # predicted neighborhood. Animated sprites vary more than terrain
@@ -582,6 +583,17 @@ class ObjectTracker:
             misses = self._template_roi_misses.get(description.entity_type, 0)
             if misses:
                 search_region = self._expand_region(search_region, 2 ** min(misses, 3))
+        original_size = image.size
+        coordinate_scale = (1.0, 1.0)
+        if (template_global_search and description.semantic_role == "player" and
+                max(image.size) > 640):
+            scale = 640.0 / max(image.size)
+            resized_size = (max(8, round(image.width * scale)),
+                            max(8, round(image.height * scale)))
+            image = image.resize(resized_size, Image.Resampling.BILINEAR)
+            coordinate_scale = (original_size[0] / resized_size[0],
+                                original_size[1] / resized_size[1])
+            detector_size = image.size
         if search_region is not None:
             rx, ry, rw, rh = search_region
             if deadline_s is not None and time.perf_counter() >= deadline_s:
@@ -618,6 +630,7 @@ class ObjectTracker:
                     # publishes a displaced detection.
                     "source_offset_x": offset_x,
                     "source_offset_y": offset_y,
+                    "coordinate_scale": coordinate_scale,
                     "global_search": template_global_search,
                     "local_track_search": local_track_search}
                 self._template_progress[description.entity_type] = progress
@@ -663,6 +676,18 @@ class ObjectTracker:
             self._last_update_search_completed = True
             self.last_search_diagnostics = dict(progress.get("diagnostics", {}),
                 outcome="detected" if components else "no_match")
+            scale_x, scale_y = progress.get("coordinate_scale", (1.0, 1.0))
+            if scale_x != 1.0 or scale_y != 1.0:
+                components = [VisualComponent(
+                    max(1, round(component.area * scale_x * scale_y)),
+                    (round(component.bbox[0] * scale_x), round(component.bbox[1] * scale_y),
+                     round(component.bbox[2] * scale_x), round(component.bbox[3] * scale_y)),
+                    (component.centroid[0] * scale_x, component.centroid[1] * scale_y),
+                    component.confidence,
+                    (round(component.seed[0] * scale_x), round(component.seed[1] * scale_y)))
+                    for component in components]
+                self.last_search_diagnostics["processing_scale"] = [
+                    round(1.0 / scale_x, 4), round(1.0 / scale_y, 4)]
             return self._associate(components, description, source_observation_id,
                 source_timestamp_s, frame_id=progress.get("source_frame_id"))
         return list(self.tracks.values())
@@ -843,7 +868,7 @@ class ObjectTracker:
                 "source_image", "source_observation_id", "source_timestamp_s",
                 "source_scene_id", "source_geometry", "source_frame_id",
                 "source_offset_x", "source_offset_y", "global_search",
-                "local_track_search") if key in state}
+                "local_track_search", "coordinate_scale") if key in state}
             state.clear()
             state.update(source_frame)
             state["signature"] = signature
@@ -937,7 +962,9 @@ class ObjectTracker:
         coarse_roi = prepared["coarse_roi"]
         # A bounded three-scale search keeps the complete pass inside the visual
         # worker's freshness horizon while still covering common resize drift.
-        scales = (.8, 1.0, 1.25)
+        global_player_search = bool(state.get("global_search", False) and
+                                    description.semantic_role == "player")
+        scales = (1.0,) if global_player_search else (.8, 1.0, 1.25)
         if "coarse_pixels" not in prepared:
             if deadline_s is not None and time.perf_counter() >= deadline_s:
                 return []
@@ -1283,7 +1310,13 @@ class ObjectTracker:
                                  roi_rgb: Image.Image | None = None,
                                  template_rgb: Image.Image | None = None) -> list[VisualComponent]:
         """Full-region OpenCV correlation with resumable scale-level work."""
-        scales = (.8, 1.0, 1.25)
+        global_player_search = bool(state.get("global_search", False) and
+                                    description.semantic_role == "player")
+        scales = (1.0,) if global_player_search else (.8, 1.0, 1.25)
+        state.setdefault("diagnostics", {}).update({
+            "processing_size": [int(roi.width), int(roi.height)],
+            "match_scale_count": len(scales),
+        })
         if "native_roi" not in prepared:
             if deadline_s is not None and time.perf_counter() >= deadline_s:
                 return []
@@ -1341,6 +1374,7 @@ class ObjectTracker:
             if method == cv2.TM_SQDIFF_NORMED:
                 response = 1.0 - response
             response = np.nan_to_num(response, nan=-1.0, posinf=-1.0, neginf=-1.0)
+            _, maximum, _, maximum_location = cv2.minMaxLoc(response)
             threshold = float(description.template_threshold)
             # A recent, confidently tracked player is searched only in its
             # motion-predicted neighborhood. Allow modest sprite animation
@@ -1350,7 +1384,40 @@ class ObjectTracker:
             if (description.semantic_role == "player" and
                     state.get("local_track_search", False)):
                 threshold = max(.55, threshold - .15)
-            _, maximum, _, maximum_location = cv2.minMaxLoc(response)
+            declared_threshold = float(description.template_threshold)
+            relaxed_global_player = bool(global_player_search and
+                float(maximum) < declared_threshold)
+            fallback_threshold = max(.65, declared_threshold - .15)
+            peak_margin = None
+            if global_player_search:
+                # Animated sprites can fall below their source-template score
+                # after moving away from the stale seed region. Permit a
+                # bounded fallback only when the best full-frame match is
+                # spatially distinctive. Nearby response pixels belong to the
+                # same object and are excluded from the runner-up comparison.
+                distinct = response.copy()
+                radius_x, radius_y = max(1, tw // 2), max(1, th // 2)
+                px, py = maximum_location
+                distinct[max(0, py-radius_y):min(distinct.shape[0], py+radius_y+1),
+                         max(0, px-radius_x):min(distinct.shape[1], px+radius_x+1)] = -1.0
+                second_peak = float(np.max(distinct)) if distinct.size else -1.0
+                peak_margin = float(maximum) - second_peak
+                diagnostics = state.setdefault("diagnostics", {})
+                diagnostics.update({
+                    "strict_match_score": round(float(maximum), 6),
+                    "second_distinct_peak_score": round(second_peak, 6),
+                    "distinct_peak_margin": round(peak_margin, 6),
+                    "fallback_match_threshold": round(fallback_threshold, 6),
+                })
+                if (float(maximum) >= (fallback_threshold if relaxed_global_player else declared_threshold)
+                        and peak_margin >= .12):
+                    threshold = fallback_threshold
+                    diagnostics["relaxed_player_match_candidate"] = True
+                else:
+                    threshold = 1.1
+                    diagnostics["relaxed_player_match_rejected_reason"] = (
+                        "weak_match" if float(maximum) < fallback_threshold else
+                        "ambiguous_global_match")
             diagnostics = state.setdefault("diagnostics", {})
             if float(maximum) >= float(diagnostics.get("maximum_match_score", -1.0)):
                 diagnostics["maximum_match_score"] = round(float(maximum), 6)
@@ -1370,26 +1437,43 @@ class ObjectTracker:
             kernel = np.ones((3, 3), dtype=np.uint8)
             peaks = cv2.dilate(response, kernel)
             ys, xs = np.where((response >= threshold) & (response >= peaks - 1e-6))
+            if global_player_search and threshold <= 1.0:
+                # The fallback is for a single source-grounded player identity,
+                # not for collecting lookalike objects elsewhere in the scene.
+                ys = np.asarray([maximum_location[1]], dtype=np.int64)
+                xs = np.asarray([maximum_location[0]], dtype=np.int64)
             if len(xs):
                 scores = response[ys, xs]
                 if chromatic_template and source_rgb is not None:
                     color_response = cached.get("color_response")
                     if color_response is None:
-                        if deadline_s is not None and time.perf_counter() >= deadline_s:
-                            state["native_scale_index"] = scale_index
-                            return []
                         color_method = cv2.TM_CCOEFF_NORMED
                         color_template = cached.get("template_rgb")
                         if color_template is not None and float(np.std(color_template)) < 1.0:
                             color_method = cv2.TM_SQDIFF_NORMED
-                        color_response = cv2.matchTemplate(source_rgb,
-                            color_template, color_method)
+                        if global_player_search:
+                            # The global player path already selected and
+                            # spatially validated one unique grayscale peak.
+                            # Compare color only at that crop instead of
+                            # correlating every color channel across the full
+                            # viewport.
+                            x, y = int(xs[0]), int(ys[0])
+                            candidate_rgb = source_rgb[y:y + th, x:x + tw]
+                            color_response = cv2.matchTemplate(candidate_rgb,
+                                color_template, color_method)
+                        else:
+                            if deadline_s is not None and time.perf_counter() >= deadline_s:
+                                state["native_scale_index"] = scale_index
+                                return []
+                            color_response = cv2.matchTemplate(source_rgb,
+                                color_template, color_method)
                         if color_method == cv2.TM_SQDIFF_NORMED:
                             color_response = 1.0 - color_response
                         color_response = np.nan_to_num(color_response, nan=-1.0,
                             posinf=-1.0, neginf=-1.0)
                         cached["color_response"] = color_response
-                    color_scores = color_response[ys, xs]
+                    color_scores = (np.asarray([float(color_response[0, 0])])
+                        if global_player_search else color_response[ys, xs])
                     diagnostics = state.setdefault("diagnostics", {})
                     if len(color_scores):
                         diagnostics["best_color_match_score"] = round(float(
@@ -1415,10 +1499,40 @@ class ObjectTracker:
                         (x+offset_x, y+offset_y, x+tw+offset_x, y+th+offset_y),
                         (x+tw/2+offset_x, y+th/2+offset_y), score,
                         (x+offset_x, y+offset_y)))
+                    if relaxed_global_player:
+                        state.setdefault("diagnostics", {})[
+                            "relaxed_player_match_accepted"] = True
             state["native_scale_index"] = scale_index + 1
             if deadline_s is not None and time.perf_counter() >= deadline_s:
                 return []
         ordered = sorted(detections, key=lambda row: row.confidence, reverse=True)
+        if description.semantic_role == "player" and state.get("global_search", False):
+            distinct_player_matches: list[VisualComponent] = []
+            for item in ordered:
+                if all(math.dist(item.centroid, prior.centroid) >=
+                       .5 * max(item.bbox[2] - item.bbox[0], item.bbox[3] - item.bbox[1],
+                                prior.bbox[2] - prior.bbox[0], prior.bbox[3] - prior.bbox[1])
+                       for prior in distinct_player_matches):
+                    distinct_player_matches.append(item)
+                if len(distinct_player_matches) >= 2:
+                    break
+            if (len(distinct_player_matches) >= 2 and
+                    distinct_player_matches[0].confidence -
+                    distinct_player_matches[1].confidence < .12):
+                diagnostics = state.setdefault("diagnostics", {})
+                diagnostics.update({
+                    "relaxed_player_match_accepted": False,
+                    "relaxed_player_match_rejected_reason": "ambiguous_global_match",
+                    "best_distinct_match_score": round(
+                        float(distinct_player_matches[0].confidence), 6),
+                    "second_distinct_peak_score": round(
+                        float(distinct_player_matches[1].confidence), 6),
+                    "distinct_peak_margin": round(float(
+                        distinct_player_matches[0].confidence -
+                        distinct_player_matches[1].confidence), 6),
+                })
+                state["complete"] = True
+                return []
         kept: list[VisualComponent] = []
         for item in ordered:
             x0, y0, x1, y1 = item.bbox

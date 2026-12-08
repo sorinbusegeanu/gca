@@ -1,11 +1,13 @@
 from dataclasses import replace
 from types import SimpleNamespace
+import time
 
 from PIL import Image, ImageDraw
 import pytest
 
 from harnesses.cpu.tracking import (AutonomousObjectTracker, ObjectTracker,
                                     VisualEntityDescription)
+from harnesses.cpu.perception import cv2, np
 
 
 def test_autonomous_tracker_discovers_and_reacquires_unlabelled_objects():
@@ -711,18 +713,21 @@ def test_recent_player_template_uses_local_search_for_animated_sprite(tmp_path):
         timestamp_s=10, scene_id="scene", frame_id=1)
     assert len(initial) == 1
 
-    # A small animated highlight change makes the full-frame match weaker than
-    # the global reacquisition floor, but the current local track is reliable.
+    # A small animated highlight change makes the global match weaker than
+    # the declared threshold, but the uniquely matching player can be safely
+    # reacquired using the bounded global fallback.
     animated = source.copy()
     ImageDraw.Draw(animated).rectangle((75, 39, 82, 45), fill=(30, 40, 50))
-    # The local animation tolerance is only valid after a prior match has
-    # established this entity's location. A first observation cannot use it.
+    # A first observation has no grounded template location to reuse; it may
+    # use the global player fallback only when the best peak is distinctive.
     unprimed = ObjectTracker(max_distance=32).update(animated, description,
         observation_id="unprimed", timestamp_s=9.9, scene_id="scene", frame_id=0)
     assert unprimed == []
     global_progress = {"global_search": True}
-    assert ObjectTracker._template_matches(animated, description, 0, 0,
-        progress=global_progress, source_processing_size=animated.size) == []
+    global_matches = ObjectTracker._template_matches(animated, description, 0, 0,
+        progress=global_progress, source_processing_size=animated.size)
+    assert len(global_matches) == 1
+    assert global_progress["diagnostics"]["relaxed_player_match_accepted"] is True
 
     current = tracker.update(animated, description, observation_id="core-2",
         timestamp_s=10.2, scene_id="scene", frame_id=2)
@@ -731,6 +736,165 @@ def test_recent_player_template_uses_local_search_for_animated_sprite(tmp_path):
     assert current[0].last_observation_id == "core-2"
     assert current[0].last_frame_id == 2
     assert current[0].missed_observations == 0
+
+
+def test_global_player_template_accepts_unique_animated_match_from_stale_region(tmp_path):
+    """A source-grounded player template can reacquire a changed sprite globally."""
+    import numpy as np
+
+    if cv2 is None or np is None:
+        pytest.skip("global template correlation requires OpenCV and NumPy")
+
+    rng = np.random.default_rng(2)
+    sprite = rng.integers(20, 240, size=(20, 20, 3), dtype=np.uint8)
+    source = Image.new("RGB", (120, 100), "black")
+    source.paste(Image.fromarray(sprite, "RGB"), (50, 40))
+    template_path = tmp_path / "semantic-player.png"
+    source.save(template_path)
+
+    animated_sprite = sprite.copy()
+    changed = rng.random((20, 20)) < .15
+    animated_sprite[changed] = 255 - animated_sprite[changed]
+    current = Image.new("RGB", (120, 100), "black")
+    current.paste(Image.fromarray(animated_sprite, "RGB"), (82, 66))
+    description = VisualEntityDescription("player", "player", min_area=100,
+        max_area=1000, region=None, recognition_method="template",
+        template_screenshot=str(template_path),
+        template_region=(50/120, 40/100, 20/120, 20/100), template_threshold=.8)
+
+    tracker = ObjectTracker(max_distance=48)
+    tracks = tracker.update(current, description, observation_id="current",
+        timestamp_s=2.0, scene_id="scene", frame_id=20, deadline_s=time.perf_counter() + 1.0)
+
+    assert len(tracks) == 1
+    assert tracks[0].semantic_role == "player"
+    assert tracks[0].last_observation_id == "current"
+    assert tracks[0].centroid == pytest.approx((92.0, 76.0), abs=2.0)
+    assert tracker.last_search_diagnostics["search_mode"] == "global"
+    assert tracker.last_search_diagnostics["relaxed_player_match_accepted"] is True
+
+
+def test_global_player_template_rejects_two_equally_plausible_matches(tmp_path):
+    import time
+    import numpy as np
+
+    if cv2 is None or np is None:
+        pytest.skip("global template correlation requires OpenCV and NumPy")
+    rng = np.random.default_rng(4)
+    sprite = rng.integers(20, 240, size=(20, 20, 3), dtype=np.uint8)
+    source = Image.new("RGB", (120, 100), "black")
+    source.paste(Image.fromarray(sprite, "RGB"), (50, 40))
+    path = tmp_path / "ambiguous-player.png"
+    source.save(path)
+    current = Image.new("RGB", (120, 100), "black")
+    current.paste(Image.fromarray(sprite, "RGB"), (15, 15))
+    current.paste(Image.fromarray(sprite, "RGB"), (82, 66))
+    description = VisualEntityDescription("player", "player", min_area=100,
+        max_area=1000, region=None, recognition_method="template",
+        template_screenshot=str(path),
+        template_region=(50/120, 40/100, 20/120, 20/100), template_threshold=.8)
+
+    tracker = ObjectTracker(max_distance=48)
+    tracks = tracker.update(current, description, observation_id="ambiguous",
+        timestamp_s=2.0, scene_id="scene", frame_id=20,
+        deadline_s=time.perf_counter() + 1.0)
+
+    assert tracks == []
+    assert tracker.last_search_diagnostics["relaxed_player_match_rejected_reason"] == "ambiguous_global_match"
+
+
+def test_global_player_reacquisition_becomes_stationary_spatial_identity(tmp_path):
+    import numpy as np
+    from harnesses.cpu.spatial import SpatialWorldModel
+
+    if cv2 is None or np is None:
+        pytest.skip("global template correlation requires OpenCV and NumPy")
+    rng = np.random.default_rng(8)
+    sprite = rng.integers(20, 240, size=(20, 20, 3), dtype=np.uint8)
+    source = Image.new("RGB", (120, 100), "black")
+    source.paste(Image.fromarray(sprite, "RGB"), (50, 40))
+    path = tmp_path / "stationary-player.png"
+    source.save(path)
+    current = Image.new("RGB", (120, 100), "black")
+    current.paste(Image.fromarray(sprite, "RGB"), (82, 66))
+    description = VisualEntityDescription("player", "player", min_area=100,
+        max_area=1000, region=None, recognition_method="template",
+        template_screenshot=str(path),
+        template_region=(50/120, 40/100, 20/120, 20/100), template_threshold=.8)
+    tracker = ObjectTracker(max_distance=48)
+    tracks = tracker.update(current, description, observation_id="obs-1",
+        timestamp_s=4.0, scene_id="scene", frame_id=1,
+        deadline_s=time.perf_counter() + 1.0)
+    assert len(tracks) == 1
+    track = tracks[0]
+    world = SpatialWorldModel()
+    first = world.update_frame(current, observation_id="obs-1", episode_id="ep",
+        scene_id="scene", timestamp_s=4.0, entities=[{
+            "track_id": track.track_id, "semantic_role": track.semantic_role,
+            "centroid": track.centroid, "confidence": track.confidence,
+            "captured_at_monotonic_s": track.last_timestamp_s,
+            "source_observation_id": track.last_observation_id,
+        }])
+    assert first.player_track_id == track.track_id
+    second = world.update_frame(current, observation_id="obs-2", episode_id="ep",
+        scene_id="scene", timestamp_s=4.2, entities=[{
+            "track_id": track.track_id, "semantic_role": "unknown",
+            "centroid": track.centroid, "confidence": track.confidence,
+            "captured_at_monotonic_s": 4.2,
+            "source_observation_id": "obs-2",
+        }])
+    assert second.player_track_id == track.track_id
+    assert second.player_identity_confidence >= .6
+
+
+def test_large_global_player_search_downscales_work_and_restores_viewport_coordinates(tmp_path):
+    import numpy as np
+
+    if cv2 is None or np is None:
+        pytest.skip("global template correlation requires OpenCV and NumPy")
+    rng = np.random.default_rng(12)
+    sprite = rng.integers(20, 240, size=(50, 50, 3), dtype=np.uint8)
+    source = Image.new("RGB", (1600, 1000), "black")
+    source.paste(Image.fromarray(sprite, "RGB"), (60, 50))
+    path = tmp_path / "large-player-source.png"
+    source.save(path)
+    current = Image.new("RGB", (1600, 1000), "black")
+    current.paste(Image.fromarray(sprite, "RGB"), (1200, 800))
+    description = VisualEntityDescription("player", "player", min_area=500,
+        max_area=5000, region=None, recognition_method="template",
+        template_screenshot=str(path),
+        template_region=(60/1600, 50/1000, 50/1600, 50/1000), template_threshold=.8)
+
+    tracker = ObjectTracker(max_distance=96)
+    tracks = tracker.update(current, description, observation_id="large-frame",
+        timestamp_s=2.0, scene_id="scene", frame_id=20,
+        deadline_s=time.perf_counter() + 2.0)
+
+    assert len(tracks) == 1
+    assert tracks[0].centroid == pytest.approx((1225, 825), abs=4)
+    assert tracker.last_search_diagnostics["processing_scale"] == pytest.approx([.4, .4])
+    assert tracker.last_search_diagnostics["processing_size"] == [640, 400]
+    assert tracker.last_search_diagnostics["match_scale_count"] == 1
+
+
+def test_missing_player_search_region_is_classified_as_global_search(tmp_path):
+    """A stale source ROI removed for safety must not masquerade as a seed ROI."""
+    import time
+
+    source = Image.new("RGB", (80, 60), "black")
+    ImageDraw.Draw(source).rectangle((20, 20, 34, 39), fill="yellow")
+    path = tmp_path / "player-seed.png"
+    source.save(path)
+    description = VisualEntityDescription("player", "player", min_area=20,
+        max_area=400, region=None, recognition_method="template",
+        template_screenshot=str(path), template_region=(.25, 1/3, .2, 1/3),
+        template_threshold=.8)
+    tracker = ObjectTracker()
+
+    tracker._update_impl(source, description, observation_id="obs", timestamp_s=1.0,
+        scene_id="scene", deadline_s=time.perf_counter() - 1.0, frame_id=1)
+
+    assert tracker._template_progress["player"]["global_search"] is True
 
 
 def test_native_player_global_reacquisition_uses_python_fallback_threshold(tmp_path, monkeypatch):
@@ -1546,6 +1710,36 @@ def test_entity_evidence_uses_causal_published_snapshot_not_future_worker_cache(
     assert [row["track_id"] for row in evidence] == ["published-track"]
     assert evidence[0]["frame_id"] == 14
     assert calls[0]["not_after_monotonic_s"] == now
+
+
+def test_validated_player_template_remains_perceptually_applicable_while_lifecycle_uncertain():
+    import time
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching")
+    description = VisualEntityDescription("bot", "player",
+        recognition_method="template", applicable_scenes=("scene",),
+        applicable_lifecycle_states=("active",))
+    harness.configure_visual_entities([description])
+    now = time.monotonic()
+    harness._episode_id = "episode"
+    harness.scene_id = "scene"
+    harness._latest_observation_capture_time = now
+    harness.lifecycle_manager.state = "uncertain"
+    published = {"track_id": "published-track", "entity_type": "bot",
+        "semantic_role": "player", "detector_revision": harness._entity_detector_revisions["bot"],
+        "episode_id": "episode", "scene_id": "scene", "confidence": .9,
+        "missed_observations": 0, "captured_at_monotonic_s": now - .1,
+        "track_timestamp_s": now - .1, "frame_id": 14, "observation_id": "episode:14",
+        "centroid": (200, 120), "bbox": (190, 110, 210, 130), "velocity": (2, 0)}
+    harness.entity_worker = SimpleNamespace(is_alive=True,
+        latest=lambda **kwargs: SimpleNamespace(payload=[published]))
+
+    evidence = harness._current_entity_evidence()
+
+    assert [row["track_id"] for row in evidence] == ["published-track"]
+    assert evidence[0]["semantic_role"] == "player"
 
 
 def test_obstacle_is_a_canonical_discovery_role(tmp_path):

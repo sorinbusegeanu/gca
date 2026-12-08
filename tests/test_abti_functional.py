@@ -689,3 +689,34 @@ def test_abti_summary_prioritizes_functional_report_over_repetitive_check_dump()
 
     assert "Warnings, failures and evidence gaps" not in summary
     assert len(summary) < 3000
+
+
+def test_reusable_behavior_pipeline_correlates_candidate_selection_dispatch_and_progress():
+    rows = [
+        event(1, "behavior.lifecycle", {"state": "candidate_available",
+            "candidate_id": "action:semantic:behavior:follow_target:coin:goal:coin-1",
+            "behavior_type": "follow_target", "source": "cpu_opportunity"}, observation_id="o1",
+            candidate_id="action:semantic:behavior:follow_target:coin:goal:coin-1"),
+        event(2, "behavior.lifecycle", {"state": "selected",
+            "candidate_id": "action:semantic:behavior:follow_target:coin:goal:coin-1",
+            "behavior_type": "follow_target", "trial_id": "t1"}, observation_id="o1",
+            candidate_id="action:semantic:behavior:follow_target:coin:goal:coin-1", trial_id="t1"),
+        event(3, "action.execution_feedback", {"candidate_id":
+            "action:semantic:behavior:follow_target:coin:goal:coin-1", "execution_id": "x1",
+            "state": "completed"}, observation_id="o1", candidate_id=
+            "action:semantic:behavior:follow_target:coin:goal:coin-1", execution_id="x1"),
+        event(4, "input.dispatched", {"execution_id": "x1", "event": "keydown"},
+            observation_id="o1", execution_id="x1", trial_id="t1"),
+        event(5, "behavior.lifecycle", {"state": "progress", "candidate_id":
+            "action:semantic:behavior:follow_target:coin:goal:coin-1", "reward": .5},
+            observation_id="o2", candidate_id="action:semantic:behavior:follow_target:coin:goal:coin-1"),
+    ]
+    result = analysis._functional_diagnostics({"blarglike": rows},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={})
+    group = result["per_game"]["blarglike"]["groups"]["G3"]["reusable_behavior_pipeline"]
+    assert group["candidate_count"] == 1
+    assert group["selected_count"] == 1
+    assert group["dispatched_candidate_count"] == 1
+    assert group["progress_or_completion_count"] == 1
+    assert group["source_counts"] == {"cpu_opportunity": 1}

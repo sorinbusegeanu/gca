@@ -1837,7 +1837,11 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                     int(payload.get("entity_count") or 0), int(payload.get("provisional_entity_count") or 0),
                     tuple(round(value / 8) for value in player_position) if player_position else None,
                     tuple(sorted(entity_signature)), bool(payload.get("navigation_suggestion_available")),
-                    bool(payload.get("scene_changed")))
+                    bool(payload.get("scene_changed")),
+                    (payload.get("identity_diagnostics") or {}).get("confirmation_reason"),
+                    len((payload.get("identity_diagnostics") or {}).get("reassociation", {}).get("accepted", ())),
+                    tuple(sorted(((payload.get("identity_diagnostics") or {}).get(
+                        "semantic_claims", {}).get("rejected_reasons") or {}).items())))
                 if previous_spatial_signature.get(episode_id) != signature:
                     summary = "Spatial snapshot changed: " + (
                         f"player={signature[0] or 'unidentified'}, identity={signature[2]:.2f}, "
@@ -1848,6 +1852,14 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                         "entity_count": signature[3], "provisional_entity_count": signature[4],
                         "player_position": player_position, "entities": entity_signature,
                         "navigation_suggestion_available": signature[7], "scene_changed": signature[8],
+                        "identity_diagnostics": {
+                            "confirmation_reason": signature[9],
+                            "reassociation": (payload.get("identity_diagnostics") or {}).get(
+                                "reassociation", {}),
+                            "semantic_claims": (payload.get("identity_diagnostics") or {}).get(
+                                "semantic_claims", {}),
+                            "candidate_samples": (payload.get("identity_diagnostics") or {}).get(
+                                "candidate_samples", [])[:3]},
                         "source_observation_id": payload.get("source_observation_id")}
                     previous_spatial_signature[episode_id] = signature
             elif kind == "visual.entity_track":
@@ -2139,6 +2151,40 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             "identity_confidence": latest_spatial.get("player_identity_confidence"),
             "identity_provenance": latest_spatial.get("player_identity_provenance"),
             "position": None, "position_event_id": None}
+        identity_candidate_rows: list[dict[str, Any]] = []
+        semantic_claim_accepted = semantic_claim_rejected = 0
+        semantic_rejection_reasons: Counter = Counter()
+        reassociation_rows: list[dict[str, str]] = []
+        for _, event, payload in spatial_rows:
+            diagnostics = payload.get("identity_diagnostics")
+            if not isinstance(diagnostics, dict):
+                continue
+            claims = diagnostics.get("semantic_claims") or {}
+            semantic_claim_accepted += int(claims.get("accepted_count") or 0)
+            semantic_claim_rejected += int(claims.get("rejected_count") or 0)
+            semantic_rejection_reasons.update(claims.get("rejected_reasons") or {})
+            reassociation_rows.extend((diagnostics.get("reassociation") or {}).get("accepted", ()))
+            for candidate in diagnostics.get("candidate_samples") or ():
+                if isinstance(candidate, dict):
+                    identity_candidate_rows.append({**candidate,
+                        "observation_id": payload.get("source_observation_id"),
+                        "event_id": event.get("event_id")})
+        identity_candidate_rows.sort(key=lambda row: (
+            not bool(row.get("input_dispatch_ids")),
+            not bool(row.get("semantic_confidence")),
+            row.get("identity_confidence", 0)))
+        identity_diagnostics_summary = {
+            "observed_snapshots": sum(isinstance(payload.get("identity_diagnostics"), dict)
+                                       for _, _, payload in spatial_rows),
+            "candidate_observation_count": len(identity_candidate_rows),
+            "input_correlated_candidate_count": sum(
+                bool(row.get("input_dispatch_ids")) for row in identity_candidate_rows),
+            "semantic_claims_accepted": semantic_claim_accepted,
+            "semantic_claims_rejected": semantic_claim_rejected,
+            "semantic_claim_rejection_reasons": dict(semantic_rejection_reasons),
+            "track_reassociations": reassociation_rows[:12],
+            "representative_candidates": identity_candidate_rows[:8],
+        }
         latest_tracks: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
         role_counts: Counter = Counter()
         for _, event, payload in entity_rows:
@@ -2183,7 +2229,8 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             "spatial_snapshot_count": len(spatial_rows),
             "spatial_update_interval_s_mean": (round(sum(intervals) / len(intervals), 4) if intervals else None),
             "spatial_source_freshness_s_max": max(freshness_ages, default=None),
-            "latest_spatial_observation_id": latest_spatial.get("source_observation_id")})
+            "latest_spatial_observation_id": latest_spatial.get("source_observation_id"),
+            "player_identity_diagnostics": identity_diagnostics_summary})
 
         behavior_by_observation: dict[tuple[str, str], dict[str, Any]] = {}
         for episode_id, event, payload in payload_events:
@@ -2291,6 +2338,52 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             for row in groups["G3"]["behaviour_transitions"]]
         groups["G3"]["independent_visual_assessments"] = dict(Counter(
             row.get("visual_appropriateness", "unclear") for _, row in observed_behaviours))
+        behavior_lifecycle_rows = [(episode, event, payload) for episode, event, payload in payload_events
+            if event.get("event_type") == "behavior.lifecycle"]
+        behavior_state_counts = Counter(str(payload.get("state") or "unknown")
+            for _, _, payload in behavior_lifecycle_rows)
+        behavior_candidate_ids = {str(payload.get("candidate_id"))
+            for _, _, payload in behavior_lifecycle_rows
+            if payload.get("state") == "candidate_available" and payload.get("candidate_id")}
+        behavior_selected_ids = {str(payload.get("candidate_id"))
+            for _, _, payload in behavior_lifecycle_rows
+            if payload.get("state") == "selected" and payload.get("candidate_id")}
+        behavior_feedback_execution_ids = {str(payload.get("execution_id"))
+            for _, event, payload in payload_events
+            if event.get("event_type") == "action.execution_feedback" and
+            payload.get("execution_id") and payload.get("candidate_id") and
+            str(payload.get("candidate_id")) in behavior_candidate_ids | behavior_selected_ids and
+            str(payload.get("state") or "").casefold() not in {"failed", "rejected"}}
+        behavior_dispatch_ids = {str(payload.get("candidate_id") or
+                (event.get("correlations") or {}).get("candidate_id"))
+            for _, event, payload in payload_events
+            if event.get("event_type") == "input.dispatched" and
+            ((payload.get("candidate_id") or (event.get("correlations") or {}).get("candidate_id")) and
+             str(payload.get("candidate_id") or
+                (event.get("correlations") or {}).get("candidate_id")) in behavior_candidate_ids | behavior_selected_ids or
+             payload.get("execution_id") and str(payload.get("execution_id")) in behavior_feedback_execution_ids)}
+        behavior_dispatch_ids.update(str(payload.get("candidate_id"))
+            for _, _, payload in behavior_lifecycle_rows
+            if payload.get("state") == "physical_dispatch" and payload.get("candidate_id"))
+        behavior_progress_ids = {str(payload.get("candidate_id"))
+            for _, _, payload in behavior_lifecycle_rows
+            if payload.get("state") in {"progress", "completed"} and payload.get("candidate_id")}
+        groups["G3"]["reusable_behavior_pipeline"] = {
+            "state_counts": dict(behavior_state_counts),
+            "source_counts": dict(Counter(str(payload.get("source") or "unknown")
+                for _, _, payload in behavior_lifecycle_rows
+                if payload.get("state") == "candidate_available")),
+            "candidate_count": len(behavior_candidate_ids),
+            "selected_count": len(behavior_selected_ids),
+            "dispatched_candidate_count": len(behavior_dispatch_ids),
+            "progress_or_completion_count": len(behavior_progress_ids),
+            "candidate_event_ids": [event.get("event_id") for _, event, payload in behavior_lifecycle_rows
+                if payload.get("state") == "candidate_available"][:32],
+            "selected_event_ids": [event.get("event_id") for _, event, payload in behavior_lifecycle_rows
+                if payload.get("state") == "selected"][:32],
+            "outcome_event_ids": [event.get("event_id") for _, event, payload in behavior_lifecycle_rows
+                if payload.get("state") in {"progress", "regression", "completed", "failed", "interrupted"}][:32],
+        }
 
         dispatch_rows = [(episode, event, payload) for episode, event, payload in payload_events
             if event.get("event_type") == "input.dispatched"]
@@ -2596,6 +2689,22 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                 [row.get("decision_event_id") for row in groups["G3"]["behaviour_transitions"]
                     if row.get("visual_appropriateness") == "inappropriate"][:8],
                 "Correct the selection rationale or applicability gate for the visually inappropriate recommendations and replay their exact screenshot pairs.", bad_visual)
+        behavior_pipeline = groups["G3"].get("reusable_behavior_pipeline", {})
+        if behavior_pipeline.get("candidate_count", 0) > behavior_pipeline.get("selected_count", 0):
+            add_finding("G3", "reusable_behavior_not_selected", "observed_failure", "high_potential",
+                behavior_pipeline.get("candidate_event_ids", [])[:8],
+                "Inspect the candidate score and arbitration chain for applicable reusable behaviors; preserve productive behavior candidates ahead of primitive coverage and record the rejection reason.",
+                behavior_pipeline["candidate_count"] - behavior_pipeline.get("selected_count", 0))
+        elif behavior_pipeline.get("selected_count", 0) > behavior_pipeline.get("dispatched_candidate_count", 0):
+            add_finding("G4", "reusable_behavior_not_dispatched", "observed_failure", "high_potential",
+                behavior_pipeline.get("selected_event_ids", [])[:8],
+                "Follow each behavior selection through the executor using candidate and trial IDs; correct failed arbitration or dispatch and retain an explicit terminal outcome.",
+                behavior_pipeline["selected_count"] - behavior_pipeline.get("dispatched_candidate_count", 0))
+        elif behavior_pipeline.get("dispatched_candidate_count", 0) > behavior_pipeline.get("progress_or_completion_count", 0):
+            add_finding("G5", "reusable_behavior_effect_unverified", "insufficient_evidence", "unknown",
+                behavior_pipeline.get("selected_event_ids", [])[:8],
+                "Correlate behavior dispatches with the following observation, objective indicators, and reward events; retain uncertainty when no supported progress or completion evidence exists.",
+                behavior_pipeline["dispatched_candidate_count"] - behavior_pipeline.get("progress_or_completion_count", 0))
         elif groups["G3"]["behaviour_transitions"] and not any(row.get("visual_appropriateness") != "unclear"
                 for row in groups["G3"]["behaviour_transitions"]):
             add_finding("G3", "visual_quality_not_assessed", "insufficient_evidence", "unknown",
@@ -2996,6 +3105,13 @@ def _functional_summary_report(data: dict[str, Any]) -> str:
                     status = effectiveness["classification"]
                     result = _functional_group_compact(group_id, group)
                     result += f" Justification: {effectiveness['justification']}"
+                    if group_id == "G3" and group.get("reusable_behavior_pipeline"):
+                        pipeline = group["reusable_behavior_pipeline"]
+                        result += ("; reusable behavior candidates/selected/dispatched/progress="
+                            f"{pipeline.get('candidate_count', 0)}/"
+                            f"{pipeline.get('selected_count', 0)}/"
+                            f"{pipeline.get('dispatched_candidate_count', 0)}/"
+                            f"{pipeline.get('progress_or_completion_count', 0)}")
                     if effectiveness.get("upstream_dependencies"):
                         result += " Upstream dependencies: " + ", ".join(effectiveness["upstream_dependencies"]) + "."
                     failures = group.get("context_management_failures") or []
@@ -3017,6 +3133,13 @@ def _functional_summary_report(data: dict[str, Any]) -> str:
                 status = effectiveness["classification"]
                 result = _functional_group_compact(group_id, group)
                 result += f" Justification: {effectiveness['justification']}"
+                if group_id == "G3" and group.get("reusable_behavior_pipeline"):
+                    pipeline = group["reusable_behavior_pipeline"]
+                    result += ("; reusable behavior candidates/selected/dispatched/progress="
+                        f"{pipeline.get('candidate_count', 0)}/"
+                        f"{pipeline.get('selected_count', 0)}/"
+                        f"{pipeline.get('dispatched_candidate_count', 0)}/"
+                        f"{pipeline.get('progress_or_completion_count', 0)}")
                 if effectiveness.get("upstream_dependencies"):
                     result += " Upstream dependencies: " + ", ".join(effectiveness["upstream_dependencies"]) + "."
                 failures = group.get("context_management_failures") or []
@@ -3066,6 +3189,7 @@ def _functional_group_compact(group_id: str, group: dict[str, Any]) -> str:
         return f"understood {group.get('objective_status', 'unknown')} objective {objective}{latency_text}{refinement}"
     if group_id == "G2":
         player = group.get("player_identity", {}).get("track_id") or "unidentified"
+        identity = group.get("player_identity_diagnostics") or {}
         roles = sorted({str(row.get("role")) for row in group.get("relevant_entities", {}).values()
             if row.get("role")})
         weaknesses = group.get("perception_weaknesses") or []
@@ -3073,7 +3197,19 @@ def _functional_group_compact(group_id: str, group: dict[str, Any]) -> str:
         weakness = f"; weakness: {weaknesses[0]}" if weaknesses else ""
         fraction = group.get("uncertain_lifecycle_time_fraction")
         lifecycle = f"; lifecycle uncertain {fraction:.0%}" if isinstance(fraction, (int, float)) else ""
-        return f"player {player}; tracked {state}; {len(group.get('state_transitions', []))} meaningful state changes{lifecycle}{weakness}"
+        candidates = int(identity.get("candidate_observation_count") or 0)
+        input_linked = int(identity.get("input_correlated_candidate_count") or 0)
+        claims_ok = int(identity.get("semantic_claims_accepted") or 0)
+        claims_rejected = int(identity.get("semantic_claims_rejected") or 0)
+        identity_evidence = (f"; identity diagnostics {candidates} candidate samples, "
+            f"{input_linked} input-correlated, semantic claims {claims_ok} accepted/"
+            f"{claims_rejected} rejected") if identity.get("observed_snapshots") else ""
+        rejection_reasons = identity.get("semantic_claim_rejection_reasons") or {}
+        if rejection_reasons:
+            common_reason = max(rejection_reasons, key=rejection_reasons.get)
+            identity_evidence += f" (most common rejection: {common_reason})"
+        return (f"player {player}; tracked {state}; {len(group.get('state_transitions', []))} meaningful state changes"
+                f"{lifecycle}{identity_evidence}{weakness}")
     if group_id == "G3":
         behaviours = group.get("behavior_summary") or group.get("selected_behaviours") or []
         if not behaviours:

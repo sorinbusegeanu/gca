@@ -64,7 +64,7 @@ CHECKS = (
     Check("E-05", "F1/F5", "Strategic initialization latency", "A provisional objective precedes the first decision; objective reasoning starts within 2s, validated objectives within 15s, and actionable guidance within 20s of the first informative observation."),
     Check("E-06", "F5/F8", "Strategic intervention effectiveness", "Applicable strategic guidance is followed by agent-visible objective progress within the configured observation window; report association, not causation."),
     Check("S-01", "F2/F3", "Spatial model latency and provenance", "V10 spatial updates remain below the decision budget and cite agent-visible sources."),
-    Check("S-02", "F2/F3", "Input-grounded player identity evidence", "Player identities are supported by repeated confirmed input-to-motion correlations; runtime telemetry does not substitute for annotated accuracy fixtures."),
+    Check("S-02", "F2/F3", "Validated player identity evidence", "Player identity is supported by fresh source-grounded semantic visual evidence, repeated input-to-motion correlation, or both; runtime telemetry does not substitute for annotated accuracy fixtures."),
     Check("V82-01", "reward", "Indicator discovery and objective association", "Discovered indicators have valid objective IDs, visible regions, and source observations."),
     Check("V82-02", "reward", "Indicator measurement integrity", "Measurements include finite values, confidence, timestamps, and source regions."),
     Check("V82-03", "reward", "Indicator temporal consistency", "Change events have ordered, scene-consistent source observations and stable identities."),
@@ -692,17 +692,45 @@ def run_checks(events: Any, *, config: dict[str, Any], results: dict[str, Any],
             if payload.get("player_track_id") and
             isinstance(payload.get("player_identity_confidence"), (int, float)) and
             float(payload["player_identity_confidence"]) >= .6 and
-            payload.get("player_identity_provenance") == "confirmed_input_motion_correlation"]
+            payload.get("player_identity_provenance") in {
+                "confirmed_input_motion_correlation",
+                "validated_semantic_player_identification",
+                "semantic_visual+confirmed_input_motion_correlation"}]
+        motion_identity = [event for event, payload in zip(spatial_events, spatial_payloads)
+            if payload.get("player_track_id") and
+            isinstance(payload.get("player_identity_confidence"), (int, float)) and
+            float(payload["player_identity_confidence"]) >= .6 and
+            "input_motion_correlation" in str(payload.get("player_identity_provenance", ""))]
+        semantic_identity = [event for event, payload in zip(spatial_events, spatial_payloads)
+            if payload.get("player_track_id") and
+            isinstance(payload.get("player_identity_confidence"), (int, float)) and
+            float(payload["player_identity_confidence"]) >= .6 and
+            "semantic" in str(payload.get("player_identity_provenance", ""))]
+        unconfirmed_semantic_tracks = [event for event in flat
+            if event.get("event_type") == "visual.entity_track" and
+               str(_payload(event).get("semantic_role", "")).casefold() in {"player", "avatar"}]
         physical_inputs = [event for event in flat if event.get("event_type") in {
             "input.dispatched", "action.input", "input.dispatch"}]
+        accepted_semantic_claims = 0
+        for payload in spatial_payloads:
+            identity = payload.get("identity_diagnostics")
+            claims = identity.get("semantic_claims") if isinstance(identity, dict) else None
+            if isinstance(claims, dict):
+                try:
+                    accepted_semantic_claims += max(0, int(claims.get("accepted_count", 0) or 0))
+                except (TypeError, ValueError, OverflowError):
+                    pass
         status = ("PASS" if confirmed_identity else
-                  "WARNING" if physical_inputs else "INSUFFICIENT_EVIDENCE")
+                  "WARNING" if physical_inputs or unconfirmed_semantic_tracks else "INSUFFICIENT_EVIDENCE")
         checks.append(_result(CHECK_BY_ID["S-02"], status,
-            "Repeated input-to-motion evidence supports a runtime player identity; check annotated fixtures for accuracy." if confirmed_identity else
-            "No repeated input-grounded player identity reached the confidence threshold; visual role guesses remain unverified.",
-            occurrences=confirmed_identity or physical_inputs,
+            "Fresh semantic visual evidence and/or repeated input-to-motion evidence supports a runtime player identity; check annotated fixtures for accuracy." if confirmed_identity else
+            "Player identity was not confirmed by semantic or input-motion evidence; visual role claims remain unverified.",
+            occurrences=confirmed_identity or physical_inputs or unconfirmed_semantic_tracks,
             observed={"spatial_updates": len(spatial_events),
                 "confirmed_identity_observations": len(confirmed_identity),
+                "semantic_identity_observations": len(semantic_identity),
+                "motion_identity_observations": len(motion_identity),
+                "accepted_semantic_claims": accepted_semantic_claims,
                 "physical_input_events": len(physical_inputs),
                 "accuracy_requires_annotated_fixtures": True},
             severity="medium"))

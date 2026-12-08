@@ -193,7 +193,7 @@ def test_qwen_preflight_surfaces_http_error_body_for_runtime_diagnosis():
     module = ast.parse(smoke)
     function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
                     and node.name == "raise_endpoint_preflight_error")
-    namespace = {}
+    namespace = {"json": json}
     exec(compile(ast.Module(body=[function], type_ignores=[]), "notebook-smoke", "exec"), namespace)
 
     class ErrorWithResponse(Exception):
@@ -205,6 +205,66 @@ def test_qwen_preflight_surfaces_http_error_body_for_runtime_diagnosis():
         assert "CUDA out of memory" in str(exc)
     else:
         raise AssertionError("the endpoint error detail should be included")
+
+
+def test_qwen_endpoint_projects_model_json_onto_requested_schema():
+    import ast
+
+    notebook = _notebook()
+    serving = "".join(notebook["cells"][9]["source"])
+    module = ast.parse(serving)
+    function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                    and node.name == "_conform_qwen_json_to_schema")
+    namespace = {"json": json}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), "qwen-notebook-cell", "exec"), namespace)
+    schema = {"oneOf": [
+        {"type": "object", "properties": {
+            "kind": {"const": "candidate"}, "id": {"type": "string"},
+            "behavior": {"type": "string"}, "expected_effect": {"type": "string"}},
+         "additionalProperties": False},
+        {"type": "object", "properties": {"kind": {"const": "abstain"},
+                                               "reason": {"type": "string"}},
+         "additionalProperties": False},
+    ]}
+    raw = ('{"kind":"candidate","id":"1","behavior":"wait",'
+           '"expected_effect":"remain safe","confidence":0.87}')
+    normalized = namespace["_conform_qwen_json_to_schema"](raw, schema)
+    assert json.loads(normalized) == {
+        "kind": "candidate", "id": "1", "behavior": "wait",
+        "expected_effect": "remain safe"}
+
+
+def test_qwen_prompt_summarizes_schema_instead_of_inserting_raw_oneof_json():
+    import ast
+
+    notebook = _notebook()
+    serving = "".join(notebook["cells"][9]["source"])
+    module = ast.parse(serving)
+    function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                    and node.name == "_qwen_schema_instruction")
+    namespace = {"json": json}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), "qwen-notebook-cell", "exec"), namespace)
+    instruction = namespace["_qwen_schema_instruction"]({"schema": {"oneOf": [
+        {"properties": {"kind": {"const": "candidate"}, "id": {"enum": ["1", "2"]},
+                        "behavior": {"type": "string"}, "expected_effect": {"type": "string"}},
+         "required": ["kind", "id", "behavior", "expected_effect"]},
+        {"properties": {"kind": {"const": "abstain"},
+                        "reason": {"enum": ["model_uncertain", "no_suitable_action"]}},
+         "required": ["kind", "reason"]},
+    ]}})
+    assert 'top-level "kind" field' in instruction
+    assert 'exactly one' in instruction
+    assert 'id must be one of ["1","2"]' in instruction
+    assert '"kind":"candidate"' in instruction
+    assert "oneOf" not in instruction
+
+
+def test_qwen_preflight_reports_raw_response_when_gca_parser_rejects_it():
+    notebook = _notebook()
+    smoke = "".join(notebook["cells"][13]["source"])
+    assert "try:\n        parsed_tactical = parse_tactical_response(" in smoke
+    assert "Qwen tactical parser rejected response" in smoke
+    assert "tactical_text[:1000]" in smoke
 
 
 def test_numpy_is_imported_after_bundle_verification_without_global_reinstall():

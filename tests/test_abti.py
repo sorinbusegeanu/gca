@@ -96,6 +96,27 @@ def test_v10_spatial_checks_report_latency_and_missing_identity_evidence():
     assert checks["S-02"]["status"] == "WARNING"
 
 
+def test_v10_player_identity_check_accepts_validated_semantic_template_evidence():
+    from tools.abti.checks import run_checks
+
+    config = {"benchmark_version": "V10", "capabilities": {"spatial_world_model": True}}
+    events = [{"event_type": "spatial.world_state", "episode_id": "e1",
+        "game_id": "blarglike", "payload": {
+            "processing_ms": 4.0, "source_observation_id": "e1:9",
+            "evaluator_data_used": False, "player_track_id": "player-template-1",
+            "player_identity_confidence": .91,
+            "player_identity_provenance": "validated_semantic_player_identification",
+            "identity_diagnostics": {"semantic_claims": {"accepted_count": 1}}}},
+        {"event_type": "visual.entity_track", "episode_id": "e1", "game_id": "blarglike",
+         "payload": {"track_id": "player-template-1", "semantic_role": "player"}}]
+
+    rows = run_checks(events, config=config, results={"runs": []}, references=[])
+    check = next(row for row in rows if row["check_id"] == "S-02")
+    assert check["status"] == "PASS"
+    assert check["observed"]["semantic_identity_observations"] == 1
+    assert check["observed"]["motion_identity_observations"] == 0
+
+
 @pytest.mark.parametrize(("version", "spatial_enabled"), [("V10-A", False), ("V10-B", True)])
 def test_v10_ab_profiles_pass_configuration_check_with_explicit_debug_duration(version, spatial_enabled):
     from gca.gga_benchmark import _version_execution_profile
@@ -1601,6 +1622,27 @@ def test_old_reports_are_archived_before_replacement(tmp_path, monkeypatch):
     assert (out/"legacy"/"abti-summary.md").read_text()=="old summary"
     assert (out/"legacy"/"benchmark-report.md").read_text()=="old benchmark"
     assert (out/"abti-summary.md").is_file()
+
+
+def test_g2_compact_summary_reports_player_identity_failure_evidence():
+    compact = analysis._functional_group_compact("G2", {
+        "player_identity": {"track_id": None},
+        "relevant_entities": {},
+        "state_transitions": [],
+        "player_identity_diagnostics": {
+            "observed_snapshots": 20,
+            "candidate_observation_count": 12,
+            "input_correlated_candidate_count": 9,
+            "semantic_claims_accepted": 0,
+            "semantic_claims_rejected": 4,
+            "semantic_claim_rejection_reasons": {"track_not_present": 3, "scene_mismatch": 1},
+        },
+    })
+
+    assert "12 candidate samples" in compact
+    assert "9 input-correlated" in compact
+    assert "0 accepted/4 rejected" in compact
+    assert "track_not_present" in compact
 
 
 def test_benchmark_cli_streams_game_progress_and_captures_logs(tmp_path, monkeypatch, capsys):

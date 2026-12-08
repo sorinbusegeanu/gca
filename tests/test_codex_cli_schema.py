@@ -57,7 +57,7 @@ def test_codex_schema_omits_max_properties_recursively_but_keeps_runtime_limit()
 
     visit(codex_schema)
     behavior = {"behavior_type": "maintain_position", "objective": "hold position",
-        "target_entity_type": None, "target_region": None, "controls": {},
+        "target_entity_type": None, "target_region": [0.2, 0.2, 0.2, 0.2], "controls": {},
         "parameters": {f"p{i}": i for i in range(9)},
         "completion_condition": {}, "failure_condition": {}}
     try:
@@ -69,7 +69,7 @@ def test_codex_schema_omits_max_properties_recursively_but_keeps_runtime_limit()
 
     # Codex strict mode includes nullable placeholders for each optional field.
     strict_behavior = {"behavior_type": "maintain_position", "objective": "hold position",
-        "target_entity_type": None, "target_region": None,
+        "target_entity_type": None, "target_region": [0.2, 0.2, 0.2, 0.2],
         "controls": {direction: None for direction in ("up", "down", "left", "right")},
         "parameters": {name: None for name in parameters_schema["properties"]},
         "completion_condition": {"kind": "lifecycle", "indicator_id": None,
