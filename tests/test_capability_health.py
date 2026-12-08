@@ -144,6 +144,16 @@ def test_spatial_runtime_evidence_reports_only_measured_outputs():
     assert evidence["navigation_path_cells"] == 2
     assert evidence["movement_cost_sample_count"] == 2
 
+    player = SpatialEntity("p", "player", (31, 42), (31, 42), (0, 0), (0, 0),
+        (0, 0), (), .9, .1, "obs-player", 1.0)
+    identified = SpatialSnapshot("ep", "scene", "obs-player", 1.1, (0, 0), .8,
+        {"p": player}, "p", .9, "validated_semantic_player_identification", False, 1.0)
+    identity_evidence = capability_evidence(identified)
+    assert identity_evidence["player_position_available"] is True
+    assert identity_evidence["player_position"] == (31, 42)
+    assert identity_evidence["player_position_source_observation_id"] == "obs-player"
+    assert identity_evidence["player_identity_provenance"] == "validated_semantic_player_identification"
+
 
 def test_runtime_errors_are_not_broadcast_to_unrelated_capabilities():
     health = build_capability_health({"episode": [
@@ -293,3 +303,24 @@ def test_v102_capability_health_does_not_pass_without_measured_outputs():
         "controller_effectiveness_monitoring",
     ):
         assert rows[capability_id]["successful_outputs"] == 0
+
+
+def test_player_identity_health_requires_fresh_usable_position_for_any_validated_basis():
+    config = {"games": ["blarglike"], "capabilities": {"spatial_world_model": True}}
+    base = {"player_track_id": "avatar", "player_identity_confidence": .9,
+        "player_identity_provenance": "validated_semantic_player_identification",
+        "player_position_available": True, "player_position": [31, 42],
+        "player_position_freshness_s": .1,
+        "player_position_source_observation_id": "obs-2", "observation_id": "obs-2"}
+    good = build_capability_health({"ep": [
+        _event("spatial.world_state", "blarglike", base, 1)]}, config)["aggregate"]
+    capability = next(row for row in good if row["capability_id"] ==
+        "player_identification_input_movement")
+    assert capability["successful_outputs"] == 1
+
+    stale = {**base, "player_position_freshness_s": .8}
+    health = build_capability_health({"ep": [
+        _event("spatial.world_state", "blarglike", stale, 1)]}, config)["aggregate"]
+    capability = next(row for row in health if row["capability_id"] ==
+        "player_identification_input_movement")
+    assert capability["successful_outputs"] == 0

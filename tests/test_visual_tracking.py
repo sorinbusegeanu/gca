@@ -109,6 +109,51 @@ def test_hybrid_visual_worker_emits_cpu_discoveries_without_llm_definitions():
     assert entities[0]["provisional"] is True
     assert entities[0]["semantic_role"] == "unknown"
     assert entities[0]["source_observation_id"] == "frame:ep:1"
+    assert entities[0]["appearance_signature"] == pytest.approx((245, 40, 25), abs=1)
+    assert entities[0]["area"] > 0
+
+
+def test_provisional_appearance_survives_id_reassociation_in_spatial_model():
+    """CPU discoveries must carry the appearance evidence the spatial model needs."""
+    from io import BytesIO
+    import threading
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.cpu.spatial import SpatialWorldModel
+    from harnesses.hybrid import HybridHarness
+
+    def captured(frame_id, x, timestamp):
+        image = Image.new("RGB", (96, 64), (12, 18, 24))
+        ImageDraw.Draw(image).rectangle((x, 22, x + 7, 29), fill=(245, 40, 25))
+        data = BytesIO(); image.save(data, format="PNG")
+        return preprocess_frame(CapturedFrame(frame_id, "ep", timestamp, timestamp,
+            data.getvalue(), source_format="png", source_scene_id="scene"))
+
+    tracker = AutonomousObjectTracker(min_area=5, max_objects=12, max_missed=0,
+        max_match_distance_px=1)
+    harness = SimpleNamespace(_entity_source_frame_cache={}, _entity_detection_results={},
+        _entity_worker_lock=threading.RLock(), entity_worker=None,
+        visual_entity_descriptions=[], visual_entity_trackers={}, scene_id="scene",
+        lifecycle_manager=SimpleNamespace(state="active"),
+        capabilities=CapabilityConfig(autonomous_object_discovery=True, entity_tracking=True),
+        autonomous_object_tracker=tracker, explorer=SimpleNamespace(viewport=(96, 64)),
+        entity_detector_budget=1, entity_detector_budget_s=.02, _entity_detector_cursor=0,
+        _entity_detector_revisions={})
+    first, _ = HybridHarness._process_visual_entity_frame(harness, captured(1, 15, 1.0))
+    second, _ = HybridHarness._process_visual_entity_frame(harness, captured(2, 25, 1.2))
+    first_target = max(first, key=lambda row: row.get("area", 0))
+    second_target = max(second, key=lambda row: row.get("area", 0))
+    assert first_target["track_id"] != second_target["track_id"]
+
+    model = SpatialWorldModel(minimum_identity_observations=1)
+    model.update_frame(Image.new("RGB", (96, 64)), observation_id="o1", episode_id="ep",
+        scene_id="scene", timestamp_s=1.0, entities=[first_target])
+    result = model.update_frame(Image.new("RGB", (96, 64)), observation_id="o2", episode_id="ep",
+        scene_id="scene", timestamp_s=1.2, entities=[second_target],
+        input_events=[{"event_id": "right", "input_dispatch_monotonic_s": 1.05,
+                       "action": {"keys": ["ArrowRight"]}}])
+    assert result.entities[second_target["track_id"]].previous_position is not None
+    assert result.entities[second_target["track_id"]].velocity[0] > 0
 
 
 def test_queued_provisional_detection_keeps_source_scene_instead_of_being_dropped():

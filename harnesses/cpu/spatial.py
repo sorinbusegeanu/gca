@@ -234,6 +234,11 @@ def capability_evidence(snapshot: SpatialSnapshot, *,
                         movement_cost_samples: Mapping[str, int] | None = None) -> dict[str, Any]:
     """Return compact, trace-safe evidence that spatial outputs were produced."""
     entities = tuple(snapshot.entities.values())
+    player = snapshot.entities.get(snapshot.player_track_id) if snapshot.player_track_id else None
+    player_position_available = bool(
+        player is not None and snapshot.player_identity_confidence >= .6 and
+        player.freshness_s <= .6 and
+        all(math.isfinite(float(value)) for value in player.viewport_position))
     moving = tuple(entity for entity in entities
                    if entity.previous_position is not None and
                    math.hypot(*entity.velocity) > 1e-6 and entity.predicted_positions)
@@ -251,6 +256,12 @@ def capability_evidence(snapshot: SpatialSnapshot, *,
         "navigation_path_cells": len((navigation_suggestion or {}).get("path", ())),
         "movement_cost_sample_count": sum(max(0, int(count))
                                            for count in (movement_cost_samples or {}).values()),
+        "player_position_available": player_position_available,
+        "player_position": player.viewport_position if player_position_available else None,
+        "player_position_freshness_s": player.freshness_s if player_position_available else None,
+        "player_position_source_observation_id": (
+            player.source_observation_id if player_position_available else None),
+        "player_identity_provenance": snapshot.player_identity_provenance,
     }
 
 

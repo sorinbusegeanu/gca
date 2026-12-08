@@ -1068,6 +1068,45 @@ def test_blarglike_captured_loading_to_playfield_frames_confirm_static_gameplay(
         for item in result.evidence)
 
 
+def test_terminal_banner_ocr_preempts_expensive_full_frame_scans(tmp_path, monkeypatch):
+    """A clear lower-screen terminal cue should not wait for full-frame OCR."""
+    import harnesses.lifecycle as lifecycle
+    from io import BytesIO
+    from PIL import Image
+
+    source = tmp_path / "terminal-banner.png"
+    Image.new("RGB", (1600, 1000), "black").save(source)
+    calls = []
+
+    def fake_tesseract(args, *, input, **kwargs):
+        image = Image.open(BytesIO(input))
+        calls.append(image.size)
+        if 4 < image.width / image.height < 7 and image.height > 700:
+            return SimpleNamespace(returncode=0,
+                stdout=b"== MISSION SUCCESS == Press 'R' to restart! ==")
+        raise AssertionError("terminal OCR should return before secondary scans")
+
+    monkeypatch.setattr(lifecycle.subprocess, "run", fake_tesseract)
+    text = lifecycle._ocr_image(source, "tesseract")
+    assert lifecycle.VisualLifecycleManager.classify_text(str(text)) == "success"
+    assert len(calls) == 1
+    assert text.full_frame_scan_complete is False
+
+    now = time.monotonic()
+    manager = VisualLifecycleManager(ocr_executable=None)
+    manager.state = "active"
+    manager._text = text
+    manager._text_source = lifecycle._OcrResult(str(text), "ep:1956", 1956, now,
+        False, .2, "scene", "abcd", "ep", str(source),
+        full_frame_scan_complete=text.full_frame_scan_complete)
+    observation = replace(_observation(1957), episode_id="ep",
+        captured_at_monotonic_s=now, scene_id="scene")
+    features = SimpleNamespace(perceptual_hash="abcd", source_frame_id=1956,
+        source_capture_monotonic_s=now, source_timestamp_uncertain=False,
+        source_episode_id="ep", source_scene_id="scene")
+    assert manager.observe(observation, features=features, scene_id="scene").state == "success"
+
+
 def test_captured_blarglike_loading_frame_is_recognized_by_center_ocr():
     import shutil
     import harnesses.lifecycle as lifecycle

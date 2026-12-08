@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.26"
+DEFAULT_CURRENT_VERSION = "V10.2.27"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -763,6 +763,11 @@ _VERSION_EXECUTION_PROFILES["V10.2.26"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.25"],
     "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.25"]["capabilities"]),
     "profile_description": "V10.2.26 lets repeated fresh preferred tactical recommendations interrupt a different active CPU trial, while retaining lifecycle ownership and advisory thresholds",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.27"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.26"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.26"]["capabilities"]),
+    "profile_description": "V10.2.27 preserves provisional object appearance across spatial track reassociation, reports fresh grounded player positions, and prioritizes terminal-banner OCR before full-frame scans",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

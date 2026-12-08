@@ -481,9 +481,6 @@ def _ocr_image(path: Any, executable: str) -> str:
     banner = ImageOps.grayscale(banner).point(lambda value: 255 if value > 155 else 0)
     banner_buffer = BytesIO()
     banner.save(banner_buffer, format="PNG", optimize=False)
-    fast_hud_text = ""
-    full_frame_scan_complete = False
-    hud_result = full_result = center_result = banner_result = None
     def run_ocr(payload: bytes, psm: str, timeout: float):
         try:
             return subprocess.run([executable, "stdin", "stdout", "--psm", psm],
@@ -491,11 +488,27 @@ def _ocr_image(path: Any, executable: str) -> str:
                 timeout=timeout, check=False)
         except (OSError, subprocess.TimeoutExpired):
             return None
+
+    # Terminal overlays often preserve an otherwise valid HUD. Read this
+    # targeted region first so explicit completion/failure evidence can
+    # preempt expensive full-frame and menu OCR. This function runs in the
+    # lifecycle OCR worker; the gameplay decision loop never waits on it.
+    banner_result = run_ocr(banner_buffer.getvalue(), "6", .8)
+    banner_text = (banner_result.stdout.decode("utf-8", errors="replace")
+        if banner_result is not None and isinstance(banner_result.stdout, bytes) else
+        banner_result.stdout if banner_result is not None else "")
+    banner_state = (VisualLifecycleManager.classify_text(banner_text)
+                    if banner_result is not None and banner_result.returncode == 0 else None)
+    if banner_state in {"title", "overlay", "loading", "failure", "success"}:
+        return _OcrText(banner_text, full_frame_scan_complete=False)
+
+    fast_hud_text = ""
+    full_frame_scan_complete = False
+    hud_result = full_result = center_result = None
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="lifecycle-ocr") as pool:
         hud_future = pool.submit(run_ocr, hud_buffer.getvalue(), "6", .75)
         full_future = pool.submit(run_ocr, full_buffer.getvalue(), "11", 1.5)
         center_future = pool.submit(run_ocr, center_buffer.getvalue(), "6", .8)
-        banner_future = pool.submit(run_ocr, banner_buffer.getvalue(), "6", .8)
         try:
             hud_result = hud_future.result(timeout=1.0)
         except FutureTimeout:
@@ -506,10 +519,6 @@ def _ocr_image(path: Any, executable: str) -> str:
             pass
         try:
             center_result = center_future.result(timeout=.9)
-        except FutureTimeout:
-            pass
-        try:
-            banner_result = banner_future.result(timeout=.9)
         except FutureTimeout:
             pass
     if hud_result is not None:
@@ -531,9 +540,6 @@ def _ocr_image(path: Any, executable: str) -> str:
     center_text = (center_result.stdout.decode("utf-8", errors="replace")
         if center_result is not None and isinstance(center_result.stdout, bytes) else
         center_result.stdout if center_result is not None else "")
-    banner_text = (banner_result.stdout.decode("utf-8", errors="replace")
-        if banner_result is not None and isinstance(banner_result.stdout, bytes) else
-        banner_result.stdout if banner_result is not None else "")
     # Recover compact menu labels from their source pixels. The resized sparse
     # scan often drops small pixel-font controls even when the full title is
     # readable, so inspect the central menu area independently and map its

@@ -35,7 +35,7 @@ def test_benchmark_cli_enables_capabilities_by_default_and_accepts_ablation():
 def test_v883_profile_enables_tactical_vlm_and_lean_artifacts_by_default():
     from gca.benchmark import parser
     from gca.gga_benchmark import DEFAULT_CURRENT_VERSION, _version_execution_profile
-    assert DEFAULT_CURRENT_VERSION == "V10.2.26"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.27"
     profile = _version_execution_profile("V8.8.4")
     assert profile["model"] == "gpt-6-luna"
     assert profile["reasoning_effort"] == "medium"
@@ -55,8 +55,9 @@ def test_default_version_is_v10226_with_every_declared_spatial_capability_enable
         _resolve_version_execution_profile, _version_execution_profile)
     from tools.abti.cli import _parser as abti_parser
 
-    assert DEFAULT_CURRENT_VERSION == "V10.2.26"
-    assert abti_parser().parse_args(["benchmark"]).version == "V10.2.26"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.27"
+    assert abti_parser().parse_args(["benchmark"]).version == "V10.2.27"
+    assert _version_execution_profile("V10.2.27")["capabilities"] == _version_execution_profile("V10.2.26")["capabilities"]
     assert _version_execution_profile("V10.2.26")["capabilities"] == _version_execution_profile("V10.2.25")["capabilities"]
     assert _version_execution_profile("V10.2.25")["capabilities"] == _version_execution_profile("V10.2.24")["capabilities"]
     assert _version_execution_profile("V10.2.24")["capabilities"] == _version_execution_profile("V10.2.23")["capabilities"]

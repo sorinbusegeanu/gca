@@ -8334,7 +8334,9 @@ class HybridHarness:
                         "observation_id": spatial_snapshot.observation_id,
                         "track_id": spatial_snapshot.player_track_id,
                         "confidence": spatial_snapshot.player_identity_confidence,
-                        "provenance": spatial_snapshot.player_identity_provenance})
+                        "provenance": spatial_snapshot.player_identity_provenance,
+                        **{key: value for key, value in spatial_capability_evidence(
+                            spatial_snapshot).items() if key.startswith("player_position_")}})
                     writer = getattr(self, "trace_writer", None)
                     if writer is not None:
                         writer.emit("spatial.world_state", {
@@ -8809,6 +8811,10 @@ class HybridHarness:
                         "track_id": track.track_id, "entity_type": track.entity_type,
                         "semantic_role": track.semantic_role, "bbox": bbox,
                         "centroid": centroid,
+                        # SpatialWorldModel uses appearance and size to safely
+                        # carry motion/player evidence across CPU track-ID churn.
+                        "appearance_signature": track.mean_rgb,
+                        "mean_rgb": track.mean_rgb, "area": track.area,
                         "velocity": (track.velocity[0] * scale_x, track.velocity[1] * scale_y),
                         "confidence": track.confidence, "observation_id": track.last_observation_id,
                         "source_observation_id": track.last_observation_id,

@@ -421,6 +421,66 @@ def test_issue_context_aggregates_repeated_domain_events_and_keeps_representativ
     assert len(context["trace_events"]) <= 12
 
 
+def test_issue_context_prioritizes_explicit_trace_references_over_representative_samples(tmp_path):
+    episode = tmp_path / "episodes" / "episode_blarglike"
+    episode.mkdir(parents=True)
+    rows = [{"event_id": f"{index + 1:032x}", "event_type": "agent.decision",
+        "sequence": index + 1, "payload": {"action": {"key": "right"}}}
+        for index in range(20)]
+    (episode / "trace.jsonl").write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n")
+    referenced_id = rows[9]["event_id"]
+    target = issue("B06-TEST") | {"affected_games": "Blarglike", "functions": ["F4"],
+        "evidence": f"Explicit event_id={referenced_id}"}
+
+    context = staged._issue_evidence_context(
+        {"per_game": {}, "checks": []}, tmp_path, target, max_trace_events=3)
+
+    selected = [row["event"]["event_id"] for row in context["trace_events"]]
+    assert referenced_id in selected
+    assert selected[0] == referenced_id
+    assert rows[8]["event_id"] in selected or rows[10]["event_id"] in selected
+
+
+@pytest.mark.parametrize("multipart", [False, True], ids=["gzip", "gzip-multipart"])
+def test_issue_context_registers_manifest_resolved_compressed_trace_files(tmp_path, multipart):
+    import gzip
+    import hashlib
+
+    episode = tmp_path / "episodes" / "episode_blarglike"
+    episode.mkdir(parents=True)
+    raw = (json.dumps({"event_id": "a" * 32, "event_type": "agent.decision",
+        "payload": {"action": {"key": "left"}}}) + "\n").encode()
+    packed = gzip.compress(raw)
+    if multipart:
+        cut = len(packed) // 2
+        names = ["trace.jsonl.gz.part0000", "trace.jsonl.gz.part0001"]
+        (episode / names[0]).write_bytes(packed[:cut])
+        (episode / names[1]).write_bytes(packed[cut:])
+    else:
+        names = ["trace.jsonl.gz"]
+        (episode / names[0]).write_bytes(packed)
+    manifest_files = [f"episodes/episode_blarglike/{name}" for name in names]
+    (tmp_path / "raw-evidence-manifest.json").write_text(json.dumps({
+        "status": "complete", "files": [{
+            "source": "episodes/episode_blarglike/trace.jsonl",
+            "status": "published", "published_files": manifest_files,
+            "sha256": hashlib.sha256(raw).hexdigest()}]}))
+    target = issue("B07-TEST") | {"affected_games": "Blarglike", "functions": ["F4"],
+        "evidence": "action decision"}
+
+    context = staged._issue_evidence_context(
+        {"per_game": {}, "checks": []}, tmp_path, target)
+
+    references = next(row["items"] for row in context["artifact_references"]
+                      if row["kind"] == "episode_traces")
+    trace_ref = next(row for row in references if row["episode"] == "episode_blarglike")
+    assert trace_ref["trace"] == "episodes/episode_blarglike/trace.jsonl"
+    assert trace_ref["resolved_files"] == manifest_files
+    assert trace_ref["manifest"] == "raw-evidence-manifest.json"
+    assert context["trace_events"]
+
+
 def test_model_aware_investigation_budget_respects_model_context_and_truncation_policy(tmp_path):
     from tools.abti.staged import model_input_token_budget
 

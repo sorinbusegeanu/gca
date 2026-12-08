@@ -35,7 +35,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("tactical_inference", "Tactical inference", "tactical_vlm"),
     CapabilityDefinition("adaptive_tactical_visual_input", "Adaptive tactical visual input", "adaptive_visual_input"),
     CapabilityDefinition("local_evaluator_scoring", "Local evaluator scoring", "local_evaluator"),
-    CapabilityDefinition("player_identification_input_movement", "Player identification through input-movement correlation", "spatial_world_model"),
+    CapabilityDefinition("player_identification_input_movement", "Grounded player identity and fresh position", "spatial_world_model"),
     CapabilityDefinition("camera_movement_estimation_compensation", "Camera movement estimation and compensation", "spatial_world_model"),
     CapabilityDefinition("entity_velocity_trajectory_prediction", "Entity velocity and trajectory prediction", "spatial_world_model"),
     CapabilityDefinition("predictive_interception_collision_avoidance", "Predictive interception and collision avoidance", "spatial_world_model"),
@@ -202,10 +202,21 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "player_identification_input_movement":
         try:
             confidence = float(payload.get("player_identity_confidence", 0.0))
+            position_age = float(payload.get("player_position_freshness_s", float("inf")))
+            position = tuple(float(value) for value in payload.get("player_position", ()))
         except (TypeError, ValueError, OverflowError):
-            confidence = 0.0
+            confidence, position_age, position = 0.0, float("inf"), ()
+        provenance = str(payload.get("player_identity_provenance") or "")
+        source_observation = (payload.get("player_position_source_observation_id") or
+                              payload.get("source_observation_id"))
         return (kind == "spatial.world_state" and math.isfinite(confidence) and confidence >= .6 and
-                payload.get("player_identity_provenance") == "confirmed_input_motion_correlation")
+                provenance in {"confirmed_input_motion_correlation",
+                    "validated_semantic_player_identification",
+                    "semantic_visual+confirmed_input_motion_correlation"} and
+                bool(payload.get("player_position_available")) and len(position) == 2 and
+                all(math.isfinite(value) for value in position) and
+                math.isfinite(position_age) and 0 <= position_age <= .6 and
+                bool(source_observation))
     if capability_id == "camera_movement_estimation_compensation":
         return (kind == "spatial.world_state" and bool(payload.get("camera_estimate_available")) and
                 payload.get("camera_displacement") is not None)

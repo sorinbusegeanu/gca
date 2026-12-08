@@ -589,6 +589,46 @@ def _compact_decision_window(window):
     return compact
 
 
+def _trace_retrieval_reference(path, root, episode_name):
+    """Register a logical trace and its manifest-resolved physical artifacts."""
+    from .analysis import ArtifactReadError, _artifact_candidates, _published_entry
+
+    root = Path(root)
+    candidates = _artifact_candidates(path)
+    if not candidates:
+        return None
+    reference = {
+        'episode': episode_name,
+        'trace': str(path.relative_to(root)),
+        'reader': 'tools.abti.analysis._read_jsonl',
+    }
+    try:
+        published = _published_entry(path)
+    except ArtifactReadError as exc:
+        published = None
+        reference['manifest_resolution_error'] = str(exc)
+    if published:
+        manifest_root, row = published
+        manifest_path = manifest_root / 'raw-evidence-manifest.json'
+        reference['manifest'] = str(manifest_path.relative_to(root))
+        reference['sha256'] = row.get('sha256')
+    else:
+        reference['manifest'] = None
+    resolved_files = []
+    for candidate in candidates:
+        try:
+            resolved_files.append(str(candidate.relative_to(root)))
+        except ValueError:
+            continue
+    reference['resolved_files'] = resolved_files[:16]
+    reference['resolved_file_count'] = len(resolved_files)
+    if len(resolved_files) > 16:
+        reference['omitted_resolved_file_count'] = len(resolved_files) - 16
+    reference['encoding'] = ('gzip_multipart' if len(candidates) > 1 else
+        'gzip' if candidates[0] != path or candidates[0].name.endswith('.gz') else 'plain')
+    return reference
+
+
 def _issue_evidence_context(data, root, issue, *, max_trace_events=12,
                             max_windows=2, include_source_excerpt=True):
     games = [part.strip() for part in re.split(r'[,;]', issue.get('affected_games', '')) if part.strip()]
@@ -642,9 +682,12 @@ def _issue_evidence_context(data, root, issue, *, max_trace_events=12,
             (finding.get('group_id') in groups and
              (not wanted or normalize(finding.get('game_id', '')) in wanted)))]
     for finding in findings:
-        ids.update(ref for ref in finding.get('evidence_references', [])
-                   if re.fullmatch(r'[0-9a-f]{32}', str(ref), flags=re.I))
-    observation_numbers = {int(value) for value in re.findall(r'(?:observation[_:-])0*(\d+)', evidence_text, flags=re.I)}
+        for ref in finding.get('evidence_references', []):
+            if re.fullmatch(r'[0-9a-f]{32}', str(ref), flags=re.I):
+                ids.add(ref)
+    observation_numbers = list(dict.fromkeys(int(value) for value in re.findall(
+        r'(?:observation[_:-])0*(\d+)', evidence_text, flags=re.I)))
+    observation_number_set = set(observation_numbers)
     traces, screenshots = [], []
     trace_event_counts = {}
     related_event_types = set()
@@ -664,19 +707,20 @@ def _issue_evidence_context(data, root, issue, *, max_trace_events=12,
     episode_root = Path(root) / 'episodes'
     episode_refs = []
     if episode_root.is_dir():
+        from .analysis import _read_jsonl
+
         for episode in sorted(p for p in episode_root.iterdir() if p.is_dir()):
             if wanted and not any(game in normalize(episode.name) or
                                   normalize(episode.name) in game for game in wanted):
                 continue
             path = episode/'trace.jsonl'
-            if path.is_file():
-                episode_refs.append({'episode': episode.name,
-                    'trace': str(path.relative_to(Path(root)))})
+            trace_reference = _trace_retrieval_reference(path, root, episode.name)
+            if trace_reference:
+                episode_refs.append(trace_reference)
             try:
                 # Use the same gzip, multipart and manifest-integrity reader as
                 # deterministic analysis. Import lazily to avoid the module
                 # initialization cycle (analysis owns this staged workflow).
-                from .analysis import _read_jsonl
                 rows, read_errors = _read_jsonl(path)
                 if read_errors:
                     traces.append({'episode': episode.name, 'artifact_errors': read_errors[:8]})
@@ -691,6 +735,7 @@ def _issue_evidence_context(data, root, issue, *, max_trace_events=12,
                     if observation_id and isinstance(image_ref, str):
                         screenshot_by_observation[observation_id] = image_ref
             matched = []
+            referenced_matches = []
             related_counts = {}
             related_indexes = {}
             for index, row in enumerate(rows):
@@ -703,18 +748,29 @@ def _issue_evidence_context(data, root, issue, *, max_trace_events=12,
                         samples.append(index)
                     else:
                         samples[-1] = index
-                if row.get('event_id') in ids:
-                    matched.append(index)
-                elif observation_numbers and any(int(n) in observation_numbers for n in
-                        re.findall(r'(?:observation[_:-])0*(\d+)', text, flags=re.I)):
+                event_referenced = row.get('event_id') in ids
+                observation_referenced = bool(observation_number_set and any(
+                    int(n) in observation_number_set for n in
+                    re.findall(r'(?:observation[_:-])0*(\d+)', text, flags=re.I)))
+                if event_referenced or observation_referenced:
+                    referenced_matches.append(index)
                     matched.append(index)
                 elif not (ids or observation_numbers) and (kind in {
                         'visual.rejection_detected', 'visual.rejection_unattributed', 'visual.penalty_applied',
                         'lifecycle.transition', 'agent.decision', 'input.dispatched', 'model.response'}
                         and any(term in text for term in terms)):
                     matched.append(index)
-            exact_indices = sorted({i + offset for index in matched for offset in range(-1, 2)
-                                    for i in [index] if 0 <= i + offset < len(rows)})
+            def surrounding(indices):
+                ordered = []
+                for index in indices:
+                    for candidate in (index, index - 1, index + 1):
+                        if 0 <= candidate < len(rows) and candidate not in ordered:
+                            ordered.append(candidate)
+                return ordered
+
+            referenced_context = surrounding(referenced_matches)
+            remaining_context = [index for index in surrounding(matched)
+                                 if index not in referenced_context]
             preferred_types = ('reward.objective_event', 'learning.objective_reward',
                 'reward.indicator_measurement', 'reward.measurement_skipped',
                 'learning.action_trial', 'input.dispatched', 'action.execution_feedback',
@@ -724,7 +780,8 @@ def _issue_evidence_context(data, root, issue, *, max_trace_events=12,
                 for index in related_indexes.get(kind, [])]
             other_indices = [index for kind, samples in related_indexes.items()
                              if kind not in preferred_types for index in samples]
-            indices = list(dict.fromkeys(representative_indices + exact_indices + other_indices))
+            indices = list(dict.fromkeys(referenced_context + representative_indices +
+                                         remaining_context + other_indices))
             seen_event_ids = set()
             for kind, count in related_counts.items():
                 trace_event_counts[kind] = trace_event_counts.get(kind, 0) + count
