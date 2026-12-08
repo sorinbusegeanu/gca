@@ -166,7 +166,7 @@ def test_v81c_schemas_are_request_specific_and_use_existing_contracts():
     controller = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":controller_development",
                                             set(), constraints)
     assert objective["required"] == ["objective_model", "initial_guidance",
-        "initial_mechanics_hypotheses"]
+        "progress_indicators", "initial_mechanics_hypotheses"]
     assert objective["properties"]["initial_guidance"]["properties"]["preferred_actions"]["items"]["enum"]
     assert lifecycle["required"] == ["state", "evidence", "visual_findings", "macro"]
     assert lifecycle["properties"]["visual_findings"]["items"]["properties"]["kind"]["enum"] == ["lifecycle"]

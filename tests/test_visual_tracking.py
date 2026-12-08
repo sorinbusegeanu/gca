@@ -1745,6 +1745,8 @@ def test_r7_core_reacquires_after_global_match_score_falls_above_discovered_thre
     evidence = (Path(__file__).resolve().parents[1] / "data/experiments/V1" /
         "F07-20261205-perception-opencv-r7/episodes/"
         "F07-20261205-perception-opencv-r7_r01_cavebots/evidence")
+    if not evidence.is_dir():
+        pytest.skip("Retained F07 R7 tracking frames are not available in this checkout")
     description = VisualEntityDescription("core", "player", min_area=300,
         max_area=1800, region=(.49, .45, .055, .09), shape="roundish",
         recognition_method="template",
