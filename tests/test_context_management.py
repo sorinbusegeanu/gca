@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -36,6 +37,28 @@ def test_estimator_counts_text_schema_images_and_completion_reserve():
     assert estimate.context_capacity == 4096
 
 
+def test_configured_tokenizer_and_multimodal_processor_are_used_when_available():
+    from base64 import b64encode
+    from io import BytesIO
+    image_buffer = BytesIO()
+    Image.new("RGB", (4, 4), "black").save(image_buffer, format="PNG")
+    image_url = "data:image/png;base64," + b64encode(image_buffer.getvalue()).decode()
+
+    class Processor:
+        image_processor = SimpleNamespace(merge_size=2)
+        def __call__(self, *, images, return_tensors):
+            assert return_tensors == "pt"
+            return {"image_grid_thw": SimpleNamespace(tolist=lambda: [[1, 8, 8]])}
+
+    manager = ContextManager(model="processor-model", context_capacity=2048,
+        tokenizer=lambda text: 7, image_processor=Processor())
+    estimate = manager.estimate({"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "anything"},
+        {"type": "image_url", "image_url": {"url": image_url}}]}], "max_tokens": 16})
+    assert estimate.image_input_tokens == 16
+    assert estimate.text_input_tokens >= 7
+
+
 def test_capacity_uses_smallest_configured_limit_and_fallback_is_explicit():
     assert ContextManager(model="m", context_capacity=8192,
                           backend_capacity=4096, provider_capacity=6144).capacity == 4096
@@ -53,6 +76,8 @@ def test_compaction_is_deterministic_and_preserves_current_objective_guidance_an
         ContextEntry("text", "user", text="Collect keys", field="current_objective"),
         ContextEntry("text", "assistant", text="Move to the open door", field="actionable_guidance"),
         ContextEntry("text", "assistant", text="Blue doors need a key", field="learned_mechanics"),
+        ContextEntry("text", "user", text="Player is left of the exit", field="visual_entity_context"),
+        ContextEntry("image", "user", image_path="current.png", field="current_screenshot"),
     ]
     manager = ContextManager(model="m", context_capacity=1024)
     first = manager.compact_context_entries(entries, stage=1)
@@ -60,7 +85,8 @@ def test_compaction_is_deterministic_and_preserves_current_objective_guidance_an
     assert sum(e.field == "recent_execution_effect" for e in first) == 1
     compacted = manager.compact_context_entries(first, stage=4)
     fields = {e.field for e in compacted}
-    assert {"current_objective", "actionable_guidance", "learned_mechanics"} <= fields
+    assert {"current_objective", "actionable_guidance", "learned_mechanics",
+            "visual_entity_context", "current_screenshot"} <= fields
     assert all(e.field != "screen" for e in compacted)
 
 
@@ -154,4 +180,25 @@ def test_truncated_response_retries_once_with_larger_completion_reservation(tmp_
     client, screen = _client(tmp_path, backend)
     assert client.get_actions(screen) == [{"action": "wait"}]
     assert backend.max_tokens[1] > backend.max_tokens[0]
+
+
+def test_deadline_expiry_after_overflow_does_not_start_another_provider_call(tmp_path):
+    import time
+
+    class Backend:
+        def __init__(self):
+            self.calls = 0
+        def run(self, profile, observation, prompt, entries, contract):
+            self.calls += 1
+            estimate = ContextManager(model=profile.model, context_capacity=8192).estimate(
+                {"messages": [{"role": "user", "content": "x"}], "max_tokens": 16})
+            time.sleep(.02)
+            raise ContextOverflowError("context_length exceeded", estimate,
+                                       provider_reported=True)
+
+    backend = Backend()
+    client, screen = _client(tmp_path, backend)
+    with pytest.raises(TimeoutError):
+        client.get_actions(screen, deadline_monotonic_s=time.monotonic() + .01)
+    assert backend.calls == 1
 

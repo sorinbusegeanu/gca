@@ -2101,10 +2101,13 @@ def test_persisted_investigations_regenerate_identical_reports(tmp_path, monkeyp
     monkeypatch.setattr(analysis.staged, 'run', fake)
     analysis.analyse_artifacts(root, references=[], report_label='replay')
     report = root/'abti'/'replay'/'abti-summary.md'
+    trace = root/'abti'/'replay'/'trace-analysis.md'
     original = report.read_bytes()
+    original_trace = trace.read_bytes()
     analysis.analyse_artifacts(root, references=[], report_label='replay')
     assert report.read_bytes() == original
-    assert 'V81-05' in report.read_text()
+    assert trace.read_bytes() == original_trace
+    assert 'V81-05' in trace.read_text()
     assert (root/'abti'/'replay'/'proposed-issue-register-updates.json').exists()
     mirror = tmp_path/'abti'/'sample-run'
     assert (mirror/'benchmark-report.md').is_file()

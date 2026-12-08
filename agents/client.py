@@ -304,6 +304,7 @@ class CUAClient:
                     "provider_attempts": ((turn.response or {}).get("_gca_transport_attempts")
                         if isinstance(turn.response, Mapping) else None)})
                 if turn.finish_reason in {"length", "max_tokens", "max_output_tokens"} and not recovered:
+                    before_count = len(context)
                     context = ContextManager.compact_context_entries(context, stage=4)
                     probe_payload = self._context_estimate_payload(observation, context,
                         self.config.system_prompt, self.config.action_contract,
@@ -316,7 +317,11 @@ class CUAClient:
                     if recovery_max_tokens > profile.max_tokens:
                         recovered = True
                         attempt_events[-1].update({"state": "truncated_recovery_scheduled",
-                            "context": estimate.as_dict(), "recovery_max_tokens": recovery_max_tokens})
+                            "context": estimate.as_dict(), "recovery_max_tokens": recovery_max_tokens,
+                            "compactions": [{"stage": "truncation_recovery",
+                                "context_entries_before": before_count,
+                                "context_entries_after": len(context),
+                                "context_tokens_after": estimate.total_input_tokens + recovery_max_tokens}]})
                         continue
                     attempt_events[-1].update({"state": "truncated_no_recovery_capacity",
                         "context": estimate.as_dict()})
@@ -330,10 +335,19 @@ class CUAClient:
                 if isinstance(exc, ContextOverflowError):
                     if not recovered and exc.recoverable:
                         recovered = True
+                        before_count = len(context)
                         context = ContextManager.compact_context_entries(context, stage=4)
+                        after_estimate = context_manager.estimate(self._context_estimate_payload(
+                            observation, context, self.config.system_prompt,
+                            self.config.action_contract, max_tokens=profile.max_tokens))
                         attempt_events[-1].update({"state": "overflow_recovery_scheduled",
                             "provider_reported": exc.provider_reported,
-                            "context": exc.estimate.as_dict()})
+                            "context": exc.estimate.as_dict(),
+                            "compactions": [{"stage": "overflow_recovery",
+                                "context_entries_before": before_count,
+                                "context_entries_after": len(context),
+                                "context_tokens_before": exc.estimate.total_tokens,
+                                "context_tokens_after": after_estimate.total_tokens}]})
                         continue
                 # Retry transport faults and rate limits only. Permanent request,
                 # context and usage failures need changed input or external reset.
@@ -358,12 +372,14 @@ class CUAClient:
                 )
                 if self._last_interaction is not None:
                     self._last_interaction["request_attempts"] = attempt_events
-                    self._last_interaction["context_management"] = next((
-                        row.get("context") for row in reversed(attempt_events)
-                        if isinstance(row.get("context"), dict)), None)
+                    self._last_interaction["context_management_attempts"] = [
+                        row for row in attempt_events if row.get("context") is not None]
                 failure = ModelRequestError(
                     f"Model request failed after {attempt} attempt{"s" if attempt > 1 else ""}: {exc}")
-                failure.context_management = (exc.estimate.as_dict()
+                failure.context_management = ({**exc.estimate.as_dict(),
+                    "compactions": [step for row in attempt_events
+                        for step in row.get("compactions", [])],
+                    "recovery_attempts": attempt_events, "recovery_outcome": "failed"}
                     if isinstance(exc, ContextOverflowError) else
                     getattr(exc, "context_management", None))
                 raise failure from exc
@@ -409,6 +425,14 @@ class CUAClient:
         )
         if self._last_interaction is not None:
             self._last_interaction["request_attempts"] = attempt_events
+            self._last_interaction["context_management_attempts"] = [
+                row for row in attempt_events
+                if row.get("context") is not None or row.get("compactions")]
+            context_management = self._last_interaction.get("context_management")
+            if isinstance(context_management, dict):
+                context_management["recovery_attempts"] = self._last_interaction[
+                    "context_management_attempts"]
+                context_management["recovery_outcome"] = "recovered" if recovered else "none"
         if error:
             self._logger.warning("%s", error)
         return actions

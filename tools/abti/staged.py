@@ -29,13 +29,16 @@ CONSOLIDATION_RESERVE_S = 30
 CATEGORIES = {'DEFECT', 'CAPABILITY_GAP', 'ROADMAP', 'OPTIMIZATION', 'INVESTIGATION'}
 SEVERITIES = {'critical', 'high', 'medium', 'low'}
 CLASSIFICATION_GUIDANCE = (
-    "Classify by observed cause. For an enabled and implemented capability, use DEFECT when behavior "
-    "violates its contract or loses supported evidence; use OPTIMIZATION when it operates correctly but "
-    "its effectiveness can be improved. Use ROADMAP only for genuinely unimplemented functionality "
-    "explicitly planned for a future milestone. CAPABILITY_GAP may describe an ineffective capability "
-    "only when no behavior contract is violated and the failure is not a correctable current implementation "
-    "defect. INVESTIGATION means evidence does not establish the cause. Never classify a failure of an "
-    "enabled, implemented capability as ROADMAP merely because related functionality is planned later. "
+    "Classify by observed cause. An implemented capability behaves incorrectly when it violates its contract. "
+    "For a confirmed enabled-capability defect, recommend a correction to the current implementation version. "
+    "For an enabled and implemented capability, use DEFECT when behavior violates its contract or loses "
+    "supported evidence; use OPTIMIZATION for optimization opportunities when it operates correctly but its effectiveness can be improved. "
+    "Use ROADMAP only when the necessary capability is not implemented and explicitly planned for a future "
+    "milestone; use ROADMAP only for genuinely unimplemented capability. CAPABILITY_GAP is not the disposition for a failed enabled implementation when a current "
+    "correction or optimization applies. INVESTIGATION means evidence does not establish the cause. Never "
+    "classify a functional defect in an implemented component as ROADMAP merely because related functionality "
+    "is planned later; do not classify a functional defect as a future-roadmap item. For an enabled and implemented failure, choose current-version DEFECT for a contract "
+    "violation or OPTIMIZATION for correct but ineffective behavior. "
     "Rank issues by expected normalized-score improvement first, then evidence strength, frequency, "
     "progression impact, severity and regression risk. Completed investigations must cite exact trace "
     "event or observation IDs and repository-relative source files plus function or line references."
@@ -144,7 +147,7 @@ ISSUE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'properties': {
     'expected_normalized_score_impact': {'type': 'string', 'enum': [
         'high_potential', 'medium_potential', 'low_potential', 'unknown']},
     'blocks_progression': {'type': 'boolean'}, 'needs_investigation': {'type': 'boolean'},
-}, 'required': list(ISSUE_FIELDS)}
+}, 'required': [*ISSUE_FIELDS, 'expected_normalized_score_impact']}
 DECISION_ASSESSMENT_SCHEMA = {'type': 'object', 'additionalProperties': False,
     'properties': {'game_id': _string(), 'event_id': _string(), 'observation_id': _string(),
         'component': {'type': 'string', 'enum': ['cpu', 'tactical_llm', 'strategic_llm']},
@@ -280,6 +283,11 @@ def _version_in(value, versions):
 
 def validate_classification(value, versions, current_version=None):
     value.setdefault('decision_assessments', [])
+    # Older persisted classifications predate the score-impact field. Keep
+    # them reusable, while the structured response schema requires it on new
+    # model-generated classifications.
+    for issue in value.get('issues', []):
+        issue.setdefault('expected_normalized_score_impact', 'unknown')
     validate(value, CLASSIFICATION_SCHEMA)
     register = (ROOT/'docs/abti-issues.md').read_text(encoding='utf-8')
     for issue in value['issues']:
@@ -578,22 +586,78 @@ def _issue_evidence_context(data, root, issue):
             'source_excerpt': source_context}
 
 
-def _classification_decision_windows(data, limit=24):
+def _classification_decision_windows(data, limit=12):
     """Compact sampled weak decisions with retained screenshots for Stage 2 review."""
     windows = []
     relevant = {'agent.decision', 'input.dispatched', 'action.execution_feedback',
         'action.effect_observed', 'learning.action_trial', 'reward.objective_event',
         'learning.objective_reward', 'evaluator.score', 'observation.available'}
+    payload_keys = {'request_id', 'candidate_id', 'trial_id', 'execution_id', 'owner',
+        'component', 'action', 'selected_action', 'actual_action', 'intended_effect',
+        'expected_effect', 'observed_effect', 'state', 'reason', 'status', 'valid',
+        'accepted', 'rejection_reason', 'score', 'current_score', 'best_score',
+        'observation_id', 'source_observation_id', 'target', 'goal', 'recommendation',
+        'decision', 'response_mode', 'execution_mode', 'latency_s', 'duration_s'}
     for row in data.get('component_trace_windows', []):
         events = [event for event in row.get('events', []) if event.get('event_type') in relevant]
+        compact_events = []
+        for event in events[:6]:
+            payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+            compact_events.append({key: event.get(key) for key in (
+                'event_id', 'event_type', 'sequence', 'game_id', 'episode_id',
+                'elapsed_gameplay_s', 'timestamp_monotonic', 'correlations')
+                if event.get(key) is not None} | {
+                    'payload': {key: str(value)[:220] if isinstance(value, str) else value
+                                for key, value in payload.items() if key in payload_keys}})
         windows.append({key: row.get(key) for key in (
             'game_id', 'episode_id', 'classification', 'reason', 'observation_id', 'component',
             'screenshot_ref', 'screenshot_context', 'action_screenshot_pair')}
-            | {'events': events[:12]})
+            | {'events': compact_events})
     windows.sort(key=lambda row: (not bool(row.get('screenshot_ref')),
         row.get('classification') not in {'erroneous', 'ineffective'},
         row.get('game_id', ''), row.get('observation_id', '')))
     return windows[:limit]
+
+
+def _compact_functional_classification(data):
+    """Keep G1-G6 classification evidence useful without copying verbose timelines."""
+    groups = {
+        'G1': ('event_count', 'initial_objective', 'objective_status', 'initialization_event_id',
+               'initialization_latency_s', 'refinement_count'),
+        'G2': ('event_count', 'lifecycle_state_counts', 'lifecycle_state_seconds',
+               'uncertain_lifecycle_time_fraction', 'lifecycle_gate_status', 'player_identity',
+               'relevant_entities', 'entity_update_counts_by_role', 'spatial_snapshot_count',
+               'spatial_update_interval_s_mean', 'spatial_source_freshness_s_max'),
+        'G3': ('event_count', 'decision_count'),
+        'G4': ('event_count', 'confirmed_physical_actions', 'action_counts',
+               'execution_feedback_states', 'execution_failure_count', 'execution_duration_s_mean',
+               'max_inter_dispatch_gap_s'),
+        'G5': ('event_count', 'objective_reward_pipeline', 'indicator_measurement_count',
+               'valid_measurements', 'attributed_objective_rewards'),
+        'G6': ('event_count', 'learning_event_counts', 'learning_updates'),
+    }
+    sample_fields = ('event_id', 'observation_id', 'candidate_id', 'trial_id', 'execution_id',
+                     'status', 'state', 'reason', 'expected_effect', 'observed_effect',
+                     'behavior_id', 'action', 'target', 'source')
+    result = {}
+    for game, row in (data.get('per_game') or {}).items():
+        compact_groups = {}
+        for group_id, values in (row.get('groups') or {}).items():
+            if group_id not in groups:
+                continue
+            summary = {key: _compact_metric(values.get(key)) for key in groups[group_id] if key in values}
+            for key, value in values.items():
+                if isinstance(value, list) and value:
+                    summary[key + '_count'] = len(value)
+                    if key in {'behavior_transitions', 'selected_behaviours', 'execution_problems',
+                               'progress_events', 'learned_mechanics', 'behavioural_adaptations'}:
+                        summary[key + '_samples'] = [{field: str(item[field])[:180]
+                            for field in sample_fields if field in item}
+                            for item in value[:3] if isinstance(item, dict)]
+            compact_groups[group_id] = summary
+        result[game] = {'groups': compact_groups,
+                        'findings': row.get('findings', [])[:12]}
+    return result
 
 
 def _investigate_issue_worker(*, issue, prompt, prior_result, previous_item,
@@ -751,9 +815,8 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=720,
                     'recovery', 'recognized_signatures', 'action_rejections')}
                     for game, row in stable_data.get('per_game', {}).items()},
                 'regressions': regression_summary, 'missing_evidence': [row.get('check_id') for row in missing_evidence],
-                'functional_diagnostics': {game: {
-                    'groups': row.get('groups'), 'findings': row.get('findings', [])}
-                    for game, row in (stable_data.get('functional_diagnostics') or {}).get('per_game', {}).items()},
+                'functional_diagnostics': _compact_functional_classification(
+                    stable_data.get('functional_diagnostics') or {}),
                 'component_decision_windows': _classification_decision_windows(stable_data),
                 'evidence_package_path': str(output/'evidence-package.json'),
             }

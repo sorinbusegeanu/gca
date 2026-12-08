@@ -2429,7 +2429,7 @@ class HybridHarness:
             "strategy_history": [], "strategy_mechanism_outcomes": [],
             "objective_strategy_outcomes": [],
             "reflection_events": [], "context_assembly_s": [],
-            "context_budget_chars": [], "coaching_influence_decisions": 0,
+            "coaching_influence_decisions": 0,
             "coaching_response_normalizations": [],
         }
 

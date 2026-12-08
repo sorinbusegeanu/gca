@@ -4025,6 +4025,29 @@ async def _run_game(
                         elapsed_s=lifecycle.get("elapsed_s"), correlations=correlations,
                         critical=event_type in {"controller.lifecycle", "macro.lifecycle"})
             response_events = list(harness.metrics.get("model_response_events", []))
+            context_records = [(event, event.get("context_management"))
+                for event in response_events if isinstance(event.get("context_management"), dict)]
+            harness.metrics["context_input_tokens"] = [int(record.get("total_input_tokens", 0))
+                for _, record in context_records]
+            harness.metrics["context_total_tokens"] = [int(record.get("total_tokens", 0))
+                for _, record in context_records]
+            harness.metrics["context_utilization"] = [float(record.get("utilization", 0))
+                for _, record in context_records]
+            harness.metrics["context_capacities"] = [int(record.get("context_capacity", 0))
+                for _, record in context_records]
+            harness.metrics["context_compaction_count"] = sum(len(record.get("compactions") or [])
+                for _, record in context_records)
+            harness.metrics["context_overflow_failures"] = sum(
+                event.get("state") in {"failed", "timeout", "timed_out"}
+                for event, _ in context_records)
+            harness.metrics["provider_input_tokens"] = [int((event.get("usage") or {}).get(
+                "prompt_tokens", (event.get("usage") or {}).get("input_tokens", 0)) or 0)
+                for event, _ in context_records if (event.get("usage") or {}).get(
+                    "prompt_tokens", (event.get("usage") or {}).get("input_tokens")) is not None]
+            harness.metrics["provider_output_tokens"] = [int((event.get("usage") or {}).get(
+                "completion_tokens", (event.get("usage") or {}).get("output_tokens", 0)) or 0)
+                for event, _ in context_records if (event.get("usage") or {}).get(
+                    "completion_tokens", (event.get("usage") or {}).get("output_tokens")) is not None]
             response_artifact = None
             if response_events and artifact_profile == "diagnostic":
                 response_path = episode_dir / "model_responses.jsonl"
@@ -5477,8 +5500,22 @@ async def run_gga_benchmark(args) -> int:
                 for event in row.get("coaching_response_normalizations", [])],
             "context_assembly_s": _latency_distribution([
                 float(value) for row in hybrid_rows for value in row.get("context_assembly_s", [])]),
-            "context_budget_chars": _latency_distribution([
-                float(value) for row in hybrid_rows for value in row.get("context_budget_chars", [])]),
+            "context_input_tokens": _latency_distribution([
+                float(value) for row in hybrid_rows for value in row.get("context_input_tokens", [])]),
+            "context_total_tokens": _latency_distribution([
+                float(value) for row in hybrid_rows for value in row.get("context_total_tokens", [])]),
+            "context_utilization": _latency_distribution([
+                float(value) for row in hybrid_rows for value in row.get("context_utilization", [])]),
+            "context_capacities": sorted({int(value) for row in hybrid_rows
+                for value in row.get("context_capacities", []) if int(value) > 0}),
+            "context_compaction_count": sum(int(row.get("context_compaction_count", 0))
+                for row in hybrid_rows),
+            "context_overflow_failures": sum(int(row.get("context_overflow_failures", 0))
+                for row in hybrid_rows),
+            "provider_input_tokens": sum(sum(int(value) for value in row.get(
+                "provider_input_tokens", [])) for row in hybrid_rows),
+            "provider_output_tokens": sum(sum(int(value) for value in row.get(
+                "provider_output_tokens", [])) for row in hybrid_rows),
             "context_images_per_request": _latency_distribution([
                 float(value) for row in hybrid_rows for value in row.get("context_image_counts", [])]),
             "context_text_chars_per_request": _latency_distribution([
@@ -5588,8 +5625,11 @@ async def run_gga_benchmark(args) -> int:
                 f"`{json.dumps(hybrid['strategy_assessments'], sort_keys=True)}`; "
                 f"coaching-driven CPU selection or duration changes: `{hybrid['coaching_influence_decisions']}`",
                 f"- Context assembly mean/p95: `{hybrid['context_assembly_s']['mean']}` / "
-                f"`{hybrid['context_assembly_s']['p95']}` s; bounded text chars mean/p95: "
-                f"`{hybrid['context_budget_chars']['mean']}` / `{hybrid['context_budget_chars']['p95']}`",
+                f"`{hybrid['context_assembly_s']['p95']}` s; estimated input tokens mean/p95: "
+                f"`{hybrid['context_input_tokens']['mean']}` / `{hybrid['context_input_tokens']['p95']}`; "
+                f"context utilization mean/p95: `{hybrid['context_utilization']['mean']}` / "
+                f"`{hybrid['context_utilization']['p95']}`; compactions/overflow failures: "
+                f"`{hybrid['context_compaction_count']}` / `{hybrid['context_overflow_failures']}`",
                 f"- Coaching response normalizations: `{json.dumps(hybrid['coaching_response_normalizations'], sort_keys=True)}`",
             ])
         if config.get("hybrid_response_mode") in {"v7.1-coaching", "v8.0-coaching", "v8.1-coaching", "v8.1b-coaching", "v8.1c-coaching", "v8.1d-coaching", "v8.1f-coaching"}:

@@ -166,8 +166,11 @@ def _post_json(
                               else ModelPermanentRequestError)
                 raise error_type(f"Model HTTP {response.status_code}: {body}")
             hinted = _retry_after_s(response, max(cap, 60.0))
+            retry_delay = backoff if hinted is None else hinted
+            if deadline_monotonic_s is not None and time.monotonic() + retry_delay >= deadline_monotonic_s:
+                raise ModelTransientError("model request deadline would expire during HTTP retry")
             _sleep_before_retry(
-                backoff if hinted is None else hinted,
+                retry_delay,
                 attempt,
                 attempts,
                 f"HTTP {response.status_code}: {body[:200]}",

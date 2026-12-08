@@ -15,6 +15,32 @@ def test_classification_guidance_keeps_implemented_defects_in_current_version():
     assert "enabled and implemented" in guidance
     assert "optimization opportunities" in guidance
     assert "only for genuinely unimplemented" in guidance
+    assert set(staged.ISSUE_SCHEMA["properties"]) == set(staged.ISSUE_SCHEMA["required"])
+
+
+def test_classification_evidence_bounds_verbose_diagnostics_and_trace_payloads():
+    from tools.abti.staged import _classification_decision_windows, _compact_functional_classification
+
+    diagnostic = {"per_game": {"game-a": {"groups": {
+        "G3": {"event_count": 10, "selected_behaviours": [
+            {"event_id": "ev-1", "action": "right", "huge_debug_dump": "x" * 100_000}],
+            "private_image_bytes": "x" * 100_000},
+        "G5": {"objective_reward_pipeline": {"measurements": 20,
+            "debug": "x" * 100_000}, "valid_measurements": 0}},
+        "findings": [{"finding_id": "game-a:G5:no_valid_measurements"}]}}}
+    compact = _compact_functional_classification(diagnostic)
+    assert len(json.dumps(compact).encode()) < 10_000
+    assert compact["game-a"]["groups"]["G3"]["selected_behaviours_samples"][0]["event_id"] == "ev-1"
+
+    windows = [{"game_id": "game-a", "episode_id": "ep-1", "classification": "ineffective",
+        "observation_id": "obs-1", "component": "cpu", "screenshot_ref": "episodes/ep-1/frame.png",
+        "events": [{"event_id": f"ev-{i}", "event_type": "agent.decision",
+            "payload": {"action": {"key": "right"}, "debug_image": "x" * 100_000}}
+            for i in range(20)]} for _ in range(30)]
+    bounded = _classification_decision_windows({"component_trace_windows": windows})
+    assert len(bounded) == 12
+    assert all(len(row["events"]) <= 6 for row in bounded)
+    assert len(json.dumps(bounded).encode()) < 100_000
 
 
 def test_current_patch_version_is_valid_defect_target_but_not_roadmap_milestone():
@@ -107,7 +133,7 @@ def issue(ident, blocker=False):
         affected_games='game', evidence='trace event', source='harnesses/hybrid.py', root_cause='unknown',
         roadmap_milestone='V8.1', target_version='V8.1', blocks_progression=blocker,
         needs_investigation=True, investigation_priority='high', investigation_question='Why?',
-        candidate_roadmap_associations=['V8.2'])
+        candidate_roadmap_associations=['V8.2'], expected_normalized_score_impact='unknown')
 
 
 def result():
@@ -385,7 +411,7 @@ def test_failed_rerun_keeps_previous_issue_evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(staged, 'codex_call', fail)
     review = staged.run(dataset(), tmp_path, [], rerun=('V81-05',), **opts)
     assert review['investigation_counts']['timed_out'] == 1
-    assert review['issues'][0]['root_cause'] == 'cause'
+    assert review['issues'][0]['root_cause'] == 'indicator extraction rejected all current-frame measurements'
     assert review['issues'][0]['investigation_status'] == 'timed_out'
     assert review['investigation_details']['V81-05']['retained_previous_result']
 
@@ -499,7 +525,7 @@ def test_changed_evidence_merges_contradictory_findings_with_provenance(tmp_path
     changed = dataset() | {'checks': [{'check_id': 'E-01', 'status': 'WARNING'}]}
     report = staged.run(changed, tmp_path, [], **opts)
     item = report['issues'][0]
-    assert 'Previously established: cause' in item['root_cause']
+    assert 'Previously established: indicator extraction rejected all current-frame measurements' in item['root_cause']
     assert 'Latest investigation: different hypothesis' in item['root_cause']
     assert len(item['investigation_history']) == 1
     assert item['classification_evidence'] == 'trace event'

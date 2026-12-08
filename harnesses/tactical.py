@@ -471,12 +471,19 @@ class TacticalHTTPClient:
         self.last_health_error: str | None = None
         self.provider_context_capacity: int | None = config.provider_context_capacity
         self.catalog_context_capacity: int | None = config.context_capacity
-        if self.catalog_context_capacity is None and config.context_profile:
+        self.catalog_tokenizer: str | None = None
+        self.catalog_image_processor: str | None = None
+        self.image_detail = "auto"
+        if config.context_profile:
             try:
                 from catalog.models import load_model
                 profile = load_model(config.context_profile)
                 if profile.model.casefold().rstrip("/") == config.model.casefold().rstrip("/"):
-                    self.catalog_context_capacity = profile.context_capacity
+                    if self.catalog_context_capacity is None:
+                        self.catalog_context_capacity = profile.context_capacity
+                    self.catalog_tokenizer = profile.tokenizer
+                    self.catalog_image_processor = profile.image_processor
+                    self.image_detail = profile.image_detail
             except (FileNotFoundError, ValueError):
                 pass
 
@@ -499,7 +506,9 @@ class TacticalHTTPClient:
         manager = ContextManager(model=self.config.model,
             context_capacity=self.catalog_context_capacity,
             backend_capacity=self.config.backend_context_capacity,
-            provider_capacity=self.provider_context_capacity)
+            provider_capacity=self.provider_context_capacity,
+            tokenizer=self.catalog_tokenizer,
+            image_processor=self.catalog_image_processor)
         original_text = text
         current_images = list(images)
         compactions: list[dict[str, Any]] = []
@@ -512,7 +521,7 @@ class TacticalHTTPClient:
                 if data_url:
                     content.append({"type": "text", "text": f"Visual: {label}."})
                     content.append({"type": "image_url", "image_url": {"url": data_url,
-                        **({"detail": "low"} if self.config.context_profile else {})}})
+                        **({"detail": self.image_detail} if self.image_detail != "auto" else {})}})
             payload: dict[str, Any] = {
                 "model": self.config.model,
                 "messages": [{"role": "system", "content": system_prompt},

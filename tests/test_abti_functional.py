@@ -130,6 +130,36 @@ def test_functional_reports_integrate_summary_timeline_and_score_impact_grouping
     assert "right moves toward stairs" in summary
 
 
+def test_context_overflow_evidence_is_assigned_to_capability_group_and_reported():
+    context = {"model": "test-model", "context_capacity": 8192,
+        "capacity_source": "catalogue", "message_count": 2,
+        "text_input_tokens": 7000, "image_input_tokens": 1024,
+        "schema_tool_tokens": 200, "completion_tokens": 512,
+        "total_input_tokens": 8224, "total_tokens": 8736,
+        "utilization": 1.066, "compactions": [{"stage": "overflow_recovery",
+            "context_tokens_before": 8736, "context_tokens_after": 6400}],
+        "recovery_outcome": "failed"}
+    trace = [
+        event(1, "model.response", {"state": "failed", "request_type": "indicator_discovery",
+            "functional_group": "G5", "request_id": "r1", "latency_s": 1.2,
+            "context_management": context}, request_id="r1"),
+        event(2, "model.response", {"state": "completed", "request_type": "minimal_coaching",
+            "functional_group": "G3", "request_id": "r2", "latency_s": .3,
+            "context_management": {**context, "recovery_outcome": "recovered"}}, request_id="r2"),
+    ]
+    report = analysis._functional_diagnostics({"ep-1": trace},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={})
+    game = report["per_game"]["blarglike"]
+    assert game["groups"]["G5"]["context_management_failures"][0]["request_id"] == "r1"
+    assert game["groups"]["G3"]["context_compaction_count"] == 1
+    assert any(row["group_id"] == "G5" and row["finding_id"].endswith("context_overflow_or_recovery_failure")
+               for row in game["findings"])
+    summary = analysis._functional_summary_report({"benchmark": {},
+        "functional_diagnostics": report})
+    assert "context recovery failed 1 time(s)" in summary
+
+
 def test_abti_benchmark_debug_flag_is_available():
     from tools.abti.cli import _parser
     from gca.benchmark import parser as benchmark_parser
@@ -323,6 +353,7 @@ def test_g5_and_g6_findings_share_stable_references_and_upstream_dependency():
     ]
     pipeline = {"blarglike": {"objective_pipeline_observed": True,
         "indicator_definitions_registered": 1, "measurements": 2,
+        "objective_learning_enabled": True,
         "valid_measurements": 0, "measurement_skips": 2, "evidence_event_ids": [
             "event-2", "event-3"], "stop_stage": "measurement_applicability_or_extraction"}}
 
@@ -331,13 +362,15 @@ def test_g5_and_g6_findings_share_stable_references_and_upstream_dependency():
         lifecycle_confirmation_gates={}, investigation={})
 
     game = report["per_game"]["blarglike"]
-    findings = {row["group_id"]: row for row in game["findings"]
-        if row["group_id"] in {"G5", "G6"}}
+    findings = {"G5": next(row for row in game["findings"]
+            if row["finding_id"].endswith("no_valid_objective_measurements")),
+        "G6": next(row for row in game["findings"]
+            if row["finding_id"].endswith("objective_learning_not_adapting"))}
     assert findings["G5"]["priority"] == "high"
     assert findings["G6"]["depends_on"] == [findings["G5"]["finding_id"]]
     assert findings["G5"]["root_cause_key"] == findings["G6"]["root_cause_key"]
     for group_id in ("G5", "G6"):
-        assert game["groups"][group_id]["finding_ids"] == [findings[group_id]["finding_id"]]
+        assert findings[group_id]["finding_id"] in game["groups"][group_id]["finding_ids"]
     summary = analysis._functional_summary_report({"benchmark": {},
         "functional_diagnostics": report})
     assert findings["G5"]["finding_id"] in summary
