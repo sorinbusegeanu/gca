@@ -205,3 +205,10 @@ The following historical records are preserved at the immutable commit preceding
 - [Historical V1.1 architecture decisions](https://github.com/sorinbusegeanu/gca/blob/0d0e26f30adb2e60b46e314cc0645b8ea9554ca3/docs/design/architecture-decisions.md)
 
 The V1 final run recorded 250 calls and 12,342,363 tokens; mean inference ranged from 7.74 to 10.55 seconds and p95 from 12.19 to 16.77 seconds across games. Its four-game aggregate was 0.028855 with three scored games (valid-score mean 0.038474). V5.1 subsequently recorded 0.127105 with full coverage and 132 passing tests. These are historical protocol-specific results; see the corresponding experiment records for interpretation.
+
+Additional superseded design records, preserved at the pre-cleanup revision:
+
+- [Incremental architecture V0–V9](https://github.com/sorinbusegeanu/gca/blob/bcd0390eb1ce30bb226566e674df896a34c73bfd/docs/architecture.md): historical runtime, protocol, tracing and controller evolution.
+- [Reference design v0.2](https://github.com/sorinbusegeanu/gca/blob/bcd0390eb1ce30bb226566e674df896a34c73bfd/docs/design/GCA-reference-design-v0.2.md): reconstructed V1.1 working design, superseded by the current F1–F9 mapping and roadmap.
+
+The independent dataset acquisition architecture remains documented in [docs/datasets/architecture.md](datasets/architecture.md). Historical legacy runtime details remain in the experiment records and immutable architecture history above.
