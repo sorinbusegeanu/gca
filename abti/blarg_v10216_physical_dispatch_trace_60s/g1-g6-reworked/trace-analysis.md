@@ -1810,15 +1810,15 @@ No structured semantic decision assessments were returned. Deterministic action-
 
 ## Root-cause investigation status
 
-Investigation statuses: {"complete": 0, "deferred": 2, "failed": 0, "incomplete": 4, "timed_out": 0, "unnecessary": 0}
-Investigation attempt outcomes: {"complete": 0, "failed": 0, "incomplete": 4, "timed_out": 0}
+Investigation statuses: {"complete": 1, "deferred": 2, "failed": 0, "incomplete": 3, "timed_out": 0, "unnecessary": 0}
+Investigation attempt outcomes: {"complete": 1, "failed": 0, "incomplete": 3, "timed_out": 0}
 
 Classification freshness: `retained_stale`; classification duration: `64.611s`; investigation duration this resume: `537.469s`; cumulative investigation duration: `537.468s`; per-issue limit: `200s`; new calls: `4`; recorded calls: `4`; reused results: `0`; remaining budget: `1248.643s`.
 
 | Issue | Current status | Last attempt | Duration (s) | Timeout (s) | Error |
 |---|---|---|---:|---:|---|
 | V10-01 | incomplete | incomplete | 185.759 | 200.0 |  |
-| V887-01 | incomplete | incomplete | 158.894 | 200.0 |  |
+| V887-01 | complete | complete | 158.894 | 200.0 |  |
 | V887-04 | incomplete | incomplete | 77.133 | 200.0 |  |
 | V889-05 | incomplete | incomplete | 115.682 | 200.0 |  |
 | V10-02 | deferred | None | N/A | N/A |  |
@@ -1837,3 +1837,4 @@ See classified issues and individual investigation records.
 ## Analysis quality and limits
 
 Deterministic G1-G6 findings were refreshed after the completed Codex investigation; classification and issue results are retained for continuity but require a targeted refresh.
+V887-01 was revalidated after the validator began accepting the exact 32-character trace event IDs already present in its evidence. Classification remains retained-stale because G1-G6 deterministic finding logic changed after Stage 2.

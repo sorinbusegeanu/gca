@@ -3575,10 +3575,13 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     out=root/"abti"
     run_id=str(data["benchmark"]["config"].get("run_id") or root.name)
     git_run_directory = _git_run_directory(run_id, root, data["benchmark"]["config"])
-    mirrors=(out, git_run_directory)
     if report_label:
         out = out / report_label
-        mirrors = (out, git_run_directory, git_run_directory / report_label)
+        # A labeled replay is a separate historical analysis. Do not replace
+        # the run's unlabelled reports while publishing its labeled copies.
+        mirrors = (out, git_run_directory / report_label)
+    else:
+        mirrors = (out, git_run_directory)
     for directory in mirrors: _archive_prior_reports(directory)
     raw_manifest = _publish_raw_evidence(root, run_id, git_run_directory)
     benchmark=_benchmark_report(data)
@@ -3657,12 +3660,8 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     }
     (out/"analysis.json").write_text(json.dumps(data,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     for directory in mirrors:
-        if directory == out:
-            staged.atomic_json(directory/"proposed-issue-register-updates.json",
-                               data["proposed_issue_register_updates"])
-        if directory == git_run_directory:
-            staged.atomic_json(directory/"proposed-issue-register-updates.json",
-                               data["proposed_issue_register_updates"])
+        staged.atomic_json(directory/"proposed-issue-register-updates.json",
+                           data["proposed_issue_register_updates"])
     # Retire only superseded ABTI analysis products for this reanalysed run.
     for name in ("evidence-index.json","evidence-packages.json","investigation-queue.json","improvements.json","investigation.json"):
         (out/name).unlink(missing_ok=True)

@@ -74,7 +74,7 @@ True
 
 **Investigation status**
 
-incomplete
+complete
 
 **Confirmed evidence**
 
@@ -95,8 +95,6 @@ High. The retained replay reproduced failure in the current extractor, the scree
 **Remaining uncertainties**
 
 Previously established: The inspected replay used retained frame 160, not the original in-memory observation 540 that generated the representative measurement events. It reproduces the extractor failure on a retained HUD observation, but the exact original in-memory pixels for observation 540 are unavailable as a standalone artifact. I did not modify files or verify a correction.
-
-Validation gap: Completion validation: completed investigation lacks an exact trace event or observation reference
 
 **Proposed change**
 

@@ -1021,6 +1021,10 @@ def test_report_publication_mirrors_markdown_and_raw_evidence(tmp_path, monkeypa
             "per_game": {}, "references": [], "score_distributions": {}}
 
     investigation = {"status": "failed", "failure_reason": "test fixture", "issues": []}
+    historical_reports = tmp_path / "repository" / "abti" / "raw-run"
+    historical_reports.mkdir(parents=True)
+    (historical_reports / "benchmark-report.md").write_text("historical default report")
+    (historical_reports / "proposed-issue-register-updates.json").write_text("historical proposal")
     analysis._write_reports(root, report_data(), investigation, report_label="revision-a")
     published = tmp_path / "repository" / "abti" / "raw-run"
     for name, content in source_files.items():
@@ -1028,7 +1032,7 @@ def test_report_publication_mirrors_markdown_and_raw_evidence(tmp_path, monkeypa
     for episode_id, files in episode_payloads.items():
         for name, content in files.items():
             assert (root / "episodes" / episode_id / name).read_bytes() == content
-    assert (published / "benchmark-report.md").is_file()
+    assert (published / "benchmark-report.md").read_text() == "historical default report"
     assert (published / "revision-a" / "benchmark-report.md").is_file()
     assert (published / "config.json").read_bytes() == source_files["config.json"]
     assert (published / "results.json").read_bytes() == source_files["results.json"]
@@ -1037,7 +1041,8 @@ def test_report_publication_mirrors_markdown_and_raw_evidence(tmp_path, monkeypa
     for episode_id, files in episode_payloads.items():
         for name, content in files.items():
             assert (published / "episodes" / episode_id / name).read_bytes() == content
-    assert (published / "proposed-issue-register-updates.json").is_file()
+    assert (published / "proposed-issue-register-updates.json").read_text() == "historical proposal"
+    assert (published / "revision-a" / "proposed-issue-register-updates.json").is_file()
     analysis._write_reports(root, report_data(), investigation, report_label="revision-b")
     assert json.loads((published / "raw-evidence-manifest.json").read_text())["status"] == "complete"
     assert (published / "episodes" / "raw-run_r01_off_line" / "trace.jsonl").is_file()
@@ -2110,7 +2115,8 @@ def test_persisted_investigations_regenerate_identical_reports(tmp_path, monkeyp
     assert 'V81-05' in trace.read_text()
     assert (root/'abti'/'replay'/'proposed-issue-register-updates.json').exists()
     mirror = tmp_path/'abti'/'sample-run'
-    assert (mirror/'benchmark-report.md').is_file()
+    assert (mirror/'replay'/'benchmark-report.md').is_file()
+    assert not (mirror/'benchmark-report.md').exists()
     assert (mirror/'raw-evidence-manifest.json').is_file()
     assert (mirror/'results.json').is_file()
     manifest = json.loads((mirror/'raw-evidence-manifest.json').read_text())

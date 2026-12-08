@@ -29,16 +29,15 @@ CONSOLIDATION_RESERVE_S = 30
 CATEGORIES = {'DEFECT', 'CAPABILITY_GAP', 'ROADMAP', 'OPTIMIZATION', 'INVESTIGATION'}
 SEVERITIES = {'critical', 'high', 'medium', 'low'}
 CLASSIFICATION_GUIDANCE = (
-    "Classify by observed cause. An implemented capability behaves incorrectly when it violates its contract. "
-    "For a confirmed enabled-capability defect, recommend a correction to the current implementation version. "
-    "For an enabled and implemented capability, use DEFECT when behavior violates its contract or loses "
-    "supported evidence; use OPTIMIZATION for optimization opportunities when it operates correctly but its effectiveness can be improved. "
-    "Use ROADMAP only when the necessary capability is not implemented and explicitly planned for a future "
-    "milestone; use ROADMAP only for genuinely unimplemented capability. CAPABILITY_GAP is not the disposition for a failed enabled implementation when a current "
-    "correction or optimization applies. INVESTIGATION means evidence does not establish the cause. Never "
-    "classify a functional defect in an implemented component as ROADMAP merely because related functionality "
-    "is planned later; do not classify a functional defect as a future-roadmap item. For an enabled and implemented failure, choose current-version DEFECT for a contract "
-    "violation or OPTIMIZATION for correct but ineffective behavior. "
+    "Classify by observed cause. An implemented capability behaves incorrectly when it violates its contract "
+    "or loses supported evidence; for a confirmed enabled-capability defect, recommend a correction to the "
+    "current implementation version. Use OPTIMIZATION for optimization opportunities when an enabled and "
+    "implemented capability operates correctly but remains less effective than it could be. Use ROADMAP only "
+    "when the necessary capability is not implemented and explicitly planned for a future milestone, and only "
+    "for genuinely unimplemented capability. Do not classify a functional defect in an implemented component "
+    "as a future-roadmap item merely because related functionality is planned later. CAPABILITY_GAP is not the "
+    "disposition for a failed enabled implementation when a current correction or optimization applies. "
+    "INVESTIGATION means evidence does not establish the cause. "
     "Rank issues by expected normalized-score improvement first, then evidence strength, frequency, "
     "progression impact, severity and regression risk. Completed investigations must cite exact trace "
     "event or observation IDs and repository-relative source files plus function or line references."
@@ -348,7 +347,10 @@ def validate_investigation(value, versions, current_version=None):
         raise ValueError(f"updated_classification.roadmap_milestone {update['roadmap_milestone']!r} is unresolved or invalid")
     if value['status'] == 'complete':
         evidence = value['confirmed_evidence']
-        if not re.search(r'\b(?:event(?:_id)?|observation(?:_id)?)\s*[:=]\s*[A-Za-z0-9_:-]+', evidence, re.I):
+        labelled_reference = re.search(
+            r'\b(?:event(?:_id)?|observation(?:_id)?)\s*[:=]\s*[A-Za-z0-9_:-]+', evidence, re.I)
+        exact_identifier = re.search(r'\b[0-9a-f]{32}\b', evidence, re.I)
+        if not (labelled_reference or exact_identifier):
             raise ValueError('completed investigation lacks an exact trace event or observation reference')
         source = value['source']
         if not re.search(r'\b(?:harnesses|gca|env|tools)/[A-Za-z0-9_./-]+\.py(?::\d+|::[A-Za-z_][A-Za-z0-9_.]*)', source):

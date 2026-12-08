@@ -18,6 +18,12 @@ def test_classification_guidance_keeps_implemented_defects_in_current_version():
     assert set(staged.ISSUE_SCHEMA["properties"]) == set(staged.ISSUE_SCHEMA["required"])
 
 
+def test_completed_investigation_accepts_exact_trace_id_without_label_prefix():
+    completed = result()
+    completed["confirmed_evidence"] = "Trace event 679bae715d60437598aa2f3ebf0de6c5 confirms the failure."
+    staged.validate_investigation(completed, staged.roadmap_versions(), current_version="V10.2.16")
+
+
 def test_classification_evidence_bounds_verbose_diagnostics_and_trace_payloads():
     from tools.abti.staged import _classification_decision_windows, _compact_functional_classification
 
