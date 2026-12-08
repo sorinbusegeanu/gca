@@ -368,6 +368,7 @@ class HttpChatBackend(Backend):
             backend_capacity=getattr(profile, "backend_context_capacity", None),
             provider_capacity=getattr(profile, "provider_context_capacity", None),
             tokenizer=getattr(profile, "tokenizer", None),
+            image_processor=getattr(profile, "image_processor", None),
             image_token_estimator=getattr(profile, "image_token_estimator", None))
         context_entries, context_estimate, compactions = context_manager.compact_to_fit(
             context_entries,

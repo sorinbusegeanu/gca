@@ -5,6 +5,8 @@ model: Qwen/Qwen3.5-0.8B
 base_url: http://127.0.0.1:30001/v1
 max_tokens: 16
 context_capacity: 8192
+tokenizer: Qwen/Qwen3.5-0.8B
+image_processor: Qwen/Qwen3.5-0.8B
 request_timeout: 2.5
 image_detail: low
 thinking:

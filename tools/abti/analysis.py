@@ -1799,6 +1799,7 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             summary = f"CPU selected {selected.get('key') or selected.get('action') or selected.get('button') or 'behaviour'}"
             details = {"candidate_id": chosen_id, "trial_id": payload.get("trial_id"),
                 "action": selected, "intended_effect": payload.get("expected_effect"),
+                "target": payload.get("target") or (chosen_row.get("target") if chosen_row else None),
                 "selection_rationale": payload.get("selection_rationale") or payload.get("decision_rationale") or
                     _functional_score_rationale(chosen_row),
                 "strongest_alternative": ({"candidate_id": alternative.get("candidate_id"),
@@ -1815,7 +1816,7 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             action = payload.get("action")
             summary = f"Final behaviour source={payload.get('selected_execution_mode') or 'unknown'}"
             details = {key: payload.get(key) for key in ("selected_execution_mode", "action",
-                "candidate_id", "note", "screenshot_ref", "screenshot_available")}
+                "candidate_id", "execution_id", "note", "screenshot_ref", "screenshot_available")}
         elif kind == "spatial.world_state":
             pass
         if kind in {"cpu.action_selection", "tactical.recommendation_selection", "agent.decision"}:
@@ -2086,14 +2087,19 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
         dispatch_rows = [(episode, event, payload) for episode, event, payload in payload_events
             if event.get("event_type") == "input.dispatched"]
         dispatch_rows.sort(key=lambda row: float(row[1].get("elapsed_gameplay_s") or 0))
-        behavior_records = groups["G3"]["behaviour_transitions"]
+        behavior_records = [row for _, row in observed_behaviours
+            if row.get("selected_action") is not None or row.get("final_action") is not None]
 
         def action_signature(action):
             if not isinstance(action, dict):
                 return None
-            keys = ("action", "key", "keys", "button", "buttons", "x", "y", "x1", "y1", "x2", "y2")
-            return tuple((key, json.dumps(action.get(key), sort_keys=True, default=str))
-                for key in keys if key in action)
+            for label, keys in (("keyboard", ("key", "keys")),
+                    ("mouse", ("button", "buttons", "x", "y", "x1", "y1", "x2", "y2"))):
+                values = tuple((key, json.dumps(action.get(key), sort_keys=True, default=str))
+                    for key in keys if key in action)
+                if values:
+                    return label, values
+            return (("action", json.dumps(action.get("action"), sort_keys=True, default=str)),) if action.get("action") else None
 
         for behavior in behavior_records:
             intended = behavior.get("final_action") or behavior.get("selected_action")
@@ -2127,9 +2133,10 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                     action_signature(dispatch_action) == intended_signature)
                 if identifiers and not conflicts and action_matches:
                     behavior["physical_action_event_ids"].append(event.get("event_id"))
-                    behavior["physical_dispatch_ids"] = list(dict.fromkeys([
-                        *behavior.get("physical_dispatch_ids", []),
-                        payload.get("physical_dispatch_id")]))
+                    physical_dispatch_id = payload.get("physical_dispatch_id")
+                    if physical_dispatch_id:
+                        behavior["physical_dispatch_ids"] = list(dict.fromkeys([
+                            *behavior.get("physical_dispatch_ids", []), physical_dispatch_id]))
                     behavior["execution_id"] = behavior.get("execution_id") or dispatch_execution or None
                     correlated = True
             behavior["dispatch_association_status"] = "correlated" if correlated else "unavailable"
@@ -2598,6 +2605,8 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             episode_groups["G2"]["perception_weaknesses"] = perception_weaknesses
             episode_groups["G3"]["behavior_summary"] = [
                 {"intended_effect": row.get("intended_effect"),
+                 "target": row.get("target"),
+                 "observed_outcome": row.get("observed_outcome"),
                  "reason": row.get("selection_rationale"),
                  "appropriateness": row.get("visual_appropriateness"),
                  "changed_fields": row.get("changed_fields"),
@@ -2678,6 +2687,17 @@ def _functional_summary_report(data: dict[str, Any]) -> str:
             lines.append(f"- **{finding['finding_id']} [{finding['group_id']}; {finding['expected_normalized_score_impact']}]:** {finding['recommended_action']} Evidence: {refs}.")
     else:
         lines.append("No functional weakness was supported by the available trace evidence.")
+    confirmed = [issue for issue in functional.get("prioritized_issues", [])
+        if issue.get("investigation_status") == "complete" and issue.get("confirmed_evidence")
+        and issue.get("root_cause") and issue.get("correction")]
+    lines.extend(["", "### Confirmed root causes and recommended corrections", ""])
+    if confirmed:
+        for issue in confirmed[:6]:
+            refs = ", ".join(issue.get("related_finding_ids", []) or [])
+            lines.append(f"- **{issue.get('issue_id')} [{', '.join(issue.get('functional_groups') or []) or 'G1–G6'}]**"
+                f"{f' ({refs})' if refs else ''}: {issue['root_cause']} Correction: {issue['correction']}")
+    else:
+        lines.append("No completed root-cause investigation is available for this report; unresolved findings remain hypotheses.")
     return "\n".join(lines) + "\n"
 
 
@@ -2711,7 +2731,11 @@ def _functional_group_compact(group_id: str, group: dict[str, Any]) -> str:
         effect = str(row.get("intended_effect") or "effect not recorded")[:70]
         reason = str(row.get("reason") or row.get("selection_rationale") or "reason not recorded")[:65]
         visual = row.get("appropriateness") or row.get("visual_appropriateness") or "unclear"
-        return f"selected {effect} because {reason}; visual assessment {visual}; {len(behaviours)} behaviour transitions"
+        target = row.get("target")
+        target_text = f" targeting {target}" if target else " with target unavailable"
+        outcome = row.get("observed_outcome")
+        outcome_text = f"; observed outcome {outcome}" if outcome else "; observed outcome unavailable"
+        return f"selected {effect}{target_text} because {reason}; visual assessment {visual}{outcome_text}; {len(behaviours)} behaviour transitions"
     if group_id == "G4":
         problems = group.get("interruption_summary") or group.get("execution_problems") or []
         gaps = group.get("gameplay_interruptions") or group.get("inter_dispatch_gaps_over_1s") or []
@@ -3447,7 +3471,29 @@ def _summary_report(data: dict[str, Any]) -> str:
 
 def _improvements_report(investigation: dict[str, Any]) -> str:
     """Render the structured issues so their evidence and tests survive summarization."""
-    issues = investigation.get("issues") or []
+    issues = [dict(issue) for issue in (investigation.get("issues") or [])]
+    consolidated: dict[str, dict[str, Any]] = {}
+    for issue in issues:
+        key = str(issue.get("root_cause_key") or f"issue:{issue.get('issue_id')}")
+        current = consolidated.get(key)
+        if current is None:
+            issue["consolidated_issue_ids"] = [issue.get("issue_id")]
+            consolidated[key] = issue
+            continue
+        current["consolidated_issue_ids"] = list(dict.fromkeys([
+            *current.get("consolidated_issue_ids", []), issue.get("issue_id")]))
+        for field in ("functional_groups", "related_finding_ids", "functions"):
+            current[field] = list(dict.fromkeys([*(current.get(field) or []), *(issue.get(field) or [])]))
+        for field in ("evidence", "source", "correction", "test", "acceptance"):
+            values = list(dict.fromkeys(value for value in
+                [current.get(field), issue.get(field)] if isinstance(value, str) and value.strip()))
+            current[field] = "\n\n".join(values)
+        impact_order = {"high_potential": 0, "medium_potential": 1,
+            "low_potential": 2, "unknown": 3}
+        if impact_order.get(issue.get("expected_normalized_score_impact"), 3) < impact_order.get(
+                current.get("expected_normalized_score_impact"), 3):
+            current["expected_normalized_score_impact"] = issue["expected_normalized_score_impact"]
+    issues = list(consolidated.values())
     overview = (investigation.get("improvements") or "").strip()
     if not issues:
         return (overview or "# Improvements\n\nNo actionable proposals were recorded. See `trace-analysis.md`.") + "\n"
@@ -3489,6 +3535,8 @@ def _improvements_report(investigation: dict[str, Any]) -> str:
         for issue in group:
             lines.extend([f"### {issue['issue_id']} — {issue.get('title') or 'Finding'}", ""])
             for label, key in (
+                ("Consolidated issue IDs", "consolidated_issue_ids"),
+                ("Related functional findings", "related_finding_ids"),
                 ("Category", "category"), ("Severity", "severity"), ("Functional areas", "functions"),
                 ("Functional groups", "functional_groups"),
                 ("Expected normalized-score impact (qualitative)", "expected_normalized_score_impact"),

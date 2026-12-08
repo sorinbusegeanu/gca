@@ -167,7 +167,8 @@ def _tactical_selection_event(*, request_id: str | None, candidate_id: str,
 def _context_size_metrics(entries: tuple[ContextEntry, ...] | list[ContextEntry],
                           system_prompt: str, response_schema: Mapping[str, Any], *,
                           model: str = "unknown", context_capacity: int | None = None,
-                          completion_tokens: int = 0, tokenizer: Any | None = None
+                          completion_tokens: int = 0, tokenizer: Any | None = None,
+                          image_processor: Any | None = None
                           ) -> dict[str, Any]:
     """Measure context in tokens, retaining byte counts only as diagnostics."""
     component_bytes: dict[str, int] = {}
@@ -202,7 +203,7 @@ def _context_size_metrics(entries: tuple[ContextEntry, ...] | list[ContextEntry]
     content.append({"type": "text", "text": "Current game screen:"})
     content.append({"type": "image_url", "image_url": {"url": "current"}})
     manager = ContextManager(model=model, context_capacity=context_capacity,
-                             tokenizer=tokenizer)
+                             tokenizer=tokenizer, image_processor=image_processor)
     estimate = manager.estimate({"messages": [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": content}],
@@ -10197,7 +10198,8 @@ class HybridHarness:
             model=getattr(context_profile, "model", "unknown"),
             context_capacity=getattr(context_profile, "context_capacity", None),
             completion_tokens=getattr(context_profile, "max_tokens", 0),
-            tokenizer=getattr(context_profile, "tokenizer", None))
+            tokenizer=getattr(context_profile, "tokenizer", None),
+            image_processor=getattr(context_profile, "image_processor", None))
         source_pointer_normalized = None
         held_state = getattr(observation, "held_state", None) or {}
         pointer = held_state.get("pointer") if isinstance(held_state, dict) else None

@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 import json
 import math
 import re
+from functools import lru_cache
 from typing import Any, Callable, Iterable
 
 from .types import ContextEntry
@@ -83,23 +84,49 @@ def _fallback_tokens(text: str) -> int:
     return math.ceil(len(text) / 3) if text else 0
 
 
+@lru_cache(maxsize=8)
+def _load_local_tokenizer(name: str) -> Any | None:
+    try:
+        from transformers import AutoTokenizer
+        return AutoTokenizer.from_pretrained(name, local_files_only=True)
+    except Exception:
+        return None
+
+
+@lru_cache(maxsize=8)
+def _load_local_processor(name: str) -> Any | None:
+    try:
+        from transformers import AutoProcessor
+        return AutoProcessor.from_pretrained(name, local_files_only=True)
+    except Exception:
+        return None
+
+
 class ContextManager:
     """Resolve a safe context limit, estimate complete requests and compact history."""
 
     _ESSENTIAL_FIELDS = frozenset({
         "current", "current_objective", "objective", "current_state", "game_state",
         "actionable_guidance", "previous_strategic_guidance", "learned_mechanics",
-        "mechanics", "response_contract", "notes", "review",
+        "mechanics", "response_contract", "notes", "review", "current_screenshot",
+        "public_instructions", "allowed_controls", "cpu_candidates", "cpu_action_candidates",
+        "runtime_constraints", "held_state", "program_left", "last_action", "action_outcome",
+        "timing", "provisional_objective", "previous_objective_model", "active_strategic_state",
+        "execution_behaviors", "learned_gameplay_knowledge", "previous_coaching",
+        "spatial_world_model", "objective_indicator_context", "visual_entity_context",
+        "objective_reward_context", "tactical_memory", "focused_request_context",
+        "objective_retry_feedback",
     })
     _LOW_RELEVANCE_FIELDS = frozenset({
         "recent_execution_effect", "execution_effect", "feedback", "old_knowledge",
-        "knowledge_fact", "strategy_reflection",
+        "recent_effects", "temporal_memory",
     })
 
     def __init__(self, *, model: str, context_capacity: int | None = None,
                  backend_capacity: int | None = None, provider_capacity: int | None = None,
                  fallback_capacity: int = 8192,
                  tokenizer: Callable[[str], int] | Any | None = None,
+                 image_processor: Any | str | None = None,
                  image_token_estimator: Callable[[dict[str, Any], str], int] | None = None):
         self.model = str(model)
         capacities = [("catalogue", _positive_int(context_capacity)),
@@ -110,7 +137,10 @@ class ContextManager:
             self.capacity_source, self.capacity = min(known, key=lambda row: row[1])
         else:
             self.capacity_source, self.capacity = "fallback", max(1, int(fallback_capacity))
-        self.tokenizer = tokenizer
+        self.tokenizer = (_load_local_tokenizer(tokenizer)
+            if isinstance(tokenizer, str) and tokenizer else tokenizer)
+        self.image_processor = (_load_local_processor(image_processor)
+            if isinstance(image_processor, str) and image_processor else image_processor)
         self.image_token_estimator = image_token_estimator
 
     def _tokens(self, text: str) -> int:
@@ -131,6 +161,35 @@ class ContextManager:
         if self.image_token_estimator:
             try:
                 return max(0, int(self.image_token_estimator(image, self.model)))
+            except Exception:
+                pass
+        if self.image_processor is not None:
+            try:
+                import base64
+                from io import BytesIO
+                from PIL import Image
+                image_url = image.get("image_url")
+                url = (image_url.get("url") if isinstance(image_url, dict) else
+                       image.get("url"))
+                if isinstance(url, str) and url.startswith("data:") and "," in url:
+                    raw = base64.b64decode(url.split(",", 1)[1])
+                    with Image.open(BytesIO(raw)) as source:
+                        pixels = source.convert("RGB")
+                    processed = self.image_processor(images=pixels, return_tensors="pt")
+                    grid = processed.get("image_grid_thw") if hasattr(processed, "get") else None
+                    if grid is not None:
+                        try:
+                            values = grid.tolist()
+                            merge = int(getattr(getattr(self.image_processor, "image_processor", None),
+                                                "merge_size", 1) or 1)
+                            return max(1, sum(int(t) * int(h) * int(w)
+                                              for t, h, w in values) // (merge * merge))
+                        except Exception:
+                            pass
+                    pixel_values = processed.get("pixel_values") if hasattr(processed, "get") else None
+                    shape = getattr(pixel_values, "shape", ())
+                    if len(shape) >= 3:
+                        return max(1, int(shape[-2]) * int(shape[-1]) // 196)
             except Exception:
                 pass
         detail = "auto"
@@ -186,12 +245,26 @@ class ContextManager:
             unique_reversed: list[ContextEntry] = []
             for entry in reversed(rows):
                 marker = (entry.field or "", entry.text or entry.image_path or "")
-                if entry.type == "text" and entry.text and marker in seen:
+                if marker[1] and marker in seen:
                     continue
-                if entry.type == "text" and entry.text:
+                if marker[1]:
                     seen.add(marker)
                 unique_reversed.append(entry)
             rows = list(reversed(unique_reversed))
+            history_fields = {"step", "screen", "note", "feedback", "action"}
+            blocks: list[list[ContextEntry]] = []
+            outside: list[ContextEntry] = []
+            current_block: list[ContextEntry] | None = None
+            for entry in rows:
+                if entry.field == "step":
+                    current_block = []
+                    blocks.append(current_block)
+                if current_block is not None and entry.field in history_fields:
+                    current_block.append(entry)
+                elif entry.field not in history_fields:
+                    outside.append(entry)
+            if len(blocks) > 3:
+                rows = [entry for block in blocks[-3:] for entry in block] + outside
         if stage >= 2:
             rows = [entry for entry in rows if not (
                 entry.type == "image" and (entry.field or "").lower() not in cls._ESSENTIAL_FIELDS

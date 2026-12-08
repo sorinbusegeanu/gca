@@ -769,8 +769,11 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=720,
                       'roadmap_and_functional_map_and_issue_register': classifier_docs}, ensure_ascii=False))
             stage['context_bytes'] = len(prompt.encode('utf-8'))
             try:
+                classification_timeout = max(1.0, min(float(timeout_s),
+                    total_budget_s - (time.monotonic() - started) -
+                    CONSOLIDATION_RESERVE_S - issue_timeout_s))
                 classification = codex_call(prompt, CLASSIFICATION_SCHEMA, model, reasoning,
-                    output/'calls'/'classification', min(timeout_s, total_budget_s))
+                    output/'calls'/'classification', classification_timeout)
                 classification = validate_and_consolidate_classification(classification, versions, current_version)
             except ValueError as validation_error:
                 # Roadmap/schema validation is deterministic. Give the model
@@ -781,8 +784,11 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=720,
                 retry_prompt = (prompt + '\nThe previous structured result was rejected by deterministic validation: '
                     + str(validation_error) + '\nCorrect only the invalid classification fields and return the complete '
                     'classification again. Use a valid roadmap milestone; DEFECT target_version may be the exact current benchmark version above, otherwise use a valid roadmap target or Unresolved.')
+                classification_timeout = max(1.0, min(float(timeout_s),
+                    total_budget_s - (time.monotonic() - started) -
+                    CONSOLIDATION_RESERVE_S - issue_timeout_s))
                 classification = codex_call(retry_prompt, CLASSIFICATION_SCHEMA, model, reasoning,
-                    output/'calls'/'classification-retry-2', min(timeout_s, total_budget_s))
+                    output/'calls'/'classification-retry-2', classification_timeout)
                 classification = validate_and_consolidate_classification(classification, versions, current_version)
             # Keep prior findings as provenance instead of silently replacing
             # evidence when a classifier refines an existing issue.
@@ -1001,6 +1007,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=720,
         'classification_freshness': classification_freshness,
         'classification_failure': classification_failure,
         'classification_duration_s': manifest['stages'].get('classification', {}).get('duration_s', 0),
+        'issue_timeout_s': issue_timeout_s,
         'investigation_duration_s': round(investigation_seconds, 3),
         'cumulative_investigation_duration_s': round(cumulative_investigation_seconds, 3),
         'new_investigation_calls': new_investigation_calls,
