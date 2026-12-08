@@ -1,0 +1,94 @@
+{
+  "benchmark": "20261208_1323",
+  "issues": [
+    {
+      "issue_id": "V889-03",
+      "title": "Objective progress measurements produce no attributed rewards or learning updates",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "Blarglike; prior register scope: all four games",
+      "evidence": "This run emitted 3,205 objective-reward events but zero attributed rewards and zero CPU learning updates (G5; V82-05–07). The finding `blarglike:objective_reward_unattributed` records 3,205 affected events; representative event IDs include `df115bc7eeb04b95b6755716076aa515` and `5385f85370a843e39339eceb11d031a4`. This confirms the live attribution gap after the prior V8.8.9 correction; it does not establish that a specific action caused any reward.",
+      "source": "harnesses/hybrid.py: objective reward production and attribution path (exact line not present in supplied evidence); harnesses/cpu/adaptive_explorer.py:1056 (`apply_objective_reward`).",
+      "root_cause": "Objective reward measurements are generated, but the runtime trace shows none linked to candidate, trial, or physical execution evidence, so the enabled learning path cannot apply them. The supplied evidence does not isolate the missing link’s precise producer or consumer.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V10.2.24",
+      "investigation_priority": "high",
+      "investigation_question": "Which runtime link between objective measurement, action trial, and confirmed physical execution is absent, and where does it first become unavailable?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "This run emitted 3,205 objective-reward events but zero attributed rewards and zero CPU learning updates (G5; V82-05–07). The finding `blarglike:objective_reward_unattributed` records 3,205 affected events; representative event IDs include `df115bc7eeb04b95b6755716076aa515` and `5385f85370a843e39339eceb11d031a4`. This confirms the live attribution gap after the prior V8.8.9 correction; it does not establish that a specific action caused any reward.",
+      "classification_source": "harnesses/hybrid.py: objective reward production and attribution path (exact line not present in supplied evidence); harnesses/cpu/adaptive_explorer.py:1056 (`apply_objective_reward`).",
+      "classification_root_cause": "Objective reward measurements are generated, but the runtime trace shows none linked to candidate, trial, or physical execution evidence, so the enabled learning path cannot apply them. The supplied evidence does not isolate the missing link’s precise producer or consumer.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Validated objective and actionable guidance initialize late",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "Objective initialization event `bb517e28e7a644ec80cc96ae0bb25d6e` records a 20.239-second delay to validated objective and 20.245 seconds to actionable guidance; E-05 marks initialization late against 15-second objective and 20-second guidance targets. The run still committed a valid objective, so the evidence supports slow effectiveness rather than contract failure.",
+      "source": "harnesses/hybrid.py: objective request scheduling and commit path (exact line reference not present in supplied evidence).",
+      "root_cause": "The enabled strategic path obtains validated objective and guidance after the intended startup targets, limiting time available for objective-directed play.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which competing strategic request classes or inference scheduling delays account for the initialization time in this run?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Objective initialization event `bb517e28e7a644ec80cc96ae0bb25d6e` records a 20.239-second delay to validated objective and 20.245 seconds to actionable guidance; E-05 marks initialization late against 15-second objective and 20-second guidance targets. The run still committed a valid objective, so the evidence supports slow effectiveness rather than contract failure.",
+      "classification_source": "harnesses/hybrid.py: objective request scheduling and commit path (exact line reference not present in supplied evidence).",
+      "classification_root_cause": "The enabled strategic path obtains validated objective and guidance after the intended startup targets, limiting time available for objective-directed play.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "Unresolved",
+      "title": "Macro proposals are repeatedly rejected before execution",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Blarglike",
+      "evidence": "The final metrics snapshot reports four generated macros, zero accepted, zero completed, and four rejected. Rejection reasons include expiration, invalid scene or episode, and failed applicability conditions. Four typed compilations succeeded, so the trace does not establish a compiler defect. Snapshot persistence is marked in progress and does not confirm final flush.; R-05 reports two decision timeouts, with event IDs `9fb1fdb3dc6146efb82d4acfbf84d9c2` at 249.2 seconds and `079f00819cf348feb11d7946ccd27d25` at 283.4 seconds. No execution errors occurred. R-06 separately records a failed request after episode time, which does not establish an in-episode cause.",
+      "source": "harnesses/hybrid.py: macro validation, applicability, and acceptance path (exact line reference not present in supplied evidence).",
+      "root_cause": "Unresolved: several rejection reasons are reported, but the supplied evidence does not determine whether proposal freshness, scene changes, or applicability conditions are the dominant cause.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For each rejected proposal, which condition failed first, and could the proposal have remained applicable at execution time?",
+      "functions": [
+        "F6",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.4"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The final metrics snapshot reports four generated macros, zero accepted, zero completed, and four rejected. Rejection reasons include expiration, invalid scene or episode, and failed applicability conditions. Four typed compilations succeeded, so the trace does not establish a compiler defect. Snapshot persistence is marked in progress and does not confirm final flush.; R-05 reports two decision timeouts, with event IDs `9fb1fdb3dc6146efb82d4acfbf84d9c2` at 249.2 seconds and `079f00819cf348feb11d7946ccd27d25` at 283.4 seconds. No execution errors occurred. R-06 separately records a failed request after episode time, which does not establish an in-episode cause.",
+      "classification_source": "harnesses/hybrid.py: macro validation, applicability, and acceptance path (exact line reference not present in supplied evidence).",
+      "classification_root_cause": "Unresolved: several rejection reasons are reported, but the supplied evidence does not determine whether proposal freshness, scene changes, or applicability conditions are the dominant cause.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

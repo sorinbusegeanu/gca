@@ -12,11 +12,11 @@ def _notebook():
     return json.loads(NOTEBOOK.read_text(encoding="utf-8"))
 
 
-def test_gemma_notebook_preserves_submission_inputs_and_pins_gemma_instance():
+def test_gemma_notebook_preserves_submission_inputs_and_pins_both_model_instances():
     notebook = _notebook()
     sources = notebook["metadata"]["kaggle"]["dataSources"]
     assert {source["sourceId"] for source in sources
-            if source["sourceType"] == "modelInstanceVersion"} == {897258}
+            if source["sourceType"] == "modelInstanceVersion"} == {897258, 772127}
     assert any(source["sourceType"] == "competition" and source["sourceId"] == 165501
                for source in sources)
     assert any(source["sourceType"] == "datasetVersion" and source["sourceId"] == 20607874
@@ -89,6 +89,38 @@ def test_gemma_notebook_has_offline_gca_and_submission_smoke_checks():
     assert "specialist" not in code
 
 
+def test_gemma_stays_strategic_and_qwen_08b_is_the_only_tactical_model():
+    notebook = _notebook()
+    cells = ["".join(cell.get("source", [])) for cell in notebook["cells"]]
+    source_bundle = cells[5]
+    tactical = cells[11]
+    serving = cells[9]
+    smoke = cells[13]
+
+    assert "EXPECTED_GCA_SOURCE_REVISION = '3b92a91479df26700916b6002a52ca20a9406653'" in source_bundle
+    assert "'model': GCA_MODEL_ALIAS" in cells[9]
+    assert "'model': QWEN_MODEL_ALIAS" in tactical
+    assert "'endpoint': QWEN_TACTICAL_ENDPOINT" in tactical
+    assert "GCA_SHARED_ENDPOINT" in tactical
+    assert "AutoModelForMultimodalLM.from_pretrained" in cells[7]
+    assert "QWEN_MODEL.generate" in serving
+    assert "enable_thinking=False" in serving
+    assert "tactical_client.health_check()" in smoke
+    assert "Qwen3.5-0.8B tactical parser" in smoke
+
+
+def test_gemma_kaggle_kernel_metadata_keeps_prior_sources_and_adds_pinned_qwen_version():
+    import json
+    from pathlib import Path
+
+    metadata = json.loads((ROOT / ".cache/kaggle-kernel/gca-v9-submission-gemma4/kernel-metadata.json")
+        .read_text(encoding="utf-8"))
+    assert metadata["id"] == "zodrak/gca-v9-gga-submission-gemma4"
+    assert "google/gemma-4/other/gemma-4-31b-it-qat-w4a16-ct/2" in metadata["model_sources"]
+    assert "barnobarno/qwen3.5-0.8b/transformers/unsloth/1" in metadata["model_sources"]
+    assert metadata["dataset_sources"] == ["zodrak/gca-v9-offline-source-bundle"]
+
+
 
 def test_gemma_notebook_has_valid_code_cell_schema():
     notebook = _notebook()
@@ -150,16 +182,16 @@ def test_gemma_imports_model_and_numeric_stack_before_reading_weights():
     notebook = _notebook()
     code_cells = ["".join(cell.get("source", [])) for cell in notebook["cells"]
                   if cell["cell_type"] == "code"]
-    bundle = code_cells[2]
     load = next(cell for cell in code_cells if "os.open(GEMMA_MODEL_FILE" in cell)
-    for required_import in (
+    setup = code_cells[2] + "\n" + load
+    for required in (
         "import numpy as np", "import scipy", "import torch",
         "import loguru",
-        "from transformers import AutoConfig, AutoModelForImageTextToText, AutoProcessor",
+        "AutoModelForImageTextToText, AutoModelForMultimodalLM, AutoProcessor",
         "from compressed_tensors.offload import remove_dispatch",
     ):
-        assert required_import in bundle
-    assert code_cells.index(bundle) < code_cells.index(load)
+        assert required in setup
+    assert code_cells.index(code_cells[2]) < code_cells.index(load)
 
 
 def test_submission_smoke_initializes_only_the_gca_hybrid_agent():

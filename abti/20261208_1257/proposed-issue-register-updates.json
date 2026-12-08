@@ -1,0 +1,228 @@
+{
+  "benchmark": "20261208_1257",
+  "issues": [
+    {
+      "issue_id": "V887-04",
+      "title": "Objective and actionable guidance initialize late",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "E-05 reports the first validated objective at 19.0879 s and actionable guidance at 19.0893 s, beyond the 15 s objective target. Event 65c51c4a1acf48a093833150c07f3a6b records the late initialization; the first decision observation is gga-1:blarglike:8. Most measured delay is inference (18.9621 s).",
+      "source": "Inspected the cited episode trace around sequences 1–19, the objective request lifecycle and initialization event, the first screenshot, and objective scheduling/prompt/response-processing code in `harnesses/hybrid.py` (including objective prompt setup near line 539, strategic scheduler around line 5731, and response processing around lines 10817–11053). Inspected roadmap V12 acceptance. No gameplay was run and no files were changed.",
+      "root_cause": "The evidenced bottleneck is strategic-model inference latency, not request scheduling or response validation. The available trace shows one slow objective inference and does not establish that competing requests caused it. A current provisional objective was available immediately, but it was low-confidence and did not supply validated objective structure or actionable guidance.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which scheduling or inference changes can reduce time to validated objective and actionable guidance without starving other necessary requests?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-05 reports the first validated objective at 19.0879 s and actionable guidance at 19.0893 s, beyond the 15 s objective target. Event 65c51c4a1acf48a093833150c07f3a6b records the late initialization; the first decision observation is gga-1:blarglike:8. Most measured delay is inference (18.9621 s).",
+      "classification_source": "Supplied ABTI E-05 evidence; existing issue V887-04 in docs/abti-issues.md. No implementation source/function reference was supplied.",
+      "classification_root_cause": "The objective request was scheduled promptly, but its inference took 18.9621 s; the evidence does not establish a scheduling defect. Prioritize objective work and reduce its latency or prevent competing work from delaying actionable guidance.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "For request `992305d9fc1d403c8096bdbb4f8865f6`, the scheduler saw an eligible request at 0.4 s (`21087e38993b4bafa671e040027bfcd8`); it was routed from observation `gga-1:blarglike:8` after 0.00143 s eligible wait and 0.00027 s preparation (`1796252748304da3bd5bd8dcd1994737`). The objective prompt was therefore not delayed by scheduling. The recorded inference stage took 18.962061 s, while validation took 0.000632 s and commit 0.111209 s. The initial screenshot, `episodes/20261208_1257_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg`, visibly shows the title screen and “Press Any Key to Begin”; public instructions already state the objective and controls. The runtime made a decision at that observation in 0.014 s while inference continued asynchronously. The validated response was associated with the late initialization event `65c51c4a1acf48a093833150c07f3a6b`, which references the same first observation.",
+      "confidence": "High that inference dominated this episode’s initialization delay; low that any particular scheduling change will reduce inference time. One episode cannot establish a general latency distribution or prove that concurrent work did or did not affect inference.",
+      "correction": "Keep CPU control asynchronous and add a bounded fast path for initial objective/guidance: first validate a compact provisional objective from public instructions (with explicit provenance and confidence), then refine it asynchronously with the first informative screenshot. For the model-backed path, reduce objective prompt/output budget or route this small structured task to a lower-latency configured inference profile, with a hard deadline and usable provisional fallback. Give initialization priority over optional strategic requests, but preserve fairness with bounded priority/aging or separate capacity so other required request classes cannot starve. The trace does not justify cancelling or globally demoting tactical/lifecycle work as the fix.",
+      "test": "Acceptance measurement should record, per episode, objective eligibility-to-inference-start, inference duration, validation/commit duration, first validated objective time, first actionable guidance time, request type and queue wait for competing required work, plus timeout/fallback counts. On repeated matched blarglike runs, meet the existing E-05 limits: request within 2 s, validated objective within 15 s, actionable guidance within 20 s of the first informative observation; demonstrate that required tactical/lifecycle requests still complete within their configured deadlines. Compare latency distributions and missed/late required requests against the current profile. Do not claim gameplay score improvement until benchmarked.",
+      "acceptance": "Existing E-05 timing targets remain the measurable acceptance: objective request ≤2 s, validated objective ≤15 s, actionable guidance ≤20 s from first informative observation. Also show no increase in missed or deadline-late required requests under mixed request load. The supplied episode missed the validated-objective target but met the guidance target; a corrective implementation and benchmark have not been performed.",
+      "updated_classification": {
+        "category": "OPTIMIZATION",
+        "severity": "medium",
+        "functions": [
+          "F1",
+          "F5"
+        ],
+        "roadmap_milestone": "V12",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace demonstrates an episode-level inference bottleneck and immediate scheduling, but does not demonstrate a scheduler defect, competition-induced delay, or a causal score effect. V12 is the authoritative roadmap milestone for adaptive reasoning budgets and strategic-intervention optimization. This is a proposed classification only; the persistent register was not changed."
+      },
+      "uncertainties": "Previously established: The supplied evidence provides stage timings for one objective request, but no model service queue telemetry, controlled comparison of inference profiles, or paired run isolating contention. The late initialization is demonstrated; its relationship to downstream gameplay outcomes is unresolved. The supplied decision windows concern later tactical recommendations, not the strategic objective request, and therefore do not establish that either caused the initialization delay.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V10-01",
+      "title": "Player identity remains unconfirmed by spatial model",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "S-02 reports 297 spatial updates and zero confirmed identity observations; the identity record has no track, position, or position event and cites insufficient input-motion evidence. Events 97bd62546f5e4738ad743e15808e7789, b221ea4af56045a5963e0b700abb476f, 0b01a1ff582e41b2bbfe4ddb3e534a71, and 50cf6e5091ff46f3aabb035887a0104c are among the supplied identity evidence. Accuracy requires annotated fixtures, which were unavailable.",
+      "source": "Read-only inspection of data/experiments/V10.2.22/20261208_1257/episodes/20261208_1257_r01_01_blarglike_blarglike/trace.jsonl and screenshots frame-000000520.jpg, frame-000000524.jpg, frame-000000536.jpg, and frame-000000540.jpg. Inspected identity correlation, confidence selection, and provenance logic in harnesses/cpu/spatial.py, plus V10 scope in docs/roadmap.md. No gameplay was run and no files were changed.",
+      "root_cause": "The episode confirms an identity-estimation coverage gap, but does not establish a defect. At least one update formed a provisional input-correlated player track, but its confidence did not meet the confirmation threshold; the later update could not retain that identity. The cited early inputs occurred during title/uncertain lifecycle states, and the inspected later screenshots show terminal success rather than an active scene suitable for further player-motion confirmation. The evidence does not establish that identity should have been confirmed in this episode.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Does identity estimation fail on supported visual/input evidence, or is the absence of confirmation appropriate for this episode?",
+      "functions": [
+        "F2",
+        "F3"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "S-02 reports 297 spatial updates and zero confirmed identity observations; the identity record has no track, position, or position event and cites insufficient input-motion evidence. Events 97bd62546f5e4738ad743e15808e7789, b221ea4af56045a5963e0b700abb476f, 0b01a1ff582e41b2bbfe4ddb3e534a71, and 50cf6e5091ff46f3aabb035887a0104c are among the supplied identity evidence. Accuracy requires annotated fixtures, which were unavailable.",
+      "classification_source": "Supplied ABTI S-02 and G2 evidence; docs/roadmap.md identifies V10 as spatial understanding and world modelling. No implementation source/function reference was supplied.",
+      "classification_root_cause": "Unresolved: the trace does not show whether visual tracking failed, player identity could not be inferred from available motion, or the confidence threshold was appropriately conservative. No annotated fixtures establish a contract violation.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In the supplied V10.2.22 trace, the four cited dispatches are confirmed ArrowUp, ArrowDown, ArrowDown, and ArrowLeft inputs at observations gga-1:blarglike:8, :32, :36, and :40. The spatial updates use input-to-motion correlation and report insufficient evidence when they cannot distinguish a controlled entity. At observation :516, event 358fa4bf records a provisional player track with confidence 0.3908, below the 0.6 identity threshold; at :532, event 14be9250 reports no player track and insufficient input-motion evidence. The supplied terminal-window screenshots show a mission-success overlay and the same static scene across each pre/post pair. I inspected the two exact pairs for observations :520/:524 and :536/:540.",
+      "confidence": "Medium that non-confirmation was appropriate for the inspected terminal windows; low on whether identity estimation fails on supported active-game visual/input evidence. The requested distinction cannot be resolved from these artifacts alone.",
+      "correction": "Do not lower the 0.6 confidence threshold based on this episode. To resolve the gap, assess the identity estimator against annotated active-game observations containing known player positions and confirmed input intervals; retain candidate-track correlation and confidence evidence so failures can be distinguished from appropriate abstention. Change the estimator only if those fixtures show missed or misassigned identities.",
+      "test": "Use annotated active-game fixtures with player ground truth and confirmed dispatch intervals. Measure identity precision and recall, confirmation rate when evidence is sufficient, and false-confirmation rate when evidence is ambiguous. Require precision and recall of at least 0.90 on the supported fixture set, with no confirmed identity on ambiguous/no-motion controls; verify track freshness and confidence remain consistent with the 0.6 runtime confirmation gate.",
+      "acceptance": "Close the investigation when annotated fixtures establish whether the current behavior meets the identity contract. If a defect is reproduced, a correction must meet the fixture thresholds above and emit trace evidence linking the confirmed track, position, source observations, and input-motion evidence. Benchmark effectiveness remains unvalidated until an approved benchmark exercises the corrected behavior.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F2",
+          "F3"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "Identity estimation is within the authoritative V10 spatial-understanding scope, but the supplied episode does not prove a contract violation or justify a corrective patch. Retain as an investigation pending annotated active-game evidence."
+      },
+      "uncertainties": "Previously established: The supplied component_decision_windows concern tactical recommendations and do not directly test identity estimation. Their screenshot pairs support judgments about those recommendations only. No annotated identity fixtures or source-ground-truth labels were supplied, so whether the model misses a visually/input-identifiable player remains unresolved.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V10-02",
+      "title": "Tactical recommendations arrive late and rarely complete",
+      "category": "OPTIMIZATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "T-04 records 31 submitted tactical requests and 4 successful requests; successful capture-to-arbitration latency has mean 1.5098 s and p95 1.6486 s. Event 273798c154694da38a1d4ba502ff72af records an inference failure. T-05 reports 4 recommendations, 2 selected and dispatched, no changed CPU decisions, and no attributed outcomes.",
+      "source": "Read-only inspection of data/experiments/V10.2.22/20261208_1257/episodes/20261208_1257_r01_01_blarglike_blarglike/trace.jsonl and its paired screenshots. Relevant implementation: harnesses/tactical.py:630-655 (truncation retry), :963-984 (latest-frame replacement), :1165-1189 (recommendation creation); harnesses/hybrid.py:3863-3909 and :5571-5609 (recommendation arbitration and selection evidence). Authoritative roadmap label: V8.7, docs/roadmap.md.",
+      "root_cause": "Among submitted requests, repeated response truncation after the single compact retry accounts for most failures (26/27); the trace does not establish why the model responses were truncated. The latest-frame queue also supersedes older pending observations, but these skips are not the main cause among submitted requests. Completed recommendations were slow and did not change CPU choices in this episode. The inspected screenshots show a terminal success overlay, making the “begin game” ArrowDown recommendation inappropriate at those decision windows; neither recommendation was shown to have caused an executed action or an outcome.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which stage accounts for most unsuccessful tactical requests, and do fresher recommendations change appropriate CPU selections?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "expected_normalized_score_impact": "medium_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "T-04 records 31 submitted tactical requests and 4 successful requests; successful capture-to-arbitration latency has mean 1.5098 s and p95 1.6486 s. Event 273798c154694da38a1d4ba502ff72af records an inference failure. T-05 reports 4 recommendations, 2 selected and dispatched, no changed CPU decisions, and no attributed outcomes.",
+      "classification_source": "Supplied ABTI T-04, T-05 and R-06 evidence; docs/roadmap.md describes V8.7 tactical VLM and arbitration. No implementation source/function reference was supplied.",
+      "classification_root_cause": "No explicit contract failure is established. The enabled tactical path produces some recommendations, but low request success and latency limit opportunities for influence; the evidence does not isolate whether throughput, timeouts, request eligibility, or arbitration is the main limitation.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In the supplied run trace, 31 tactical requests were submitted: 4 completed and 27 failed. Of the failures, 26 report “tactical response remained truncated after compact recovery” and one reports a read timeout. The 211 superseded-frame skips are queued observations, separate from those 31 submitted requests. The four completed responses had inference latency about 1.26–1.28 s; T-04 reports capture-to-arbitration p95 of 1.6486 s. T-05 records zero changed CPU decisions and zero attributed outcomes. I inspected the two supplied action image pairs: both show “MISSION SUCCESS” and Battery 0/50. I also inspected the tactical retry, worker queue, recommendation validity and arbitration code.",
+      "confidence": "High for the failure-stage counts and visible terminal state; moderate for identifying response truncation as the dominant submitted-request failure stage; low for why truncation occurs and for any gameplay effect.",
+      "correction": "For a corrective V8.7 follow-up, make tactical output reliably bounded: use a concise candidate-alias response contract with a bounded completion budget, and treat a second truncated response as a terminal request failure with explicit finish-reason telemetry rather than repeating the same recovery pattern. Preserve latest-frame replacement and CPU fallback. Keep recommendations advisory and reject or abstain when current visual evidence indicates a terminal screen; do not claim causal benefit without a controlled comparison.",
+      "test": "No tests or gameplay were run, per the read-only investigation request. Existing trace evidence shows truncation is raised after a second length-limited response in harnesses/tactical.py:650-655. A future focused validation should exercise first-response truncation, retry success, repeated truncation, timeout, and terminal-screen recommendation rejection with mocked responses and screenshots.",
+      "acceptance": "In a matched tactical-enabled run, at least 90% of submitted requests should complete with a valid response, truncated-after-recovery failures should be at most 5%, and capture-to-arbitration p95 should be below 1.0 s. Report selections, dispatches, changed CPU decisions, and attributed outcomes separately. For visual decision validation, no action recommendation to begin or continue gameplay should be accepted when the current screenshot visibly carries a terminal success/failure overlay. Demonstrate any score benefit with a controlled enabled/disabled comparison.",
+      "updated_classification": {
+        "category": "OPTIMIZATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F7",
+          "F8"
+        ],
+        "roadmap_milestone": "V8.7",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace supports a tactical reliability and latency optimization within the authoritative V8.7 tactical arbitration scope. It does not establish a contract defect, explain the truncation source, or support association with planned V12 policy optimization. This proposal does not update the persistent register."
+      },
+      "uncertainties": "Previously established: The trace does not reveal the model-side reason for repeated truncation. Screenshots establish that these two decisions occurred on a terminal success screen, but no execution/outcome evidence attributes any score or gameplay result to the tactical recommendations. The request-stage counts are based on submitted request and response events; superseded-frame events are queued observations and are not included as submitted requests.\n\nValidation gap: Completion validation: completed investigation lacks an exact trace event or observation reference",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V10-03",
+      "title": "Repeated CPU action stagnation is not visually attributable",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The supplied decision windows report repeated_stagnation for CPU actions. At observation gga-1:blarglike:316, events 0d2f08b6ca6a4d00b32f0efc22e62c6e, 82c86437b48541eb9075bdbdeff44a7a, 4178aa6711b54382adfa6dafba3ff9f3, and 9f728318b30f4ce9b5db94e1443c64b7 show an ArrowLeft decision, dispatch, completion, and next observation. At observation gga-1:blarglike:464, events 0fe1af9f83ab4a829d9283e80ef87e3d and 2b40b823e9464f71b24c625eab34be82 show an ArrowDown decision and dispatch. Supplied action screenshot pairs are absent with missing reason confirmed_execution_not_linked_to_decision.",
+      "source": "Supplied V10.2.22 issue evidence and trace excerpts; inspected the four referenced screenshot files under data/experiments/V10.2.22/20261208_1257/episodes/20261208_1257_r01_01_blarglike_blarglike/screenshots/. Inspected pairing logic in tools/abti/analysis.py, which attempts to link confirmed executions and subsequent observations to retained screenshots. Roadmap label checked in docs/roadmap.md.",
+      "root_cause": "Unresolved. The supplied windows lack the explicit decision-to-execution screenshot pairing needed to distinguish a poor choice from a reasonable action that failed to change visible state. Although the corresponding frame files exist and trace events associate decisions, dispatches and following observations, the supplied evidence does not confirm that these are the exact action-linked pairs required for a visual judgment. The reported repeated_stagnation is sequence-level evidence, not proof that either individual decision was poor.",
+      "roadmap_milestone": "V8.3",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can exact decision-linked pre/post images establish whether repeated actions were poor choices or reasonable actions that failed to change the visible state?",
+      "functions": [
+        "F4",
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "expected_normalized_score_impact": "medium_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied decision windows report repeated_stagnation for CPU actions. At observation gga-1:blarglike:316, events 0d2f08b6ca6a4d00b32f0efc22e62c6e, 82c86437b48541eb9075bdbdeff44a7a, 4178aa6711b54382adfa6dafba3ff9f3, and 9f728318b30f4ce9b5db94e1443c64b7 show an ArrowLeft decision, dispatch, completion, and next observation. At observation gga-1:blarglike:464, events 0fe1af9f83ab4a829d9283e80ef87e3d and 2b40b823e9464f71b24c625eab34be82 show an ArrowDown decision and dispatch. Supplied action screenshot pairs are absent with missing reason confirmed_execution_not_linked_to_decision.",
+      "classification_source": "Supplied component decision windows and G3 functional diagnostics. No implementation source/function reference was supplied.",
+      "classification_root_cause": "The trace records stagnation but the missing action-linked screenshots prevent judging whether CPU choices were inappropriate in the observed game state. The cause and corrective disposition remain unresolved.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "For observation gga-1:blarglike:316, trace events 0d2f08b6ca6a4d00b32f0efc22e62c6e, 82c86437b48541eb9075bdbdeff44a7a, 4178aa6711b54382adfa6dafba3ff9f3, and 9f728318b30f4ce9b5db94e1443c64b7 show an ArrowLeft decision, dispatch, completed execution, and next observation. Screenshots frame-000000316.jpg and frame-000000320.jpg exist and were inspected. For observation gga-1:blarglike:464, events 0fe1af9f83ab4a829d9283e80ef87e3d, 2b40b823e9464f71b24c625eab34be82, and a7d77ae4b19242b080602d9148f7b2ae show an ArrowDown decision, dispatch, and completed execution. Screenshots frame-000000464.jpg and frame-000000468.jpg exist and were inspected. However, both supplied CPU decision windows have null pre_action/post_action entries and missing reason confirmed_execution_not_linked_to_decision. The screenshots therefore cannot be treated as the required action_screenshot_pair for judging appropriateness.",
+      "confidence": "High that the supplied decision windows lack the required pairs; low on the underlying cause of that omission or the quality of the CPU choices.",
+      "correction": "For the next read-only confirmation, make the decision window expose the retained pre-action screenshot and the post-action screenshot linked to the confirmed execution for each CPU decision. Preserve execution and observation IDs in the pair so that the visual judgment is traceable. This investigation does not establish that a gameplay-policy correction is warranted.",
+      "test": "No tests or gameplay were run. Inspect the generated decision windows for these exact observations and verify that each pair names the decision observation as pre_action and the execution-linked following observation as post_action, with both referenced images present and decodable.",
+      "acceptance": "For every sampled CPU decision with confirmed physical input in this issue window, the artifact contains a non-null pre/post pair linked to that execution; both images decode; and any appropriateness judgment cites those paths separately from outcome causality. Until that evidence exists, mark appropriateness unclear and retain the issue as unresolved.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F4",
+          "F7",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The requested visual distinction remains unconfirmed because the supplied action_screenshot_pair fields are empty. The existing code and available frame files do not establish why the supplied windows failed to link the pair. No supported roadmap association or defect classification follows from this evidence."
+      },
+      "uncertainties": "The issue evidence and inspected files do not establish whether the frames adjacent to each decision are the exact intended action-linked pair, despite their existence and the surrounding trace sequence. No claim is made about whether ArrowLeft or ArrowDown was visually appropriate or caused a later outcome.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-03",
+      "title": "Strategic guidance has no attributed progress evidence",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "E-06 reports 42 applicable guidance events and zero followed by attributed objective progress. Example event IDs include e9d3d5d074f24776a6d475c9cceccee2, 9101a4a772c3458aa21b50cf102fc572, and a4095b6d4d9f4bc6b79c225364c16800. The report explicitly characterizes the associations as temporal, not causal. G5 also records one cancelled discovery attempt, no proposed indicator definitions, and zero measurements or attributed rewards.",
+      "source": "Supplied ABTI E-06 and G5 evidence; existing issue V887-03 in docs/abti-issues.md concerns guidance lifecycle, which this evidence does not independently confirm. No implementation source/function reference was supplied.",
+      "root_cause": "Unresolved: the trace lacks objective progress attribution and indicator measurements, so it cannot establish whether guidance was ineffective, progress was not measurable, or actions were not causally linked to progress.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can a later run produce valid indicator measurements and dispatch-linked objective rewards that distinguish guidance quality from missing attribution?",
+      "functions": [
+        "F1",
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 reports 42 applicable guidance events and zero followed by attributed objective progress. Example event IDs include e9d3d5d074f24776a6d475c9cceccee2, 9101a4a772c3458aa21b50cf102fc572, and a4095b6d4d9f4bc6b79c225364c16800. The report explicitly characterizes the associations as temporal, not causal. G5 also records one cancelled discovery attempt, no proposed indicator definitions, and zero measurements or attributed rewards.",
+      "classification_source": "Supplied ABTI E-06 and G5 evidence; existing issue V887-03 in docs/abti-issues.md concerns guidance lifecycle, which this evidence does not independently confirm. No implementation source/function reference was supplied.",
+      "classification_root_cause": "Unresolved: the trace lacks objective progress attribution and indicator measurements, so it cannot establish whether guidance was ineffective, progress was not measurable, or actions were not causally linked to progress.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

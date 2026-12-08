@@ -36,16 +36,25 @@ LOGGER = logging.getLogger(__name__)
 
 
 TACTICAL_SYSTEM_PROMPT = (
-    "Choose the best next game action using the screenshot, current goal and recent action results.\n"
-    "Advance the goal, avoid threats and continue actions that work. Change approach when an action is ineffective.\n"
-    "Return only one available action ID. Return 0 if no action is clearly useful."
+    "Identify the most useful immediate behaviour for the current goal from the screen and recent outcomes. "
+    "Choose a reachable target or useful interaction. Continue progress-making approaches and change repeatedly "
+    "ineffective ones. Select the available action that implements the behaviour. Return only its action ID; "
+    "return 0 when evidence is insufficient."
 )
 TACTICAL_STRUCTURED_SYSTEM_PROMPT = (
-    "Choose an immediate game action from the screenshot and context. Advance the goal, avoid threats, "
-    "and change approach when actions fail. Return one JSON object: candidate with numeric id, action "
-    "with a supported action object, entity with entity_id and mode, target with normalized x/y and mode, "
-    "move with direction, or abstain with a reason. Use only shown controls and current evidence."
+    "Identify the most useful immediate behaviour for advancing the objective from the screenshot, visible entities, "
+    "legal controls and recent action outcomes. Choose a reachable target or useful interaction; continue approaches "
+    "producing progress and change approaches that repeatedly fail. Return the behaviour, target_id if identifiable, "
+    "expected visible effect, and the immediate action that implements it. Abstain when evidence is insufficient. "
+    "Return one compact JSON object using a supported selector kind and shown controls only."
 )
+
+_BEHAVIOUR_PROPERTIES: dict[str, Any] = {
+    "behavior": {"type": "string", "minLength": 1, "maxLength": 96},
+    "target_id": {"type": "string", "minLength": 1, "maxLength": 64},
+    "expected_effect": {"type": "string", "minLength": 1, "maxLength": 120},
+}
+_BEHAVIOUR_REQUIRED = ["behavior", "expected_effect"]
 
 TACTICAL_ACTION_SCHEMA: dict[str, Any] = {
     "type": "object", "additionalProperties": False,
@@ -105,25 +114,30 @@ def _structured_decoding_schema(candidate_ids: tuple[str, ...], *,
         {"type": "object", "additionalProperties": False,
          "properties": {"kind": {"const": "candidate"},
                         "id": {"type": "string", "enum": list(candidate_ids) or [""]},
-                        "findings": findings}, "required": ["kind", "id"]},
+                        **_BEHAVIOUR_PROPERTIES, "findings": findings},
+         "required": ["kind", "id", *_BEHAVIOUR_REQUIRED]},
         {"type": "object", "additionalProperties": False,
          "properties": {"kind": {"const": "action"}, "action": action_schema,
-                        "findings": findings}, "required": ["kind", "action"]},
+                        **_BEHAVIOUR_PROPERTIES, "findings": findings},
+         "required": ["kind", "action", *_BEHAVIOUR_REQUIRED]},
         {"type": "object", "additionalProperties": False,
          "properties": {"kind": {"const": "entity"}, "entity_id": {"type": "string"},
                         "mode": {"type": "string", "enum": interaction_modes},
-                        "findings": findings}, "required": ["kind", "entity_id", "mode"]},
+                        **_BEHAVIOUR_PROPERTIES, "findings": findings},
+         "required": ["kind", "entity_id", "mode", *_BEHAVIOUR_REQUIRED]},
         {"type": "object", "additionalProperties": False,
          "properties": {"kind": {"const": "target"},
                         "x": {"type": "number", "minimum": 0, "maximum": 1},
                         "y": {"type": "number", "minimum": 0, "maximum": 1},
                         "mode": {"type": "string", "enum": interaction_modes},
-                        "findings": findings}, "required": ["kind", "x", "y"] +
+                        **_BEHAVIOUR_PROPERTIES, "findings": findings},
+         "required": ["kind", "x", "y", *_BEHAVIOUR_REQUIRED] +
                             (["mode"] if not allow_mouse else [])},
         {"type": "object", "additionalProperties": False,
          "properties": {"kind": {"const": "move"},
                         "direction": {"type": "string", "enum": ["left", "right", "up", "down"]},
-                        "findings": findings}, "required": ["kind", "direction"]},
+                        **_BEHAVIOUR_PROPERTIES, "findings": findings},
+         "required": ["kind", "direction", *_BEHAVIOUR_REQUIRED]},
         {"type": "object", "additionalProperties": False,
          "properties": {"kind": {"const": "abstain"},
                         "reason": TACTICAL_ACTION_SCHEMA["properties"]["reason"],
@@ -179,6 +193,14 @@ class TacticalConfig:
             raise ValueError("tactical top_k must be in 1..128")
 
 
+class TacticalResponseTruncatedError(RuntimeError):
+    """Bounded response was truncated on both tactical inference attempts."""
+
+    def __init__(self, attempts: list[dict[str, Any]]):
+        super().__init__("tactical response remained truncated after compact recovery")
+        self.attempts = tuple(dict(row) for row in attempts)
+
+
 @dataclass(frozen=True, slots=True)
 class TacticalRecommendation:
     request_id: str
@@ -200,6 +222,9 @@ class TacticalRecommendation:
     abstention_reason: str | None = None
     entity_id: str | None = None
     visual_findings: tuple[Mapping[str, Any], ...] = ()
+    behavior: str | None = None
+    target_id: str | None = None
+    expected_effect: str | None = None
 
 
 def describe_action(action: dict[str, Any]) -> str:
@@ -227,7 +252,7 @@ def build_tactical_context(*, objective: str, guidance: str = "",
                            obstacles: tuple[str, ...] = (),
                            spatial_context: str = "",
                            recent: tuple[str, ...] = (),
-                           candidates: tuple[tuple[int, dict[str, Any]], ...]) -> str:
+                           candidates: tuple[tuple[Any, ...], ...]) -> str:
     objective_text = str(objective).strip()[:512] or "make useful progress"
     goal_line = f"Goal: {objective_text}"
     if not goal_line.endswith((".", "!", "?")):
@@ -248,7 +273,18 @@ def build_tactical_context(*, objective: str, guidance: str = "",
         lines.append(f"Spatial estimate: {spatial_context[:600]}")
     lines.extend(f"Recent: {item[:90]}" for item in recent[:5])
     lines.append("Actions:")
-    lines.extend(f"{alias} {describe_action(action)}" for alias, action in candidates)
+    for row in candidates:
+        alias, action = row[0], row[1]
+        details = row[2] if len(row) > 2 and isinstance(row[2], Mapping) else {}
+        description = describe_action(action)
+        qualifiers = []
+        for field, label, limit in (("behavior", "intent", 70), ("target_id", "target", 48),
+                                    ("expected_effect", "effect", 70)):
+            value = details.get(field)
+            if isinstance(value, str) and value.strip():
+                qualifiers.append(f"{label}={value.strip()[:limit]}")
+        suffix = f" | {'; '.join(qualifiers)}" if qualifiers else ""
+        lines.append(f"{alias} {description}{suffix}")
     lines.append("0 abstain")
     return "\n".join(lines)
 
@@ -343,13 +379,27 @@ def parse_tactical_response(text: str, candidate_ids: set[str], *,
         raise ValueError("tactical response has an unsupported decision kind")
     kind = value["kind"]
     allowed = {
-        "candidate": {"kind", "id"}, "action": {"kind", "action"},
-        "entity": {"kind", "entity_id", "mode"},
-        "target": {"kind", "x", "y", "mode"},
-        "move": {"kind", "direction"}, "abstain": {"kind", "reason"},
+        "candidate": {"kind", "id", *_BEHAVIOUR_PROPERTIES},
+        "action": {"kind", "action", *_BEHAVIOUR_PROPERTIES},
+        "entity": {"kind", "entity_id", "mode", *_BEHAVIOUR_PROPERTIES},
+        "target": {"kind", "x", "y", "mode", *_BEHAVIOUR_PROPERTIES},
+        "move": {"kind", "direction", *_BEHAVIOUR_PROPERTIES},
+        "abstain": {"kind", "reason"},
     }[kind] | {"findings"}
     if set(value) - allowed:
         raise ValueError("tactical response contains unexpected fields")
+    if kind != "abstain":
+        for field, maximum in (("behavior", 96), ("expected_effect", 120)):
+            field_value = value.get(field)
+            if not isinstance(field_value, str) or not field_value.strip() or len(field_value) > maximum:
+                raise ValueError(f"tactical {field} must be a non-empty string of at most {maximum} characters")
+            value[field] = field_value.strip()
+        target_id = value.get("target_id")
+        if target_id is not None and (not isinstance(target_id, str) or
+                not target_id.strip() or len(target_id) > 64):
+            raise ValueError("tactical target_id must be a non-empty string of at most 64 characters")
+        if isinstance(target_id, str):
+            value["target_id"] = target_id.strip()
     if kind == "candidate" and (not isinstance(value.get("id"), str) or value["id"] not in candidate_ids):
         raise ValueError("tactical response selected an unavailable candidate")
     if kind == "action" and not isinstance(value.get("action"), dict):
@@ -512,6 +562,7 @@ class TacticalHTTPClient:
         original_text = text
         current_images = list(images)
         compactions: list[dict[str, Any]] = []
+        inference_attempts: list[dict[str, Any]] = []
         recovery_used = False
         max_tokens = self.config.max_output_tokens
 
@@ -616,19 +667,36 @@ class TacticalHTTPClient:
                 continue
             choices = data.get("choices") or []
             choice = choices[0] if choices and isinstance(choices[0], dict) else {}
-            if choice.get("finish_reason") in {"length", "max_tokens", "max_output_tokens"}:
+            finish_reason = choice.get("finish_reason")
+            message_content = (choice.get("message") or {}).get("content")
+            attempt_usage = data.get("usage") or {}
+            attempt = {
+                "attempt": len(inference_attempts) + 1,
+                "max_tokens": max_tokens,
+                "finish_reason": finish_reason,
+                "prompt_tokens": attempt_usage.get("prompt_tokens", attempt_usage.get("input_tokens")),
+                "completion_tokens": attempt_usage.get("completion_tokens", attempt_usage.get("output_tokens")),
+                "latency_s": max(0.0, time.monotonic() - request_started),
+            }
+            if finish_reason in {"length", "max_tokens", "max_output_tokens"}:
+                if isinstance(message_content, str):
+                    attempt["response_excerpt"] = (message_content if len(message_content) <= 600 else
+                        message_content[:300] + " ...[excerpt omitted]... " + message_content[-300:])
+                inference_attempts.append(attempt)
                 if recovery_used:
-                    raise RuntimeError("tactical response remained truncated after compact recovery")
+                    raise TacticalResponseTruncatedError(inference_attempts)
                 recovery_used = True
                 compact_once()
                 continue
-            content = (choice.get("message") or {}).get("content")
+            inference_attempts.append(attempt)
+            content = message_content
             if not isinstance(content, str):
                 raise ValueError("tactical response content is not text")
             usage = dict(data.get("usage") or {})
             usage["_gca_context"] = {**estimate.as_dict(), "compactions": compactions,
                 "recovery_used": recovery_used,
-                "latency_s": max(0.0, time.monotonic() - request_started)}
+                "latency_s": max(0.0, time.monotonic() - request_started),
+                "inference_attempts": inference_attempts}
             return content, usage
 
     def health_check(self, timeout_s: float = 1.0) -> bool:
@@ -906,7 +974,7 @@ class TacticalWorker:
                obstacles: tuple[str, ...] = (),
                spatial_context: str = "",
                recent: tuple[str, ...] = (),
-               candidates: tuple[tuple[str, dict[str, Any]], ...],
+               candidates: tuple[tuple[Any, ...], ...],
                cpu_candidate_id: str | None = None, scene_id: str = "",
                entities: tuple[Mapping[str, Any], ...] = (),
                ui_regions: tuple[tuple[float, float, float, float, str], ...] = (),
@@ -918,13 +986,16 @@ class TacticalWorker:
         aliases = tuple((index + 1, str(item[0])) for index, item in enumerate(limited))
         actions = tuple((index + 1, MappingProxyType(dict(item[1])))
                         for index, item in enumerate(limited))
+        tactical_candidates = tuple((alias, dict(action), item[2] if len(item) > 2 else None)
+            for (alias, _candidate_id), (_action_alias, action), item in
+            zip(aliases, actions, limited))
         text = build_tactical_context(objective=objective, guidance=guidance,
             controls=controls,
             mechanics=mechanics[:self.config.max_mechanics], player=player,
             targets=targets, threats=threats, obstacles=obstacles,
             spatial_context=spatial_context,
             recent=recent[:self.config.max_recent_actions],
-            candidates=actions)
+            candidates=tactical_candidates)
         if self.config.response_mode == "structured":
             text += "\nSpatial x/y are normalized to the full screenshot, including cropped views."
         frame = observation.visual_frame
@@ -1139,7 +1210,9 @@ class TacticalWorker:
                     str(parsed.get("kind", "candidate")),
                     MappingProxyType(dict(parsed)) if parsed.get("kind") != "candidate" else None,
                     parsed.get("reason"), parsed.get("entity_id"),
-                    tuple(MappingProxyType(dict(item)) for item in parsed.get("findings", ())))
+                    tuple(MappingProxyType(dict(item)) for item in parsed.get("findings", ())),
+                    parsed.get("behavior"), parsed.get("target_id"),
+                    parsed.get("expected_effect"))
                 if candidate_id and candidate_id == cpu_id:
                     self.metrics["cpu_agreement"] += 1
                 event_record.update({
@@ -1184,11 +1257,15 @@ class TacticalWorker:
                 self.metrics["invalid"] += 1
                 self.metrics.setdefault("error_details", []).append({
                     "request_id": request_id, "error": f"{type(exc).__name__}: {exc}"[:300],
+                    **({"inference_attempts": [dict(row) for row in exc.attempts]}
+                       if isinstance(exc, TacticalResponseTruncatedError) else {}),
                     **({"raw_response": str(response)[:4000]} if response is not None else {})})
                 event_record.update({"state": "failed",
                     "error": f"{type(exc).__name__}: {exc}"[:300],
                     "request_type": "tactical",
                     "functional_group": "G3",
+                    **({"inference_attempts": [dict(row) for row in exc.attempts]}
+                       if isinstance(exc, TacticalResponseTruncatedError) else {}),
                     "context_management": (exc.estimate.as_dict()
                         if isinstance(exc, ContextOverflowError) else None),
                     **({"raw_response": str(response)[:4000]} if response is not None else {}),

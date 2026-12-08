@@ -225,6 +225,126 @@ def test_input_response_can_arrive_after_the_immediate_observation_interval():
     assert model._identity_delays["avatar"][-1] == pytest.approx(.35)
 
 
+def test_validated_semantic_player_claim_bootstraps_identity_without_motion():
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (96, 64), "black")
+    snapshot = model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id": "avatar", "semantic_role": "player",
+            "centroid": (20, 24), "confidence": .9,
+            "source_observation_id": "o1"}])
+
+    assert snapshot.player_track_id == "avatar"
+    assert snapshot.player_identity_confidence >= .6
+    assert "semantic" in snapshot.player_identity_provenance
+
+
+def test_conflicting_semantic_player_claims_remain_unresolved():
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (96, 64), "black")
+    snapshot = model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[
+            {"track_id": "avatar-a", "semantic_role": "player", "centroid": (20, 24), "confidence": .9},
+            {"track_id": "avatar-b", "semantic_role": "player", "centroid": (70, 24), "confidence": .9},
+        ])
+    assert snapshot.player_track_id is None
+
+
+def test_semantic_player_api_requires_fresh_matching_episode_scene_and_source():
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (96, 64), "black")
+    model.observe_semantic_player("avatar", .9, 1.0, episode_id="ep",
+        scene_id="s", observation_id="o1")
+    valid = model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id": "avatar", "semantic_role": "unknown",
+            "centroid": (20, 24), "confidence": .9, "source_observation_id": "o1"}])
+    assert valid.player_track_id == "avatar"
+
+    model.reset(episode_id="ep")
+    model.observe_semantic_player("avatar", .9, 1.0, episode_id="ep",
+        scene_id="old-scene", observation_id="old-observation")
+    stale = model.update_frame(screen, observation_id="new-observation", episode_id="ep",
+        scene_id="new-scene", timestamp_s=2.0, entities=[{"track_id": "avatar",
+            "semantic_role": "unknown", "centroid": (20, 24), "confidence": .9}])
+    assert stale.player_track_id is None
+
+    future = model.update_frame(screen, observation_id="future", episode_id="ep", scene_id="new-scene",
+        timestamp_s=2.2, entities=[{"track_id": "avatar", "semantic_role": "player",
+            "centroid": (20, 24), "confidence": .9, "captured_at_monotonic_s": 2.3}])
+    assert future.player_track_id is None
+
+
+def test_spatial_worker_applies_semantic_claim_on_its_serialized_model_thread():
+    model = SpatialWorldModel()
+    worker = SpatialUpdateWorker(model)
+    screen = Image.new("RGB", (96, 64), "black")
+    try:
+        worker.submit(screen, observation_id="o1", episode_id="ep", scene_id="s",
+            timestamp_s=1.0, entities=[{"track_id": "avatar", "semantic_role": "unknown",
+                "centroid": (20, 24), "confidence": .9, "source_observation_id": "o1"}],
+            semantic_player_claims=[{"track_id": "avatar", "confidence": .9,
+                "timestamp_s": 1.0, "episode_id": "ep", "scene_id": "s",
+                "observation_id": "o1"}])
+        result = worker.flush()
+        assert result is not None
+        assert result.snapshot.player_track_id == "avatar"
+    finally:
+        worker.close()
+
+
+def test_semantic_identity_evidence_survives_unambiguous_track_id_reassociation():
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (96, 64), "black")
+    model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id": "cpu:old", "semantic_role": "player",
+            "centroid": (20, 24), "confidence": .9, "appearance_signature": "yellow-avatar"}])
+
+    snapshot = model.update_frame(screen, observation_id="o2", episode_id="ep", scene_id="s",
+        timestamp_s=1.2, entities=[{"track_id": "cpu:new", "semantic_role": "unknown",
+            "centroid": (22, 24), "confidence": .9, "appearance_signature": "yellow-avatar"}])
+
+    assert snapshot.player_track_id == "cpu:new"
+    assert snapshot.player_identity_confidence >= .6
+    assert snapshot.entities["cpu:new"].previous_position == (20.0, 24.0)
+    assert snapshot.entities["cpu:new"].velocity[0] > 0
+
+
+def test_identity_correlation_considers_delayed_dispatch_before_later_direction_change():
+    model = SpatialWorldModel()
+    screen = Image.new("RGB", (96, 64), "black")
+    model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id": "avatar", "centroid": (20, 24),
+            "confidence": .9}])
+
+    model.update_frame(screen, observation_id="o2", episode_id="ep", scene_id="s",
+        timestamp_s=1.2, entities=[{"track_id": "avatar", "centroid": (26, 24),
+            "confidence": .9}], input_events=[
+                {"event_id": "right", "input_dispatch_monotonic_s": 1.05,
+                 "action": {"keys": ["ArrowRight"]}},
+                {"event_id": "up", "input_dispatch_monotonic_s": 1.18,
+                 "action": {"keys": ["ArrowUp"]}},
+            ])
+
+    assert model._identity_scores["avatar"] > 0
+    assert model._identity_delays["avatar"] == pytest.approx([.15, .02])
+
+
+def test_configured_identity_observation_count_is_sufficient_for_full_count_confidence():
+    model = SpatialWorldModel(minimum_identity_observations=3)
+    screen = Image.new("RGB", (96, 64), "black")
+    for index in range(4):
+        timestamp = 1.0 + index * .2
+        snapshot = model.update_frame(screen, observation_id=f"o{index}", episode_id="ep",
+            scene_id="s", timestamp_s=timestamp,
+            entities=[{"track_id": "avatar", "centroid": (20 + index * 4, 24),
+                "confidence": .9}],
+            input_events=([{"event_id": f"right-{index}",
+                "input_dispatch_monotonic_s": timestamp - .05,
+                "action": {"keys": ["ArrowRight"]}}] if index else []))
+
+    assert snapshot.player_track_id == "avatar"
+    assert snapshot.player_identity_confidence == pytest.approx(1.0)
+
+
 def test_camera_estimate_masks_static_screen_regions_and_checks_alignment():
     from harnesses.cpu.spatial import estimate_camera_motion
     before = shifted_scene(0).convert("RGB")

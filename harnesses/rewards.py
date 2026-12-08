@@ -797,6 +797,7 @@ class ObjectiveRewardEngine:
         self._confirmed_measurements: dict[str, IndicatorMeasurement] = {}
         self.events: deque[RewardEvent] = deque(maxlen=256)
         self.last_measurements: list[IndicatorMeasurement] = []
+        self.last_measurement_diagnostics: list[dict[str, Any]] = []
         self.last_skips: list[dict[str, Any]] = []
         self._last_skip_reason: dict[str, str] = {}
         self.execution_history: deque[dict[str, Any]] = deque(maxlen=128)
@@ -824,6 +825,7 @@ class ObjectiveRewardEngine:
             task.cancel()
         self._pending.clear(); self.indicators.clear(); self.measurements.clear()
         self.events.clear(); self.last_measurements.clear(); self.execution_history.clear(); self._pending_values.clear()
+        self.last_measurement_diagnostics.clear()
         self.last_skips.clear(); self._last_skip_reason.clear()
         self._first_changed_measurements.clear()
         self._confirmed_measurements.clear()
@@ -952,16 +954,41 @@ class ObjectiveRewardEngine:
         """Schedule current screenshot work and return only already-finished results."""
         self.last_skips = []
         self.last_measurements = []
+        self.last_measurement_diagnostics = []
         if not self.enabled or not self.indicators or not (observation.visual_frame is not None or observation.screenshot_path):
             return []
         now = time.monotonic(); screenshot = str(observation.screenshot_archive_path or observation.screenshot_path or
             f"memory:{observation.visual_frame.episode_id}:{observation.visual_frame.frame_id}")
         source_image = observation.visual_frame or observation.screenshot_path
         visible_anchors = visible_anchors or set()
+        baseline_reset_recorded = False
+        def record_baseline_reset(reason: str) -> None:
+            nonlocal baseline_reset_recorded
+            if baseline_reset_recorded:
+                return
+            baseline_reset_recorded = True
+            for indicator_id in sorted(set(self._confirmed_measurements) | set(self._pending_values)):
+                previous = self._confirmed_measurements.get(indicator_id)
+                pending = self._pending_values.get(indicator_id)
+                self.last_measurement_diagnostics.append({
+                    "indicator_id": indicator_id,
+                    "observation_id": observation.observation_id,
+                    "previous_value": previous.value if previous else None,
+                    "current_value": None,
+                    "extraction_confidence": None,
+                    "value_tolerance": float(self.indicators.get(indicator_id).extraction_parameters.get(
+                        "value_tolerance", 0.0)) if self.indicators.get(indicator_id) else None,
+                    "confirmation_count": pending[1] if pending else 0,
+                    "confirmation_required": self.confirmation_samples,
+                    "outcome": "baseline_reset",
+                    "reason": reason,
+                })
         if self._last_episode_id is not None and observation.episode_id != self._last_episode_id:
+            record_baseline_reset("episode_changed")
             self._confirmed_measurements.clear(); self._pending_values.clear(); self._first_changed_measurements.clear()
             self._lifecycle_epoch += 1
         if self._last_scene_id is not None and scene_id != self._last_scene_id:
+            record_baseline_reset("scene_changed")
             self._confirmed_measurements.clear(); self._pending_values.clear(); self._first_changed_measurements.clear()
             for task in self._pending.values():
                 task.cancel()
@@ -970,10 +997,12 @@ class ObjectiveRewardEngine:
         terminal_states = {"failure", "success", "title", "recovery", "recovery_exhausted"}
         if lifecycle_state != self._last_lifecycle_state and (
                 lifecycle_state in terminal_states or self._last_lifecycle_state in terminal_states):
+            record_baseline_reset("lifecycle_epoch_changed")
             self._lifecycle_epoch += 1
             self._confirmed_measurements.clear(); self._pending_values.clear(); self._first_changed_measurements.clear()
         if (self._last_lifecycle_state in {"active", "uncertain"} and
                 lifecycle_state in {"failure", "success", "title", "recovery", "recovery_exhausted"}):
+            record_baseline_reset("entered_terminal_or_recovery_lifecycle")
             self._confirmed_measurements.clear(); self._pending_values.clear()
         self._last_episode_id = observation.episode_id
         self._last_scene_id = scene_id
@@ -1049,6 +1078,18 @@ class ObjectiveRewardEngine:
             health["valid_rate"] = sum(health["recent"]) / len(health["recent"])
             if not usable:
                 self.last_measurements.append(measurement)
+                self.last_measurement_diagnostics.append({
+                    "indicator_id": measurement.indicator_id,
+                    "observation_id": measurement.observation_id,
+                    "previous_value": None,
+                    "current_value": measurement.value,
+                    "extraction_confidence": measurement.confidence,
+                    "value_tolerance": float(indicator.extraction_parameters.get("value_tolerance", 0.0)),
+                    "confirmation_count": 0,
+                    "confirmation_required": self.confirmation_samples,
+                    "outcome": "measurement_rejected",
+                    "reason": measurement.reason or "confidence_or_extraction_invalid",
+                })
                 uncertain_id = hashlib.sha256(
                     f"uncertain|{measurement.indicator_id}|{measurement.observation_id}".encode()).hexdigest()[:24]
                 if uncertain_id not in self._seen_changes:
@@ -1069,6 +1110,17 @@ class ObjectiveRewardEngine:
             previous = self._confirmed_measurements.get(measurement.indicator_id)
             if previous is None or previous.scene_id != measurement.scene_id or previous.episode_id != measurement.episode_id:
                 self._confirmed_measurements[measurement.indicator_id] = measurement
+                self.last_measurement_diagnostics.append({
+                    "indicator_id": measurement.indicator_id,
+                    "observation_id": measurement.observation_id,
+                    "previous_value": None, "current_value": measurement.value,
+                    "extraction_confidence": measurement.confidence,
+                    "value_tolerance": float(indicator.extraction_parameters.get("value_tolerance", 0.0)),
+                    "confirmation_count": 0,
+                    "confirmation_required": self.confirmation_samples,
+                    "outcome": "baseline_initialized",
+                    "reason": "no_compatible_confirmed_baseline",
+                })
                 continue
             old_value = previous.value
             tolerance = float(indicator.extraction_parameters.get("value_tolerance", 0.0))
@@ -1076,6 +1128,7 @@ class ObjectiveRewardEngine:
                 (isinstance(old_value, (int, float)) and isinstance(measurement.value, (int, float))
                  and abs(float(old_value) - float(measurement.value)) <= tolerance))
             if unchanged:
+                pending_before_reset = self._pending_values.get(indicator.indicator_id)
                 self._pending_values.pop(indicator.indicator_id, None)
                 self._first_changed_measurements.pop(indicator.indicator_id, None)
                 # Keep the original confirmed numeric anchor when values are
@@ -1085,6 +1138,17 @@ class ObjectiveRewardEngine:
                         isinstance(measurement.value, (int, float)) and
                         tolerance > 0 and float(old_value) != float(measurement.value)):
                     self._confirmed_measurements[indicator.indicator_id] = measurement
+                self.last_measurement_diagnostics.append({
+                    "indicator_id": measurement.indicator_id,
+                    "observation_id": measurement.observation_id,
+                    "previous_value": old_value, "current_value": measurement.value,
+                    "extraction_confidence": measurement.confidence,
+                    "value_tolerance": tolerance,
+                    "confirmation_count": pending_before_reset[1] if pending_before_reset else 0,
+                    "confirmation_required": self.confirmation_samples,
+                    "outcome": "change_confirmation_reset" if pending_before_reset else "no_change_observed",
+                    "reason": "value_returned_within_tolerance" if pending_before_reset else "unchanged_within_tolerance",
+                })
                 continue
             pending = self._pending_values.get(indicator.indicator_id)
             count = pending[1] + 1 if pending and pending[0] == measurement.value else 1
@@ -1092,7 +1156,29 @@ class ObjectiveRewardEngine:
             if count == 1:
                 self._first_changed_measurements[indicator.indicator_id] = measurement
             if measurement.confidence < .8 and count < self.confirmation_samples:
+                self.last_measurement_diagnostics.append({
+                    "indicator_id": measurement.indicator_id,
+                    "observation_id": measurement.observation_id,
+                    "previous_value": old_value, "current_value": measurement.value,
+                    "extraction_confidence": measurement.confidence,
+                    "value_tolerance": tolerance,
+                    "confirmation_count": count,
+                    "confirmation_required": self.confirmation_samples,
+                    "outcome": "awaiting_confirmation",
+                    "reason": "repeat_observation_required",
+                })
                 continue
+            self.last_measurement_diagnostics.append({
+                "indicator_id": measurement.indicator_id,
+                "observation_id": measurement.observation_id,
+                "previous_value": old_value, "current_value": measurement.value,
+                "extraction_confidence": measurement.confidence,
+                "value_tolerance": tolerance,
+                "confirmation_count": count,
+                "confirmation_required": self.confirmation_samples,
+                "outcome": "change_confirmed",
+                "reason": "change_met_confidence_or_repeat_threshold",
+            })
             first_changed = self._first_changed_measurements.get(indicator.indicator_id, measurement)
             self._pending_values.pop(indicator.indicator_id, None)
             self._first_changed_measurements.pop(indicator.indicator_id, None)

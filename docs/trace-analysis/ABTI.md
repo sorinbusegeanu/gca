@@ -310,6 +310,8 @@ The [functional architecture](../gca-architecture.md#functional-diagnostic-group
 
 Availability describes instrumentation, not guaranteed valid evidence in every episode. Add collection only for essential gaps. Use existing identifiers to connect objective, state, behaviour, execution, progress and learning; preserve uncertainty when attribution cannot be established.
 
+G3 reports the selected behaviour, target, action, selection rationale, expected effect and observed outcome as separate fields. A tactical suggestion is recorded separately from the executed behaviour unless arbitration changed the CPU choice. G6 does not count unrelated action changes as objective-driven learning: valid measurements and action-attributed rewards remain G5 evidence, while applied updates and subsequent decision changes remain G6 evidence. Temporal association is reported without causal wording unless the trace provides an explicit causal link.
+
 Each episode's G1–G6 summary classifies functional effectiveness as **Effective**, **Degraded**, **Ineffective**, **Blocked**, or **Unproven**, with a concise evidence-based justification. A blocked group names upstream functional dependencies. These labels describe the available functional evidence, not a normalized-score claim or causal attribution. The chronological view aggregates short, minor positional changes while retaining significant transitions and references to contributing trace events.
 
 ### Reporting integration
@@ -323,6 +325,8 @@ Each episode's G1–G6 summary classifies functional effectiveness as **Effectiv
 | `analysis.json` | Structured functional summaries and timeline data. |
 
 Aggregate repetitive events and link to detailed trace evidence. Existing deterministic checks, component assessments and staged investigations support the functional view. Visual appropriateness, causal attribution and measured score improvement remain distinct.
+
+The G1–G6 summary leads `abti-summary.md`. `trace-analysis.md` groups repeated trial and action events, retaining first/last event references and counts; the 100-requirement coverage mapping remains in `analysis.json`. `improvements.md` consolidates shared root causes, uses validated proposed classifications for section placement while marking them as proposals, and retains the specific trace evidence, source functions, correction, test and measurable acceptance criteria. Staged issue investigations default to 200 seconds per issue and a 1,500-second total investigation budget; cached results do not consume new-call limits. Set `--issue-timeout-s` and `--total-investigation-budget-s` to override these limits.
 
 ### Debug mode
 

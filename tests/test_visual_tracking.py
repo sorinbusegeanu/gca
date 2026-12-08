@@ -1075,6 +1075,31 @@ def test_player_discovery_may_distinguish_a_real_entity_from_the_cursor(tmp_path
     assert harness.metrics["visual_entity_validation_errors"][0]["entity_index"] == 1
 
 
+def test_player_signature_learned_on_terminal_frame_remains_applicable_after_restart(tmp_path):
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    path = tmp_path / "terminal-player.png"
+    image = Image.new("RGB", (100, 80), "black")
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((32, 34, 39, 41), fill=(180, 210, 225))
+    draw.ellipse((34, 36, 37, 39), fill=(245, 220, 80))
+    image.save(path)
+    raw = {"entity_type": "core_bot", "semantic_role": "player",
+        "source_observation_id": "obs:success", "visual_evidence":
+            "The controlled player is the silver Core bot, distinct from the cursor marker near the bottom.",
+        "search_region": [.3, .4, .1, .15], "recognition_method": "template",
+        "template_region": [.3, .4, .1, .15], "min_area": 10, "max_area": 300,
+        "applicability": {"lifecycle_states": ["success"]}}
+
+    accepted = HybridHarness._validate_visual_entity_discovery(SimpleNamespace(metrics={}),
+        [raw], observation_id="obs:success", source_screenshot=str(path))
+
+    assert len(accepted) == 1
+    assert "active" in accepted[0].applicable_lifecycle_states
+    assert "success" in accepted[0].applicable_lifecycle_states
+
+
 def test_r10_source_grounded_player_responses_survive_role_wording_variants():
     """Player role comes from the schema; image/template evidence grounds it."""
     import json

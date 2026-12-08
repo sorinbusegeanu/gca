@@ -755,6 +755,84 @@ def test_strategic_startup_and_guidance_progress_checks():
     assert "no causal claim" in result["E-06"]["observed"]["interpretation"]
 
 
+def test_e05_reports_correlated_initialization_stages_and_late_objective():
+    from tools.abti.checks import _strategic_effectiveness_checks, DEFAULT_THRESHOLDS
+
+    def event(seq, kind, t, payload=None, request_id="req-1"):
+        return {"sequence": seq, "event_type": kind, "timestamp_monotonic": t,
+            "elapsed_gameplay_s": t - 100, "game_id": "blarglike", "episode_id": "ep-1",
+            "event_id": f"e{seq}", "correlations": {"request_id": request_id},
+            "payload": payload or {}}
+
+    rows = [
+        event(1, "observation.available", 100.0, {"observation_id": "obs-0"}),
+        event(2, "objective.provisional", 100.01, {"available_before_decision": True,
+            "first_observation_id": "obs-0"}),
+        event(3, "capability.request_routed", 100.4, {"request_type": "objective_understanding",
+            "eligible_wait_s": 9.6}),
+        event(4, "model.request.created", 100.41, {"context_assembly_s": 0.001}),
+        event(5, "model.response", 125.61, {"request_type": "objective_understanding",
+            "latency_s": 25.2}),
+        event(6, "capability.objective_validation_completed", 125.68,
+            {"valid_objective": True, "validation_latency_s": 0.07,
+             "validation_completed_at_monotonic_s": 125.68}),
+        event(7, "objective.initialized", 125.69, {"latency_s": 25.69,
+            "stage_timings_s": {"scheduling_s": 0.4, "inference_s": 25.2,
+                "validation_s": 0.07, "commit_s": 0.01}}),
+    ]
+
+    result = {row["check_id"]: row for row in _strategic_effectiveness_checks(
+        rows, DEFAULT_THRESHOLDS)}["E-05"]
+
+    episode = result["observed"]["episodes"]["ep-1"]
+    assert result["status"] == "WARNING"
+    assert episode["initialization_outcome"] == "late"
+    assert episode["stage_timings_s"]["scheduling_s"] == 0.4
+    assert episode["stage_timings_s"]["inference_s"] == 25.2
+    assert episode["stage_timings_s"]["validation_s"] == 0.07
+    assert episode["stage_timings_s"]["commit_s"] == 0.01
+
+
+@pytest.mark.parametrize(("tail", "expected"), [
+    ([], "missing_request"),
+    (["failed"], "failed"),
+    (["rejected"], "rejected"),
+    (["incomplete"], "incomplete"),
+])
+def test_e05_classifies_missing_failed_rejected_and_incomplete_objectives(tail, expected):
+    from tools.abti.checks import _strategic_effectiveness_checks, DEFAULT_THRESHOLDS
+
+    rows = [{"sequence": 1, "event_type": "observation.available",
+        "timestamp_monotonic": 100.0, "episode_id": "ep-1", "game_id": "blarglike",
+        "event_id": "obs", "payload": {"observation_id": "obs-0"}}]
+    rows.append({"sequence": 2, "event_type": "objective.provisional",
+        "timestamp_monotonic": 100.01, "episode_id": "ep-1", "game_id": "blarglike",
+        "event_id": "provisional", "payload": {"available_before_decision": True}})
+    events_by_kind = {
+        "failed": [("capability.request_routed", {"request_type": "objective_understanding"}),
+                   ("model.response", {"request_type": "objective_understanding",
+                       "state": "failed", "error": "provider unavailable"})],
+        "rejected": [("capability.request_routed", {"request_type": "objective_understanding"}),
+                     ("model.response", {"request_type": "objective_understanding",
+                         "state": "completed"}),
+                     ("capability.validation_failed", {"capability": "objective_model",
+                         "reason": "missing primary objective"})],
+        "incomplete": [("capability.request_routed", {"request_type": "objective_understanding"}),
+                       ("model.response", {"request_type": "objective_understanding",
+                           "state": "completed"})],
+    }
+    for index, (kind, payload) in enumerate(events_by_kind.get(tail[0], ()), 3) if tail else ():
+        rows.append({"sequence": index, "event_type": kind, "timestamp_monotonic": 100 + index,
+            "episode_id": "ep-1", "game_id": "blarglike", "event_id": f"e{index}",
+            "correlations": {"request_id": "req-1"}, "payload": payload})
+
+    result = {row["check_id"]: row for row in _strategic_effectiveness_checks(
+        rows, DEFAULT_THRESHOLDS)}["E-05"]
+
+    assert result["observed"]["episodes"]["ep-1"]["initialization_outcome"] == expected
+    assert result["status"] == "WARNING"
+
+
 def test_strategic_startup_groups_runtime_and_evaluator_episode_ids_by_artifact():
     from tools.abti.checks import (_all_events, _strategic_effectiveness_checks,
         DEFAULT_THRESHOLDS)

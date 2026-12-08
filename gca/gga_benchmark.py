@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.17"
+DEFAULT_CURRENT_VERSION = "V10.2.24"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -330,6 +330,8 @@ def _record_tactical_physical_dispatch(harness: HybridHarness, dispatched: dict[
     recommendation = getattr(harness, "last_trace", {}).get("tactical_recommendation") or {}
     record["objective_id"] = recommendation.get("objective_id")
     record["scene_id"] = recommendation.get("scene_id")
+    for field in ("behavior", "target_id", "expected_effect"):
+        record[field] = recommendation.get(field)
     record["changed_cpu_decision"] = bool(recommendation.get("changed_cpu_decision"))
     record["arbitrated_at_monotonic_s"] = recommendation.get("arbitrated_at_monotonic_s")
     if isinstance(record["arbitrated_at_monotonic_s"], (int, float)):
@@ -714,6 +716,43 @@ _VERSION_EXECUTION_PROFILES["V10.2.17"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.16"],
     "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.16"]["capabilities"]),
     "profile_description": "V10.2.17 fixes numeric objective OCR TSV output so objective progress measurements can feed reward attribution and CPU learning",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.18"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.17"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.17"]["capabilities"]),
+    "profile_description": "V10.2.18 prioritizes initial objective understanding before optional strategic reasoning and records objective-stage latency",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.19"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.18"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.18"]["capabilities"]),
+    "profile_description": "V10.2.19 combines validated visual player identity with input-motion evidence and preserves identity across supported track changes",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.20"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.19"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.19"]["capabilities"]),
+    "profile_description": "V10.2.20 adds objective-directed tactical behaviour contracts and carries intent, target and expected-effect evidence through CPU selection and physical dispatch",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.21"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.20"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.20"]["capabilities"]),
+    "profile_description": "V10.2.21 records objective measurement baselines, unchanged values, confirmation resets and reward-learning status; ABTI no longer treats absent progress evidence as failed learning",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.22"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.21"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.21"]["capabilities"]),
+    "profile_description": "V10.2.22 improves G1-G6 ABTI attribution, corrects behaviour/action reporting and objective-learning effectiveness, and compacts repeated trace evidence",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.23"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.22"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.22"]["capabilities"]),
+    "profile_description": "V10.2.23 distinguishes action-trial termination from observed gameplay outcomes in G3 reports",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.24"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.23"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.23"]["capabilities"]),
+    "tactical_response_mode": "numeric",
+    "tactical_max_output_tokens": 16,
+    "profile_description": "V10.2.24 uses the bounded candidate-alias tactical contract to reduce structured-response truncation",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

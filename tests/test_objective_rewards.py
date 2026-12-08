@@ -174,6 +174,7 @@ def test_temporal_tracking_attributes_one_change_to_physical_dispatch_and_dedupl
                 captured_at_monotonic_s=capture, action_outcome=outcome)
 
         outputs = []
+        diagnostic_outcomes = []
         for step, path in enumerate((path0, path1, path2, path3, path3)):
             capture = origin + step * .2
             outcome = None
@@ -201,6 +202,8 @@ def test_temporal_tracking_attributes_one_change_to_physical_dispatch_and_dedupl
             engine.record_executions(obs, scene_id="ep:0", context_key="scene:quiet")
             outputs.extend(engine.observe(obs, scene_id="ep:0", objective_ids={"primary"},
                                           lifecycle_state="active"))
+            diagnostic_outcomes.extend(item["outcome"] for item in
+                engine.last_measurement_diagnostics)
             await asyncio.sleep(.04)
         assert len(outputs) == 1
         event = outputs[0]
@@ -217,6 +220,9 @@ def test_temporal_tracking_attributes_one_change_to_physical_dispatch_and_dedupl
         assert event.previous_observation_id is not None
         assert event.reward_event_id
         assert len(engine.events) == 1
+        assert "baseline_initialized" in diagnostic_outcomes
+        assert "no_change_observed" in diagnostic_outcomes
+        assert "change_confirmed" in diagnostic_outcomes
 
     asyncio.run(run())
 

@@ -170,6 +170,7 @@ class AdaptiveExplorer:
         self._tactical_candidate_id: str | None = None
         self._tactical_preference_weight: float = 0.0
         self._tactical_authority = "advisory"
+        self._tactical_behavior: dict[str, str | None] = {}
         self._sequence_preferences: dict[str, float] = {}
         self._behavior_candidate_id: str | None = None
         self._behavior_state: dict[str, Any] = {}
@@ -306,6 +307,7 @@ class AdaptiveExplorer:
         self._tactical_candidate_id = None
         self._tactical_preference_weight = 0.0
         self._tactical_authority = "advisory"
+        self._tactical_behavior.clear()
         self._behavior_candidate_id = None
         self._behavior_state.clear()
         self._objective_reward_event_ids.clear()
@@ -1498,12 +1500,21 @@ class AdaptiveExplorer:
 
     def set_tactical_recommendation(self, candidate_id: str | None,
                                     weight: float = .35,
-                                    authority: str = "advisory") -> None:
+                                    authority: str = "advisory", *,
+                                    behavior: str | None = None,
+                                    target_id: str | None = None,
+                                    expected_effect: str | None = None) -> None:
         """Expose one fresh tactical candidate as a bounded selector preference."""
         previous = self._tactical_candidate_id
         self._tactical_candidate_id = str(candidate_id) if candidate_id else None
         self._tactical_preference_weight = min(.5, max(0.0, float(weight))) if candidate_id else 0.0
         self._tactical_authority = authority if authority in {"advisory", "preferred", "intervention"} else "advisory"
+        self._tactical_behavior = ({
+            "behavior": behavior.strip()[:96] if isinstance(behavior, str) and behavior.strip() else None,
+            "target_id": target_id.strip()[:64] if isinstance(target_id, str) and target_id.strip() else None,
+            "expected_effect": expected_effect.strip()[:120]
+                if isinstance(expected_effect, str) and expected_effect.strip() else None,
+        } if candidate_id else {})
         if (candidate_id and previous != candidate_id and
                 self._active_trial_candidate_id is not None and
                 self._active_trial_candidate_id != candidate_id and
@@ -1979,6 +1990,32 @@ class AdaptiveExplorer:
         return {"press_key": f"produce the documented effect of {candidate.get('key', 'the key')}",
                 "set_keys": "produce displacement or another documented control effect",
                 "click": "activate the selected screen region"}.get(str(action), "advance the active objective")
+
+    @staticmethod
+    def _behavior_metadata(candidate: dict[str, Any]) -> dict[str, Any]:
+        """Describe a candidate's intent and target without adding game rules."""
+        key = str(candidate.get("_candidate_key", ""))
+        if key.startswith("avoid:"):
+            intent = "evade tracked threat"
+        elif key.startswith("approach:"):
+            intent = "approach tracked target"
+        elif key.startswith("click:"):
+            intent = "interact with tracked target"
+        elif key.startswith("navigate:"):
+            intent = f"navigate {key.removeprefix('navigate:')}"
+        elif key.startswith("spatial-plan:"):
+            intent = "follow spatial navigation plan"
+        elif key.startswith("behavior:"):
+            intent = key.removeprefix("behavior:").replace("_", " ")
+        else:
+            action = str(candidate.get("action", ""))
+            intent = {"press_key": "test a discrete control",
+                      "set_keys": "apply directional control",
+                      "click": "activate a visual target"}.get(action, "advance objective")
+        target = (candidate.get("_entity_track_id") or candidate.get("_entity_type") or
+                  candidate.get("_tactical_entity_id"))
+        return {"behavior": intent, "target_id": str(target) if target else None,
+                "expected_effect": AdaptiveExplorer._expected_effect(candidate)}
 
     def _end_active_trial(self, reason: str, replacement: str | None = None) -> None:
         if self._active_trial_candidate_id is None:

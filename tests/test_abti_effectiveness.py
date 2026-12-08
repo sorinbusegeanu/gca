@@ -340,6 +340,28 @@ def test_objective_reward_pipeline_reports_first_zero_reward_stop_stage():
     assert report["stop_reasons"] == {"required_visual_anchor_missing": 2}
 
 
+def test_objective_reward_pipeline_distinguishes_unchanged_values_from_failed_confirmation():
+    from tools.abti.analysis import _objective_reward_pipeline
+
+    trace = [
+        _event(0, "reward.indicators_discovered", {"indicator_ids": ["nutrients", "floor_score"]}),
+        _event(1, "reward.indicator_measurement", {"indicator_id": "nutrients",
+            "value": 1.0, "valid": True}),
+        _event(2, "reward.indicator_measurement", {"indicator_id": "nutrients",
+            "value": 1.0, "valid": True}),
+        _event(3, "reward.indicator_measurement", {"indicator_id": "floor_score",
+            "value": 2.0, "valid": True}),
+        _event(4, "reward.indicator_measurement", {"indicator_id": "floor_score",
+            "value": 2.0, "valid": True}),
+    ]
+
+    report = _objective_reward_pipeline({"ep-1": trace})["test_game"]
+
+    assert report["unchanged_measurements"] == 2
+    assert report["measurement_change_observed"] == 0
+    assert report["stop_stage"] == "no_objective_change_observed"
+
+
 def test_objective_reward_pipeline_does_not_infer_failure_without_pipeline_evidence():
     from tools.abti.analysis import _objective_reward_pipeline
 

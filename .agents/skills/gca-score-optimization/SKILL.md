@@ -251,6 +251,21 @@ After each diagnostic:
 
 Use the best-performing validated implementation as the next baseline.
 
+For a series of short, matched diagnostic iterations, keep one comparison table
+with run ID, source/profile version, game, duration, seed, raw score, normalized
+score, and concise G1-G6 status. Compare each patch to the original matched
+baseline and the immediately preceding iteration; do not treat a passing test,
+improved capability metric, or code change as a score gain. After each run,
+read the G1-G6 effectiveness summary first, then inspect the referenced raw
+events and screenshots for the highest-impact findings. Record the observed
+score effect of each patch as improved, unchanged, regressed, or unresolved.
+
+When changing executable behavior, create a new patch profile and advance
+`DEFAULT_CURRENT_VERSION` to that profile. Keep prior profiles and benchmark
+artifacts intact. The experiment report should identify the exact source
+revision/profile used for every run so concurrent edits cannot be mistaken for
+matched comparisons.
+
 ## 8. Confirm performance
 
 After successful diagnostic validation, evaluate broader performance using:
@@ -269,6 +284,14 @@ conditions before accepting the change. Follow `AGENTS.md` and
 version identities and obtain owner review for roadmap scope changes.
 
 Accept performance improvements based on comparable scores, gameplay evidence and regression results.
+
+ABTI root-cause recommendations are implementation-ready only when the
+investigation cites an exact trace artifact and event/observation IDs, the
+repository-relative source file and function (line range when available), a
+focused regression test, and measurable acceptance criteria. For objective
+learning, report G5 measurement/attribution separately from G6 update and later
+decision influence. A later action change is not proof of learning causation;
+consolidate G5/G6 recommendations when both depend on one upstream cause.
 
 ## 9. Development principles
 

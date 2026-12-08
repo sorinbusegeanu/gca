@@ -14,6 +14,7 @@ from harnesses.cpu.frames import CapturedFrame, preprocess_frame
 from harnesses.cpu.adaptive_explorer import AdaptiveExplorer
 from harnesses.tactical import (
     TACTICAL_SYSTEM_PROMPT, TacticalConfig, TacticalHTTPClient, TacticalServerManager, TacticalWorker,
+    TacticalResponseTruncatedError,
     build_tactical_context, build_tactical_views, encode_tactical_image,
     split_public_instructions,
     parse_tactical_alias, parse_tactical_response, TacticalRecommendation,
@@ -101,17 +102,24 @@ def test_tactical_worker_submit_records_separated_full_controls(tmp_path):
     assert captured["text"].splitlines()[0] == "Goal: Reach the exit."
 
 
-def test_tactical_profile_is_sglang_bf16_and_v1028_is_current_default():
+def test_tactical_profile_is_sglang_bf16_and_v1024_is_current_default():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V10.2.17"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.24"
     profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True
     assert _version_execution_profile("V8.7")["capabilities"]["tactical_vlm"] is True
+
+
+def test_v1024_uses_bounded_candidate_alias_tactical_contract():
+    profile = _version_execution_profile("V10.2.24")
+    assert profile["tactical_response_mode"] == "numeric"
+    assert profile["tactical_max_output_tokens"] == 16
+    assert profile["capabilities"] == _version_execution_profile("V10.2.23")["capabilities"]
 
 
 def test_v102_structured_tactical_response_budget_covers_findings_schema():
@@ -241,6 +249,12 @@ def test_compact_prompt_and_multimodal_http_payload_are_bounded():
     context = build_tactical_context(objective="collect crystals", guidance="avoid enemy",
         mechanics=("arrows move",), recent=("left=blocked",), candidates=candidates)
     assert len(context.split()) < 250
+    described = build_tactical_context(objective="reach exit", candidates=((1,
+        {"action": "press_key", "key": "ArrowRight"}, {"behavior": "navigate to stairs",
+            "target_id": "stairs-2", "expected_effect": "reach lower floor"}),))
+    assert "intent=navigate to stairs" in described
+    assert "target=stairs-2" in described
+    assert "effect=reach lower floor" in described
     image_data, size = encode_tactical_image(Image.new("RGB", (1000, 500), "red"))
     assert size == (384, 192)
     raw = base64.b64decode(image_data.split(",", 1)[1])
@@ -339,9 +353,69 @@ def test_tactical_provider_overflow_compacts_views_and_records_context_evidence(
     assert usage["_gca_context"]["compactions"]
 
 
+def test_tactical_truncation_retry_records_each_bounded_attempt():
+    class Response:
+        status_code = 200
+        ok = True
+
+        def __init__(self, finish_reason, content, completion_tokens):
+            self.finish_reason = finish_reason
+            self.content = content
+            self.completion_tokens = completion_tokens
+
+        def json(self):
+            return {"choices": [{"finish_reason": self.finish_reason,
+                "message": {"content": self.content}}],
+                "usage": {"prompt_tokens": 80, "completion_tokens": self.completion_tokens}}
+
+    calls = []
+    replies = [Response("length", '{"partial":', 16), Response("stop", "1", 1)]
+
+    def post(_url, *, json, timeout):
+        calls.append(json)
+        return replies.pop(0)
+
+    client = TacticalHTTPClient(TacticalConfig(enabled=True, response_mode="numeric",
+        max_output_tokens=16), post=post)
+    content, usage = client.request(text="Goal: choose useful action.", candidate_count=1)
+
+    attempts = usage["_gca_context"]["inference_attempts"]
+    assert content == "1"
+    assert [row["finish_reason"] for row in attempts] == ["length", "stop"]
+    assert [row["max_tokens"] for row in attempts] == [call["max_tokens"] for call in calls]
+    assert attempts[0]["completion_tokens"] == 16
+    assert attempts[1]["completion_tokens"] == 1
+    assert attempts[1]["max_tokens"] > attempts[0]["max_tokens"]
+
+
+def test_repeated_tactical_truncation_raises_with_bounded_attempt_diagnostics():
+    class Response:
+        status_code = 200
+        ok = True
+
+        def json(self):
+            return {"choices": [{"finish_reason": "length",
+                "message": {"content": "partial response"}}], "usage": {"completion_tokens": 16}}
+
+    calls = []
+    client = TacticalHTTPClient(TacticalConfig(enabled=True, response_mode="numeric",
+        max_output_tokens=16), post=lambda _url, *, json, timeout: calls.append(json) or Response())
+
+    with pytest.raises(RuntimeError, match="remained truncated after compact recovery") as raised:
+        client.request(text="Goal: choose useful action.", candidate_count=1)
+
+    attempts = raised.value.attempts
+    assert len(attempts) == len(calls) == 2
+    assert [row["finish_reason"] for row in attempts] == ["length", "length"]
+    assert all(row["max_tokens"] == call["max_tokens"] for row, call in zip(attempts, calls))
+    assert all(row["response_excerpt"] == "partial response" for row in attempts)
+
+
 @pytest.mark.parametrize("response", [
-    'Here is the decision: {"kind":"candidate","id":"1"}',
-    '```json\n{"kind":"candidate","id":"1"}\n```',
+    'Here is the decision: {"kind":"candidate","id":"1","behavior":"move toward goal",'
+        '"expected_effect":"player gets closer to goal"}',
+    '```json\n{"kind":"candidate","id":"1","behavior":"move toward goal",'
+        '"expected_effect":"player gets closer to goal"}\n```',
 ])
 def test_structured_tactical_parser_recovers_json_object_from_model_wrappers(response):
     parsed = parse_tactical_response(response, {"1"}, mode="structured")
@@ -358,7 +432,8 @@ def test_structured_parser_does_not_promote_nested_object_from_truncated_respons
 
 def test_invalid_optional_tactical_finding_does_not_discard_valid_action():
     parsed = parse_tactical_response(
-        '{"kind":"candidate","id":"1","findings":[{"semantic_role":"target",'
+        '{"kind":"candidate","id":"1","behavior":"approach target",'
+        '"expected_effect":"player approaches target","findings":[{"semantic_role":"target",'
         '"bbox":[0.8,0.8,0.2,0.9],"confidence":0.9}]}',
         {"1"}, mode="structured")
     assert parsed["kind"] == "candidate"
@@ -386,11 +461,16 @@ def test_tactical_sampling_parameters_are_configurable_independently():
 
 
 @pytest.mark.parametrize("response, expected", [
-    ('{"kind":"candidate","id":"2"}', "candidate"),
-    ('{"kind":"action","action":{"action":"press_key","key":"ArrowRight"}}', "action"),
-    ('{"kind":"entity","entity_id":"target-1","mode":"avoid"}', "entity"),
-    ('{"kind":"target","x":0.75,"y":0.25,"mode":"interact"}', "target"),
-    ('{"kind":"move","direction":"left"}', "move"),
+    ('{"kind":"candidate","id":"2","behavior":"approach target",'
+     '"expected_effect":"player moves closer"}', "candidate"),
+    ('{"kind":"action","action":{"action":"press_key","key":"ArrowRight"},'
+     '"behavior":"move right","expected_effect":"player advances"}', "action"),
+    ('{"kind":"entity","entity_id":"target-1","mode":"avoid",'
+     '"behavior":"evade threat","expected_effect":"distance from threat increases"}', "entity"),
+    ('{"kind":"target","x":0.75,"y":0.25,"mode":"interact",'
+     '"behavior":"interact with target","expected_effect":"target interaction occurs"}', "target"),
+    ('{"kind":"move","direction":"left","behavior":"evade threat",'
+     '"expected_effect":"distance from threat increases"}', "move"),
     ('{"kind":"abstain","reason":"insufficient_visual_evidence"}', "abstain"),
 ])
 def test_structured_response_contract_accepts_safe_decision_kinds(response, expected):
@@ -398,10 +478,38 @@ def test_structured_response_contract_accepts_safe_decision_kinds(response, expe
     assert parsed["kind"] == expected
 
 
+def test_structured_tactical_recommendation_carries_behavior_target_and_expected_effect():
+    from harnesses.tactical import TACTICAL_STRUCTURED_SYSTEM_PROMPT, _structured_decoding_schema
+
+    response = '{"kind":"candidate","id":"1","behavior":"approach the exit",' \
+        '"target_id":"exit-2","expected_effect":"player moves closer to the exit"}'
+    parsed = parse_tactical_response(response, {"1"}, mode="structured")
+    assert parsed["behavior"] == "approach the exit"
+    assert parsed["target_id"] == "exit-2"
+    assert parsed["expected_effect"] == "player moves closer to the exit"
+
+    branch = next(item for item in _structured_decoding_schema(("1",))["oneOf"]
+                  if item["properties"]["kind"].get("const") == "candidate")
+    assert {"behavior", "expected_effect", "target_id"} <= set(branch["properties"])
+    assert {"behavior", "expected_effect"} <= set(branch["required"])
+    assert "most useful immediate behaviour" in TACTICAL_STRUCTURED_SYSTEM_PROMPT
+    assert "expected visible effect" in TACTICAL_STRUCTURED_SYSTEM_PROMPT
+
+
+def test_structured_tactical_behavior_fields_are_bounded_and_validated():
+    with pytest.raises(ValueError, match="behavior"):
+        parse_tactical_response('{"kind":"candidate","id":"1",'
+            '"expected_effect":"moves closer"}', {"1"}, mode="structured")
+    with pytest.raises(ValueError, match="target_id"):
+        parse_tactical_response('{"kind":"candidate","id":"1",'
+            '"behavior":"approach","target_id":4,"expected_effect":"moves closer"}',
+            {"1"}, mode="structured")
+
+
 @pytest.mark.parametrize("response", [
-    '{"kind":"candidate","id":"9"}',
-    '{"kind":"move","direction":"teleport"}',
-    '{"kind":"target","x":1.1,"y":0.5}',
+    '{"kind":"candidate","id":"9","behavior":"approach","expected_effect":"moves"}',
+    '{"kind":"move","direction":"teleport","behavior":"approach","expected_effect":"moves"}',
+    '{"kind":"target","x":1.1,"y":0.5,"behavior":"interact","expected_effect":"interaction"}',
     '{"kind":"abstain","reason":"guess"}',
     '{"kind":"action","action":{"action":"report_broken"}}',
 ])
@@ -456,9 +564,12 @@ def test_http_client_applies_game_mouse_capability_to_structured_schema():
 
 
 @pytest.mark.parametrize("response", [
-    '{"kind":"action","action":{"action":"mouse_move","x":0.5,"y":0.5}}',
-    '{"kind":"entity","entity_id":"target-1","mode":"interact"}',
-    '{"kind":"target","x":0.5,"y":0.5,"mode":"interact"}',
+    '{"kind":"action","action":{"action":"mouse_move","x":0.5,"y":0.5},'
+        '"behavior":"interact","expected_effect":"pointer moves"}',
+    '{"kind":"entity","entity_id":"target-1","mode":"interact",'
+        '"behavior":"interact","expected_effect":"target reacts"}',
+    '{"kind":"target","x":0.5,"y":0.5,"mode":"interact",'
+        '"behavior":"interact","expected_effect":"target reacts"}',
 ])
 def test_tactical_parser_rejects_mouse_proposals_when_game_disallows_mouse(response):
     with pytest.raises(ValueError, match="mouse interactions are not available"):
@@ -467,7 +578,8 @@ def test_tactical_parser_rejects_mouse_proposals_when_game_disallows_mouse(respo
 
 def test_mouse_disabled_target_without_mode_defaults_to_keyboard_approach():
     parsed = parse_tactical_response(
-        '{"kind":"target","x":0.4,"y":0.6}', {"1"},
+        '{"kind":"target","x":0.4,"y":0.6,"behavior":"approach target",'
+        '"expected_effect":"player reaches target"}', {"1"},
         mode="structured", allow_mouse=False)
     assert parsed["mode"] == "approach"
 
@@ -581,7 +693,8 @@ class _FakeClient:
 
 def test_structured_warmup_accepts_valid_discarded_proposal_without_executing_it():
     async def scenario():
-        client = _FakeClient(response='{"kind":"move","direction":"right"}')
+        client = _FakeClient(response='{"kind":"move","direction":"right",'
+            '"behavior":"move toward goal","expected_effect":"player advances"}')
         worker = TacticalWorker(TacticalConfig(enabled=True, response_mode="structured"), client)
         result = await worker.warmup()
         assert result["response_kind"] == "move"
@@ -596,21 +709,32 @@ def test_structured_warmup_accepts_valid_discarded_proposal_without_executing_it
 def test_worker_recommendation_is_fresh_contextual_and_consumed_once():
     async def scenario():
         client = _FakeClient()
-        worker = TacticalWorker(TacticalConfig(enabled=True), client)
+        profile = _version_execution_profile("V10.2.24")
+        worker = TacticalWorker(TacticalConfig(enabled=True,
+            response_mode=profile["tactical_response_mode"],
+            max_output_tokens=profile["tactical_max_output_tokens"]), client)
         observation = _observation()
-        candidates = (("left", {"action": "press_key", "key": "ArrowLeft"}),
-                      ("right", {"action": "press_key", "key": "ArrowRight"}))
+        candidates = (("left", {"action": "press_key", "key": "ArrowLeft"},
+                       {"behavior": "move away from hazard", "target_id": "hazard-1",
+                        "expected_effect": "increase separation"}),
+                      ("right", {"action": "press_key", "key": "ArrowRight"},
+                       {"behavior": "navigate to stairs", "target_id": "stairs-2",
+                        "expected_effect": "reach lower floor"}))
         worker.submit(observation, objective="collect", objective_id="goal-1",
             scene_id="scene-1", candidates=candidates, allow_mouse=False)
         await worker._task
         assert len(client.calls) == 1
         assert client.calls[0]["allow_mouse"] is False
+        assert "intent=navigate to stairs" in client.calls[0]["text"]
+        assert "target=stairs-2" in client.calls[0]["text"]
+        assert "effect=reach lower floor" in client.calls[0]["text"]
         assert worker.metrics["image_tokens"] == 30
         current = ({"id": "left", "action": candidates[0][1]},
                    {"id": "right", "action": candidates[1][1]})
         rec = worker.take_valid(observation, scene_id="scene-1", objective="goal-1",
                                 current_candidates=current, now_s=11.0)
         assert rec is not None and rec.candidate_id == "right"
+        assert rec.selected_alias == 2
         assert rec.action["key"] == "ArrowRight"
         with pytest.raises(TypeError):
             rec.action["key"] = "ArrowLeft"
@@ -641,7 +765,9 @@ def test_worker_trace_reports_adaptive_view_usage_for_capability_health():
 
 def test_structured_worker_resolves_candidate_alias_and_preserves_proposal_and_abstention_reason():
     async def scenario():
-        client = _FakeClient(response='{"kind":"candidate","id":"2"}')
+        client = _FakeClient(response='{"kind":"candidate","id":"2",'
+            '"behavior":"approach target","target_id":"exit-2",'
+            '"expected_effect":"player moves closer"}')
         worker = TacticalWorker(TacticalConfig(enabled=True, response_mode="structured",
             max_output_tokens=64), client)
         observation = _observation()
@@ -653,6 +779,8 @@ def test_structured_worker_resolves_candidate_alias_and_preserves_proposal_and_a
             current_candidates=({"id":"left","action":candidates[0][1]},
                                 {"id":"right","action":candidates[1][1]}), now_s=11)
         assert rec is not None and rec.candidate_id == "right" and rec.selected_alias == 2
+        assert rec.behavior == "approach target" and rec.target_id == "exit-2"
+        assert rec.expected_effect == "player moves closer"
         await worker.close()
 
         abstain = _FakeClient(response='{"kind":"abstain","reason":"no_suitable_action"}')
@@ -680,6 +808,33 @@ def test_structured_parse_failures_retain_bounded_provider_response_for_diagnosi
         failure = next(payload for kind, payload in events
             if kind == "tactical.response" and payload.get("state") == "failed")
         assert failure["raw_response"] == raw
+        assert worker.metrics["errors"] == 1
+        await worker.close()
+    asyncio.run(scenario())
+
+
+def test_worker_failure_event_preserves_tactical_attempt_diagnostics():
+    async def scenario():
+        attempts = [
+            {"attempt": 1, "max_tokens": 16, "finish_reason": "length", "completion_tokens": 16},
+            {"attempt": 2, "max_tokens": 144, "finish_reason": "length", "completion_tokens": 144},
+        ]
+
+        class TruncatedClient:
+            def request(self, **_kwargs):
+                raise TacticalResponseTruncatedError(attempts)
+
+            def close(self):
+                return None
+
+        worker = TacticalWorker(TacticalConfig(enabled=True), TruncatedClient())
+        events = []
+        worker.event_sink = lambda kind, payload: events.append((kind, payload))
+        worker.submit(_observation(), objective="choose", candidates=())
+        await worker._task
+        failure = next(payload for kind, payload in events
+            if kind == "tactical.response" and payload.get("state") == "failed")
+        assert failure["inference_attempts"] == attempts
         assert worker.metrics["errors"] == 1
         await worker.close()
     asyncio.run(scenario())

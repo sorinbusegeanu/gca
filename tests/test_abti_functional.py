@@ -446,7 +446,7 @@ def test_g6_exposes_actual_behavior_adaptation_after_learning():
     assert "later behaviour change" in summary
 
 
-def test_g5_and_g6_findings_share_stable_references_and_upstream_dependency():
+def test_g5_measurement_failure_blocks_learning_assessment_without_false_g6_failure():
     trace = [
         event(1, "objective.initialized", {"primary_objective": "Reach the stairs"}, elapsed=1.0),
         event(5, "cpu.action_selection", {"candidate_id": "walk-left", "selected_action": {"key": "left"}}, elapsed=1.5),
@@ -471,23 +471,41 @@ def test_g5_and_g6_findings_share_stable_references_and_upstream_dependency():
         lifecycle_confirmation_gates={}, investigation={})
 
     game = report["per_game"]["blarglike"]
-    findings = {"G5": next(row for row in game["findings"]
-            if row["finding_id"].endswith("no_valid_objective_measurements")),
-        "G6": next(row for row in game["findings"]
-            if row["finding_id"].endswith("objective_learning_not_adapting"))}
-    assert findings["G5"]["priority"] == "high"
-    assert findings["G6"]["depends_on"] == [findings["G5"]["finding_id"]]
-    assert findings["G5"]["root_cause_key"] == findings["G6"]["root_cause_key"]
+    g5 = next(row for row in game["findings"]
+        if row["finding_id"].endswith("no_valid_objective_measurements"))
+    assert g5["priority"] == "high"
+    assert not any(row["finding_id"].endswith("objective_learning_not_adapting")
+        for row in game["findings"])
+    assert game["groups"]["G6"]["objective_learning_status"] == "blocked_by_g5_evidence"
     assert any(row["behaviour_changed"] for row in game["groups"]["G6"]["behavioural_adaptations"])
-    for group_id in ("G5", "G6"):
-        assert findings[group_id]["finding_id"] in game["groups"][group_id]["finding_ids"]
+    assert g5["finding_id"] in game["groups"]["G5"]["finding_ids"]
     summary = analysis._functional_summary_report({"benchmark": {},
         "functional_diagnostics": report})
-    assert findings["G5"]["finding_id"] in summary
-    assert findings["G6"]["finding_id"] in summary
+    assert g5["finding_id"] in summary
     group_summary = analysis._functional_group_compact("G6", game["groups"]["G6"])
     assert "objective learning 0 applied updates" in group_summary
     assert "action-selection changes after learning events" in group_summary
+
+
+def test_g6_finding_requires_attributed_objective_reward_without_learning_update():
+    report = analysis._functional_diagnostics({"ep-1": [
+        event(1, "objective.initialized", {"primary_objective": "Reach the stairs"}, elapsed=1.0),
+        event(2, "reward.indicator_measurement", {"indicator_id": "steps", "valid": True,
+            "value": 3}, elapsed=2.0),
+        event(3, "reward.objective_event", {"reward_event_id": "reward-1",
+            "attributed_execution_ids": ["execution-1"]}, elapsed=2.5),
+    ]}, component_trace_windows=[], objective_reward_pipeline={"blarglike": {
+        "objective_pipeline_observed": True, "objective_learning_enabled": True,
+        "indicator_definitions_registered": 1, "measurements": 1,
+        "valid_measurements": 1, "objective_rewards": 1,
+        "attributed_rewards": 1, "objective_learning_updates": 0,
+        "measurement_attempts": 1, "stop_stage": "learning_eligibility_or_application",
+        "evidence_event_ids": ["reward-1"]}},
+        lifecycle_confirmation_gates={}, investigation={})
+
+    findings = report["per_game"]["blarglike"]["findings"]
+    assert any(row["finding_id"].endswith("objective_learning_not_adapting")
+        for row in findings)
 
 
 def test_g5_does_not_claim_zero_valid_measurements_when_no_attempt_was_recorded():
@@ -532,6 +550,132 @@ def test_g3_behavior_links_dispatches_by_execution_and_preserves_behavior_fields
     assert behavior["physical_action_event_ids"] == ["event-3"]
     assert behavior["outcome_event_ids"] == ["event-4"]
     assert behavior["observed_outcome"] == "moved east"
+
+
+def test_g3_reports_behavior_target_and_final_physical_action_without_inflating_tactical_influence():
+    trace = [
+        event(1, "cpu.action_selection", {"candidate_id": "cpu-1", "trial_id": "trial-1",
+            "selected_action": {"action": "press_key", "key": "ArrowDown"},
+            "behavior": "move", "target_id": "floor_1",
+            "expected_effect": "reach floor_1", "selection_rationale": "target is below"},
+            elapsed=10.0, observation_id="obs-1"),
+        event(2, "tactical.recommendation_selection", {"selected": True,
+            "changed_cpu_decision": False, "candidate_id": "cpu-1",
+            "behavior": "collect", "target_id": "floor_1",
+            "expected_effect": "collect nutrient"}, elapsed=10.1, observation_id="obs-1"),
+        event(3, "agent.decision", {"selected_execution_mode": "cpu",
+            "action": {"action": "press_key", "key": "ArrowDown"},
+            "candidate_id": "cpu-1"}, elapsed=10.2, observation_id="obs-1"),
+    ]
+
+    report = analysis._functional_diagnostics({"ep-1": trace},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={}, investigation={})
+    behavior = report["per_game"]["blarglike"]["groups"]["G3"]["behaviour_transitions"][0]
+    compact = analysis._functional_group_compact("G3", {
+        "behavior_summary": [behavior], "behaviour_transitions": [behavior]})
+
+    assert behavior["behavior"] == "move"
+    assert behavior["target_id"] == "floor_1"
+    assert behavior["final_action"]["key"] == "ArrowDown"
+    assert behavior["tactical_recommendation"]["behavior"] == "collect"
+    assert behavior["tactical_changed_decision"] is False
+    assert "move" in compact and "ArrowDown" in compact and "floor_1" in compact
+
+
+def test_g3_does_not_render_trial_termination_as_observed_gameplay_effect():
+    trace = [
+        event(1, "cpu.action_selection", {"candidate_id": "c1", "trial_id": "t1",
+            "selected_action": {"action": "press_key", "key": "ArrowUp"},
+            "behavior": "move", "expected_effect": "reach stairs"}, elapsed=1.0,
+            observation_id="o1"),
+        event(2, "agent.decision", {"selected_execution_mode": "cpu", "candidate_id": "c1",
+            "action": {"tool": "press_key", "params": {"key": "ArrowUp", "hold_ms": 50}}},
+            elapsed=1.1, observation_id="o1"),
+        event(3, "learning.action_trial", {"event": "completed", "trial_id": "t1",
+            "candidate_id": "c1", "outcome": "maximum_duration",
+            "observed_effect": "maximum_duration", "termination_reason": "maximum_duration",
+            "completion_reason": "maximum_duration"}, elapsed=2.0,
+            observation_id="o1", trial_id="t1", candidate_id="c1"),
+    ]
+
+    report = analysis._functional_diagnostics({"ep-1": trace},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={}, investigation={})
+    behavior = report["per_game"]["blarglike"]["groups"]["G3"]["behaviour_transitions"][0]
+    compact = analysis._functional_group_compact("G3", {"behavior_summary": [behavior]})
+
+    assert behavior["trial_outcome"] == "maximum_duration"
+    assert behavior["observed_outcome"] is None
+    assert "maximum_duration" not in compact
+    assert "press_key ArrowUp" in compact
+
+
+def test_g6_objective_learning_is_not_effective_from_unrelated_behavior_changes():
+    groups = {
+        "G5": {"effectiveness": {"classification": "Unproven"}},
+        "G6": {"objective_learning_enabled": True, "objective_learning_updates": 0,
+            "learning_updates": 1, "behavioural_adaptations": [{"behaviour_changed": True,
+                "causal_status": "temporally_associated_not_proven"}],
+            "objective_learning_status": "no_attributed_reward_to_learn_from"},
+    }
+    effectiveness = analysis._functional_effectiveness("G6", groups["G6"], groups)
+
+    assert effectiveness["classification"] != "Effective"
+    assert "objective" in effectiveness["justification"].lower()
+
+
+def test_timeline_aggregates_repeated_action_trial_ids_without_dropping_evidence_refs():
+    trace = [event(index, "learning.action_trial", {"event": "completed",
+        "trial_id": f"trial-{index}", "candidate_id": "same-action", "outcome": "ineffective"},
+        elapsed=index / 10) for index in range(1, 9)]
+    report = analysis._functional_diagnostics({"ep-1": trace},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={}, investigation={})
+
+    trials = [row for row in report["timelines_by_episode"]["ep-1"]
+        if row["event_type"] == "learning.action_trial"]
+    assert len(trials) == 1
+    assert trials[0]["repeat_count"] == 8
+    assert len(trials[0]["evidence_event_ids"]) == 8
+
+
+def test_objective_discovery_request_and_terminal_response_are_counted_once():
+    trace = [
+        event(1, "model.request", {"request_id": "discover-1",
+            "request_type": "indicator_discovery"}, elapsed=1.0),
+        event(2, "model.response", {"request_id": "discover-1",
+            "request_type": "indicator_discovery", "state": "cancelled"}, elapsed=2.0),
+        event(3, "model.response", {"request_id": "discover-2",
+            "request_type": "indicator_discovery", "state": "completed"}, elapsed=3.0),
+    ]
+
+    report = analysis._objective_reward_pipeline({"ep-1": trace}, {
+        "objective_reward_mode": "coach", "capabilities": {"semantic_learning": True}})
+
+    assert report["blarglike"]["discovery_attempts"] == 2
+    assert report["blarglike"]["discovery_terminal_states"] == {"cancelled": 1, "completed": 1}
+
+
+def test_improvement_report_uses_proposed_current_version_classification_and_is_concise():
+    text = analysis._improvements_report({"issues": [{
+        "issue_id": "G5-1", "title": "No valid measurement", "category": "INVESTIGATION",
+        "severity": "high", "updated_classification": {"category": "DEFECT",
+            "justification": "Enabled measurement path fails."},
+        "functions": ["F8", "F9"], "functional_groups": ["G5", "G6"],
+        "root_cause_key": "indicator-read", "evidence": "trace.jsonl event e1",
+        "source": "harnesses/rewards.py:ObjectiveRewardEngine.observe()",
+        "correction": "Measure the registered indicator.", "test": "Replay fixture t1.",
+        "acceptance": "At least one valid measurement from an eligible screenshot.",
+        "blocks_progression": True, "investigation_history": [{"details": "x" * 1000}],
+    }]})
+
+    assert "## Current-version corrections" in text
+    assert "DEFECT" in text
+    assert "harnesses/rewards.py:ObjectiveRewardEngine.observe()" in text
+    assert "persistent register update still requires approval" in text
+    assert "investigation_history" not in text
+    assert len(text) < 2200
 
 
 def test_abti_summary_prioritizes_functional_report_over_repetitive_check_dump():

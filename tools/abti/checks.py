@@ -446,22 +446,91 @@ def _strategic_effectiveness_checks(flat: list[dict[str, Any]],
         objective_delay = _payload(initialized).get("latency_s") if initialized else None
         guidance_delay = (float(guidance.get("timestamp_monotonic", 0)) - first_decision_time
             if guidance and first_decision_time is not None else None)
+        request_id = (((routed[0].get("correlations") or {}).get("request_id") or
+            _payload(routed[0]).get("request_id")) if routed else None)
+        correlated = [row for row in events if request_id and (
+            (row.get("correlations") or {}).get("request_id") == request_id or
+            _payload(row).get("request_id") == request_id)]
+        created = next((row for row in correlated if row.get("event_type") == "model.request.created"), None)
+        response = next((row for row in correlated if row.get("event_type") == "model.response"), None)
+        request_record = next((row for row in correlated if row.get("event_type") == "model.request"), None)
+        validation = next((row for row in correlated if row.get("event_type") ==
+            "capability.objective_validation_completed"), None)
+        validation_failure = next((row for row in correlated if row.get("event_type") in {
+            "capability.validation_failed", "capability.component_validation_failed"} and
+            _payload(row).get("capability") == "objective_model"), None)
+        response_payload = _payload(response) if response else {}
+        validation_payload = _payload(validation) if validation else {}
+        response_state = str(response_payload.get("state", "")).casefold()
+        request_failed = bool(response_payload.get("error") or response_state in {
+            "failed", "error", "timeout", "timed_out", "cancelled"})
+        objective_valid = validation_payload.get("valid_objective")
+        if request_failed:
+            initialization_outcome = "failed"
+        elif validation_failure or objective_valid is False:
+            initialization_outcome = "rejected"
+        elif initialized:
+            initialization_outcome = "complete"
+        elif routed and response is None and any(row.get("event_type") in {
+                "inference.error", "model.request.failed", "capability.request_failed"}
+                for row in correlated):
+            initialization_outcome = "failed"
+        elif routed:
+            initialization_outcome = "incomplete"
+        elif provisional:
+            initialization_outcome = "missing_request"
+        else:
+            initialization_outcome = "not_observed"
+        explicit_stages = _payload(initialized).get("stage_timings_s", {}) if initialized else {}
+        if not isinstance(explicit_stages, dict):
+            explicit_stages = {}
+        created_delta = (float(created.get("timestamp_monotonic", 0)) -
+            float(routed[0].get("timestamp_monotonic", 0)) if created and routed else None)
+        response_latency = response_payload.get("latency_s")
+        validation_latency = validation_payload.get("validation_latency_s")
+        request_preparation = _payload(request_record).get("context_assembly_s") if request_record else None
+        validation_completed_at = validation_payload.get("validation_completed_at_monotonic_s")
+        commit_latency = (float(initialized.get("timestamp_monotonic", 0)) -
+            float(validation_completed_at) if initialized and isinstance(validation_completed_at, (int, float))
+            else None)
+        stage_timings = {
+            "scheduling_s": explicit_stages.get("scheduling_s", request_delay),
+            "eligible_wait_s": (_payload(routed[0]).get("eligible_wait_s") if routed else None),
+            "request_preparation_s": explicit_stages.get("request_preparation_s",
+                request_preparation if request_preparation is not None else created_delta),
+            "route_to_request_created_s": created_delta,
+            "inference_s": explicit_stages.get("inference_s", response_latency),
+            "validation_s": explicit_stages.get("validation_s", validation_latency),
+            "commit_s": explicit_stages.get("commit_s", commit_latency),
+        }
+        late = (request_delay is None or request_delay > thresholds["E-05-request-s"] or
+            not isinstance(objective_delay, (int, float)) or
+            objective_delay > thresholds["E-05-objective-s"] or
+            not isinstance(guidance_delay, (int, float)) or
+            guidance_delay > thresholds["E-05-guidance-s"])
+        if initialized and late:
+            initialization_outcome = "late"
         row = {"provisional_before_first_decision": bool(provisional and first_decision and
             provisional.get("sequence", 0) < first_decision.get("sequence", 0) and
             _payload(provisional).get("available_before_decision")),
             "objective_request_delay_s": request_delay,
             "validated_objective_delay_s": objective_delay,
             "actionable_guidance_delay_s": guidance_delay,
+            "initialization_outcome": initialization_outcome,
+            "request_id": request_id,
+            "stage_timings_s": stage_timings,
             "first_observation_id": (_payload(provisional).get("first_observation_id") if provisional else None)}
         startup[episode] = row
-        if (not row["provisional_before_first_decision"] or
-                request_delay is None or request_delay > thresholds["E-05-request-s"] or
-                not isinstance(objective_delay, (int, float)) or objective_delay > thresholds["E-05-objective-s"] or
-                not isinstance(guidance_delay, (int, float)) or guidance_delay > thresholds["E-05-guidance-s"]):
+        needs_initialization = bool(provisional or routed or initialized)
+        if needs_initialization and (not row["provisional_before_first_decision"] or
+                initialization_outcome in {"missing_request", "failed", "rejected", "incomplete", "late"} or late):
             startup_failures.append({"episode_id": episode, "game_id": events[0].get("game_id") if events else None,
-                "event_id": (initialized or provisional or (routed[0] if routed else {})).get("event_id"),
+                "event_id": (initialized or validation_failure or response or provisional or
+                    (routed[0] if routed else {})).get("event_id"),
+                "issue": initialization_outcome,
                 "observed": row})
-    startup_status = ("INSUFFICIENT_EVIDENCE" if not startup else
+    startup_status = ("INSUFFICIENT_EVIDENCE" if not any(
+            item.get("initialization_outcome") != "not_observed" for item in startup.values()) else
         "WARNING" if startup_failures else "PASS")
 
     horizon = float(thresholds["E-06-horizon-s"])
@@ -498,7 +567,7 @@ def _strategic_effectiveness_checks(flat: list[dict[str, Any]],
     effectiveness_status = "INSUFFICIENT_EVIDENCE" if not guidance_events else "PASS" if positive else "WARNING"
     return [
         _result(CHECK_BY_ID["E-05"], startup_status,
-            "Per-episode objective initialization timing compared with 2s/15s/20s targets.",
+            "Per-episode objective scheduling, request preparation, inference, validation and commit stages; outcomes distinguish missing, failed, rejected, incomplete and late initialization.",
             occurrences=startup_failures, observed={"episodes": startup,
                 "targets_s": {"request": thresholds["E-05-request-s"],
                     "objective": thresholds["E-05-objective-s"],

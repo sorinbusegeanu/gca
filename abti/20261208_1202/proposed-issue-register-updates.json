@@ -1,0 +1,228 @@
+{
+  "benchmark": "20261208_1202",
+  "issues": [
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective initialization exceeds its timing target",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "Run 20261208_1202 reports a validated objective after 18.5766s against the 15s target; actionable guidance arrived after 18.5781s against the 20s target. The objective request was scheduled after 0.0149s. Evidence: event 55a44a21ff0d43789940de3cce64cc0d; observation gga-1:blarglike:8.",
+      "source": "Trace: `episodes/20261208_1202_r01_01_blarglike_blarglike/trace.jsonl`, events 13b63ed581b04ffd9c6c6908152f7beb (routing), d60034ad4bdb43ada725218c55a63e26 (model response), 55a44a21ff0d43789940de3cce64cc0d (objective initialized), and e48cde58a7c143ceacd7840713f87665 (lifecycle recovery routed). Screenshot: `episodes/20261208_1202_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg`. Configuration: `data/experiments/V10.2.18/20261208_1202/config.json` (GPT-6-Luna, codex_cli, medium reasoning, 4096 max tokens). Implementation: `harnesses/hybrid.py`, request selection around lines 2890–2955 and single-task scheduling around lines 5680–5700.",
+      "root_cause": "The delay is in model inference, not objective scheduling or validation: the request was created promptly, but this medium-reasoning GPT-6-Luna call consumed 18.53389s. The single in-flight strategic task also delayed a lifecycle recovery request routed during that call. This establishes a latency and strategic-slot contention problem for this run, but does not establish that an alternative profile will meet the target.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can the objective request be made timely under the configured inference path without starving higher-priority requests?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Run 20261208_1202 reports a validated objective after 18.5766s against the 15s target; actionable guidance arrived after 18.5781s against the 20s target. The objective request was scheduled after 0.0149s. Evidence: event 55a44a21ff0d43789940de3cce64cc0d; observation gga-1:blarglike:8.",
+      "classification_source": "episodes/20261208_1202_r01_01_blarglike_blarglike/trace.jsonl; ABTI E-05 evidence. Supplied evidence does not identify a repository function or line.",
+      "classification_root_cause": "The objective request completed, but its 18.5339s inference time delayed validation beyond the objective target. This run does not establish a correctable implementation defect.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In run 20261208_1202, objective request 096e17fdbc6e40c7ac68eb3644c9eb34 was routed for observation gga-1:blarglike:8 at 0.4s, with routing delay 0.0149s. Its GPT-6-Luna `codex_cli` response took 18.53389s; initialization event 55a44a21ff0d43789940de3cce64cc0d recorded validation at 18.5766s and guidance at 18.5781s. I inspected screenshot `episodes/20261208_1202_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg`; it shows the title screen and “Press Any Key to Begin.” A lifecycle recovery request was routed at 14.2s while the strategic task was still busy, and subsequent scheduler events report `task_busy: true`. The observed path therefore missed the objective target and occupied the strategic task slot while lifecycle work waited. CPU decisions continued; tactical inference used a separate local backend. No alternative inference settings or scheduling behavior were run to confirm that the objective can meet its target.",
+      "confidence": "High for the measured inference delay and occupied strategic slot; low for whether a change can meet both timing and priority requirements, pending a controlled validation.",
+      "correction": "Evaluate an objective-specific, bounded inference profile that reduces reasoning/output work while retaining the required validated objective fields. Add priority-aware strategic dispatch so urgent lifecycle recovery can run or preempt a slow objective call; preserve the asynchronous CPU action path. The current evidence supports this as an optimization proposal, not a confirmed implementation defect or a proven solution.",
+      "test": "No gameplay or tests were run, as requested. Confirm with a controlled, non-gameplay inference/replay evaluation using the recorded request input and configured backend: objective validation within 15s of the first informative observation, actionable guidance within 20s, and an urgent lifecycle request becoming runnable within a declared bound while the objective request is pending. Then verify those latency and priority bounds in a benchmark before claiming gameplay impact.",
+      "acceptance": "Across a controlled set of representative objective requests, validated-objective latency is at most 15s and actionable-guidance latency at most 20s from the first informative observation. When urgent lifecycle work becomes eligible during objective inference, it is not held behind that inference beyond a documented bound. Confirm with trace timestamps; benchmark gameplay score impact separately.",
+      "updated_classification": {
+        "category": "OPTIMIZATION",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F5"
+        ],
+        "roadmap_milestone": "V12 — Performance and policy optimization",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The measured objective latency misses its target and strategic-slot contention delayed lifecycle work, supporting the existing optimization concern and V12 association. No evidence confirms a correctable defect or that a proposed profile meets the timing and priority requirements; the persistent register is unchanged."
+      },
+      "uncertainties": "The run does not establish whether a lower-cost objective profile can complete within 15s, nor whether urgent lifecycle work can preempt or bypass the configured strategic inference path. The component decision windows supplied do not support judgments about CPU/tactical action appropriateness for this objective-latency issue, so no decision assessments are included.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective indicator discovery did not reach measurement or reward learning",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The enabled objective reward pipeline recorded zero discovery attempts, definitions, measurements, attributed rewards, and learning updates. Discovery eligibility checks recorded blockers objective_model_unavailable once and another_strategic_request_selected twice; stop stage was indicator_discovery_or_registration. Checks V82-01 through V82-10 provide no valid measurement or reward evidence. Evidence references: 848cd4379b244886bbb5dc9e8a393aad, 28dfe21fb27e4101aa7517daf1a2ee17, e1880ca922664fd78f38fa92b1527c6a, 641ae0dbab264a2bafcdaafdddf86f95, 361763b7f6414b378cef42864d0e72bc.",
+      "source": "`data/experiments/V10.2.18/20261208_1202/episodes/20261208_1202_r01_01_blarglike_blarglike/trace.jsonl` (events cited above); inspected HUD screenshot `.../screenshots/frame-000000752.jpg`; `harnesses/hybrid.py` request selection and routing; `agents/client.py` serialized request lock.",
+      "root_cause": "The discovery path was eligible and eventually selected, so the evidence does not support persistent scheduler starvation or an unavailable objective model. It did not reach proposal or registration because the request had no completed model result before the episode ended. The implementation serializes calls through `CUAClient._request_lock` in `agents/client.py`; preceding slow requests occupied the inference path. The trace does not record the indicator request's provider-start time, so the exact queue wait versus provider-call latency cannot be separated.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Why did the discovery path stop before proposing or registering an indicator, and were eligible requests starved or unavailable?",
+      "functions": [
+        "F1",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The enabled objective reward pipeline recorded zero discovery attempts, definitions, measurements, attributed rewards, and learning updates. Discovery eligibility checks recorded blockers objective_model_unavailable once and another_strategic_request_selected twice; stop stage was indicator_discovery_or_registration. Checks V82-01 through V82-10 provide no valid measurement or reward evidence. Evidence references: 848cd4379b244886bbb5dc9e8a393aad, 28dfe21fb27e4101aa7517daf1a2ee17, e1880ca922664fd78f38fa92b1527c6a, 641ae0dbab264a2bafcdaafdddf86f95, 361763b7f6414b378cef42864d0e72bc.",
+      "classification_source": "episodes/20261208_1202_r01_01_blarglike_blarglike/trace.jsonl; functional diagnostics G5 and G6. Supplied evidence does not identify a repository function or line.",
+      "classification_root_cause": "The run shows that the enabled pipeline did not progress to discovery or registration, but does not establish whether this came from scheduling, unavailable model output, or another cause. The supplied evidence cannot confirm a contract violation in a specific implementation.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In the V10.2.18 trace, eligibility initially stopped at `objective_model_unavailable` (event `848cd4379b244886bbb5dc9e8a393aad`, observation `gga-1:blarglike:8`). Later, indicator discovery was selected after 31.1 seconds of eligible wait and routed from observation `gga-1:blarglike:752` (events `361763b7f6414b378cef42864d0e72bc` and `5018ef5c43c54acb897ea56f96c7ae69`). Its request was created, but no provider request or discovery result appears before cancellation at episode end (events `9a7c49c1b066402b8d36be95da97863a`, `369eb2626e7e4ec68749a35d0ba9ddfe`, and `247601caac58431795ca006e1e7017f7`). Earlier objective, lifecycle and entity requests each took 18.53, 8.76 and 20.91 seconds respectively. I inspected screenshot `episodes/20261208_1202_r01_01_blarglike_blarglike/screenshots/frame-000000752.jpg`; its HUD visibly includes Battery, Nutrients, Floor and Score indicators, so discovery had a plausible visible target. The supplied component decision windows have no linked pre/post screenshot pair and do not support a decision judgment.",
+      "confidence": "High that the request missed the episode due to inference-path contention and late completion; medium on the precise queue-wait contribution because provider-start timing is absent.",
+      "correction": "Keep indicator discovery eligible, but give it an inference slot ahead of optional entity refinement when an objective model exists and no indicators are registered. Bound or cancel stale optional work before enqueueing discovery, and trace provider-start/queue-wait timestamps so contention is distinguishable from model latency.",
+      "test": "Read-only investigation only; no tests or gameplay were run. A focused future acceptance check should use a controlled delayed-client fixture to verify that eligible indicator discovery is submitted within 2 seconds of selection when unregistered indicators exist, despite queued optional work; then verify proposal/registration, at least one valid measurement, and attributable learning evidence in a retained trace.",
+      "acceptance": "For an episode with an accepted objective model and no registered indicators, record a routed discovery request and provider-start event within 2 seconds of selection, complete discovery before episode end, and demonstrate at least one registered indicator, valid measurement, attributed reward and learning update. Report queue wait separately from provider latency.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The trace establishes that discovery was selected but did not complete before episode termination, with serialized slow inference as the likely bottleneck. Provider-start timing is missing, so a specific implementation defect is not yet confirmed; keep the finding investigative and the V8.2 acceptance gate unresolved."
+      },
+      "uncertainties": "Previously established: The indicator request has no model.request start/response result before cancellation, and the trace does not expose time spent waiting for the serialized client lock. The single episode cannot establish how often this occurs or prove that the HUD indicators would have passed model validation. No persistent register was changed.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V10-01",
+      "title": "Player identity remains unresolved in the enabled spatial model",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The enabled spatial capabilities produced 297 snapshots, but no confirmed input-grounded player identity or position. Check S-02 reports zero confirmed identity observations; G2 reports track_id null, identity_confidence 0.0, and insufficient_input_motion_evidence. Sample event IDs include a37ce640015d46d38ceb1922c65ee7d0, 9627342f43fb446cb052742d655a3161, and 1fec06c8e1bb492fbce31922f57e9e19.",
+      "source": "Inspected the supplied trace at `data/experiments/V10.2.18/20261208_1202/episodes/20261208_1202_r01_01_blarglike_blarglike/trace.jsonl`, including spatial events `63d33f5fa8284c8984c16be9243f8e57`, `79c10bc5fc5a41c7b3a9988db11f2be0`, detector event `83639cfdaa1e4b5ba5c8045520115147`, and supplied input events `a37ce640015d46d38ceb1922c65ee7d0`, `9627342f43fb446cb052742d655a3161`, and `1fec06c8e1bb492fbce31922f57e9e19`. Inspected screenshot `episodes/20261208_1202_r01_01_blarglike_blarglike/screenshots/frame-000000920.jpg` and implementation in `harnesses/cpu/tracking.py`, `harnesses/cpu/spatial.py`, and `harnesses/hybrid.py` (spatial trace emission around lines 8279–8295).",
+      "root_cause": "The strongest supported explanation is a detector-work starvation/expiry problem: the yellow-player search did not complete across repeated frames, leaving the spatial model without fresh visual player detections to correlate with inputs. Early motion-derived provisional tracks never reached the identity threshold, and later snapshots lost the player track. This points to the visual-search path as the immediate failure mechanism; the trace does not prove why the detector work expired or whether a detector could reliably recognize this sprite. In `harnesses/cpu/tracking.py`, `VisualTracker.update` resumes pending work (lines 438–462); trace telemetry shows that resumption did not result in completed yellow-player searches. `harnesses/cpu/spatial.py` accumulates input-motion correlations and requires repeated evidence for confidence (lines 842–888), then exports zero confidence when no player track remains (lines 899–910).",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which visual or input-motion evidence was available to the identity tracker, and why did it fail to confirm a player track?",
+      "functions": [
+        "F2",
+        "F3"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The enabled spatial capabilities produced 297 snapshots, but no confirmed input-grounded player identity or position. Check S-02 reports zero confirmed identity observations; G2 reports track_id null, identity_confidence 0.0, and insufficient_input_motion_evidence. Sample event IDs include a37ce640015d46d38ceb1922c65ee7d0, 9627342f43fb446cb052742d655a3161, and 1fec06c8e1bb492fbce31922f57e9e19.",
+      "classification_source": "episodes/20261208_1202_r01_01_blarglike_blarglike/trace.jsonl; ABTI S-02 and functional diagnostics G2. Supplied evidence does not identify a repository function or line.",
+      "classification_root_cause": "Identity was not confirmed, but the evidence does not establish whether the cause is a defect in tracking, insufficient visual or motion evidence, or a game-specific observability limit.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In the supplied trace, `spatial.world_state` event `63d33f5fa8284c8984c16be9243f8e57` for observation `gga-1:blarglike:36` reports a provisional track at confidence 0.13; early provisional identity confidence also remained below the 0.6 consumer threshold. By observation `gga-1:blarglike:1072`, event `79c10bc5fc5a41c7b3a9988db11f2be0` reports no player track and confidence 0. The yellow-player detector repeatedly remained pending with zero completed searches and rising expirations; for example, event `83639cfdaa1e4b5ba5c8045520115147` at frame 768 shows 2 searches started, 0 completed, 1 expired, and 0 fresh tracks. The same pattern continues through later frames. I inspected screenshot `episodes/20261208_1202_r01_01_blarglike_blarglike/screenshots/frame-000000920.jpg`: the active HUD and a yellow face-like sprite are visible, alongside other visually distinct objects. This supports visual observability in that frame, but does not establish identity from motion.",
+      "confidence": "High that unresolved identity was associated with repeated incomplete/expired yellow-player searches and sub-threshold provisional motion evidence. Medium that scheduler starvation is the underlying defect; the trace records pending/expiry counts but not the detector’s internal expiry cause or a completed search result.",
+      "correction": "For a current V10.2.18 corrective patch, ensure an outstanding player detector search can make bounded progress across observations without being repeatedly expired or superseded; emit a specific completion/expiry reason and retain fresh candidate tracks for motion correlation. Preserve the existing confidence gate so a visually plausible sprite is not declared the player without repeated input-grounded evidence.",
+      "test": "No tests or gameplay were run, as requested. The inspected trace itself confirms the runtime symptom; it does not confirm the proposed correction.",
+      "acceptance": "On retained blarglike observations with the visible yellow sprite, the player detector completes a search within a documented bounded number of updates, emits a fresh track, and repeated directional input-to-motion evidence yields the same player track at confidence ≥0.6 on at least three observations. Searches must not repeatedly expire without a specific reason, known non-player tracks must remain unpromoted, and a retained benchmark artifact must show the evidence. Gameplay score impact remains unvalidated until an authorized benchmark runs.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F3"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "V10.2.18",
+        "blocks_progression": true,
+        "justification": "Direct trace evidence shows sustained player-detector non-completion/expiry alongside zero or sub-threshold player identity, while the inspected frame visually contains a plausible player sprite. The exact expiry mechanism remains uncertain, so this is a supported defect hypothesis for V10 visual search and input-grounded identity, not a claim that sprite observability or the correction has been validated."
+      },
+      "uncertainties": "Previously established: The supplied component decision windows lack linked pre_action/post_action screenshot pairs, so visual appropriateness for those CPU decisions is unclear. The inspected frame establishes that a candidate sprite was visible, not that the yellow-player detector’s template or matching criteria should have recognized it. Trace evidence does not expose detector expiry causes, and no new validation was run. The classification is only a proposal; no persistent register was changed.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V10-02",
+      "title": "Tactical recommendations were not available during the run",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Tactical VLM was enabled, but T-04 reports 29 submitted requests and zero successful requests; T-05 has zero recommendations, selections, dispatches, or outcomes. R-06 records one failed inference request, event 369eb2626e7e4ec68749a35d0ba9ddfe. This supports an availability problem but does not identify its cause or establish the quality of any tactical decision.",
+      "source": "episodes/20261208_1202_r01_01_blarglike_blarglike/trace.jsonl; ABTI T-04, T-05, and R-06.",
+      "root_cause": "No tactical recommendation reached the decision path. The supplied evidence does not distinguish backend failure, request timing/expiry, or another cause.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Why did all 29 tactical requests fail to yield a successful recommendation, and which stage prevented recommendations from reaching arbitration?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Tactical VLM was enabled, but T-04 reports 29 submitted requests and zero successful requests; T-05 has zero recommendations, selections, dispatches, or outcomes. R-06 records one failed inference request, event 369eb2626e7e4ec68749a35d0ba9ddfe. This supports an availability problem but does not identify its cause or establish the quality of any tactical decision.",
+      "classification_source": "episodes/20261208_1202_r01_01_blarglike_blarglike/trace.jsonl; ABTI T-04, T-05, and R-06.",
+      "classification_root_cause": "No tactical recommendation reached the decision path. The supplied evidence does not distinguish backend failure, request timing/expiry, or another cause.",
+      "registered_issue_evidence": "",
+      "investigation_status": "failed"
+    },
+    {
+      "issue_id": "V10-03",
+      "title": "No attributable progress followed strategic guidance",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "E-06 found 44 applicable guidance events and zero followed by attributed objective progress within its 20s horizon. The report explicitly characterizes associations as temporal and makes no causal claim. Example guidance event: 5476388245a4490c89e65324ae8eb3b1.",
+      "source": "episodes/20261208_1202_r01_01_blarglike_blarglike/trace.jsonl; ABTI E-06.",
+      "root_cause": "This run contains no attributed progress evidence, but does not establish whether the guidance was poor, was not followed, or whether progress extraction/attribution was unavailable.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For guidance events with linked decisions, was the recommendation followed, and did the objective progress measurement and attribution path have usable evidence?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 found 44 applicable guidance events and zero followed by attributed objective progress within its 20s horizon. The report explicitly characterizes associations as temporal and makes no causal claim. Example guidance event: 5476388245a4490c89e65324ae8eb3b1.",
+      "classification_source": "episodes/20261208_1202_r01_01_blarglike_blarglike/trace.jsonl; ABTI E-06.",
+      "classification_root_cause": "This run contains no attributed progress evidence, but does not establish whether the guidance was poor, was not followed, or whether progress extraction/attribution was unavailable.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-04",
+      "title": "Blarglike score is below the compatible short-run reference",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "blarglike",
+      "evidence": "The current normalized score was 0.0 versus 0.0011098779 in compatible run blarg_opt_i3_unionfix60, a single-episode delta of -0.0011098779. The 0.1120976693 historical V10.2 comparison is marked incompatible. The run also reports a raw score of 1; no evidence attributes the normalized-score difference to a specific decision or component.",
+      "source": "Run 20261208_1202 benchmark results and references; supplied evidence contains no trace-linked cause for the score difference.",
+      "root_cause": "Cause is unresolved; the single compatible comparison does not demonstrate a regression mechanism or repeatable effect.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Does a matched repeat reproduce the normalized-score difference, and can trace-linked behavior explain it?",
+      "functions": [
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The current normalized score was 0.0 versus 0.0011098779 in compatible run blarg_opt_i3_unionfix60, a single-episode delta of -0.0011098779. The 0.1120976693 historical V10.2 comparison is marked incompatible. The run also reports a raw score of 1; no evidence attributes the normalized-score difference to a specific decision or component.",
+      "classification_source": "Run 20261208_1202 benchmark results and references; supplied evidence contains no trace-linked cause for the score difference.",
+      "classification_root_cause": "Cause is unresolved; the single compatible comparison does not demonstrate a regression mechanism or repeatable effect.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

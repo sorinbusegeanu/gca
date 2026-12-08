@@ -51,6 +51,16 @@ def test_tactical_request_context_uses_recent_confirmed_dispatches_when_effects_
     assert "execution-1" in recent[0]
 
 
+def test_tactical_behavior_metadata_survives_cpu_arbitration_context():
+    explorer = AdaptiveExplorer()
+    explorer.set_tactical_recommendation("action:right", weight=.2,
+        authority="preferred", behavior="approach exit", target_id="exit-2",
+        expected_effect="player moves closer to exit")
+    assert explorer._tactical_behavior == {
+        "behavior": "approach exit", "target_id": "exit-2",
+        "expected_effect": "player moves closer to exit"}
+
+
 def test_tactical_submission_separates_public_goal_from_full_controls(tmp_path):
     from dataclasses import replace
 
@@ -851,6 +861,49 @@ def test_missing_player_entity_discovery_outranks_routine_coaching():
     assert "player" in harness._missing_entity_discovery_roles()
     assert harness._select_v81c_request_type(observation) == "entity_discovery"
     assert harness._last_capability_route_reason == "missing player definition"
+
+
+def test_initial_objective_understanding_precedes_nonblocking_lifecycle_reasoning(monkeypatch):
+    """CPU lifecycle controls remain live while initial objective inference uses the slot."""
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", objective_reward_mode="coach")
+    harness.lifecycle_manager.state = "title"
+    harness._select_mandatory_capability_request = lambda _observation: "lifecycle_recovery"
+    observation = HarnessObservation(0, 0.4, episode_id="episode", observation_id="fresh",
+        screenshot_path="fresh-frame.jpg")
+
+    selected = harness._select_v81c_request_type(observation)
+
+    assert selected == "objective_understanding"
+    assert harness._last_capability_route_reason.startswith("initialize_objective_from_public_instructions")
+
+
+def test_spatial_semantic_player_claims_are_bound_to_fresh_validated_templates():
+    now = 500.0
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    harness.visual_entity_descriptions = [SimpleNamespace(
+        entity_type="core_bot", semantic_role="player", recognition_method="template")]
+    observation = HarnessObservation(1, 1.0, episode_id="ep", observation_id="obs-current",
+        captured_at_monotonic_s=now)
+    entities = [
+        {"track_id": "p1", "entity_type": "core_bot", "semantic_role": "player",
+         "confidence": .58, "captured_at_monotonic_s": now-.1,
+         "source_observation_id": "obs-source", "episode_id": "ep", "scene_id": "scene"},
+        {"track_id": "stale", "entity_type": "core_bot", "semantic_role": "player",
+         "confidence": .9, "captured_at_monotonic_s": now-.8,
+         "source_observation_id": "obs-old", "episode_id": "ep", "scene_id": "scene"},
+        {"track_id": "other", "entity_type": "enemy", "semantic_role": "player",
+         "confidence": .9, "captured_at_monotonic_s": now,
+         "source_observation_id": "obs-current", "episode_id": "ep", "scene_id": "scene"},
+    ]
+
+    claims = harness._spatial_semantic_player_claims(entities, observation, scene_id="scene")
+
+    assert len(claims) == 1
+    assert claims[0]["track_id"] == "p1"
+    assert claims[0]["observation_id"] == "obs-source"
+    assert claims[0]["confidence"] >= .7
 
 
 def test_required_player_discovery_beats_first_indicator_when_both_due():
