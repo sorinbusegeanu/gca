@@ -212,6 +212,85 @@ def test_priority_evidence_victim_and_physical_tactical_dispatch_deduplication()
     assert [row[1]["execution_id"] for row in sink.events] == ["child-1", "child-2"]
 
 
+def test_abti_debug_functional_transitions_include_behavior_and_game_state_changes():
+    from types import SimpleNamespace
+    from gca.gga_benchmark import _record_abti_functional_debug_transition
+
+    class Writer:
+        def __init__(self):
+            self.events = []
+        def emit(self, *args, **kwargs):
+            self.events.append((args, kwargs))
+
+    action = {"action": "press_key", "key": "ArrowRight"}
+    decision = SimpleNamespace(plan=SimpleNamespace(actions=[action]), selected_execution_mode="cpu")
+    trace_before = {"current_objective": "reach exit", "lifecycle": {"state": "active"},
+        "selected_expected_effect": "approach door", "selection_rationale": "door is objective",
+        "entity_tracking": [{"track_id": "player", "semantic_role": "player",
+            "centroid": [10, 10]}, {"track_id": "enemy", "semantic_role": "threat",
+            "centroid": [40, 10]}]}
+    trace_after = {**trace_before, "selected_expected_effect": "evade enemy",
+        "selection_rationale": "enemy is close", "entity_tracking": [
+            {"track_id": "player", "semantic_role": "player", "centroid": [18, 10]},
+            {"track_id": "enemy", "semantic_role": "threat", "centroid": [28, 10]}]}
+    writer, retained = Writer(), []
+    previous = _record_abti_functional_debug_transition(writer, object(), "ep:1", 1.0,
+        trace_before, decision, action, {}, lambda *args: retained.append(args))
+    previous_g2, previous_g3 = previous["G2"], previous["G3"]
+
+    updated = _record_abti_functional_debug_transition(writer, object(), "ep:2", 2.0,
+        trace_after, decision, action, previous, lambda *args: retained.append(args))
+
+    event = writer.events[-1][0]
+    assert event[0] == "abti.functional_transition"
+    assert {"G2", "G3"} <= set(event[1]["groups"])
+    assert "G2" in retained[-1][2]
+    assert updated["G3"] != previous_g3
+    assert updated["G2"] != previous_g2
+
+
+def test_abti_debug_signatures_support_generic_harness_without_hybrid_trace():
+    from types import SimpleNamespace
+    from gca.gga_benchmark import _record_abti_functional_debug_transition
+
+    class Writer:
+        def __init__(self):
+            self.events = []
+        def emit(self, *args, **kwargs):
+            self.events.append(args)
+
+    writer = Writer()
+    action = {"action": "press_key", "key": "Space"}
+    decision = SimpleNamespace(plan=SimpleNamespace(actions=[action]), selected_execution_mode="model")
+    # This helper is profile-independent; the benchmark invokes it for both
+    # lean and diagnostic artifacts and does not require HybridHarness.
+    for artifact_profile in ("lean", "diagnostic"):
+        _record_abti_functional_debug_transition(writer, object(), f"{artifact_profile}:1", 1.0,
+            {}, decision, action, {}, lambda *args: None)
+    assert len(writer.events) == 2
+    assert all(row[0] == "abti.functional_transition" for row in writer.events)
+    assert all("G3" in row[1]["groups"] for row in writer.events)
+
+
+def test_abti_debug_records_no_action_decision_as_functional_evidence():
+    from types import SimpleNamespace
+    from gca.gga_benchmark import _record_abti_functional_debug_transition
+
+    class Writer:
+        def __init__(self):
+            self.events = []
+        def emit(self, *args, **kwargs):
+            self.events.append(args)
+
+    writer, screenshots = Writer(), []
+    decision = SimpleNamespace(plan=SimpleNamespace(actions=[]), selected_execution_mode="wait")
+    _record_abti_functional_debug_transition(writer, object(), "ep:1", 1.0, {},
+        decision, None, {}, lambda *args: screenshots.append(args))
+
+    assert writer.events
+    assert {"G3", "G4"} <= set(writer.events[0][1]["groups"])
+    assert writer.events[0][1]["snapshots"]["G3"]["decision_state"] == "no_action_selected"
+
 def test_benchmark_result_telemetry_normalizes_nested_sets_and_dataclasses():
     from dataclasses import dataclass, field
     import json
@@ -256,7 +335,7 @@ def test_version_profile_resolves_v71_and_accepts_explicit_duration_override() -
             selected_ids=OFFICIAL_GAME_ORDER, duration_s=300, run_count=1, base_seed=67)
 
 
-def test_unversioned_standard_gga_dry_run_resolves_v10211_and_spatial_capabilities(tmp_path, capsys):
+def test_unversioned_standard_gga_dry_run_resolves_v10216_and_spatial_capabilities(tmp_path, capsys):
     import asyncio
     import json
     from dataclasses import fields
@@ -266,7 +345,7 @@ def test_unversioned_standard_gga_dry_run_resolves_v10211_and_spatial_capabiliti
         "--output", str(tmp_path / "default-v102")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V10.2.11"
+    assert config["benchmark_version"] == "V10.2.16"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300

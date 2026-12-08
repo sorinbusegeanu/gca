@@ -31,6 +31,7 @@ def functional_trace():
         event(5, "spatial.world_state", {"player_track_id": "player-1",
             "player_identity_confidence": .9, "player_identity_provenance": "motion",
             "entity_count": 3, "provisional_entity_count": 1,
+            "navigation_suggestion_available": True, "scene_changed": False,
             "source_capture_monotonic_s": 20.0, "source_observation_id": "o4"},
             elapsed=13.4, observation_id="o4"),
         event(6, "visual.entity_track", {"entity_type": "player", "semantic_role": "player",
@@ -88,12 +89,17 @@ def test_functional_diagnostics_builds_correlated_g1_to_g6_summaries_and_timelin
     assert game["groups"]["G1"]["refinement_count"] == 1
     assert game["groups"]["G2"]["player_identity"]["track_id"] == "player-1"
     assert game["groups"]["G2"]["relevant_entities"]["stairs-1"]["relative_to_player_px"] == [45, 0]
+    state_change = next(row for row in report["timeline"] if row["event_type"] == "spatial.world_state")
+    assert state_change["details"]["navigation_suggestion_available"] is True
+    assert state_change["details"]["scene_changed"] is False
     behavior = game["groups"]["G3"]["behaviour_transitions"][-1]
     assert behavior["intended_effect"] == "move toward stairs"
     assert behavior["strongest_alternative"]["candidate_id"] == "c2"
     assert behavior["visual_appropriateness"] == "appropriate"
     assert game["groups"]["G4"]["confirmed_physical_actions"] == 1
     assert game["groups"]["G5"]["valid_measurements"] == 1
+    assert game["groups"]["G5"]["progress_events"][-1]["associated_behaviour"][
+        "intended_effect"] == "move toward stairs"
     assert game["groups"]["G6"]["learning_updates"] == 2
     timeline = report["timeline"]
     assert timeline == sorted(timeline, key=lambda row: row["elapsed_s"])
@@ -119,6 +125,9 @@ def test_functional_reports_integrate_summary_timeline_and_score_impact_grouping
     assert "00:12.20" in timeline or "12.20s" in timeline
     assert "G1" in improvements and "G4" in improvements
     assert "normalized-score impact" in improvements.lower()
+    assert "Reach the stairs" in summary
+    assert "move toward stairs" in summary
+    assert "right moves toward stairs" in summary
 
 
 def test_abti_benchmark_debug_flag_is_available():
@@ -130,3 +139,173 @@ def test_abti_benchmark_debug_flag_is_available():
 
     assert parsed.debug is True
     assert runtime.abti_debug is True
+
+
+def test_functional_timeline_keeps_episode_chronology_and_aggregates_repetition():
+    repeated = [event(i + 1, "cpu.action_selection", {
+        "candidate_id": "walk", "trial_id": f"trial-{i}",
+        "selected_action": {"action": "press_key", "key": "ArrowRight"},
+        "expected_effect": "approach exit", "selection_rationale": "exit is visible",
+    }, elapsed=i / 100, observation_id=f"obs-{i}") for i in range(380)]
+    repeated.extend(event(381 + i, "objective.revised", {
+        "previous": f"objective {i}", "current": f"objective {i + 1}",
+        "reason": "new objective evidence"}, elapsed=3.81 + i / 100,
+        observation_id=f"revision-{i}") for i in range(320))
+    repeated.extend([
+        event(701, "reward.objective_event", {"outcome": "floor_advanced",
+            "attributed_execution_ids": ["exec-701"]}, elapsed=7.01),
+        event(702, "learning.mechanics_hypothesis", {"state": "reinforced",
+            "hypothesis": "right advances floor"}, elapsed=7.02),
+    ])
+    second_episode = [event(1, "objective.initialized", {
+        "primary_objective": "Find the key", "latency_s": 1.0,
+    }, episode="ep-2", elapsed=.5, observation_id="same-observation")]
+
+    report = analysis._functional_diagnostics({"ep-1": repeated, "ep-2": second_episode},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={}, investigation={})
+
+    assert "ep-1" in report["timelines_by_episode"]
+    assert "ep-2" in report["timelines_by_episode"]
+    assert report["timelines_by_episode"]["ep-1"] == sorted(
+        report["timelines_by_episode"]["ep-1"], key=lambda row: row["elapsed_s"])
+    assert len(report["timeline"]) > 300
+    assert len([row for row in report["timeline"] if row["event_type"] == "cpu.action_selection"]) == 1
+    assert {"event-700", "event-701", "event-702"} <= {
+        ref for row in report["timeline"] for ref in row["event_ids"]}
+    assert report["timelines_by_episode"]["ep-1"][-1]["episode_id"] == "ep-1"
+
+
+def test_repeated_observation_ids_do_not_cross_associate_visual_assessments():
+    first = [row for row in functional_trace() if row["event_type"] in {
+        "cpu.action_selection", "agent.decision"}]
+    second = [dict(row, event_id="second-" + row["event_id"], episode_id="ep-2")
+        for row in first]
+    assessments = {"decision_assessments": [
+        {"game_id": "blarglike", "episode_id": "ep-1", "observation_id": "o5",
+         "visual_appropriateness": "appropriate"},
+        {"game_id": "blarglike", "episode_id": "ep-2", "observation_id": "o5",
+         "visual_appropriateness": "inappropriate"},
+    ]}
+
+    report = analysis._functional_diagnostics({"ep-1": first, "ep-2": second},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={}, investigation=assessments)
+
+    by_episode = {episode_id: game["groups"]["G3"]["behaviour_transitions"]
+        for episode_id, game in report["per_game"]["blarglike"]["episode_summaries"].items()}
+    assert by_episode["ep-1"][0]["visual_appropriateness"] == "appropriate"
+    assert by_episode["ep-2"][0]["visual_appropriateness"] == "inappropriate"
+
+
+def test_g3_behavior_transition_detects_effect_and_rationale_change_with_same_action():
+    trace = [
+        event(1, "cpu.action_selection", {"candidate_id": "c1",
+            "selected_action": {"action": "press_key", "key": "ArrowRight"},
+            "expected_effect": "approach the door", "selection_rationale": "door is objective"},
+            elapsed=1.0, observation_id="o1"),
+        event(2, "cpu.action_selection", {"candidate_id": "c1",
+            "selected_action": {"action": "press_key", "key": "ArrowRight"},
+            "expected_effect": "evade the enemy", "selection_rationale": "enemy is closing"},
+            elapsed=2.0, observation_id="o2"),
+    ]
+
+    report = analysis._functional_diagnostics({"ep-1": trace},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={}, investigation={})
+
+    transitions = report["per_game"]["blarglike"]["episode_summaries"]["ep-1"][
+        "groups"]["G3"]["behaviour_transitions"]
+    assert len(transitions) == 2
+    assert transitions[1]["selected_action"] == transitions[0]["selected_action"]
+    assert {"intended_effect", "selection_rationale"} <= set(transitions[1]["changed_fields"])
+
+
+def test_g2_tracks_player_and_relevant_entity_state_changes():
+    trace = [
+        event(1, "visual.entity_track", {"track_id": "player-1", "entity_type": "player",
+            "semantic_role": "player", "state": "tracked", "centroid_viewport_px": [10, 10]},
+            elapsed=1.0),
+        event(2, "visual.entity_track", {"track_id": "enemy-1", "entity_type": "enemy",
+            "semantic_role": "threat", "state": "appeared", "centroid_viewport_px": [40, 10]},
+            elapsed=1.0),
+        event(3, "visual.entity_track", {"track_id": "player-1", "entity_type": "player",
+            "semantic_role": "player", "state": "moved", "centroid_viewport_px": [20, 10]},
+            elapsed=2.0),
+        event(4, "visual.entity_track", {"track_id": "enemy-1", "entity_type": "enemy",
+            "semantic_role": "threat", "state": "moved", "centroid_viewport_px": [30, 10]},
+            elapsed=2.0),
+    ]
+
+    report = analysis._functional_diagnostics({"ep-1": trace},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={}, investigation={})
+
+    episode = report["per_game"]["blarglike"]["episode_summaries"]["ep-1"]
+    transitions = episode["groups"]["G2"]["state_transitions"]
+    assert any(row["details"].get("track_id") == "player-1" and
+        row["details"].get("state") == "moved" for row in transitions)
+    assert any(row["details"].get("track_id") == "enemy-1" and
+        row["details"].get("role") == "threat" for row in transitions)
+    assert episode["groups"]["G2"]["perception_weaknesses"]
+
+
+def test_g4_summary_names_execution_failure_and_interruption():
+    trace = [
+        event(1, "action.execution_feedback", {"execution_id": "x1", "state": "failed",
+            "reason": "browser rejected key event"}, elapsed=1.0),
+        event(2, "runtime.action_starvation", {"reason": "decision deadline exceeded",
+            "owner": "cpu"}, elapsed=2.0),
+    ]
+    report = analysis._functional_diagnostics({"ep-1": trace},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={}, investigation={})
+
+    episode = report["per_game"]["blarglike"]["episode_summaries"]["ep-1"]
+    compact = analysis._functional_group_compact("G4", episode["groups"]["G4"])
+    assert "failed" in compact
+    assert "browser rejected key event" in compact
+
+
+def test_g2_does_not_compute_relations_from_a_lost_player_position():
+    trace = [
+        event(1, "visual.entity_track", {"track_id": "player-1", "entity_type": "player",
+            "semantic_role": "player", "state": "tracked", "centroid_viewport_px": [10, 10]},
+            elapsed=1.0),
+        event(2, "visual.entity_track", {"track_id": "player-1", "entity_type": "player",
+            "semantic_role": "player", "state": "lost"}, elapsed=2.0),
+        event(3, "visual.entity_track", {"track_id": "enemy-1", "entity_type": "enemy",
+            "semantic_role": "threat", "state": "tracked", "centroid_viewport_px": [40, 10]},
+            elapsed=3.0),
+    ]
+    report = analysis._functional_diagnostics({"ep-1": trace},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={}, investigation={})
+
+    enemy_transition = next(row for row in report["timelines_by_episode"]["ep-1"]
+        if (row.get("details") or {}).get("track_id") == "enemy-1")
+    assert enemy_transition["details"]["relative_to_player"] is None
+
+
+def test_g6_exposes_actual_behavior_adaptation_after_learning():
+    trace = [
+        event(1, "cpu.action_selection", {"candidate_id": "left",
+            "selected_action": {"key": "ArrowLeft"}, "expected_effect": "move left"},
+            elapsed=1.0, observation_id="o1"),
+        event(2, "learning.mechanics_hypothesis", {"state": "reinforced",
+            "hypothesis": "right avoids the enemy", "candidate_id": "right"},
+            elapsed=2.0, candidate_id="right"),
+        event(3, "cpu.action_selection", {"candidate_id": "right",
+            "selected_action": {"key": "ArrowRight"}, "expected_effect": "evade enemy"},
+            elapsed=3.0, observation_id="o2"),
+    ]
+    report = analysis._functional_diagnostics({"ep-1": trace},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={}, investigation={})
+
+    group = report["per_game"]["blarglike"]["episode_summaries"]["ep-1"]["groups"]["G6"]
+    assert group["behavioural_adaptations"]
+    assert group["behavioural_adaptations"][0]["behaviour_changed"] is True
+    summary = analysis._functional_group_compact("G6", group)
+    assert "right avoids the enemy" in summary
+    assert "later behaviour change" in summary

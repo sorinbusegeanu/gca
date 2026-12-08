@@ -68,7 +68,8 @@ from harnesses.cpu.spatial import (SpatialWorldModel, SpatialUpdateWorker,
     capability_evidence as spatial_capability_evidence)
 from harnesses.lifecycle import (VisualLifecycleManager, RejectionFeedback,
     VisualKnowledgeMemory, causal_dispatched_actions, collect_eligible_dispatches,
-    select_causal_dispatch, normalize_lifecycle_label, LIFECYCLE_LABELS)
+    select_causal_dispatch, select_causal_action_identity,
+    normalize_lifecycle_label, LIFECYCLE_LABELS)
 
 
 GUIDANCE_MAX_AGE_S = 30.0
@@ -468,10 +469,48 @@ _REUSABLE_BEHAVIOR_SCHEMA = {"type": "object", "additionalProperties": False,
 
 V81D_COACHING_PROMPT = """Maximize gameplay progress. Examine the current screen, game instructions and recent action outcomes. Identify the immediate goal and recommend effective actions or a short executable macro. Continue successful approaches and change ineffective ones. Prioritize entering or resuming gameplay when necessary."""
 
+INITIAL_PROGRESS_INDICATOR_SCHEMA: dict[str, Any] = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "indicator_id": {"type": "string", "minLength": 1, "maxLength": 64},
+        "label": {"type": "string", "minLength": 1, "maxLength": 80},
+        "category": {"type": "string", "enum": ["score", "resource", "health", "progress", "objective", "penalty", "terminal", "other"]},
+        "value_type": {"type": "string", "enum": ["numeric", "boolean", "categorical", "proportional", "count", "spatial", "event"]},
+        "region": {"type": "array", "minItems": 4, "maxItems": 4,
+            "description": "Normalized screenshot [x,y,width,height] region.",
+            "items": {"type": "number", "minimum": 0, "maximum": 1}},
+        "extraction_method": {"type": "string", "enum": ["numeric_ocr", "visual_template", "color_fill", "connected_components", "region_change", "spatial_measurement"]},
+        "reward_direction": {"type": "string", "enum": ["increase", "decrease", "target", "target_range", "state_transition", "event_occurrence"]},
+        "importance": {"type": "number", "minimum": 0, "maximum": 1},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "evidence": {"type": "string", "minLength": 1, "maxLength": 240},
+    },
+    "required": ["indicator_id", "label", "category", "value_type", "region",
+        "extraction_method", "reward_direction", "importance", "confidence", "evidence"],
+}
+
+
+def _expand_initial_progress_indicator(value: Any) -> dict[str, Any]:
+    """Fill runtime-owned provenance and conservative defaults for compact discovery."""
+    if not isinstance(value, dict) or set(value) != set(INITIAL_PROGRESS_INDICATOR_SCHEMA["properties"]):
+        raise ValueError("initial progress indicator fields do not match the compact contract")
+    indicator = dict(value)
+    indicator.update({
+        "objective_id": "primary",
+        "applicability": "active gameplay; current episode screenshot region",
+        "max_effect_delay_s": 2.0,
+        "extraction_parameters": ({"numeric_format": "auto", "attribution_mode": "action_dependent"}
+            if indicator.get("extraction_method") == "numeric_ocr" else
+            {"attribution_mode": "action_dependent"}),
+        "applicability_conditions": {"lifecycle_states": ["active"],
+                                     "objective_ids": ["primary"]},
+    })
+    return indicator
+
 V81C_PROMPTS = {
     "lifecycle_recovery": "Examine the current screenshot and recent recovery attempts. Identify the current game state and determine the action required to enter or resume active gameplay. If a previous recovery action failed, recommend an alternative supported by the visible screen and available controls. Return the lifecycle state, concise visible evidence and the recommended recovery macro.",
     "rejection_investigation": "Inspect the current screenshot and recent physically executed actions with their observed effects. Identify only explicit visible indicators that an action was rejected. For each indicator, report its localized screen region, meaning, and the associated action only when evidence supports attribution. Do not infer rejection from lack of progress alone. Return visual findings; do not recommend or execute actions.",
-    "objective_understanding": "Use the public instructions and first informative screenshot to initialize gameplay immediately. Return a compact objective_model with the primary objective, the most useful immediate intermediate objective, visible progress-indicator claims, resources and constraints. Also return up to four typed progress_indicators using the supplied schema for visible, measurable HUD or playfield indicators; use objective_id=primary unless a supplied objective ID applies. Reuse the current screenshot provenance. Return [] only when no indicator can be measured reliably. Also return initial_guidance with one actionable sub-objective, a concise approach and only supplied candidate IDs. List up to three essential mechanics hypotheses as unconfirmed hypotheses, never as facts. Cite screenshot claims with the exact current observation ID and public-instruction claims with public_instruction. Preserve established identities. Never use evaluator scores.",
+    "objective_understanding": "Use the public instructions and first informative screenshot to initialize gameplay immediately. Return a compact objective_model with the primary objective, the most useful immediate intermediate objective, visible progress-indicator claims, resources and constraints. Also return up to four typed progress_indicators using the compact supplied schema for visible, measurable HUD or playfield indicators. The runtime binds each definition to this screenshot and primary objective. Return [] only when no indicator can be measured reliably. Also return initial_guidance with one actionable sub-objective, a concise approach and only supplied candidate IDs. List up to three essential mechanics hypotheses as unconfirmed hypotheses, never as facts. Cite screenshot claims with the exact current observation ID and public-instruction claims with public_instruction. Preserve established identities. Never use evaluator scores.",
     "indicator_discovery": "Use the accepted objectives, public instructions and current screenshot. Find visible HUD or playfield indicators whose changes show objective progress, setbacks, or terminal outcomes. Return progress_indicators using the supplied schema. Each region is [x,y,width,height] normalized to 0..1. objective_id must be 'primary' or an ID present in the accepted objective model. Use numeric_ocr for numeric/proportional/count values, color_fill for numeric/proportional bars, connected_components for counts, spatial_measurement for spatial values, visual_template for boolean/categorical/event states, and region_change only for explicitly objective-related transitions. Use a supported reward_direction for the value_type. Give concise visual evidence and current observation provenance where the schema requests it. Never use evaluator scores. Return an empty list only when no visible, measurable indicator can be identified; do not invent values or controls.",
     "entity_discovery": "Inspect the current screenshot and public game controls. When CPU-discovered track boxes are supplied, enrich those tracks using their stable track IDs when they match visible entities. Describe at most six visually distinctive entities useful for objective progress, survival, or interaction. Include a player only when the controlled entity is clearly visible in this exact screenshot; instructions alone do not establish its visible location. Assign semantic_role=player when the screenshot and public controls together identify the controlled physical entity. The structured semantic_role is the classification; visual_evidence describes visible pixels and need not repeat words such as player, controlled, avatar, or character. Do not omit a source-grounded player only because those words are absent. Distinguish the entity from cursor or reticle graphics using the actual screenshot and pointer position. Player definitions must use recognition_method=template and a tight template_region around the complete visible entity, separate from cursor/reticle graphics. Broad color or edge segmentation alone is not specific enough to preserve player identity. If the controlled entity cannot be isolated, omit the player and return grounded definitions so discovery can retry with a later frame. Never describe a cursor, crosshair, reticle, hover highlight, selection marker, HUD text, or background texture as a player. An actionable role must be a specific visible object or object class the instructions say can be acted on; do not label terrain/background as a target without explaining actionability. Prioritize whichever required role is listed as missing. When visible, include moving entities, threats, and newly actionable objects even when player and target roles are already known. Preserve accurate accepted definitions and correct supplied validation feedback. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible distinguishing characteristics, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. Both search_region and template_region use normalized [x, y, width, height] coordinates relative to the full screenshot. x and y are in [0,1); width and height must be positive; x + width and y + height must each be <= 1. Express min_area/max_area in original screenshot pixels. For template matching, ensure these bounds contain the full template_region crop area because that crop defines the matched bounding box. In applicability, use exact current scene IDs and lifecycle_states only from unknown, uncertain, title, overlay, loading, active, failure, success, recovery, recovery_exhausted; use the lifecycle state supported by the current screenshot; if uncertain, use uncertain rather than assuming active. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give a valid template_region in this screenshot. Do not invent entities or use evaluator state.",
     "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable predicate: indicator_change (increase/decrease/change), target_state, entity_appearance, entity_disappearance, entity_movement (minimum distance), rejection, or lifecycle_transition. State the expected outcome and bounded observation window. Proposed actions are not evidence until the candidate's physical dispatch is observed; unavailable evidence must remain uncertain.",
@@ -1103,7 +1142,7 @@ def _cached_structured_schema(
                 "properties": {"objective_model": copy.deepcopy(OBJECTIVE_SCHEMA),
                     "initial_guidance": guidance,
                     "progress_indicators": {"type": "array", "maxItems": 4,
-                        "items": copy.deepcopy(INDICATOR_SCHEMA)},
+                        "items": copy.deepcopy(INITIAL_PROGRESS_INDICATOR_SCHEMA)},
                     "initial_mechanics_hypotheses": {"type": "array", "maxItems": 3,
                         "items": {"type": "string", "maxLength": 160}}},
                 "required": ["objective_model", "initial_guidance",
@@ -4165,6 +4204,13 @@ class HybridHarness:
                                   for event in rejection_events],
                               "physical_dispatch_ids": [event.get("physical_dispatch_id")
                                   for event in rejection_events],
+                              "causal_dispatch_ids": list(dict.fromkeys(
+                                  dispatch_id for event in rejection_events
+                                  for dispatch_id in (event.get("causal_dispatch_ids") or
+                                      ([event.get("physical_dispatch_id")]
+                                       if event.get("physical_dispatch_id") else [])))),
+                              "attribution_kinds": sorted({str(event.get("attribution_kind", "single_dispatch"))
+                                  for event in rejection_events}),
                               "source": "visual_action_rejection"}
                     self.metrics.setdefault("rejection_penalty_events", []).append(record)
                     writer = getattr(self, "trace_writer", None)
@@ -4409,7 +4455,14 @@ class HybridHarness:
                     "cue_observation_ids": [event.get("cue_observation_id")
                         for event in rejection_events],
                     "physical_dispatch_ids": [event.get("physical_dispatch_id")
-                        for event in rejection_events]}
+                        for event in rejection_events],
+                    "causal_dispatch_ids": list(dict.fromkeys(
+                        dispatch_id for event in rejection_events
+                        for dispatch_id in (event.get("causal_dispatch_ids") or
+                            ([event.get("physical_dispatch_id")]
+                             if event.get("physical_dispatch_id") else [])))),
+                    "attribution_kinds": sorted({str(event.get("attribution_kind", "single_dispatch"))
+                        for event in rejection_events})}
                 self.metrics.setdefault("rejection_selection_events", []).append(selection_record)
                 writer = getattr(self, "trace_writer", None)
                 if writer is not None:
@@ -4604,6 +4657,8 @@ class HybridHarness:
         cue_capture_s = (rejection_signature.get("source_capture_s") if rejection_signature else
                          getattr(ocr_source, "captured_at_monotonic_s", None)
                          if cue_observation_id != observation.observation_id else source_capture_s)
+        cue_game_time_s = (getattr(ocr_source, "elapsed_gameplay_s", None)
+            if cue_observation_id != observation.observation_id else observation.t)
         cue_timestamp_uncertain = (bool(rejection_signature.get("source_timestamp_uncertain"))
             if rejection_signature else bool(getattr(ocr_source, "capture_timestamp_uncertain",
                 observation.capture_timestamp_uncertain)))
@@ -4646,7 +4701,10 @@ class HybridHarness:
         # OCR/screencast time uncertainty is diagnostic evidence, not a safe
         # causal boundary. Keep the cue for inspection but never penalize an
         # action based on an uncertain ordering.
-        causal_boundary_valid = (cue_capture_s is not None and not cue_timestamp_uncertain)
+        causal_capture_s = cue_capture_s if not cue_timestamp_uncertain else None
+        causal_game_time_s = cue_game_time_s if cue_timestamp_uncertain else None
+        causal_boundary_valid = (causal_capture_s is not None or
+            (causal_game_time_s is not None and cue_frame_id is not None))
         if rejection_signature and causal_boundary_valid:
             for matched_signature in rejection_signatures:
                 hints = self.visual_knowledge.action_hints(matched_signature)
@@ -4655,16 +4713,17 @@ class HybridHarness:
                 for hint in hints:
                     candidate_signature = {**matched_signature, 'associated_action': hint}
                     eligible = collect_eligible_dispatches(
-                        self._rejection_dispatch_history, captured_at_monotonic_s=cue_capture_s,
+                        self._rejection_dispatch_history, captured_at_monotonic_s=causal_capture_s,
                         scene_id=cue_scene_id, visual_rejection=candidate_signature,
-                        viewport=viewport)
+                        viewport=viewport, captured_at_game_time_s=causal_game_time_s)
                     for dispatch in eligible:
                         attribution_candidates[dispatch.get("physical_dispatch_id") or
                             repr(sorted(dispatch.items()))] = (dispatch, 0.95, candidate_signature)
         elif causal_boundary_valid:
             eligible = collect_eligible_dispatches(
-                self._rejection_dispatch_history, captured_at_monotonic_s=cue_capture_s,
-                scene_id=cue_scene_id, visual_rejection=None, viewport=viewport)
+                self._rejection_dispatch_history, captured_at_monotonic_s=causal_capture_s,
+                scene_id=cue_scene_id, visual_rejection=None, viewport=viewport,
+                captured_at_game_time_s=causal_game_time_s)
             for dispatch in eligible:
                 attribution_candidates[dispatch.get("physical_dispatch_id") or
                     repr(sorted(dispatch.items()))] = (dispatch, 0.95, None)
@@ -4675,21 +4734,39 @@ class HybridHarness:
                 iter(attribution_candidates.values()))
             if chosen_signature is not None:
                 rejection_signature = chosen_signature
+        elif attribution_candidates:
+            candidate_rows = list(attribution_candidates.values())
+            action, confidence = select_causal_action_identity(
+                [row[0] for row in candidate_rows],
+                captured_at_monotonic_s=causal_capture_s,
+                captured_at_game_time_s=causal_game_time_s,
+                max_age_s=2.0, scene_id=cue_scene_id, viewport=viewport)
+            if action is not None:
+                causal_action, attribution_confidence = action, confidence
+                signatures = [row[2] for row in candidate_rows if row[2] is not None]
+                if signatures and all(item == signatures[0] for item in signatures):
+                    rejection_signature = signatures[0]
+            else:
+                causal_action, attribution_confidence = None, 0.0
         else:
             causal_action, attribution_confidence = None, 0.0
         if self.rejection_feedback.enabled and cue_id and cue_onset and causal_action is None:
             self.metrics["unattributed_rejection_cues"] += 1
+            candidate_dispatch_ids = [dispatch_id for dispatch_id in attribution_candidates]
             self._ambiguous_rejections = [*self._ambiguous_rejections[-7:], {
                 "cue": cue_id, "observation_id": observation.observation_id,
                 "scene_id": current_scene_id, "candidate_dispatches": [
-                    item.get("physical_dispatch_id") for item in self._rejection_dispatch_history]}]
+                    item.get("physical_dispatch_id") for item in self._rejection_dispatch_history
+                    if not candidate_dispatch_ids or item.get("physical_dispatch_id") in candidate_dispatch_ids]}]
             writer = getattr(self, "trace_writer", None)
             if writer is not None:
                 writer.emit("learning.rejection_unattributed", {
                     "cue_id": cue_id, "observation_id": observation.observation_id,
                     "scene_id": current_scene_id,
                     "candidate_physical_dispatch_ids": [item.get("physical_dispatch_id")
-                        for item in self._rejection_dispatch_history],
+                        for item in self._rejection_dispatch_history
+                        if not candidate_dispatch_ids or
+                           item.get("physical_dispatch_id") in candidate_dispatch_ids],
                 }, elapsed_s=observation.t,
                     correlations={"observation_id": observation.observation_id})
         if cue_id and cue_onset and causal_action is not None:
@@ -4709,6 +4786,10 @@ class HybridHarness:
                 rejection["cue_observation_id"] = cue_observation_id
                 rejection["physical_dispatch_id"] = causal_action.get("physical_dispatch_id")
                 rejection["execution_id"] = causal_action.get("execution_id")
+                rejection["attribution_kind"] = causal_action.get("attribution_kind", "single_dispatch")
+                rejection["causal_dispatch_ids"] = causal_action.get("causal_dispatch_ids") or (
+                    [causal_action.get("physical_dispatch_id")]
+                    if causal_action.get("physical_dispatch_id") else [])
                 rejection["canonical_action"] = causal_action.get("identity")
                 rejection["target_region"] = causal_action.get("target_region")
                 writer = getattr(self, "trace_writer", None)
@@ -10659,6 +10740,8 @@ class HybridHarness:
                                 for index, raw_indicator in enumerate(raw_indicators[:4 if
                                         request.request_type == "objective_understanding" else 8]):
                                     try:
+                                        if request.request_type == "objective_understanding":
+                                            raw_indicator = _expand_initial_progress_indicator(raw_indicator)
                                         indicator = ProgressIndicator.from_mapping(raw_indicator,
                                             observation_id=request.observation_id,
                                             screenshot_path=request.source_screenshot_path or "")

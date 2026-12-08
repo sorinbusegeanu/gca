@@ -38,7 +38,15 @@ _SUCCESS = re.compile(r"\b(level complete|level completed|you win|victory|missio
 _OVERLAY = re.compile(r"\b(pause|paused|resume|continue|settings|confirm|cancel|dialog)\b", re.I)
 _LOADING = re.compile(r"\b(loading|please wait|connecting|starting|preparing)\b", re.I)
 _ACTIVE_HUD = re.compile(r"\b(?:score|health|lives?|battery|energy|floor|level)\s*[:#]?\s*\d+", re.I)
-_REJECTION = re.compile(r"\b(can't|cannot|invalid|not allowed|can't use|cannot use|blocked|no space|can't dig|cannot dig|failed interaction)\b", re.I)
+_REJECTION = re.compile(
+    r"\b(can't|cannot|invalid|not allowed|can't use|cannot use|blocked|no space|"
+    r"can't dig|cannot dig|failed interaction)\b|"
+    # OCR of collision feedback is often imperfect (e.g. "run inte a wall").
+    # Require a collision verb near a physical barrier term so ordinary scene
+    # descriptions such as "a wall is ahead" do not count as rejection.
+    r"\b(?:run|ran|bump(?:ed)?|hit)\w*\b.{0,24}\b(?:wall|obstacle)\b",
+    re.I,
+)
 _PRESS_KEY = re.compile(
     r"\bpress\s+['\"`]?(space(?:bar)?|enter|return|escape|esc|[a-z])['\"`]?(?=\s|$)", re.I)
 _KEY_START = re.compile(
@@ -804,14 +812,24 @@ def causal_dispatched_actions(observation, *, viewport=(1280, 720)) -> list[dict
     for action in actions:
         action["dispatch_monotonic_s"] = max(float(item.get("input_dispatch_monotonic_s", 0))
             for item in action["dispatches"])
+        game_times = [float(item["input_dispatch_game_time_s"])
+                      for item in action["dispatches"]
+                      if isinstance(item.get("input_dispatch_game_time_s"), (int, float))]
+        action["dispatch_game_time_s"] = max(game_times) if game_times else None
         action["identity"], action["target_region"] = RejectionFeedback.action_identity(action, viewport=viewport)
         parent = action.get("execution_id") or "execution:unknown"
         source = action.get("source_observation_id") or "observation:unknown"
         index = action.get("action_index")
         event_ids = sorted(str(item.get("event_id")) for item in action["dispatches"]
                            if item.get("event_id"))
-        action["physical_dispatch_id"] = f"{parent}:{source}:action:{index}" if index is not None else (
-            f"{parent}:{source}:events:{','.join(event_ids)}")
+        physical_ids = sorted({str(item.get("physical_dispatch_id"))
+            for item in action["dispatches"] if item.get("physical_dispatch_id")})
+        action["physical_dispatch_ids"] = physical_ids or event_ids
+        if len(physical_ids) == 1:
+            action["physical_dispatch_id"] = physical_ids[0]
+        else:
+            action["physical_dispatch_id"] = (f"{parent}:{source}:action:{index}" if index is not None else
+                f"{parent}:{source}:events:{','.join(event_ids)}")
     return sorted(actions, key=lambda item: item["dispatch_monotonic_s"])
 
 
@@ -819,13 +837,24 @@ def collect_eligible_dispatches(actions: list[dict[str, Any]], *,
                                 captured_at_monotonic_s: float | None,
                                 max_age_s: float = 2.0, scene_id: str | None = None,
                                 visual_rejection: dict[str, Any] | None = None,
-                                viewport=(1280, 720)) -> list[dict[str, Any]]:
+                                viewport=(1280, 720),
+                                captured_at_game_time_s: float | None = None) -> list[dict[str, Any]]:
     """Return all physical actions compatible with the cue, including ambiguity."""
-    if captured_at_monotonic_s is None:
+    if captured_at_monotonic_s is None and captured_at_game_time_s is None:
         return []
-    eligible = [item for item in actions
-                if -1e-9 <= captured_at_monotonic_s - item["dispatch_monotonic_s"] <= max_age_s
-                and item.get("scene_id") in (None, scene_id)]
+    eligible = []
+    for item in actions:
+        if item.get("scene_id") not in (None, scene_id):
+            continue
+        if captured_at_monotonic_s is not None:
+            age = captured_at_monotonic_s - item["dispatch_monotonic_s"]
+        else:
+            dispatch_game_time = item.get("dispatch_game_time_s")
+            if dispatch_game_time is None:
+                continue
+            age = captured_at_game_time_s - float(dispatch_game_time)
+        if -1e-9 <= age <= max_age_s:
+            eligible.append(item)
     hint = (visual_rejection or {}).get("associated_action")
     if hint:
         identity, region = RejectionFeedback.action_identity(hint, viewport=viewport)
@@ -847,6 +876,57 @@ def select_causal_dispatch(actions: list[dict[str, Any]], *, captured_at_monoton
     if len(eligible) != 1:
         return None, 0.0
     return eligible[0], 0.95
+
+
+def select_causal_action_identity(actions: list[dict[str, Any]], *,
+                                  captured_at_monotonic_s: float | None,
+                                  captured_at_game_time_s: float | None = None,
+                                  max_age_s: float = 2.0,
+                                  scene_id: str | None = None,
+                                  visual_rejection: dict[str, Any] | None = None,
+                                  viewport=(1280, 720)
+                                  ) -> tuple[dict[str, Any] | None, float]:
+    """Attribute a cue to one action identity when several dispatches agree.
+
+    This is useful for screenshot sources with uncertain wall-clock capture
+    timestamps: ordered game-clock evidence can identify the action family even
+    when repeated same-key dispatches make one physical dispatch ambiguous.
+    """
+    eligible = collect_eligible_dispatches(actions,
+        captured_at_monotonic_s=captured_at_monotonic_s,
+        captured_at_game_time_s=captured_at_game_time_s,
+        max_age_s=max_age_s, scene_id=scene_id,
+        visual_rejection=visual_rejection, viewport=viewport)
+    if not eligible:
+        return None, 0.0
+    if len(eligible) == 1:
+        return eligible[0], 0.95
+    identities = {(item.get("identity"), item.get("target_region", "unknown"))
+                  for item in eligible}
+    if len(identities) != 1:
+        return None, 0.0
+    latest = max(eligible, key=lambda item: (
+        float(item.get("dispatch_game_time_s") or 0.0),
+        float(item.get("dispatch_monotonic_s") or 0.0)))
+    candidate_ids = {item.get("candidate_id") for item in eligible}
+    aggregate = {**latest,
+        "execution_id": None,
+        "physical_dispatch_id": None,
+        "candidate_id": next(iter(candidate_ids)) if len(candidate_ids) == 1 else None,
+        "dispatches": [dispatch for item in eligible for dispatch in item.get("dispatches", ())],
+        "causal_dispatch_ids": list(dict.fromkeys(dispatch_id
+            for item in eligible
+            for dispatch_id in (item.get("physical_dispatch_ids") or
+                ([item.get("physical_dispatch_id")]
+                 if item.get("physical_dispatch_id") else [])))),
+        "physical_dispatch_ids": list(dict.fromkeys(dispatch_id
+            for item in eligible
+            for dispatch_id in (item.get("physical_dispatch_ids") or
+                ([item.get("physical_dispatch_id")]
+                 if item.get("physical_dispatch_id") else [])))),
+        "attribution_kind": "consistent_action_identity",
+    }
+    return aggregate, 0.8
 
 
 class VisualLifecycleManager:
@@ -2295,10 +2375,14 @@ class RejectionFeedback:
 
     def begin_frame(self, *, text: str, visual_rejection: dict[str, Any] | None) -> tuple[str | None, bool]:
         semantic = str(visual_rejection.get("meaning", "")) if visual_rejection else text
-        if not _REJECTION.search(semantic or text or "") and not visual_rejection:
+        match = _REJECTION.search(semantic or text or "")
+        if match is None and not visual_rejection:
             self._active_cues.clear()
             return None, False
-        cue = re.sub(r"\W+", " ", (semantic or text).casefold()).strip()[:160]
+        # HUD counters and noisy OCR often change while a rejection banner
+        # persists. Key onset detection to the matched cue, not the full frame.
+        cue_text = (semantic if visual_rejection else match.group(0)) or text
+        cue = re.sub(r"\W+", " ", cue_text.casefold()).strip()[:160]
         cue_id = "cue:" + cue
         onset = cue_id not in self._active_cues
         self._active_cues = {cue_id}

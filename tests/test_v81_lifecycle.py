@@ -17,7 +17,8 @@ from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.hybrid import (HybridHarness, V81_RESPONSE_SCHEMA_VERSION,
     structured_response_schema, validate_visual_findings)
 from harnesses.lifecycle import (RejectionFeedback, VisualKnowledgeMemory, VisualLifecycleManager,
-    causal_dispatched_actions, collect_eligible_dispatches, select_causal_dispatch)
+    causal_dispatched_actions, collect_eligible_dispatches, select_causal_dispatch,
+    select_causal_action_identity)
 from harnesses.runtime import StrategicProposal, StrategicRequest
 
 
@@ -1495,6 +1496,63 @@ def test_cavebots_ocr_rejection_text_is_attributed_and_penalizes_same_action():
         candidates=({"id": "dig", "action": action},
                     {"id": "move", "action": {"action": "press_key", "key": "a"}}))
     assert penalties == {"dig": 0.8}
+
+
+def test_ocr_wall_collision_feedback_penalizes_only_the_causal_direction():
+    feedback = RejectionFeedback(enabled=True, suppression_s=30)
+    action = {"action": "press_key", "key": "ArrowRight", "candidate_id": "right"}
+    cue_text = "Ooof! You've run inte a wall."
+    cue_id, onset = feedback.begin_frame(text=cue_text, visual_rejection=None)
+    assert cue_id and onset
+    rejection = feedback.observe(cue_text, action, scene_id="dungeon:1", now=10,
+        confirmed_dispatch=True, observation_id="obs:wall", execution_id="exec:wall",
+        physical_dispatch_id="dispatch:wall", cue_onset=onset)
+    penalties = feedback.penalties(scene_id="dungeon:1", now=11,
+        candidates=({"id": "right", "action": action},
+                    {"id": "up", "action": {"action": "press_key", "key": "ArrowUp"}}))
+    assert rejection and rejection["confirmed"]
+    assert penalties == {"right": 0.8}
+
+
+def test_wall_word_without_collision_feedback_is_not_a_rejection():
+    feedback = RejectionFeedback(enabled=True)
+    cue_id, onset = feedback.begin_frame(text="A wall is visible ahead", visual_rejection=None)
+    assert cue_id is None and not onset
+
+
+def test_persistent_wall_cue_identity_ignores_changing_hud_values():
+    feedback = RejectionFeedback(enabled=True)
+    first = "Battery: 23 / 50. Ooof! You've run inte a wall."
+    second = "Battery: 22 / 50. Ooof! You've run inte a wall."
+    first_id, first_onset = feedback.begin_frame(text=first, visual_rejection=None)
+    second_id, second_onset = feedback.begin_frame(text=second, visual_rejection=None)
+    assert first_id == second_id
+    assert first_onset and not second_onset
+
+
+def test_uncertain_capture_can_attribute_consistent_action_identity_by_game_time():
+    def dispatch(execution_id, game_time, key="ArrowRight"):
+        return {"event": "keydown", "key": key, "execution_id": execution_id,
+            "event_id": f"physical:{execution_id}",
+            "physical_dispatch_id": f"physical:{execution_id}",
+            "parent_execution_id": execution_id, "source_observation_id": f"obs:{execution_id}",
+            "source_scene_id": "scene", "action_index": 0,
+            "input_dispatch_monotonic_s": 100.0 + game_time,
+            "input_dispatch_game_time_s": game_time,
+            "action": {"action": "press_key", "key": key, "duration": 0.05}}
+    actions = causal_dispatched_actions(SimpleNamespace(action_outcome=SimpleNamespace(
+        input_events=(dispatch("one", 1.7), dispatch("two", 1.9)))))
+    causal, confidence = select_causal_action_identity(actions,
+        captured_at_monotonic_s=None, captured_at_game_time_s=2.0,
+        max_age_s=0.5, scene_id="scene")
+    assert causal is not None and confidence == pytest.approx(0.8)
+    assert causal["identity"] == "keys:ArrowRight"
+    assert causal["execution_id"] is None
+    assert causal["causal_dispatch_ids"] == ["physical:one", "physical:two"]
+    mixed = causal_dispatched_actions(SimpleNamespace(action_outcome=SimpleNamespace(
+        input_events=(dispatch("one", 1.7), dispatch("two", 1.9, "ArrowUp")))))
+    assert select_causal_action_identity(mixed, captured_at_monotonic_s=None,
+        captured_at_game_time_s=2.0, max_age_s=0.5, scene_id="scene")[0] is None
 
 
 def test_repeated_rejection_increases_penalty_and_scene_change_reconsiders():

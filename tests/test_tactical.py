@@ -107,7 +107,7 @@ def test_tactical_profile_is_sglang_bf16_and_v1028_is_current_default():
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V10.2.11"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.16"
     profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True

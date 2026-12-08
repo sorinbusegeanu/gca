@@ -1438,7 +1438,8 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                             objective_reward_pipeline: dict[str, dict[str, Any]],
                             lifecycle_confirmation_gates: dict[str, dict[str, Any]],
                             investigation: dict[str, Any] | None = None,
-                            debug: bool = False) -> dict[str, Any]:
+                            debug: bool = False,
+                            _include_episode_summaries: bool = True) -> dict[str, Any]:
     """Build trace-linked G1-G6 summaries and a compact significant-event timeline."""
     import copy
     from collections import Counter, defaultdict
@@ -1461,19 +1462,60 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                 payload_of(event).get("request_id"),
         }.items() if value is not None}
 
-    assessments: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    def position_of(row: dict[str, Any]) -> list[float] | None:
+        point = (row.get("centroid_viewport_px") or row.get("centroid") or
+                 row.get("position_viewport_px") or row.get("position"))
+        if isinstance(point, (list, tuple)) and len(point) >= 2:
+            try:
+                return [float(point[0]), float(point[1])]
+            except (TypeError, ValueError):
+                return None
+        box = row.get("bbox")
+        if isinstance(box, (list, tuple)) and len(box) >= 4:
+            try:
+                return [float(box[0]) + float(box[2]) / 2,
+                        float(box[1]) + float(box[3]) / 2]
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    assessments: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     investigation = investigation or {}
+    observation_episodes: dict[tuple[str, str], set[str]] = defaultdict(set)
+    episode_games: dict[str, str] = {}
+    for episode_id, episode_events in events_by_episode.items():
+        game = str(next((row.get("game_id") for row in episode_events if row.get("game_id")), "unknown"))
+        episode_games[episode_id] = game
+        for row in episode_events:
+            payload = payload_of(row)
+            observation_id = str(payload.get("observation_id") or
+                (row.get("correlations") or {}).get("observation_id") or "")
+            if observation_id:
+                observation_episodes[(game, observation_id)].add(episode_id)
+
+    raw_assessments: list[tuple[dict[str, Any], str | None, str | None]] = []
     for issue in investigation.get("issues", []):
         for assessment in issue.get("decision_assessments", []):
-            assessments[(str(assessment.get("game_id") or "unknown"),
-                         str(assessment.get("observation_id") or ""))].append(assessment)
+            raw_assessments.append((assessment, None, None))
     for assessment in investigation.get("decision_assessments", []):
-        assessments[(str(assessment.get("game_id") or "unknown"),
-                     str(assessment.get("observation_id") or ""))].append(assessment)
+        raw_assessments.append((assessment, None, None))
     for window in component_trace_windows:
         for assessment in window.get("decision_assessments", []):
-            assessments[(str(assessment.get("game_id") or window.get("game_id") or "unknown"),
-                         str(assessment.get("observation_id") or window.get("observation_id") or ""))].append(assessment)
+            raw_assessments.append((assessment, str(window.get("game_id") or "") or None,
+                str(window.get("episode_id") or "") or None))
+    ambiguous_assessments = 0
+    for assessment, fallback_game, fallback_episode in raw_assessments:
+        game = str(assessment.get("game_id") or fallback_game or "unknown")
+        observation_id = str(assessment.get("observation_id") or "")
+        episode_id = str(assessment.get("episode_id") or fallback_episode or "")
+        if not episode_id:
+            possible = observation_episodes.get((game, observation_id), set())
+            if len(possible) == 1:
+                episode_id = next(iter(possible))
+            else:
+                ambiguous_assessments += 1
+                continue
+        assessments[(game, episode_id, observation_id)].append(assessment)
 
     per_game: dict[str, dict[str, Any]] = {}
     timeline: list[dict[str, Any]] = []
@@ -1496,6 +1538,8 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
     previous_dispatch: dict[str, tuple[str, float | None]] = {}
     previous_feedback_signature: dict[str, tuple[str, str, str]] = {}
     previous_spatial_signature: dict[str, tuple[Any, ...]] = {}
+    previous_entity_signature: dict[tuple[str, str], tuple[Any, ...]] = {}
+    entity_positions_by_episode: dict[str, dict[str, tuple[str, list[float]]]] = defaultdict(dict)
     for game, episode_id, event in all_events:
         payload = payload_of(event)
         kind = str(event.get("event_type") or "")
@@ -1513,8 +1557,11 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
 
         if kind == "abti.functional_transition":
             groups.extend(group for group in payload.get("groups", []) if group in FUNCTIONAL_GROUP_DEFINITIONS)
-            summary = "Debug functional transition"
+            summaries = payload.get("summaries") if isinstance(payload.get("summaries"), dict) else {}
+            summary = "; ".join(str(summaries.get(group) or f"{group} transition")
+                for group in groups) or "Debug functional transition"
             details = {"signatures": payload.get("signatures"), "action": payload.get("action"),
+                "snapshots": payload.get("snapshots"),
                 "lifecycle_state": payload.get("lifecycle_state"),
                 "objective_id": payload.get("objective_id"),
                 "selected_execution_mode": payload.get("selected_execution_mode"),
@@ -1551,28 +1598,91 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                         "source_frame_id": payload.get("source_frame_id"),
                         "timestamp_uncertain": payload.get("source_timestamp_uncertain")}
             elif kind == "spatial.world_state":
+                player_position = position_of(payload) or [
+                    payload.get("player_x"), payload.get("player_y")]
+                if not all(isinstance(value, (int, float)) for value in player_position):
+                    player_position = None
+                entities = payload.get("relevant_entities") or payload.get("entities") or payload.get("tracks") or []
+                if isinstance(entities, dict):
+                    entities = list(entities.values())
+                entity_signature = []
+                for entity in entities if isinstance(entities, list) else []:
+                    if not isinstance(entity, dict):
+                        continue
+                    role = str(entity.get("semantic_role") or entity.get("entity_type") or entity.get("role") or "unknown")
+                    location = position_of(entity)
+                    entity_signature.append((str(entity.get("track_id") or entity.get("id") or role), role,
+                        str(entity.get("state") or "unknown"),
+                        tuple(round(value / 8) for value in location) if location else None))
                 signature = (payload.get("player_track_id"), payload.get("player_identity_provenance"),
                     round(float(payload.get("player_identity_confidence") or 0), 2),
                     int(payload.get("entity_count") or 0), int(payload.get("provisional_entity_count") or 0),
-                    bool(payload.get("navigation_suggestion_available")), bool(payload.get("scene_changed")))
+                    tuple(round(value / 8) for value in player_position) if player_position else None,
+                    tuple(sorted(entity_signature)), bool(payload.get("navigation_suggestion_available")),
+                    bool(payload.get("scene_changed")))
                 if previous_spatial_signature.get(episode_id) != signature:
                     summary = "Spatial snapshot changed: " + (
                         f"player={signature[0] or 'unidentified'}, identity={signature[2]:.2f}, "
-                        f"entities={signature[3]} (+{signature[4]} provisional)")
+                        f"position={player_position or 'unknown'}, entities={signature[3]} (+{signature[4]} provisional)")
                     details = {"player_track_id": signature[0],
                         "player_identity_provenance": signature[1],
                         "player_identity_confidence": signature[2],
                         "entity_count": signature[3], "provisional_entity_count": signature[4],
-                        "navigation_suggestion_available": signature[5], "scene_changed": signature[6],
+                        "player_position": player_position, "entities": entity_signature,
+                        "navigation_suggestion_available": signature[7], "scene_changed": signature[8],
                         "source_observation_id": payload.get("source_observation_id")}
                     previous_spatial_signature[episode_id] = signature
-            elif kind == "visual.entity_track" and payload.get("state") in {
-                    "appeared", "disappeared", "reacquired", "lost"}:
-                summary = f"Entity {payload.get('state')}: {payload.get('semantic_role') or payload.get('entity_type') or 'unknown'}"
-                details = {"track_id": payload.get("track_id"), "entity_type": payload.get("entity_type"),
-                    "semantic_role": payload.get("semantic_role"),
-                    "centroid_viewport_px": payload.get("centroid_viewport_px"),
-                    "source_frame_id": payload.get("source_frame_id") or payload.get("event_frame_id")}
+            elif kind == "visual.entity_track":
+                track_id = str(payload.get("track_id") or payload.get("entity_id") or "unknown")
+                role = str(payload.get("semantic_role") or payload.get("entity_type") or "unknown")
+                position = position_of(payload)
+                state = str(payload.get("state") or "unknown")
+                position_bucket = tuple(round(value / 8) for value in position) if position else None
+                velocity = payload.get("velocity")
+                velocity_bucket = None
+                if isinstance(velocity, (list, tuple)) and len(velocity) >= 2:
+                    try:
+                        velocity_bucket = tuple(round(float(value), 1) for value in velocity[:2])
+                    except (TypeError, ValueError):
+                        pass
+                signature = (role, state, position_bucket, velocity_bucket,
+                    payload.get("health"), payload.get("resource_state"), payload.get("threat_level"))
+                track_key = (episode_id, track_id)
+                previous = previous_entity_signature.get(track_key)
+                if previous != signature:
+                    changed_fields = []
+                    if previous is None or previous[0] != signature[0]:
+                        changed_fields.append("role")
+                    if previous is None or previous[1] != signature[1]:
+                        changed_fields.append("state")
+                    if previous is None or previous[2] != signature[2]:
+                        changed_fields.append("position")
+                    if previous is None or previous[3:] != signature[3:]:
+                        changed_fields.append("threat_or_resource_state")
+                    previous_entity_signature[track_key] = signature
+                    if state in {"lost", "disappeared"}:
+                        entity_positions_by_episode[episode_id].pop(track_id, None)
+                    elif position:
+                        entity_positions_by_episode[episode_id][track_id] = (role, position)
+                    player_position = next((point for tracked_role, point in
+                        entity_positions_by_episode[episode_id].values()
+                        if tracked_role.lower() in {"player", "avatar", "player_character"}), None)
+                    relation = ([round(position[index] - player_position[index], 2)
+                        for index in range(2)] if position and player_position and role.lower() not in
+                        {"player", "avatar", "player_character"} else None)
+                    relevant = any(token in role.lower() for token in
+                        ("player", "avatar", "enemy", "monster", "threat", "projectile", "resource",
+                         "foe", "creep", "npc", "collectible", "pickup", "powerup", "objective", "hazard",
+                         "exit", "door", "goal", "target"))
+                    if relevant or state in {"appeared", "disappeared", "reacquired", "lost", "moved"}:
+                        summary = f"Entity state changed: {role} {state}"
+                        details = {"track_id": track_id, "entity_type": payload.get("entity_type"),
+                            "role": role, "state": state, "changed_fields": changed_fields,
+                            "position": position, "relative_to_player": relation,
+                            "confidence": payload.get("confidence"), "velocity": velocity,
+                            "health": payload.get("health"), "resource_state": payload.get("resource_state"),
+                            "threat_level": payload.get("threat_level"),
+                            "source_frame_id": payload.get("source_frame_id") or payload.get("event_frame_id")}
             elif kind == "observation.available":
                 summary = None
             elif kind == "cpu.visual_assessment" and payload.get("state") in {"stagnated", "changed", "new_evidence"}:
@@ -1610,6 +1720,16 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             summary = f"Action execution {payload.get('state')}"
             details = {"reason": payload.get("reason"), "owner": payload.get("owner"),
                        "intended_effect": payload.get("intended_effect")}
+        elif kind in {"runtime.action_starvation", "runtime.action_failure", "runtime.input_cleanup"}:
+            summary = {"runtime.action_starvation": "Gameplay action starvation",
+                "runtime.action_failure": "Gameplay action failed",
+                "runtime.input_cleanup": "Inputs released during interruption"}[kind]
+            details = {key: payload.get(key) for key in ("reason", "owner", "duration_s",
+                "execution_id", "released_keys", "candidate_id") if key in payload}
+        elif kind == "action.execution" and (payload.get("errors") or payload.get("error")):
+            summary = "Action execution returned an error"
+            details = {"errors": payload.get("errors") or payload.get("error"),
+                "execution_id": payload.get("execution_id")}
         elif kind == "action.execution_feedback":
             signature = (str(payload.get("state") or "unknown"),
                 str(payload.get("owner") or "unknown"), str(payload.get("intended_effect") or ""))
@@ -1622,11 +1742,12 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                     "intended_effect": payload.get("intended_effect")}
             previous_feedback_signature[episode_id] = signature
         elif kind in {"reward.indicator_measurement", "reward.measurement_skipped",
-                      "reward.objective_event", "learning.objective_reward"}:
+                      "reward.objective_event", "learning.objective_reward", "objective.progress",
+                      "objective.indicator_measurement", "reward.indicator_discovery_eligibility"}:
             summary = f"{kind}: {payload.get('indicator_id') or payload.get('reason') or payload.get('outcome') or 'recorded'}"
             details = {key: payload.get(key) for key in ("indicator_id", "valid", "value", "reason",
                 "reward", "attributed_execution_ids", "attributed_trial_ids", "learning_applied") if key in payload}
-        elif kind.startswith("learning.") and kind != "learning.action_trial":
+        elif (kind.startswith("learning.") and kind != "learning.action_trial") or kind == "mechanics.learned":
             summary = f"Learning update: {kind.removeprefix('learning.')}"
             details = {key: payload.get(key) for key in ("state", "event", "outcome", "hypothesis",
                 "candidate_id", "trial_ids", "sequence_updates", "reason") if key in payload}
@@ -1671,7 +1792,7 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             component = "cpu" if kind == "cpu.action_selection" else (
                 "tactical_llm" if kind == "tactical.recommendation_selection" else
                 str(payload.get("selected_execution_mode") or "unknown"))
-            related_assessments = assessments.get((game, obs), [])
+            related_assessments = assessments.get((game, episode_id, obs), [])
             if related_assessments:
                 assessment = related_assessments[-1]
                 details["visual_appropriateness"] = assessment.get("visual_appropriateness", "unclear")
@@ -1687,7 +1808,8 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             timeline.append({"game_id": game, "episode_id": episode_id,
                 "elapsed_s": elapsed_s, "group_ids": sorted(set(groups)),
                 "event_type": kind, "summary": summary, "details": details,
-                "event_ids": refs, "correlations": event_ref(event)})
+                "event_ids": refs, "correlations": event_ref(event),
+                "sequence": event.get("sequence")})
 
     # Construct per-game snapshots and quantitative signal summaries.
     for game, game_row in per_game.items():
@@ -1715,7 +1837,7 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             "refinements": [{"elapsed_s": event.get("elapsed_gameplay_s"),
                 "previous": payload.get("previous"), "current": payload.get("current") or payload.get("objective"),
                 "reason": payload.get("reason"), "event_id": event.get("event_id")}
-                for _, event, payload in objective_rows if event.get("event_type") not in {"objective.provisional", "objective.initialized"}][:20]})
+                for _, event, payload in objective_rows if event.get("event_type") not in {"objective.provisional", "objective.initialized"}]})
 
         spatial_rows = [(episode, event, payload) for episode, event, payload in payload_events
             if event.get("event_type") == "spatial.world_state"]
@@ -1791,17 +1913,18 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             "spatial_source_freshness_s_max": max(freshness_ages, default=None),
             "latest_spatial_observation_id": latest_spatial.get("source_observation_id")})
 
-        behavior_by_observation: dict[str, dict[str, Any]] = {}
-        for _, event, payload in payload_events:
+        behavior_by_observation: dict[tuple[str, str], dict[str, Any]] = {}
+        for episode_id, event, payload in payload_events:
             kind = event.get("event_type")
             observation_id = str(payload.get("observation_id") or (event.get("correlations") or {}).get("observation_id") or "")
+            behavior_key = (episode_id, observation_id)
             if kind == "cpu.action_selection":
                 chosen = payload.get("candidate_id")
                 candidates = [row for row in payload.get("candidate_scores", []) if isinstance(row, dict) and row.get("candidate_id") != chosen]
                 alternative = max(candidates, key=lambda row: float(row.get("score", float("-inf"))), default=None)
                 chosen_row = next((row for row in payload.get("candidate_scores", [])
                     if isinstance(row, dict) and row.get("candidate_id") == chosen), None)
-                behavior_by_observation.setdefault(observation_id, {}).update({
+                behavior_by_observation.setdefault(behavior_key, {}).update({
                     "selected_candidate_id": chosen, "trial_id": payload.get("trial_id"),
                     "observation_id": observation_id,
                     "selected_action": payload.get("selected_action"),
@@ -1814,7 +1937,7 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                         "expected_effect": alternative.get("expected_effect")} if alternative else None),
                     "event_id": event.get("event_id"), "elapsed_s": event.get("elapsed_gameplay_s")})
             elif kind == "tactical.recommendation_selection":
-                row = behavior_by_observation.setdefault(observation_id, {})
+                row = behavior_by_observation.setdefault(behavior_key, {})
                 row.update({"tactical_selected": bool(payload.get("selected")),
                     "observation_id": observation_id,
                     "tactical_changed_decision": bool(payload.get("changed_cpu_decision")),
@@ -1823,7 +1946,7 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                     "decision_source": "tactical_llm" if payload.get("changed_cpu_decision") else row.get("decision_source", "cpu"),
                     "tactical_event_id": event.get("event_id")})
             elif kind == "agent.decision":
-                row = behavior_by_observation.setdefault(observation_id, {})
+                row = behavior_by_observation.setdefault(behavior_key, {})
                 row.update({"final_action": payload.get("action"),
                     "observation_id": observation_id,
                     "final_mode": payload.get("selected_execution_mode"),
@@ -1831,21 +1954,44 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                     "decision_source": row.get("decision_source") or payload.get("selected_execution_mode"),
                     "decision_event_id": event.get("event_id"),
                     "candidate_id": payload.get("candidate_id") or row.get("selected_candidate_id")})
-        transition_rows = sorted(behavior_by_observation.values(), key=lambda row: float(row.get("elapsed_s") or 0))
-        for row in transition_rows:
-            linked = assessments.get((game, str(row.get("observation_id") or "")), [])
+        observed_behaviours = sorted(behavior_by_observation.items(),
+            key=lambda item: (item[0][0], float(item[1].get("elapsed_s") or 0)))
+        transitions = []
+        previous_behaviour: dict[str, dict[str, Any]] = {}
+        signature_fields = ("selected_action", "intended_effect", "selection_rationale",
+            "decision_source", "strongest_alternative", "final_mode")
+        for (episode_id, _observation_id), row in observed_behaviours:
+            linked = assessments.get((game, episode_id, str(row.get("observation_id") or "")), [])
             if linked:
                 visual = linked[-1]
                 row["visual_appropriateness"] = visual.get("visual_appropriateness", "unclear")
                 row["visual_evidence_basis"] = visual.get("visual_evidence_basis")
+                row["visual_assessment_classification"] = visual.get("classification")
                 row["causal_status"] = visual.get("causal_status")
             else:
                 row["visual_appropriateness"] = "unclear"
-                row["visual_evidence_basis"] = "no independent screenshot assessment linked to this observation"
+                row["visual_evidence_basis"] = "no independent screenshot assessment linked to this episode and observation"
+                if (game, str(row.get("observation_id") or "")) in observation_episodes and len(
+                        observation_episodes[(game, str(row.get("observation_id") or ""))]) > 1:
+                    row["visual_assessment_episode_ambiguous"] = True
+            previous = previous_behaviour.get(episode_id)
+            changed_fields = (["initial"] if previous is None else [field for field in signature_fields
+                if previous.get(field) != row.get(field)])
+            row["changed_fields"] = changed_fields
+            if changed_fields:
+                row["transition_index"] = len(transitions) + 1
+                transitions.append(row)
+            previous_behaviour[episode_id] = row
+        transition_rows = transitions
+        groups["G3"]["decision_count"] = len(observed_behaviours)
         groups["G3"]["behaviour_transitions"] = [row for row in transition_rows
-            if row.get("selected_action") is not None or row.get("final_action") is not None][:120]
+            if row.get("selected_action") is not None or row.get("final_action") is not None]
+        groups["G3"]["selected_behaviours"] = [{key: row.get(key) for key in (
+            "elapsed_s", "intended_effect", "selection_rationale", "decision_source",
+            "selected_action", "final_mode", "visual_appropriateness", "event_id")}
+            for row in groups["G3"]["behaviour_transitions"]]
         groups["G3"]["independent_visual_assessments"] = dict(Counter(
-            row.get("visual_appropriateness", "unclear") for row in groups["G3"]["behaviour_transitions"]))
+            row.get("visual_appropriateness", "unclear") for _, row in observed_behaviours))
 
         dispatch_rows = [(episode, event, payload) for episode, event, payload in payload_events
             if event.get("event_type") == "input.dispatched"]
@@ -1860,12 +2006,15 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             label = str(action.get("key") or action.get("action") or action.get("button") or action.get("event") or "unknown")
             action_counts[label] += 1
         dispatch_gaps = []
-        for left, right in zip(dispatch_rows, dispatch_rows[1:]):
-            t0, t1 = left[1].get("elapsed_gameplay_s"), right[1].get("elapsed_gameplay_s")
-            if isinstance(t0, (int, float)) and isinstance(t1, (int, float)) and t1 - t0 >= 1.0:
-                dispatch_gaps.append({"start_s": t0, "end_s": t1, "duration_s": round(t1 - t0, 3),
-                    "start_event_id": left[1].get("event_id"), "end_event_id": right[1].get("event_id"),
-                    "interpretation": "inter-dispatch gap; continued held input may mean gameplay was not idle"})
+        for episode_id in sorted({row[0] for row in dispatch_rows}):
+            episode_dispatches = [row for row in dispatch_rows if row[0] == episode_id]
+            for left, right in zip(episode_dispatches, episode_dispatches[1:]):
+                t0, t1 = left[1].get("elapsed_gameplay_s"), right[1].get("elapsed_gameplay_s")
+                if isinstance(t0, (int, float)) and isinstance(t1, (int, float)) and t1 - t0 >= 1.0:
+                    dispatch_gaps.append({"episode_id": episode_id, "start_s": t0, "end_s": t1,
+                        "duration_s": round(t1 - t0, 3), "start_event_id": left[1].get("event_id"),
+                        "end_event_id": right[1].get("event_id"),
+                        "interpretation": "inter-dispatch gap; continued held input may mean gameplay was not idle"})
         execution_durations = []
         for _, _, payload in payload_events:
             started, completed = payload.get("started_at_monotonic_s"), payload.get("completed_at_monotonic_s")
@@ -1877,6 +2026,15 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             "execution_duration_s_mean": round(sum(execution_durations) / len(execution_durations), 4) if execution_durations else None,
             "inter_dispatch_gaps_over_1s": dispatch_gaps[:40],
             "max_inter_dispatch_gap_s": max((row["duration_s"] for row in dispatch_gaps), default=0.0)})
+        groups["G4"]["execution_problems"] = [{"event_id": event.get("event_id"),
+            "event_type": event.get("event_type"), "state": payload.get("state"),
+            "reason": payload.get("reason"), "execution_id": payload.get("execution_id"),
+            "observation_id": (event.get("correlations") or {}).get("observation_id")}
+            for _, event, payload in payload_events if
+            (event.get("event_type") == "action.execution_feedback" and payload.get("state") in
+                {"failed", "cancelled", "rejected"}) or
+            event.get("event_type") in {"runtime.action_starvation", "runtime.action_failure"}]
+        groups["G4"]["gameplay_interruptions"] = dispatch_gaps[:40]
 
         groups["G5"]["objective_reward_pipeline"] = copy.deepcopy(objective_reward_pipeline.get(game, {}))
         groups["G5"].update({"indicator_measurement_count": sum(1 for _, event, _ in payload_events
@@ -1886,6 +2044,62 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             "attributed_objective_rewards": sum(1 for _, event, payload in payload_events
                 if event.get("event_type") in {"reward.objective_event", "learning.objective_reward"}
                 and (payload.get("attributed_execution_ids") or payload.get("attributed_trial_ids")))})
+        execution_context = {}
+        trial_context = {}
+        for episode_id, event, payload in payload_events:
+            if event.get("event_type") not in {"input.dispatched", "action.execution_feedback"}:
+                continue
+            execution_id = str(payload.get("execution_id") or
+                (event.get("correlations") or {}).get("execution_id") or "")
+            candidate_id = str(payload.get("candidate_id") or "")
+            trial_id = str(payload.get("candidate_trial_id") or payload.get("trial_id") or "")
+            behavior = behavior_by_observation.get((episode_id, str(payload.get("source_observation_id") or
+                (event.get("correlations") or {}).get("observation_id") or "")), {})
+            context = {"action": payload.get("action") or behavior.get("selected_action"),
+                "intended_effect": payload.get("intended_effect") or behavior.get("intended_effect"),
+                "candidate_id": candidate_id or behavior.get("selected_candidate_id"),
+                "event_id": event.get("event_id"), "episode_id": episode_id}
+            if execution_id:
+                execution_context[(episode_id, execution_id)] = context
+            if trial_id:
+                trial_context[(episode_id, trial_id)] = context
+        progress_events = []
+        for episode_id, event, payload in payload_events:
+            kind = event.get("event_type")
+            if kind not in {"reward.indicator_measurement", "reward.objective_event",
+                            "learning.objective_reward", "objective.progress",
+                            "objective.indicator_measurement"}:
+                continue
+            corr = event.get("correlations") or {}
+            execution_ids = payload.get("attributed_execution_ids") or []
+            if isinstance(execution_ids, str):
+                execution_ids = [execution_ids]
+            trial_ids = payload.get("attributed_trial_ids") or []
+            if isinstance(trial_ids, str):
+                trial_ids = [trial_ids]
+            behavior = next((execution_context.get((episode_id, str(ident))) for ident in execution_ids
+                if (episode_id, str(ident)) in execution_context), None)
+            if behavior is None:
+                behavior = next((trial_context.get((episode_id, str(ident))) for ident in trial_ids
+                    if (episode_id, str(ident)) in trial_context), None)
+            if behavior is None:
+                observation_id = str(payload.get("observation_id") or corr.get("observation_id") or "")
+                behavior = behavior_by_observation.get((episode_id, observation_id))
+            progress_events.append({"event_id": event.get("event_id"), "event_type": kind,
+                "elapsed_s": event.get("elapsed_gameplay_s"),
+                "indicator_id": payload.get("indicator_id"), "valid": payload.get("valid"),
+                "value": payload.get("value"), "delta": payload.get("delta"),
+                "reward": payload.get("reward"), "outcome": payload.get("outcome"),
+                "execution_ids": execution_ids, "trial_ids": trial_ids,
+                "associated_behaviour": ({"intended_effect": behavior.get("intended_effect"),
+                    "action": behavior.get("action") or behavior.get("selected_action"),
+                    "candidate_id": behavior.get("candidate_id") or behavior.get("selected_candidate_id"),
+                    "source_event_id": behavior.get("event_id")} if behavior else None),
+                "association_status": "linked" if behavior and (execution_ids or trial_ids) else
+                    "observation_only" if behavior else "unattributed"})
+        groups["G5"]["progress_events"] = progress_events
+        groups["G5"]["attributed_behaviour_outcomes"] = [row for row in progress_events
+            if row["association_status"] == "linked"]
 
         learning_rows = [(event, payload) for _, event, payload in payload_events
             if str(event.get("event_type") or "").startswith("learning.") or
@@ -1926,19 +2140,45 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                         "learning_event_id": learning_event.get("event_id"),
                         "decision_event_id": after[0].get("event_id"),
                         "causal_status": "temporally_associated_not_proven"})
+        behavioural_adaptations = []
+        for learning_event, learning_payload in learning_updates:
+            learning_time = learning_event.get("elapsed_gameplay_s")
+            before = next((row for row in reversed(cpu_selections)
+                if learning_time is None or (row[0].get("elapsed_gameplay_s") is not None and
+                    row[0].get("elapsed_gameplay_s") < learning_time)), None)
+            after = next((row for row in cpu_selections
+                if learning_time is None or (row[0].get("elapsed_gameplay_s") is not None and
+                    row[0].get("elapsed_gameplay_s") > learning_time)), None)
+            if after is None:
+                continue
+            before_payload = before[1] if before else {}
+            after_payload = after[1]
+            before_action = before_payload.get("selected_action")
+            after_action = after_payload.get("selected_action")
+            before_candidate = before_payload.get("candidate_id")
+            after_candidate = after_payload.get("candidate_id")
+            changed = before is not None and (before_candidate != after_candidate or before_action != after_action)
+            behavioural_adaptations.append({"learning_event_id": learning_event.get("event_id"),
+                "decision_event_id": after[0].get("event_id"),
+                "candidate_id": learning_payload.get("candidate_id"),
+                "before_candidate_id": before_candidate, "after_candidate_id": after_candidate,
+                "before_action": before_action, "after_action": after_action,
+                "behaviour_changed": changed,
+                "causal_status": "temporally_associated_not_proven"})
         groups["G6"].update({"learning_event_counts": dict(learning_types),
             "learning_updates": len(learning_updates),
             "learned_mechanics": [{"hypothesis": payload.get("hypothesis") or payload.get("mechanic"),
                 "state": payload.get("state") or payload.get("outcome"), "event_id": event.get("event_id")}
                 for event, payload in learning_rows if event.get("event_type") in {
-                    "learning.mechanics_hypothesis", "mechanics.learned"}][:30],
+                    "learning.mechanics_hypothesis", "mechanics.learned"}],
             "adaptation_outcomes": [{"event_type": event.get("event_type"),
                 "state": payload.get("state") or payload.get("outcome") or payload.get("event"),
                 "candidate_id": payload.get("candidate_id"), "event_id": event.get("event_id")}
                 for event, payload in learning_rows if event.get("event_type") in {
                     "learning.action_sequence", "learning.action_trial", "learning.rejection_selection",
-                    "learning.rejection_penalty_applied"}][:60],
-            "resulting_decision_changes": resulting_changes[:40]})
+                    "learning.rejection_penalty_applied"}],
+            "resulting_decision_changes": resulting_changes,
+            "behavioural_adaptations": behavioural_adaptations})
 
         # Derive actionable hypotheses from repeatedly observed barriers. These
         # are impact priorities, not estimates of measured score gain.
@@ -2003,12 +2243,74 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                 len(learning_rows))
         game_row["findings"] = findings
 
-    # Significant chronological state and behaviour changes only; repetitive
-    # sample-by-sample events remain available by event reference in source traces.
-    timeline.sort(key=lambda row: (row.get("elapsed_s") is None,
-        float(row.get("elapsed_s") or 0), row.get("game_id", ""), row.get("event_ids", [""])[0]))
-    if len(timeline) > 300:
-        timeline = timeline[:300]
+    # Keep distinct episode clocks separate and aggregate only repeated
+    # decision/dispatch samples. Objective changes, progress, failures and
+    # learning events are preserved throughout the episode.
+    timeline.sort(key=lambda row: (row.get("game_id", ""), row.get("episode_id", ""),
+        row.get("elapsed_s") is None, float(row.get("elapsed_s") or 0),
+        int(row.get("sequence") or 0)))
+    aggregated_timeline = []
+    last_repetition: dict[tuple[str, str], tuple[str, int]] = {}
+    def repetitive_signature(row):
+        kind = row.get("event_type")
+        details = row.get("details") or {}
+        if kind == "cpu.action_selection":
+            fields = ("action", "intended_effect", "selection_rationale", "strongest_alternative", "decision_source")
+        elif kind == "agent.decision":
+            fields = ("action", "selected_execution_mode")
+        elif kind == "input.dispatched":
+            fields = ("action", "owner", "intended_effect")
+        elif kind == "action.execution_feedback" and details.get("state") in {"completed", "running", "started"}:
+            fields = ("state", "owner", "intended_effect")
+        elif kind == "lifecycle.evidence":
+            fields = ("state", "transition", "confirmation_gates", "timestamp_uncertain")
+        elif kind == "tactical.recommendation_selection":
+            fields = ("candidate_id", "cpu_candidate_id", "changed_cpu_decision", "final_owner")
+        elif kind == "learning.action_trial":
+            fields = ("candidate_id", "outcome", "observed_effect", "interruption_reason", "expected_effect")
+        elif kind in {"reward.measurement_skipped", "reward.indicator_discovery_eligibility"}:
+            fields = ("indicator_id", "reason", "eligibility", "blockers")
+        else:
+            return None
+        signature = json.dumps({"kind": kind, "groups": row.get("group_ids"),
+            "summary": row.get("summary"),
+            **{field: details.get(field) for field in fields}},
+            sort_keys=True, ensure_ascii=False, default=str)
+        return signature
+
+    for row in timeline:
+        kind = row.get("event_type")
+        if kind not in {"cpu.action_selection", "agent.decision", "input.dispatched",
+                        "action.execution_feedback"}:
+            aggregated_timeline.append(row)
+            continue
+        episode_id = str(row.get("episode_id") or "")
+        key = (episode_id, str(kind))
+        signature = repetitive_signature(row)
+        previous = last_repetition.get(key)
+        if signature is not None and previous and previous[0] == signature:
+            existing = aggregated_timeline[previous[1]]
+            existing["repeat_count"] = int(existing.get("repeat_count", 1)) + 1
+            existing["last_elapsed_s"] = row.get("elapsed_s")
+            existing["last_correlations"] = row.get("correlations")
+            existing["last_event_id"] = (row.get("event_ids") or [None])[-1]
+            last_ref = existing.get("last_event_id")
+            if last_ref and last_ref not in existing["event_ids"]:
+                existing["event_ids"] = list(dict.fromkeys(
+                    [*existing["event_ids"][:1], last_ref]))
+            continue
+        row["repeat_count"] = 1
+        index = len(aggregated_timeline)
+        aggregated_timeline.append(row)
+        if signature is not None:
+            last_repetition[key] = (signature, index)
+    timeline = aggregated_timeline
+    timelines_by_episode: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in timeline:
+        timelines_by_episode[str(row.get("episode_id") or "unknown")].append(row)
+    for rows in timelines_by_episode.values():
+        rows.sort(key=lambda row: (row.get("elapsed_s") is None,
+            float(row.get("elapsed_s") or 0), int(row.get("sequence") or 0)))
     findings = [finding for game_row in per_game.values() for finding in game_row.get("findings", [])]
     impact_rank = {"high_potential": 0, "medium_potential": 1, "low_potential": 2, "unknown": 3}
     findings.sort(key=lambda row: (impact_rank.get(row["expected_normalized_score_impact"], 4),
@@ -2030,9 +2332,89 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
         not bool(row.get("blocks_progression")),
         {"critical": 0, "high": 1, "medium": 2, "low": 3}.get(row.get("severity"), 4),
         row.get("issue_id", "")))
+    if _include_episode_summaries:
+        for episode_id, episode_events in events_by_episode.items():
+            if not episode_events:
+                continue
+            episode_game = episode_games.get(episode_id, "unknown")
+            episode_investigation = {"issues": [], "decision_assessments": []}
+            for assessment, fallback_game, fallback_episode in raw_assessments:
+                resolved_game = str(assessment.get("game_id") or fallback_game or "unknown")
+                resolved_episode = str(assessment.get("episode_id") or fallback_episode or "")
+                obs_id = str(assessment.get("observation_id") or "")
+                if not resolved_episode and len(observation_episodes.get((resolved_game, obs_id), set())) == 1:
+                    resolved_episode = next(iter(observation_episodes[(resolved_game, obs_id)]))
+                if resolved_game == episode_game and resolved_episode == episode_id:
+                    episode_investigation["decision_assessments"].append(assessment)
+            episode_windows = [window for window in component_trace_windows
+                if str(window.get("episode_id") or "") == episode_id]
+            episode_data = _functional_diagnostics({episode_id: episode_events},
+                component_trace_windows=episode_windows, objective_reward_pipeline={},
+                lifecycle_confirmation_gates={}, investigation=episode_investigation,
+                debug=debug, _include_episode_summaries=False)
+            episode_row = episode_data["per_game"].get(episode_game, {})
+            if not episode_row:
+                continue
+            episode_groups = episode_row.get("groups", {})
+            episode_timeline = episode_data.get("timelines_by_episode", {}).get(episode_id, [])
+            state_transitions = [row for row in episode_timeline if "G2" in row.get("group_ids", [])]
+            lifecycle_state_counts = episode_groups.get("G2", {}).get("lifecycle_state_counts", {})
+            perception_weaknesses = []
+            player = episode_groups.get("G2", {}).get("player_identity", {})
+            if not episode_groups.get("G2", {}).get("spatial_snapshot_count"):
+                perception_weaknesses.append("no spatial snapshots were recorded")
+            elif not player.get("track_id"):
+                perception_weaknesses.append("player identity was unresolved")
+            elif player.get("position") is None:
+                perception_weaknesses.append("player identity was tracked without a usable position")
+            if (episode_groups.get("G2", {}).get("uncertain_lifecycle_time_fraction") or 0) >= .5:
+                perception_weaknesses.append("lifecycle remained uncertain for at least half of sampled time")
+            if not episode_groups.get("G2", {}).get("relevant_entities"):
+                perception_weaknesses.append("no relevant entity tracks were available")
+            freshness = episode_groups.get("G2", {}).get("spatial_source_freshness_s_max")
+            if isinstance(freshness, (int, float)) and freshness > 1.0:
+                perception_weaknesses.append(f"spatial evidence reached {freshness:.2f}s source age")
+            lost_tracks = [row for row in state_transitions
+                if (row.get("details") or {}).get("state") in {"lost", "disappeared"}]
+            if len(lost_tracks) >= 3:
+                perception_weaknesses.append(f"{len(lost_tracks)} relevant entity tracks were lost or disappeared")
+            episode_groups["G1"]["understood_objectives"] = [
+                {"objective": episode_groups["G1"].get("initial_objective"),
+                 "status": episode_groups["G1"].get("objective_status"),
+                 "event_id": episode_groups["G1"].get("initialization_event_id")}
+            ] if episode_groups["G1"].get("initial_objective") else []
+            episode_groups["G1"]["objective_refinements"] = episode_groups["G1"].get("refinements", [])
+            episode_groups["G2"]["state_transitions"] = state_transitions
+            episode_groups["G2"]["perception_weaknesses"] = perception_weaknesses
+            episode_groups["G3"]["behavior_summary"] = [
+                {"intended_effect": row.get("intended_effect"),
+                 "reason": row.get("selection_rationale"),
+                 "appropriateness": row.get("visual_appropriateness"),
+                 "changed_fields": row.get("changed_fields"),
+                 "event_id": row.get("event_id")}
+                for row in episode_groups["G3"].get("behaviour_transitions", [])]
+            episode_groups["G3"]["ambiguous_visual_assessment_count"] = sum(
+                1 for row in episode_groups["G3"].get("behaviour_transitions", [])
+                if row.get("visual_assessment_episode_ambiguous"))
+            episode_limitations = list(episode_row.get("evidence_limitations", []))
+            if episode_groups["G3"]["ambiguous_visual_assessment_count"]:
+                episode_limitations.append("some visual assessments lacked episode identity and could not be safely associated")
+            episode_groups["G4"]["interruption_summary"] = episode_groups["G4"].get("execution_problems", [])
+            episode_groups["G5"]["progress_summary"] = episode_groups["G5"].get("progress_events", [])
+            episode_groups["G6"]["knowledge_acquired"] = episode_groups["G6"].get("learned_mechanics", [])
+            episode_groups["G6"]["behavioural_adaptations"] = episode_groups["G6"].get("behavioural_adaptations", [])
+            per_game[episode_game].setdefault("episode_summaries", {})[episode_id] = {
+                "groups": episode_groups, "findings": episode_row.get("findings", []),
+                "evidence_limitations": episode_limitations,
+                "timeline_event_count": len(episode_timeline),
+                "lifecycle_state_counts": lifecycle_state_counts,
+            }
     return {"schema_version": 1, "debug_mode": bool(debug),
         "group_definitions": copy.deepcopy(FUNCTIONAL_GROUP_DEFINITIONS),
-        "per_game": per_game, "timeline": timeline, "prioritized_findings": findings,
+        "per_game": per_game, "timeline": timeline,
+        "timelines_by_episode": dict(timelines_by_episode),
+        "ambiguous_visual_assessment_count": ambiguous_assessments,
+        "prioritized_findings": findings,
         "prioritized_issues": issue_rows,
         "interpretation": "Expected normalized-score impact is qualitative priority only; no numeric gain is claimed without matched benchmark evidence."}
 
@@ -2045,15 +2427,29 @@ def _functional_summary_report(data: dict[str, Any]) -> str:
     coverage = (data.get("benchmark") or {}).get("scoring_coverage")
     lines.append(f"Aggregate normalized score: {score if score is not None else 'N/A'}; coverage: {coverage if coverage is not None else 'N/A'}.")
     for game, row in sorted(functional.get("per_game", {}).items()):
-        lines.extend(["", f"### {game}", ""])
-        for group_id, definition in FUNCTIONAL_GROUP_DEFINITIONS.items():
-            group = row.get("groups", {}).get(group_id, {})
-            weak = [finding for finding in row.get("findings", []) if finding.get("group_id") == group_id]
-            status = "observed" if group.get("event_count") else "not observed"
-            result = _functional_group_compact(group_id, group)
-            priority = ", ".join(f"{finding['finding_id']} ({finding['expected_normalized_score_impact']}; {finding['status']})"
-                for finding in weak[:2]) or "no priority finding"
-            lines.append(f"- **{group_id} — {definition['name']} ({status}):** {result} Priority: {priority}.")
+        episodes = row.get("episode_summaries") or {}
+        if episodes:
+            for episode_id, episode in sorted(episodes.items()):
+                lines.extend(["", f"### {game} — {episode_id}", ""])
+                episode_findings = episode.get("findings", [])
+                for group_id, definition in FUNCTIONAL_GROUP_DEFINITIONS.items():
+                    group = episode.get("groups", {}).get(group_id, {})
+                    weak = [finding for finding in episode_findings if finding.get("group_id") == group_id]
+                    status = "observed" if group.get("event_count") else "not observed"
+                    result = _functional_group_compact(group_id, group)
+                    priority = ", ".join(f"{finding['finding_id']} ({finding['expected_normalized_score_impact']}; {finding['status']})"
+                        for finding in weak[:1]) or "no priority finding"
+                    lines.append(f"- **{group_id} — {definition['name']} ({status}):** {result} Priority: {priority}.")
+        else:
+            lines.extend(["", f"### {game}", ""])
+            for group_id, definition in FUNCTIONAL_GROUP_DEFINITIONS.items():
+                group = row.get("groups", {}).get(group_id, {})
+                weak = [finding for finding in row.get("findings", []) if finding.get("group_id") == group_id]
+                status = "observed" if group.get("event_count") else "not observed"
+                result = _functional_group_compact(group_id, group)
+                priority = ", ".join(f"{finding['finding_id']} ({finding['expected_normalized_score_impact']}; {finding['status']})"
+                    for finding in weak[:1]) or "no priority finding"
+                lines.append(f"- **{group_id} — {definition['name']} ({status}):** {result} Priority: {priority}.")
     top = functional.get("prioritized_findings", [])[:6]
     lines.extend(["", "### Highest-priority actionable findings", ""])
     if top:
@@ -2067,58 +2463,109 @@ def _functional_summary_report(data: dict[str, Any]) -> str:
 
 def _functional_group_compact(group_id: str, group: dict[str, Any]) -> str:
     if group_id == "G1":
-        return (f"objective={group.get('objective_status')} {str(group.get('initial_objective') or 'unavailable')[:100]}; "
-            f"initialization={group.get('initialization_latency_s', 'N/A')}s; refinements={group.get('refinement_count', 0)}")
+        objective = str(group.get("initial_objective") or "no objective understanding recorded")[:105]
+        refinements = group.get("objective_refinements") or group.get("refinements") or []
+        refinement = ""
+        if refinements:
+            item = refinements[-1]
+            refinement = (f"; refined to {str(item.get('current') or 'unspecified')[:65]}"
+                f" because {str(item.get('reason') or 'reason not recorded')[:45]}")
+        latency = group.get("initialization_latency_s")
+        latency_text = f" in {latency:.1f}s" if isinstance(latency, (int, float)) else ""
+        return f"understood {group.get('objective_status', 'unknown')} objective {objective}{latency_text}{refinement}"
     if group_id == "G2":
-        return (f"lifecycle={group.get('lifecycle_state_counts', {})}; player={group.get('player_identity', {}).get('track_id') or 'unidentified'}; "
-            f"uncertain time={group.get('uncertain_lifecycle_time_fraction', 'N/A')}; "
-            f"spatial updates={group.get('spatial_snapshot_count', 0)} at mean {group.get('spatial_update_interval_s_mean', 'N/A')}s")
+        player = group.get("player_identity", {}).get("track_id") or "unidentified"
+        roles = sorted({str(row.get("role")) for row in group.get("relevant_entities", {}).values()
+            if row.get("role")})
+        weaknesses = group.get("perception_weaknesses") or []
+        state = ", ".join(roles[:3]) or "no relevant entity roles recorded"
+        weakness = f"; weakness: {weaknesses[0]}" if weaknesses else ""
+        fraction = group.get("uncertain_lifecycle_time_fraction")
+        lifecycle = f"; lifecycle uncertain {fraction:.0%}" if isinstance(fraction, (int, float)) else ""
+        return f"player {player}; tracked {state}; {len(group.get('state_transitions', []))} meaningful state changes{lifecycle}{weakness}"
     if group_id == "G3":
-        return (f"behaviour transitions={len(group.get('behaviour_transitions', []))}; "
-            f"visual appropriateness={group.get('independent_visual_assessments', {})}")
+        behaviours = group.get("behavior_summary") or group.get("selected_behaviours") or []
+        if not behaviours:
+            return "no selected behaviour was recorded"
+        row = behaviours[-1]
+        effect = str(row.get("intended_effect") or "effect not recorded")[:70]
+        reason = str(row.get("reason") or row.get("selection_rationale") or "reason not recorded")[:65]
+        visual = row.get("appropriateness") or row.get("visual_appropriateness") or "unclear"
+        return f"selected {effect} because {reason}; visual assessment {visual}; {len(behaviours)} behaviour transitions"
     if group_id == "G4":
-        return (f"physical actions={group.get('confirmed_physical_actions', 0)}; failures={group.get('execution_failure_count', 0)}; "
-            f"largest inter-dispatch gap={group.get('max_inter_dispatch_gap_s', 0)}s")
+        problems = group.get("interruption_summary") or group.get("execution_problems") or []
+        gaps = group.get("gameplay_interruptions") or group.get("inter_dispatch_gaps_over_1s") or []
+        if problems:
+            item = problems[0]
+            problem = f"{item.get('event_type') or 'execution'} {item.get('state') or 'failed'}: {item.get('reason') or 'reason unavailable'}"
+        elif gaps:
+            problem = f"possible interruption {gaps[0].get('duration_s')}s (held-input state must be checked)"
+        else:
+            problem = "no execution failure or long interruption observed"
+        return f"{problem}; {group.get('confirmed_physical_actions', 0)} confirmed inputs"
     if group_id == "G5":
-        return (f"valid measurements={group.get('valid_measurements', 0)}/{group.get('indicator_measurement_count', 0)}; "
-            f"attributed rewards={group.get('attributed_objective_rewards', 0)}")
-    return (f"learning updates={group.get('learning_updates', 0)}; "
-        f"learned mechanics={len(group.get('learned_mechanics', []))}; "
-        f"resulting decision changes={len(group.get('resulting_decision_changes', []))}")
+        progress = group.get("progress_summary") or group.get("progress_events") or []
+        attributed = next((row for row in reversed(progress)
+            if row.get("association_status") == "linked"), None)
+        if attributed:
+            behaviour = attributed.get("associated_behaviour") or {}
+            result = attributed.get("outcome") or attributed.get("reward") or attributed.get("value")
+            return (f"progress {result} after {behaviour.get('intended_effect') or 'linked behaviour'}; "
+                f"indicator {attributed.get('indicator_id') or 'unspecified'}")
+        return (f"no behaviour-linked progress observed; {group.get('valid_measurements', 0)} valid of "
+            f"{group.get('indicator_measurement_count', 0)} indicator measurements")
+    knowledge = group.get("knowledge_acquired") or group.get("learned_mechanics") or []
+    adaptations = group.get("behavioural_adaptations") or group.get("resulting_decision_changes") or []
+    if knowledge:
+        item = knowledge[-1]
+        hypothesis = str(item.get("hypothesis") or "mechanic")[:70]
+        status = item.get("state") or "recorded"
+        adaptation = "with a later behaviour change" if adaptations else "without a confirmed later behaviour change"
+        return f"{status} knowledge: {hypothesis}; {adaptation}"
+    return "no acquired mechanic or resulting behaviour adaptation recorded"
 
 
 def _functional_timeline_report(functional: dict[str, Any]) -> str:
     lines = ["## Chronological G1-G6 functional evolution", "",
         "Repeated observations are aggregated. Follow event and observation IDs into the episode trace for full payloads; execution, causal outcome and score contribution are separate claims.", ""]
-    rows = functional.get("timeline", [])
-    if not rows:
+    timelines = functional.get("timelines_by_episode")
+    if not timelines:
+        timelines = defaultdict(list)
+        for row in functional.get("timeline", []):
+            timelines[str(row.get("episode_id") or "unknown")].append(row)
+    if not any(timelines.values()):
         return "\n".join(lines + ["No significant functional transitions were recorded.", ""])
-    for row in rows:
-        timestamp = f"{row['elapsed_s']:.2f}s" if isinstance(row.get("elapsed_s"), (int, float)) else "time N/A"
-        groups = "/".join(row.get("group_ids", [])) or "G?"
-        refs = ", ".join(row.get("event_ids", [])[:3])
-        obs = row.get("correlations", {}).get("observation_id")
-        details = row.get("details") or {}
-        suffix = f"; obs={obs}" if obs else ""
-        detail_parts = []
-        for key in ("action", "intended_effect", "selection_rationale", "strongest_alternative",
-                    "execution_owner", "actual_input", "reason", "previous", "current",
-                    "valid", "value", "reward", "outcome", "state", "changed_cpu_decision",
-                    "player_track_id", "player_identity_confidence", "entity_count",
-                    "signatures", "controller_result", "objective_reward_event_count",
-                    "learning_update_count"):
-            value = details.get(key)
-            if value is None:
-                continue
-            encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-            detail_parts.append(f"{key}={encoded[:120]}")
-            if len(detail_parts) == 3:
-                break
-        if detail_parts:
-            suffix += "; " + "; ".join(detail_parts)
-        if details.get("visual_appropriateness"):
-            suffix += f"; visual={details['visual_appropriateness']}"
-        lines.append(f"- **{timestamp} | {groups} | {row['game_id']}** {row['summary']}{suffix}; refs: {refs or 'none'}")
+    for episode_id, rows in sorted(timelines.items()):
+        game = rows[0].get("game_id", "unknown") if rows else "unknown"
+        lines.extend(["", f"### {game} — {episode_id}", ""])
+        for row in rows:
+            timestamp = f"{row['elapsed_s']:.2f}s" if isinstance(row.get("elapsed_s"), (int, float)) else "time N/A"
+            groups = "/".join(row.get("group_ids", [])) or "G?"
+            refs = ", ".join(row.get("event_ids", [])[:3])
+            obs = row.get("correlations", {}).get("observation_id")
+            details = row.get("details") or {}
+            suffix = f"; obs={obs}" if obs else ""
+            detail_parts = []
+            for key in ("action", "intended_effect", "selection_rationale", "strongest_alternative",
+                        "execution_owner", "actual_input", "reason", "previous", "current",
+                        "valid", "value", "reward", "outcome", "state", "changed_cpu_decision",
+                        "player_track_id", "player_identity_confidence", "player_position", "entities",
+                        "entity_count", "controller_result", "snapshots"):
+                value = details.get(key)
+                if value is None:
+                    continue
+                encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+                detail_parts.append(f"{key}={encoded[:120]}")
+                if len(detail_parts) == 3:
+                    break
+            if detail_parts:
+                suffix += "; " + "; ".join(detail_parts)
+            if details.get("visual_appropriateness"):
+                suffix += f"; visual={details['visual_appropriateness']}"
+            repeats = int(row.get("repeat_count", 1))
+            if repeats > 1:
+                suffix += f"; repeated {repeats} times through {row.get('last_elapsed_s')}s"
+            lines.append(f"- **{timestamp} | {groups}** {row['summary']}{suffix}; refs: {refs or 'none'}")
     return "\n".join(lines) + "\n"
 
 

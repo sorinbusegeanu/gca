@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.11"
+DEFAULT_CURRENT_VERSION = "V10.2.16"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -685,6 +685,31 @@ _VERSION_EXECUTION_PROFILES["V10.2.11"] = {
     "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.10"]["capabilities"]),
     "profile_description": "V10.2.11 registers typed objective indicators during initial understanding and prevents known non-player tracks from becoming the spatial player",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.12"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.11"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.11"]["capabilities"]),
+    "profile_description": "V10.2.12 keeps typed initial objective indicators while using a compact response schema to bound initialization latency",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.13"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.12"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.12"]["capabilities"]),
+    "profile_description": "V10.2.13 recognizes generic collision feedback in OCR so causal movement actions can be suppressed after confirmed wall or obstacle impacts",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.14"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.13"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.13"]["capabilities"]),
+    "profile_description": "V10.2.14 deduplicates persistent OCR rejection cues and attributes uncertain-timestamp cues by ordered game time when recent dispatches agree on the action identity",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.15"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.14"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.14"]["capabilities"]),
+    "profile_description": "V10.2.15 records identity-consensus rejection attribution and causal dispatch references in penalty and selection telemetry",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.16"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.15"],
+    "capabilities": dict(_VERSION_EXECUTION_PROFILES["V10.2.15"]["capabilities"]),
+    "profile_description": "V10.2.16 preserves official physical dispatch IDs through OCR rejection attribution and action-selection telemetry",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
@@ -1055,6 +1080,144 @@ def _entity_tracking_trace(harness: HybridHarness) -> dict[str, Any]:
         })
     return {"track_count": len(rows), "tracks": rows, "worker": worker_metrics,
             "detectors": detector_rows}
+
+
+def _record_abti_functional_debug_transition(trace_writer, capture, observation_id: str,
+        elapsed_s: float, trace: Mapping[str, Any], decision, action: Any,
+        previous_signatures: dict[str, str], queue_evidence: Callable[..., Any],
+        execution_feedback: Any = None) -> dict[str, str]:
+    """Record changed functional snapshots for any harness and artifact profile."""
+    def encode(value: Any) -> str:
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str,
+            separators=(",", ":"))
+
+    def point(row: Mapping[str, Any]):
+        value = row.get("centroid_viewport_px") or row.get("centroid") or row.get("position")
+        if isinstance(value, (list, tuple)) and len(value) >= 2:
+            try:
+                return [round(float(value[0]) / 8), round(float(value[1]) / 8)]
+            except (TypeError, ValueError):
+                return None
+        box = row.get("bbox")
+        if isinstance(box, (list, tuple)) and len(box) >= 4:
+            try:
+                return [round((float(box[0]) + float(box[2]) / 2) / 8),
+                        round((float(box[1]) + float(box[3]) / 2) / 8)]
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    trace = trace if isinstance(trace, Mapping) else {}
+    snapshots: dict[str, Any] = {}
+    objective = trace.get("current_objective") or trace.get("objective") or trace.get("current_objective_id")
+    if objective is not None:
+        snapshots["G1"] = {"objective": objective,
+            "objective_id": trace.get("current_objective_id")}
+
+    lifecycle = trace.get("lifecycle") if isinstance(trace.get("lifecycle"), Mapping) else {}
+    tracking = trace.get("entity_tracking") or {}
+    if isinstance(tracking, Mapping):
+        tracks = tracking.get("tracks") or tracking.get("entities") or []
+    elif isinstance(tracking, list):
+        tracks = tracking
+    else:
+        tracks = []
+    relevant = []
+    player = None
+    for row in tracks[:32] if isinstance(tracks, list) else []:
+        if not isinstance(row, Mapping):
+            continue
+        role = str(row.get("semantic_role") or row.get("entity_type") or "unknown")
+        role_lower = role.lower()
+        velocity = row.get("velocity")
+        if isinstance(velocity, (list, tuple)):
+            try:
+                velocity = [round(float(value), 1) for value in velocity[:2]]
+            except (TypeError, ValueError):
+                velocity = None
+        confidence = row.get("confidence")
+        if isinstance(confidence, (int, float)):
+            confidence = round(float(confidence), 2)
+        item = {"track_id": row.get("track_id"), "role": role,
+            "state": row.get("state") or row.get("status"), "position_bucket": point(row),
+            "velocity": velocity, "confidence": confidence,
+            "health": row.get("health"), "resource_state": row.get("resource_state"),
+            "threat_level": row.get("threat_level")}
+        if role_lower in {"player", "avatar", "player_character"}:
+            player = item
+        if any(token in role_lower for token in
+                ("player", "avatar", "enemy", "monster", "threat", "projectile", "resource",
+                 "foe", "creep", "npc", "collectible", "pickup", "powerup", "objective", "hazard",
+                 "exit", "door", "goal", "target")):
+            relevant.append(item)
+    if lifecycle or tracking or trace.get("spatial_state"):
+        player_bucket = player.get("position_bucket") if isinstance(player, Mapping) else None
+        for entity in relevant:
+            position_bucket = entity.get("position_bucket")
+            if player_bucket and position_bucket and entity is not player:
+                entity["relative_to_player_bucket"] = [
+                    position_bucket[index] - player_bucket[index] for index in range(2)]
+        snapshots["G2"] = {"lifecycle": lifecycle.get("state"),
+            "player": player or trace.get("player_state"),
+            "entities": sorted(relevant, key=lambda row: str(row.get("track_id") or row.get("role"))),
+            "spatial_state": trace.get("spatial_state"),
+            "scene_changed": trace.get("scene_changed")}
+
+    guidance = trace.get("guidance_effect") if isinstance(trace.get("guidance_effect"), Mapping) else {}
+    rationale = (trace.get("selection_rationale") or trace.get("decision_rationale") or
+        trace.get("response_reason") or guidance.get("reason") or guidance.get("rationale"))
+    intended_effect = (trace.get("selected_expected_effect") or trace.get("expected_effect") or
+        trace.get("intended_effect") or guidance.get("expected_effect") or guidance.get("effect"))
+    mode = trace.get("selected_execution_mode") or getattr(decision, "selected_execution_mode", None)
+    if decision is not None or action is not None or intended_effect is not None or rationale is not None:
+        snapshots["G3"] = {"action": action, "mode": mode,
+            "intended_effect": intended_effect, "selection_rationale": rationale,
+            "candidate_id": trace.get("selected_candidate_id") or trace.get("cpu_candidate_id"),
+            "strongest_alternative": trace.get("strongest_alternative"),
+            "decision_state": "no_action_selected" if action is None else "action_selected"}
+
+    controller_result = trace.get("generated_controller_result") or {}
+    execution = execution_feedback
+    if isinstance(execution_feedback, Mapping):
+        execution = {"actions": execution_feedback.get("actions"),
+            "errors": execution_feedback.get("errors"),
+            "interrupted": execution_feedback.get("interrupted"),
+            "execution_id": execution_feedback.get("execution_id")}
+    no_action_selected = decision is not None and action is None
+    if (execution is not None or controller_result or trace.get("execution_lifecycle_owner") or
+            no_action_selected):
+        snapshots["G4"] = {"execution_feedback": execution,
+            "controller_result": controller_result,
+            "execution_owner": trace.get("execution_lifecycle_owner"),
+            "dispatch_state": "no_action_selected" if no_action_selected else "action_or_feedback_recorded",
+            "handoff_reason": controller_result.get("handoff_reason")
+                if isinstance(controller_result, Mapping) else None}
+
+    rewards = trace.get("objective_reward_events") or trace.get("objective_progress")
+    if rewards:
+        snapshots["G5"] = {"progress_or_rewards": rewards}
+    learning = trace.get("internal_reward_updates") or trace.get("objective_reward_learning_updates")
+    learned = trace.get("learned_mechanics") or trace.get("learned_penalty_effect")
+    if learning or learned:
+        snapshots["G6"] = {"learning_updates": learning, "learned_knowledge": learned}
+
+    signatures = {group: encode(snapshot) for group, snapshot in snapshots.items()}
+    changed = [group for group, signature in signatures.items()
+        if previous_signatures.get(group) != signature]
+    previous_signatures.update(signatures)
+    if not changed:
+        return previous_signatures
+    reason = "abti_debug_functional:" + "+".join(changed)
+    queue_evidence(capture, observation_id, reason)
+    summaries = {"G1": "objective understanding changed", "G2": "game state changed",
+        "G3": "selected behaviour changed", "G4": "execution state changed",
+        "G5": "objective progress changed", "G6": "learning state changed"}
+    trace_writer.emit("abti.functional_transition", {
+        "groups": changed, "signatures": {group: signatures[group] for group in changed},
+        "snapshots": {group: snapshots[group] for group in changed},
+        "summaries": {group: summaries[group] for group in changed}, "action": action,
+    }, elapsed_s=elapsed_s, correlations={"observation_id": observation_id}, critical=True)
+    return previous_signatures
 
 
 def _screenshot_reference(episode_dir: Path, value: Any) -> dict[str, Any] | None:
@@ -3182,46 +3345,61 @@ async def _run_game(
             inference_s = time.monotonic() - call_started
             inference.append(inference_s)
             decisions += 1
+            candidate_trace = getattr(harness, "last_trace", {})
+            trace = candidate_trace if isinstance(candidate_trace, Mapping) else {}
+            lifecycle = trace.get("lifecycle") or {}
+            controller_result = trace.get("generated_controller_result") or {}
+            if abti_debug:
+                planned_action = decision.plan.actions[0] if decision.plan.actions else None
+                debug_trace = dict(trace)
+                if isinstance(harness, HybridHarness):
+                    explorer = harness.explorer
+                    scores = list(getattr(explorer, "last_selection_scores", ()) or ())
+                    candidate_id = trace.get("selected_candidate_id") or trace.get("cpu_candidate_id")
+                    selected_score = next((row for row in scores
+                        if str(row.get("candidate_id") or "") == str(candidate_id)), None)
+                    if selected_score:
+                        selected_index = selected_score.get("index")
+                        if isinstance(selected_index, int) and 0 <= selected_index < len(explorer.candidates):
+                            try:
+                                debug_trace.setdefault("selected_expected_effect",
+                                    explorer._expected_effect(explorer.candidates[selected_index]))
+                            except (AttributeError, TypeError, ValueError):
+                                pass
+                        terms = selected_score.get("score_components") or {
+                            key: value for key, value in selected_score.items()
+                            if key.endswith(("_bonus", "_preference", "_penalty")) and
+                                isinstance(value, (int, float)) and value != 0}
+                        rationale = ", ".join(f"{key}={value:.3g}" for key, value in
+                            sorted(terms.items(), key=lambda item: -abs(float(item[1])))[:4]
+                            if isinstance(value, (int, float)))
+                        if rationale:
+                            debug_trace.setdefault("selection_rationale", "selected score terms: " + rationale)
+                    alternatives = [row for row in scores if str(row.get("candidate_id") or "") !=
+                        str(candidate_id)]
+                    if alternatives:
+                        alternative = max(alternatives,
+                            key=lambda row: float(row.get("final_score", row.get("score", float("-inf")))))
+                        alternative_index = alternative.get("index")
+                        alternative_action = (explorer.candidates[alternative_index]
+                            if isinstance(alternative_index, int) and
+                            0 <= alternative_index < len(explorer.candidates) else alternative.get("action"))
+                        alternative_effect = alternative.get("expected_effect")
+                        if alternative_effect is None and alternative_action is not None:
+                            try:
+                                alternative_effect = explorer._expected_effect(alternative_action)
+                            except (AttributeError, TypeError, ValueError):
+                                pass
+                        debug_trace.setdefault("strongest_alternative", {
+                            "candidate_id": alternative.get("candidate_id"),
+                            "score": alternative.get("final_score", alternative.get("score")),
+                            "action": alternative_action,
+                            "expected_effect": alternative_effect})
+                previous_functional_signature = _record_abti_functional_debug_transition(
+                    trace_writer, capture_result, observation.observation_id, obs_t,
+                    debug_trace, decision, planned_action, previous_functional_signature,
+                    queue_evidence, execution_feedback=previous_result)
             if artifact_profile == "lean" and isinstance(harness, HybridHarness):
-                trace = harness.last_trace
-                lifecycle = trace.get("lifecycle") or {}
-                controller_result = trace.get("generated_controller_result") or {}
-                if abti_debug:
-                    planned_action = decision.plan.actions[0] if decision.plan.actions else None
-                    signatures = {
-                        "G1": str(trace.get("current_objective_id") or trace.get("current_objective") or "unavailable"),
-                        "G2": str((lifecycle.get("state") or "unknown") + ":" +
-                            str((trace.get("entity_tracking") or {}).get("player_track_id") or "player-unknown")),
-                        "G3": json.dumps({"mode": trace.get("selected_execution_mode"),
-                            "action": planned_action}, sort_keys=True, default=str),
-                        "G4": json.dumps({"controller_result": controller_result,
-                            "controller_action": trace.get("generated_controller_action"),
-                            "handoff_reason": controller_result.get("handoff_reason")},
-                            sort_keys=True, default=str),
-                        "G5": json.dumps(trace.get("objective_reward_events") or [],
-                            sort_keys=True, default=str),
-                        "G6": json.dumps({"learned_penalty_effect": trace.get("learned_penalty_effect"),
-                            "learning_updates": trace.get("internal_reward_updates"),
-                            "learned_mechanics": trace.get("learned_mechanics")},
-                            sort_keys=True, default=str),
-                    }
-                    changed_groups = [group for group, signature in signatures.items()
-                        if previous_functional_signature.get(group) != signature]
-                    previous_functional_signature.update(signatures)
-                    if changed_groups:
-                        reason = "abti_debug_functional:" + "+".join(changed_groups)
-                        queue_evidence(capture_result, observation.observation_id, reason)
-                        trace_writer.emit("abti.functional_transition", {
-                            "groups": changed_groups, "signatures": signatures,
-                            "action": planned_action,
-                            "lifecycle_state": lifecycle.get("state"),
-                            "objective_id": trace.get("current_objective_id"),
-                            "selected_execution_mode": trace.get("selected_execution_mode"),
-                            "controller_result": controller_result,
-                            "objective_reward_event_count": len(trace.get("objective_reward_events") or []),
-                            "learning_update_count": len(trace.get("internal_reward_updates") or []),
-                        }, elapsed_s=obs_t,
-                            correlations={"observation_id": observation.observation_id}, critical=True)
                 significant_reason = None
                 if lifecycle.get("transition"):
                     significant_reason = "lifecycle_transition"

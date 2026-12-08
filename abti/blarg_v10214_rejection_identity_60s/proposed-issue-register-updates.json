@@ -1,0 +1,201 @@
+{
+  "benchmark": "blarg_v10214_rejection_identity_60s",
+  "issues": [
+    {
+      "issue_id": "V887-01",
+      "title": "Objective indicators do not produce attributable reward learning",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "V82-01–04 pass discovery and measurement-record integrity checks, but V82-05–07 have no attributed rewards or learning updates; V82-10 has 329 uncertain measurements and no reward-to-score pairs. V82-08 passes evaluator isolation.",
+      "source": "V10.2.14 ABTI checks V82-01–08 and V82-10; 60-second Blarglike run",
+      "root_cause": "The supplied evidence shows that the objective/reward pipeline did not yield attributable learning in this episode, but does not establish which stage prevented it.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Why did the 329 uncertain measurements produce no attributed reward events or learning updates, and can fresh visual anchors support extraction?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "V82-01–04 pass discovery and measurement-record integrity checks, but V82-05–07 have no attributed rewards or learning updates; V82-10 has 329 uncertain measurements and no reward-to-score pairs. V82-08 passes evaluator isolation.",
+      "classification_source": "V10.2.14 ABTI checks V82-01–08 and V82-10; 60-second Blarglike run",
+      "classification_root_cause": "The supplied evidence shows that the objective/reward pipeline did not yield attributable learning in this episode, but does not establish which stage prevented it.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Validated objective and actionable guidance initialize slowly",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "ABTI reports a validated-objective delay of 35.34 seconds and actionable-guidance delay of 35.34 seconds, beyond the recorded 15- and 20-second targets. The run nevertheless reached active gameplay and scored the episode.",
+      "source": "V10.2.14 ABTI check E-05",
+      "root_cause": "Strategic objective and guidance were initialized late; the evidence does not identify a specific incorrect implementation behavior.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which request stages account for the delay between the initial observation and validated actionable guidance?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V12"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI reports a validated-objective delay of 35.34 seconds and actionable-guidance delay of 35.34 seconds, beyond the recorded 15- and 20-second targets. The run nevertheless reached active gameplay and scored the episode.",
+      "classification_source": "V10.2.14 ABTI check E-05",
+      "classification_root_cause": "Strategic objective and guidance were initialized late; the evidence does not identify a specific incorrect implementation behavior.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-02",
+      "title": "Lifecycle remains uncertain for part of active gameplay",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The lifecycle summary reports 20.88% uncertain and 69.02% active. Check S-02 reports zero confirmed input-grounded player identity observations despite 271 physical input events; it explicitly says visual-role guesses remain unverified.",
+      "source": "V10.2.14 lifecycle summary and ABTI checks S-01/S-02",
+      "root_cause": "Available visual lifecycle and identity evidence did not confirm a player identity; the supplied data does not establish why.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which fresh visual cues, if any, can reliably confirm the player identity and lifecycle state in this game?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The lifecycle summary reports 20.88% uncertain and 69.02% active. Check S-02 reports zero confirmed input-grounded player identity observations despite 271 physical input events; it explicitly says visual-role guesses remain unverified.",
+      "classification_source": "V10.2.14 lifecycle summary and ABTI checks S-01/S-02",
+      "classification_root_cause": "Available visual lifecycle and identity evidence did not confirm a player identity; the supplied data does not establish why.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack attributed outcome evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "T-05 reports 166 recommendations, 35 changed CPU decisions, 161 dispatches, and zero outcomes. The sample windows include recommendations marked selected or rejected, but do not establish recommendation quality or an attributable result.",
+      "source": "V10.2.14 ABTI check T-05 and supplied component decision windows",
+      "root_cause": "Tactical influence is recorded, but this run provides no attributed outcome evidence with which to assess tactical effectiveness.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "What trace evidence or outcome window is needed to connect a tactical recommendation to its confirmed physical execution and subsequent observed result?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.8"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 reports 166 recommendations, 35 changed CPU decisions, 161 dispatches, and zero outcomes. The sample windows include recommendations marked selected or rejected, but do not establish recommendation quality or an attributable result.",
+      "classification_source": "V10.2.14 ABTI check T-05 and supplied component decision windows",
+      "classification_root_cause": "Tactical influence is recorded, but this run provides no attributed outcome evidence with which to assess tactical effectiveness.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-01",
+      "title": "Spatial modelling has no confirmed player identity evidence",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "S-01 confirms 296 spatial updates and public-observation provenance, while S-02 reports zero confirmed identity observations and states that accuracy requires annotated fixtures. No navigation or identity accuracy conclusion follows from the update count.",
+      "source": "V10.2.14 ABTI checks S-01 and S-02",
+      "root_cause": "The run does not establish whether the limitation is perception accuracy, missing visual cues, or lack of suitable annotated evidence.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Can source-grounded player tracks and identity be confirmed from retained visual evidence, and what failure stage prevents confirmation?",
+      "functions": [
+        "F2",
+        "F3"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "S-01 confirms 296 spatial updates and public-observation provenance, while S-02 reports zero confirmed identity observations and states that accuracy requires annotated fixtures. No navigation or identity accuracy conclusion follows from the update count.",
+      "classification_source": "V10.2.14 ABTI checks S-01 and S-02",
+      "classification_root_cause": "The run does not establish whether the limitation is perception accuracy, missing visual cues, or lack of suitable annotated evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V10-02",
+      "title": "Strategic response failed parsing or validation",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The supplied strategic decision window labels observation gga-1:blarglike:160 erroneous because the strategic response failed parsing or validation. R-06 records one failed request, but reports zero parse failures; the request payload and specific validation cause are not supplied.",
+      "source": "V10.2.14 component decision window at observation gga-1:blarglike:160 and ABTI check R-06",
+      "root_cause": "The available evidence identifies a failed strategic response but does not establish whether transport, response format, or validation caused it.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "What was the correlated strategic request's failure stage and response, and did it prevent otherwise actionable guidance?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied strategic decision window labels observation gga-1:blarglike:160 erroneous because the strategic response failed parsing or validation. R-06 records one failed request, but reports zero parse failures; the request payload and specific validation cause are not supplied.",
+      "classification_source": "V10.2.14 component decision window at observation gga-1:blarglike:160 and ABTI check R-06",
+      "classification_root_cause": "The available evidence identifies a failed strategic response but does not establish whether transport, response format, or validation caused it.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-03",
+      "title": "Strategic guidance has no attributable progress association",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "E-06 reports 86 applicable guidance events and zero followed by attributed objective progress. Its own interpretation states that the associations are temporal only and make no causal claim; V82-05 also reports no attributed rewards.",
+      "source": "V10.2.14 ABTI check E-06 and check V82-05",
+      "root_cause": "The run has no attributed progress evidence to evaluate guidance effectiveness; it does not establish that guidance was incorrect or ineffective.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can a future run attribute objective progress to specific guidance and executed actions with sufficient visual evidence?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 reports 86 applicable guidance events and zero followed by attributed objective progress. Its own interpretation states that the associations are temporal only and make no causal claim; V82-05 also reports no attributed rewards.",
+      "classification_source": "V10.2.14 ABTI check E-06 and check V82-05",
+      "classification_root_cause": "The run has no attributed progress evidence to evaluate guidance effectiveness; it does not establish that guidance was incorrect or ineffective.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

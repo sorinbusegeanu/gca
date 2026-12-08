@@ -1,0 +1,318 @@
+{
+  "benchmark": "blarg_v10215_rejection_trace_60s",
+  "issues": [
+    {
+      "issue_id": "V81-03",
+      "title": "Score regressions remain unexplained",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "Blarglike",
+      "evidence": "This 60-second run scored 0.001110. Its compatible V10.2.14 comparison scored 0.0, while the supplied V10.2 comparison scored 0.112098 but is explicitly incompatible. The run alone does not establish a cause or a comparable regression.",
+      "source": "Supplied V10.2.15 benchmark evidence: per-game score, reference compatibility, and regressions.",
+      "root_cause": "Unresolved; the short run and incompatible historical reference do not identify a behavioral cause.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which trace-supported behavior explains score differences across compatible runs?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "This 60-second run scored 0.001110. Its compatible V10.2.14 comparison scored 0.0, while the supplied V10.2 comparison scored 0.112098 but is explicitly incompatible. The run alone does not establish a cause or a comparable regression.",
+      "classification_source": "Supplied V10.2.15 benchmark evidence: per-game score, reference compatibility, and regressions.",
+      "classification_root_cause": "Unresolved; the short run and incompatible historical reference do not identify a behavioral cause.",
+      "registered_issue_evidence": "## V81-03 · Score regressions\n\nAgainst V8.0-corrected, Asteroid Capitalist fell from 640 to 300 and Cavebots\nfrom 223 to 165. Acceptance requires matched trace intervals that explain the\nbehavioral differences and a regression test for any confirmed defect.",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V81-05",
+      "title": "Lifecycle confirmation remains unverified",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "Lifecycle samples show 20.2% uncertain and 69.7% active; ABTI reports no recovery data. The benchmark does not establish whether lifecycle confirmation is consistently reliable.",
+      "source": "Supplied V10.2.15 benchmark evidence: per-game lifecycle state and ABTI E-01/E-02.",
+      "root_cause": "The implemented lifecycle capability does not yet have sufficient evidence of reliable confirmation in this run.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "V8.1",
+      "investigation_priority": "medium",
+      "investigation_question": "Does a matched run confirm active state from fresh visual evidence and preserve CPU fallback under uncertainty?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Lifecycle samples show 20.2% uncertain and 69.7% active; ABTI reports no recovery data. The benchmark does not establish whether lifecycle confirmation is consistently reliable.",
+      "classification_source": "Supplied V10.2.15 benchmark evidence: per-game lifecycle state and ABTI E-01/E-02.",
+      "classification_root_cause": "The implemented lifecycle capability does not yet have sufficient evidence of reliable confirmation in this run.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.\n\n\nImplementation and regression coverage were added in `harnesses/hybrid.py` and\n`harnesses/lifecycle.py`; focused tests cover saved Off Line startup/restart\nscreenshots, the Asteroid Capitalist active response, canonical lifecycle labels,\nrecovery arbitration and post-dispatch verification. The complete suite passed\n(439 passed, 1 existing Starlette deprecation warning). The authorized V8.1b run\n`20261203_0704` is not valid acceptance evidence: each episode stopped after\n0.631–1.932 seconds with an execution error and zero active-gameplay seconds.\nThe common `TypeError` was reproduced from saved decision inputs, traced to the\nnew rejection-attribution dictionary being initialized as a list, corrected,\nand replayed offline successfully. No gameplay rerun was made. ABTI's artifact\nanalysis was limited (about 284 seconds of investigation); exact usage is\nrecorded in the run's staged-investigation artifacts. This issue remains open\nuntil a successful benchmark demonstrates positive active evidence, bounded\nrecovery, and CPU fallback under uncertainty.",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-01",
+      "title": "Objective reward regression and learning influence lack live evidence",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "The run emitted 480 objective reward records, but 480 measurements were uncertain; there were zero attributed rewards and zero learning updates (V82-05 through V82-07 and V82-10).",
+      "source": "Supplied V10.2.15 benchmark evidence: V82-05–V82-10.",
+      "root_cause": "The objective reward pipeline did not produce sufficiently grounded measurements and attributed rewards for learning in this run.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "V8.2",
+      "investigation_priority": "high",
+      "investigation_question": "Which visual measurement or attribution stage prevents objective evidence from becoming learning-eligible reward?",
+      "functions": [
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run emitted 480 objective reward records, but 480 measurements were uncertain; there were zero attributed rewards and zero learning updates (V82-05 through V82-07 and V82-10).",
+      "classification_source": "Supplied V10.2.15 benchmark evidence: V82-05–V82-10.",
+      "classification_root_cause": "The objective reward pipeline did not produce sufficiently grounded measurements and attributed rewards for learning in this run.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-02",
+      "title": "Rejection-driven candidate selection effect remains unverified",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "The trace reports 16 rejection cues, with four covered and all four unattributed; no rejection penalty attribution opportunities were verified. This does not establish that candidate eligibility or selection is faulty.",
+      "source": "Supplied V10.2.15 benchmark evidence: E-03 and F9-04.",
+      "root_cause": "Available cues lack sufficient attribution to establish whether rejection evidence changed later selection.",
+      "roadmap_milestone": "V8.8.6",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Can a fresh rejection onset be uniquely linked to a physical dispatch and shown to affect the next eligible CPU choice?",
+      "functions": [
+        "F4",
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.1"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The trace reports 16 rejection cues, with four covered and all four unattributed; no rejection penalty attribution opportunities were verified. This does not establish that candidate eligibility or selection is faulty.",
+      "classification_source": "Supplied V10.2.15 benchmark evidence: E-03 and F9-04.",
+      "classification_root_cause": "Available cues lack sufficient attribution to establish whether rejection evidence changed later selection.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-03",
+      "title": "Action effects are not causally established from entity relationships",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "The supplied assessment reports zero confirmed player identity observations. Action-trial events include outcomes such as maximum duration and confirmed rejection, but do not establish confirmed action/entity relationships.",
+      "source": "Supplied V10.2.15 benchmark evidence: S-02 and action-trial evidence.",
+      "root_cause": "The run did not establish sufficiently grounded identity and action-effect evidence for causal learning.",
+      "roadmap_milestone": "V8.3",
+      "target_version": "V8.3",
+      "investigation_priority": "high",
+      "investigation_question": "Can the agent identify the controlled entity and repeatedly validate uniquely dispatched action effects against its movement?",
+      "functions": [
+        "F3",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied assessment reports zero confirmed player identity observations. Action-trial events include outcomes such as maximum duration and confirmed rejection, but do not establish confirmed action/entity relationships.",
+      "classification_source": "Supplied V10.2.15 benchmark evidence: S-02 and action-trial evidence.",
+      "classification_root_cause": "The run did not establish sufficiently grounded identity and action-effect evidence for causal learning.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective indicators do not reach valid measurement or reward learning",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "One indicator discovery was recorded and 480 measurement records passed integrity checks, but all 480 measurements were uncertain and no rewards were attributed or used for learning.",
+      "source": "Supplied V10.2.15 benchmark evidence: V82-01–V82-10.",
+      "root_cause": "Indicator records were emitted, but this run did not yield confident measurements and downstream attributed learning.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "V8.2",
+      "investigation_priority": "high",
+      "investigation_question": "Why do integrity-valid indicator records remain uncertain, and can an eligible measurement produce an attributed reward?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "One indicator discovery was recorded and 480 measurement records passed integrity checks, but all 480 measurements were uncertain and no rewards were attributed or used for learning.",
+      "classification_source": "Supplied V10.2.15 benchmark evidence: V82-01–V82-10.",
+      "classification_root_cause": "Indicator records were emitted, but this run did not yield confident measurements and downstream attributed learning.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and actionable guidance initialization is slow",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "The first committed objective was recorded at 33.72 seconds; validated objective and actionable guidance delays were about 33.45 seconds, exceeding the supplied 15-second objective and 20-second guidance targets.",
+      "source": "Supplied V10.2.15 benchmark evidence: E-04 and E-05.",
+      "root_cause": "Strategic initialization completed, but later than the recorded timing targets; this run does not establish a correctness failure.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "V8.7",
+      "investigation_priority": "medium",
+      "investigation_question": "Which request scheduling or validation stages dominate time to validated objective and actionable guidance?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.7"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The first committed objective was recorded at 33.72 seconds; validated objective and actionable guidance delays were about 33.45 seconds, exceeding the supplied 15-second objective and 20-second guidance targets.",
+      "classification_source": "Supplied V10.2.15 benchmark evidence: E-04 and E-05.",
+      "classification_root_cause": "Strategic initialization completed, but later than the recorded timing targets; this run does not establish a correctness failure.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-01",
+      "title": "CPU action trials can continue without objective progress",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "At observation gga-1:blarglike:48, the CPU continued the ArrowRight trial through observations 56 and 60, ending at maximum duration. The supplied trace does not establish that this was a defect: its declared completion/interruption conditions include maximum duration, while visual change and stagnation remained unknown.",
+      "source": "Supplied V10.2.15 benchmark evidence: events af384e34d43f411ea79e203b9f2c3b9d, eea6163da79144bb8e04df03a51cc6a3, 27db94a654f84a17a6a917819f1c01ef, and 580ec24d5b6e44b19aba048fd92d685d.",
+      "root_cause": "Unresolved; the trace shows a trial reaching its maximum duration but does not show erroneous cancellation or failure to interrupt on confirmed stagnation.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Across confirmed stagnant trials, does the controller obey its interruption contract and avoid repeated cancellation or unproductive continuation?",
+      "functions": [
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "At observation gga-1:blarglike:48, the CPU continued the ArrowRight trial through observations 56 and 60, ending at maximum duration. The supplied trace does not establish that this was a defect: its declared completion/interruption conditions include maximum duration, while visual change and stagnation remained unknown.",
+      "classification_source": "Supplied V10.2.15 benchmark evidence: events af384e34d43f411ea79e203b9f2c3b9d, eea6163da79144bb8e04df03a51cc6a3, 27db94a654f84a17a6a917819f1c01ef, and 580ec24d5b6e44b19aba048fd92d685d.",
+      "classification_root_cause": "Unresolved; the trace shows a trial reaching its maximum duration but does not show erroneous cancellation or failure to interrupt on confirmed stagnation.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Objective indicators still produce no attributed learning",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "The benchmark recorded indicator measurements but all 480 were uncertain; no attributed rewards or learning updates were observed.",
+      "source": "Supplied V10.2.15 benchmark evidence: V82-05–V82-10.",
+      "root_cause": "The end-to-end indicator, reward attribution, and learning path did not produce usable learning evidence in this run.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "high",
+      "investigation_question": "Does fresh, indicator-specific visual anchoring lead to confident measurement, physical-dispatch attribution, and an applied learning update?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The benchmark recorded indicator measurements but all 480 were uncertain; no attributed rewards or learning updates were observed.",
+      "classification_source": "Supplied V10.2.15 benchmark evidence: V82-05–V82-10.",
+      "classification_root_cause": "The end-to-end indicator, reward attribution, and learning path did not produce usable learning evidence in this run.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "Tactical outcome attribution remains incomplete",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "T-05 reports 174 recommendations, 37 changed CPU decisions, and 164 dispatched actions, but zero outcomes. E-03 reports four covered rejection cues, all unattributed. These gaps do not establish a trace-accounting defect from this evidence alone.",
+      "source": "Supplied V10.2.15 benchmark evidence: T-05 and E-03.",
+      "root_cause": "The run has no attributable tactical outcome samples and insufficient rejection attribution to judge the full decision-to-outcome chain.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Are outcomes absent because the game provides no attributable signal, or because the trace fails to link eligible recommendations to dispatched actions and later observations?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 reports 174 recommendations, 37 changed CPU decisions, and 164 dispatched actions, but zero outcomes. E-03 reports four covered rejection cues, all unattributed. These gaps do not establish a trace-accounting defect from this evidence alone.",
+      "classification_source": "Supplied V10.2.15 benchmark evidence: T-05 and E-03.",
+      "classification_root_cause": "The run has no attributable tactical outcome samples and insufficient rejection attribution to judge the full decision-to-outcome chain.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendation effectiveness remains unverified",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "Blarglike",
+      "evidence": "The supplied totals show 37 changed CPU decisions among 174 recommendations and zero attributed outcomes. The evidence supports influence but not whether those recommendations were effective.",
+      "source": "Supplied V10.2.15 benchmark evidence: T-05 and E-06.",
+      "root_cause": "Recommendations influenced action selection, but the run provides no attributed outcome evidence to validate their effectiveness.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "V8.8.9",
+      "investigation_priority": "high",
+      "investigation_question": "Do fresh tactical recommendations lead to better attributable outcomes than the CPU counterfactual in matched decision contexts?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied totals show 37 changed CPU decisions among 174 recommendations and zero attributed outcomes. The evidence supports influence but not whether those recommendations were effective.",
+      "classification_source": "Supplied V10.2.15 benchmark evidence: T-05 and E-06.",
+      "classification_root_cause": "Recommendations influenced action selection, but the run provides no attributed outcome evidence to validate their effectiveness.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

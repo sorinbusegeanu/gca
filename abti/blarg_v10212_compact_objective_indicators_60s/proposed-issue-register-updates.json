@@ -1,0 +1,209 @@
+{
+  "benchmark": "blarg_v10212_compact_objective_indicators_60s",
+  "issues": [
+    {
+      "issue_id": "V887-04",
+      "title": "Strategic objective and guidance initialization is too slow",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The objective request began 10.26s after the first observation; validated objective and actionable guidance arrived at 42.68s. The run’s E-05 check compares those delays with 15s objective and 20s guidance targets. The benchmark completed with a normalized score of 0.0, but one run does not establish that initialization latency caused the score.",
+      "source": "V10.2.12 run blarg_v10212_compact_objective_indicators_60s; E-05 and F1-01",
+      "root_cause": "Unresolved. The supplied evidence establishes late initialization, not its implementation cause or causal effect on score.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which stage delayed validated objective and actionable guidance, and does reducing that delay improve matched gameplay outcomes?",
+      "functions": [
+        "F1",
+        "F5"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The objective request began 10.26s after the first observation; validated objective and actionable guidance arrived at 42.68s. The run’s E-05 check compares those delays with 15s objective and 20s guidance targets. The benchmark completed with a normalized score of 0.0, but one run does not establish that initialization latency caused the score.",
+      "classification_source": "V10.2.12 run blarg_v10212_compact_objective_indicators_60s; E-05 and F1-01",
+      "classification_root_cause": "Unresolved. The supplied evidence establishes late initialization, not its implementation cause or causal effect on score.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations lack initial outcome evidence",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "T-05 reports 172 recommendations, 4 changed CPU decisions, and 0 outcomes. The supplied decision windows mostly say recommendations were rejected without an execution outcome. One title-screen recommendation changed the selected action, but no attributable objective outcome is supplied.",
+      "source": "V10.2.12 run; T-05 and component_decision_windows",
+      "root_cause": "Unresolved. The trace shows limited influence and missing outcome attribution; it does not establish whether the recommendations were appropriate or effective in gameplay.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Can fresh tactical recommendations be linked to the physical action they select and to a subsequent attributable outcome?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 reports 172 recommendations, 4 changed CPU decisions, and 0 outcomes. The supplied decision windows mostly say recommendations were rejected without an execution outcome. One title-screen recommendation changed the selected action, but no attributable objective outcome is supplied.",
+      "classification_source": "V10.2.12 run; T-05 and component_decision_windows",
+      "classification_root_cause": "Unresolved. The trace shows limited influence and missing outcome attribution; it does not establish whether the recommendations were appropriate or effective in gameplay.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective indicator discovery does not reach healthy measurement and reward learning",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "V82-01 through V82-04 report one valid indicator discovery and 388 internally consistent measurements, but V82-05 through V82-07 report no attributed rewards or learning updates. V82-10 reports 388 uncertain measurements and no reward events. This run does not establish whether the indicator signal was accurate or why attribution did not occur.",
+      "source": "V10.2.12 run; V82-01–V82-07 and V82-10",
+      "root_cause": "Unresolved. Measurement records exist, but the evidence package does not establish reward attribution or learning influence.",
+      "roadmap_milestone": "V8.8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Why did the discovered indicator produce no attributed reward events or CPU learning updates despite 388 measurements?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.7"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "V82-01 through V82-04 report one valid indicator discovery and 388 internally consistent measurements, but V82-05 through V82-07 report no attributed rewards or learning updates. V82-10 reports 388 uncertain measurements and no reward events. This run does not establish whether the indicator signal was accurate or why attribution did not occur.",
+      "classification_source": "V10.2.12 run; V82-01–V82-07 and V82-10",
+      "classification_root_cause": "Unresolved. Measurement records exist, but the evidence package does not establish reward attribution or learning influence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V886-03",
+      "title": "Visual difference is insufficient to establish action effects",
+      "category": "CAPABILITY_GAP",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "S-02 reports zero confirmed player identities despite 296 spatial updates. The trace’s action trials record maximum-duration completion without confirming an expected effect; V82-10 marks all 388 measurements uncertain. The supplied evidence does not establish reliable action-to-entity attribution.",
+      "source": "V10.2.12 run; S-02, action trial events, and V82-10",
+      "root_cause": "The run did not establish input-grounded identity or confirmed action/entity relationships, limiting action-effect assessment.",
+      "roadmap_milestone": "V8.8.6",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can spatial identity and action/entity effect evidence be confirmed from retained observations in this game?",
+      "functions": [
+        "F3",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "S-02 reports zero confirmed player identities despite 296 spatial updates. The trace’s action trials record maximum-duration completion without confirming an expected effect; V82-10 marks all 388 measurements uncertain. The supplied evidence does not establish reliable action-to-entity attribution.",
+      "classification_source": "V10.2.12 run; S-02, action trial events, and V82-10",
+      "classification_root_cause": "The run did not establish input-grounded identity or confirmed action/entity relationships, limiting action-effect assessment.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-01",
+      "title": "Stagnation ends CPU action trials and can cancel execution",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The register records historical stagnation-driven trial endings and cancellations. In this run, visible CPU trials at observations 40, 48, and 56 ended at maximum duration; the supplied evidence does not report a stagnation-driven cancellation. Current-run execution errors and decision timeouts are both zero.",
+      "source": "ABTI issue register V889-01; V10.2.12 R-05 and supplied action-trial events",
+      "root_cause": "The historical defect is recorded as corrected in code, but this run does not verify the correction or show a recurrence.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Does a current benchmark reproduce any stagnation-driven trial cancellation after the recorded correction?",
+      "functions": [
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The register records historical stagnation-driven trial endings and cancellations. In this run, visible CPU trials at observations 40, 48, and 56 ended at maximum duration; the supplied evidence does not report a stagnation-driven cancellation. Current-run execution errors and decision timeouts are both zero.",
+      "classification_source": "ABTI issue register V889-01; V10.2.12 R-05 and supplied action-trial events",
+      "classification_root_cause": "The historical defect is recorded as corrected in code, but this run does not verify the correction or show a recurrence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-03",
+      "title": "Discovered objective indicators receive no measurements or rewards",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "Unlike the historical issue description, this run records 388 indicator measurements and one valid discovery. However, it records no attributed reward events or learning updates, and the measurements are all marked uncertain by V82-10.",
+      "source": "ABTI issue register V889-03; V10.2.12 V82-01–V82-10",
+      "root_cause": "The historical no-measurement symptom is not reproduced; reward attribution and measurement certainty remain unresolved in this run.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Do current indicator measurements meet the fresh visual-anchor requirements and support attributable rewards?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Unlike the historical issue description, this run records 388 indicator measurements and one valid discovery. However, it records no attributed reward events or learning updates, and the measurements are all marked uncertain by V82-10.",
+      "classification_source": "ABTI issue register V889-03; V10.2.12 V82-01–V82-10",
+      "classification_root_cause": "The historical no-measurement symptom is not reproduced; reward attribution and measurement certainty remain unresolved in this run.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-04",
+      "title": "ABTI tactical influence and action outcome accounting remains incomplete",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The run reports 297 CPU opportunities, 297 selected decisions, 271 dispatched and completed actions, and zero accounting faults. T-05 separately reports four tactical changes and zero attributable outcomes.",
+      "source": "ABTI issue register V889-04; V10.2.12 R-12 and T-05",
+      "root_cause": "Deterministic action accounting reconciles, while tactical outcome attribution remains absent; the evidence does not identify a functional accounting defect.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Why are tactical changes not linked to attributable outcome records when action dispatch accounting reconciles?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run reports 297 CPU opportunities, 297 selected decisions, 271 dispatched and completed actions, and zero accounting faults. T-05 separately reports four tactical changes and zero attributable outcomes.",
+      "classification_source": "ABTI issue register V889-04; V10.2.12 R-12 and T-05",
+      "classification_root_cause": "Deterministic action accounting reconciles, while tactical outcome attribution remains absent; the evidence does not identify a functional accounting defect.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

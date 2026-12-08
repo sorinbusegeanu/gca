@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "run_id": "blarg_v10212_compact_objective_indicators_60s",
+  "source_directory": "data/experiments/V10.2.12/blarg_v10212_compact_objective_indicators_60s",
+  "destination_directory": "abti/blarg_v10212_compact_objective_indicators_60s",
+  "benchmark_status": "complete",
+  "benchmark_completeness": "complete",
+  "episode_ids": [
+    "blarg_v10212_compact_objective_indicators_60s_r01_01_blarglike_blarglike"
+  ],
+  "file_limit_bytes": 104857600,
+  "lossless_gzip_threshold_bytes": 1048576,
+  "files": [
+    {
+      "source": "config.json",
+      "size_bytes": 7897,
+      "sha256": "d58f8665dbabb7985f40fffbdcd02f442bbe0bb89e09e111f73e51b4a0148ae2",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "config.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "results.json",
+      "size_bytes": 38146,
+      "sha256": "748489f32c0b562113c15390e36d6e5b33a79735c2cd469b16237363232c6ff8",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "results.json"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/blarg_v10212_compact_objective_indicators_60s_r01_01_blarglike_blarglike/trace.jsonl",
+      "size_bytes": 18129145,
+      "sha256": "6ca398cc98473c322e4da3b7ca881fe22816b5b76c977c4d548e0e10b2fcd17b",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/blarg_v10212_compact_objective_indicators_60s_r01_01_blarglike_blarglike/trace.jsonl.gz"
+      ],
+      "status": "published"
+    },
+    {
+      "source": "episodes/blarg_v10212_compact_objective_indicators_60s_r01_01_blarglike_blarglike/trace_metrics.json",
+      "size_bytes": 2352414,
+      "sha256": "d4b33df4bd3603412bda97e5c1e08f061732d9736a5b7486472af773b27f76b7",
+      "sensitive_scan": "clean",
+      "findings": [],
+      "published_files": [
+        "episodes/blarg_v10212_compact_objective_indicators_60s_r01_01_blarglike_blarglike/trace_metrics.json.gz"
+      ],
+      "status": "published"
+    }
+  ],
+  "missing_evidence": [],
+  "status": "complete"
+}

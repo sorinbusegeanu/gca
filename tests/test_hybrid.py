@@ -2400,12 +2400,13 @@ def test_initial_objective_response_carries_typed_progress_indicators():
         V81C_RESPONSE_SCHEMA_VERSION + ":objective_understanding", {"move-up"})
     assert "progress_indicators" in schema["required"]
     assert schema["properties"]["progress_indicators"]["maxItems"] == 4
+    assert "extraction_parameters" not in schema["properties"]["progress_indicators"]["items"]["properties"]
 
     indicator = {
-        "indicator_id": "battery", "objective_id": "primary", "label": "Battery",
+        "indicator_id": "battery", "label": "Battery",
         "category": "resource", "value_type": "numeric", "region": [0.1, 0.1, 0.2, 0.05],
         "extraction_method": "numeric_ocr", "reward_direction": "decrease",
-        "importance": 1.0, "confidence": 0.9, "applicability": "visible HUD",
+        "importance": 1.0, "confidence": 0.9,
         "evidence": "Battery value in the current screenshot",
     }
     response = adapt_v81_minimal_response({
@@ -2418,6 +2419,12 @@ def test_initial_objective_response_carries_typed_progress_indicators():
     }, "objective_understanding", {"move-up"})
 
     assert response["progress_indicators"] == [indicator]
+
+    from harnesses.hybrid import _expand_initial_progress_indicator
+    expanded = _expand_initial_progress_indicator(indicator)
+    assert expanded["objective_id"] == "primary"
+    assert expanded["max_effect_delay_s"] == 2.0
+    assert expanded["extraction_parameters"]["numeric_format"] == "auto"
 
 
 def test_indicator_discovery_eligibility_emits_specific_blocking_gate_once():
