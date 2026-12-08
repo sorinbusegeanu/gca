@@ -2766,13 +2766,17 @@ def _functional_group_compact(group_id: str, group: dict[str, Any]) -> str:
             f"{attempted} attempted indicator measurements; findings {', '.join(group.get('finding_ids', [])) or 'none'}")
     knowledge = group.get("knowledge_acquired") or group.get("learned_mechanics") or []
     adaptations = group.get("behavioural_adaptations") or group.get("resulting_decision_changes") or []
+    changed = sum(bool(row.get("behaviour_changed")) for row in adaptations)
+    learning = (f"objective learning {group.get('objective_learning_updates', 0)} applied updates"
+        if group.get("objective_learning_enabled") else "objective learning not enabled")
     if knowledge:
         item = knowledge[-1]
         hypothesis = str(item.get("hypothesis") or "mechanic")[:70]
         status = item.get("state") or "recorded"
-        adaptation = "with a later behaviour change" if adaptations else "without a confirmed later behaviour change"
-        return f"{status} knowledge: {hypothesis}; {adaptation}"
-    return ("no acquired mechanic or resulting behaviour adaptation recorded; findings " +
+        return (f"{learning}; {status} knowledge: {hypothesis}; "
+            f"{changed} observed action-selection changes after learning events, including any later behaviour change")
+    return (f"{learning}; {changed} observed action-selection changes after learning events; "
+        f"{len(knowledge)} mechanics acquired; findings " +
         (", ".join(group.get("finding_ids", [])) or "none"))
 
 

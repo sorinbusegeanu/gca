@@ -380,6 +380,9 @@ def test_g5_and_g6_findings_share_stable_references_and_upstream_dependency():
         "functional_diagnostics": report})
     assert findings["G5"]["finding_id"] in summary
     assert findings["G6"]["finding_id"] in summary
+    group_summary = analysis._functional_group_compact("G6", game["groups"]["G6"])
+    assert "objective learning 0 applied updates" in group_summary
+    assert "action-selection changes after learning events" in group_summary
 
 
 def test_g5_does_not_claim_zero_valid_measurements_when_no_attempt_was_recorded():

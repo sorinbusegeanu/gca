@@ -634,7 +634,8 @@ def _compact_functional_classification(data):
                'max_inter_dispatch_gap_s'),
         'G5': ('event_count', 'objective_reward_pipeline', 'indicator_measurement_count',
                'valid_measurements', 'attributed_objective_rewards'),
-        'G6': ('event_count', 'learning_event_counts', 'learning_updates'),
+        'G6': ('event_count', 'learning_event_counts', 'learning_updates',
+               'objective_learning_enabled', 'objective_learning_updates'),
     }
     sample_fields = ('event_id', 'observation_id', 'candidate_id', 'trial_id', 'execution_id',
                      'status', 'state', 'reason', 'expected_effect', 'observed_effect',

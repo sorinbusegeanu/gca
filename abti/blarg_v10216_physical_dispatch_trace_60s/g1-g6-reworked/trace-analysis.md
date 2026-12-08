@@ -1836,4 +1836,4 @@ See classified issues and individual investigation records.
 
 ## Analysis quality and limits
 
-Deterministic G1-G6 findings were refreshed after the completed Codex investigation; the previous validated classification and issue investigation results are retained for continuity. Classification freshness is marked retained_stale pending a targeted refresh.
+Deterministic G1-G6 findings were refreshed after the completed Codex investigation; classification and issue results are retained for continuity but require a targeted refresh.

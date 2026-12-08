@@ -24,7 +24,7 @@ Aggregate normalized score: 0.0; coverage: {'scored': 1, 'total': 1}.
 - **G3 — Behaviour selection (observed):** selected produce the documented effect of ArrowLeft with target unavailable because recorded score terms: exploration_bonus=0.4; visual assessment unclear; observed outcome maximum_duration; 111 behaviour transitions Priority: blarglike:visual_quality_not_assessed (medium; insufficient_evidence).
 - **G4 — Action execution (observed):** possible interruption 1.2s (held-input state must be checked); 272 confirmed inputs Priority: no priority finding.
 - **G5 — Objective progress (observed):** no behaviour-linked progress observed; 0 valid of 355 attempted indicator measurements; findings blarglike:no_valid_objective_measurements Priority: blarglike:no_valid_objective_measurements (high; observed_failure).
-- **G6 — Learning and adaptation (observed):** no acquired mechanic or resulting behaviour adaptation recorded; findings blarglike:objective_learning_not_adapting Priority: blarglike:objective_learning_not_adapting (high; observed_failure).
+- **G6 — Learning and adaptation (observed):** objective learning 0 applied updates; 5 observed action-selection changes after learning events; 0 mechanics acquired; findings blarglike:objective_learning_not_adapting Priority: blarglike:objective_learning_not_adapting (high; observed_failure).
 
 ### Highest-priority actionable findings
 
