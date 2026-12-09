@@ -73,9 +73,6 @@ class StrategicRequest:
     # request. This survives request-observation compaction for source-grounded
     # cursor/entity disambiguation.
     source_pointer_normalized: tuple[float, float] | None = None
-    # Snapshot of the active generated controller targeted by a strategic directive.
-    target_controller_id: str | None = None
-    target_controller_version: str | None = None
     triggering_events: tuple[dict[str, Any], ...] = ()
     lifecycle_state: str | None = None
     lifecycle_evidence_key: tuple[Any, ...] | None = None
@@ -105,10 +102,7 @@ class StrategicProposal:
     applicability_conditions: dict[str, Any] = field(default_factory=dict)
     context_fingerprint: str | None = None
     guidance_candidate_ids: tuple[str, ...] = ()
-    generated_controller: Any | None = None
-    generated_runtime: Any | None = None
     controller_id: str | None = None
-    controller_decision: str = "continue"
     repetition_count: int = 0
     program_budget_s: float = 15.0
 

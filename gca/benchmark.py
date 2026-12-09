@@ -541,16 +541,6 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--tactical-max-output-tokens", type=int, default=None)
     result.add_argument("--tactical-constrained-decoding", action=argparse.BooleanOptionalAction,
                         default=True, help="use SGLang regex decoding when supported by the endpoint")
-    result.add_argument("--controller-decision-budget-ms", type=float, default=150.0,
-                        help="generated-controller compute deadline per 200 ms decision grid (maximum 200)")
-    result.add_argument("--controller-max-lifetime-s", type=float, default=120.0,
-                        help="maximum active generated-controller lifetime (maximum 120 seconds)")
-    result.add_argument("--controller-cpu-limit", type=float, default=2.0,
-                        help="Docker CPU quota per generated controller")
-    result.add_argument("--controller-memory-limit-mb", type=int, default=1024,
-                        help="Docker memory limit per generated controller")
-    result.add_argument("--v6-controller-generation-probe", action="store_true",
-                        help="targeted live-validation prompt that requests a controller after gameplay starts")
     for feature in ("temporal-memory", "strategic-context", "action-effect-adaptation",
                     "strategic-guidance", "macro-execution"):
         result.add_argument(f"--v51-{feature}", action=argparse.BooleanOptionalAction, default=True,
@@ -616,10 +606,6 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--agent cpu-explorer is supported with --suite gga-practice or cpu-smoke")
     if args.hybrid_config and args.agent != "hybrid":
         raise SystemExit("--hybrid-config requires --agent hybrid")
-    if args.v6_controller_generation_probe and (
-            args.suite != "gga-practice" or args.agent != "hybrid" or
-            args.hybrid_config not in {"V6", "V6.3-4B"}):
-        raise SystemExit("--v6-controller-generation-probe requires --suite gga-practice --agent hybrid --hybrid-config V6 or V6.3-4B")
     try:
         return asyncio.run(_run(args))
     except KeyboardInterrupt:

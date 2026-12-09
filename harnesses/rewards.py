@@ -1398,10 +1398,10 @@ class ObjectiveRewardEngine:
                 started_at = winner.get("started_at_monotonic_s", winner.get("start_monotonic_s", winner["dispatched_at"]))
                 event = replace(event,
                     execution_type=str(winner.get("execution_type") or winner.get("program_type") or
-                        ("generated_controller" if winner.get("controller_id") not in {None, "hybrid-cpu-explorer-async-vlm-v3"} else "cpu_action")),
+                        "cpu_action"),
                     execution_elapsed_s=max(0.0, measurement.captured_at_monotonic_s - float(started_at)),
                     execution_terminal_state=str(winner.get("state") or "unknown"),
-                    parent_program_id=str(winner.get("macro_id") or winner.get("controller_id") or "") or None)
+                    parent_program_id=str(winner.get("macro_id") or "") or None)
             self.events.append(event); emitted.append(event); self.metrics["events"] += 1
             self.metrics["attributed" if winner else "unattributed"] += 1
         # Never enqueue duplicate work for an indicator or retain a backlog of screenshots.

@@ -47,10 +47,9 @@ class StrategicEventDetector:
     """Prioritized, deduplicated event queue with inference coalescing."""
 
     PRIORITY = {
-        "episode_start": 100, "controller_failure": 95, "objective_completed": 94,
+        "episode_start": 100, "lifecycle_recovery_failure": 95, "objective_completed": 94,
         "objective_initialized": 80,
         "death_or_restart": 90,
-        "controller_handoff": 88,
         "scene_change": 85, "strategy_failure": 83, "strategy_regression": 82,
         "visible_progress": 75, "strategy_success": 70,
         "opportunity_discovered": 68, "threat_change": 67, "resource_change": 66,
@@ -119,8 +118,8 @@ class StrategicEventDetector:
 
     def observe(self, *, observation_id: str, scene_id: str, elapsed_s: float,
                 evidence: Iterable[str] = (), stagnant: bool = False,
-                action_loop: bool = False, controller_failure: bool = False,
-                controller_handoff: bool = False, death_or_restart: bool = False,
+                action_loop: bool = False, lifecycle_recovery_failure: bool = False,
+                death_or_restart: bool = False,
                 visible_progress: bool = False, mechanic_candidate: bool = False,
                 now: float | None = None) -> list[StrategicEvent]:
         now = time.monotonic() if now is None else now
@@ -133,9 +132,7 @@ class StrategicEventDetector:
         evidence = tuple(evidence)
         text = " ".join(map(str, evidence)).lower()
         death_or_restart = death_or_restart or any(word in text for word in ("death", "restart", "game over"))
-        controller_handoff = controller_handoff or any(word in text for word in ("handoff", "handed off"))
-        for enabled, kind in ((controller_failure, "controller_failure"),
-                              (controller_handoff, "controller_handoff"),
+        for enabled, kind in ((lifecycle_recovery_failure, "lifecycle_recovery_failure"),
                               (death_or_restart, "death_or_restart"),
                               ("scene_change" in set(evidence), "scene_change"),
                               (action_loop, "action_loop"), (stagnant, "stagnation"),
@@ -158,7 +155,7 @@ class StrategicEventDetector:
 
     def can_request(self, now: float | None = None) -> bool:
         now = time.monotonic() if now is None else now
-        urgent_lifecycle = any(item.kind == "controller_failure" and
+        urgent_lifecycle = any(item.kind == "lifecycle_recovery_failure" and
                                 "lifecycle_recovery_failed" in item.evidence
                                 for item in self.pending)
         return bool(self.pending and (urgent_lifecycle or self._last_request_s is None or

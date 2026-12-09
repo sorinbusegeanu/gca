@@ -17,7 +17,7 @@ from harnesses.objectives import (merge_objectives, validate_objective_model,
     advance_lifecycle_entry_objective)
 from harnesses.runtime import StrategicGuidance, StrategicProposal, StrategicRequest
 from tests.test_v7_strategy import _response
-from tests.test_generated_controller import _context
+from tests.harness_fixtures import basic_harness_context
 
 
 def test_v80_profile_resolves_and_rejects_mismatched_model():
@@ -488,7 +488,7 @@ def test_objectives_survive_scene_state_reset_and_reset_on_new_game():
             async def reset(self, context): pass
             async def close(self): pass
         harness.vlm = Backend()
-        context = _context()
+        context = basic_harness_context()
         await harness.activate(context)
         harness._episode_id = "episode-1"
         now = time.monotonic()

@@ -159,10 +159,11 @@ def test_abti_v102_profile_validation_uses_complete_resolved_capabilities():
     for name in (
         "player_identification_input_movement", "autonomous_cpu_object_discovery",
         "adaptive_spatial_motion_model", "visual_navigation_reconstruction",
-        "short_horizon_spatial_control", "generated_controller_replay_validation",
-        "controller_effectiveness_monitoring",
+        "short_horizon_spatial_control",
     ):
         assert enabled[name] is True
+    assert "generated_controller_replay_validation" not in enabled
+    assert "controller_effectiveness_monitoring" not in enabled
 
 
 def test_abti_v1021_profile_validation_uses_same_resolved_profile():

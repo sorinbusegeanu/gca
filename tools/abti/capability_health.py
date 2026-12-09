@@ -45,8 +45,6 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("adaptive_spatial_motion_model", "Adaptive motion, inertia and camera-follow estimation", "robust_spatial_correlation"),
     CapabilityDefinition("visual_navigation_reconstruction", "Screenshot-based navigation grid reconstruction", "visual_navigation_reconstruction"),
     CapabilityDefinition("short_horizon_spatial_control", "Short-horizon multi-threat spatial control", "spatial_control_primitives"),
-    CapabilityDefinition("generated_controller_replay_validation", "Generated-controller replay validation", "controller_replay_validation"),
-    CapabilityDefinition("controller_effectiveness_monitoring", "Generated-controller effectiveness monitoring", "controller_effectiveness_monitoring"),
 )
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
@@ -248,13 +246,6 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "short_horizon_spatial_control":
         return (kind == "cpu.dynamic_candidate_evaluation" and
                 _integer(payload.get("spatial_control_candidate_count")) > 0)
-    if capability_id == "generated_controller_replay_validation":
-        return (kind == "controller.lifecycle" and state == "validated" and
-                _integer(payload.get("dry_run_decision_count")) > 0)
-    if capability_id == "controller_effectiveness_monitoring":
-        return (kind == "controller.lifecycle" and state == "effectiveness" and
-                payload.get("monitoring_status") in {"progress_observed", "progress_stagnant",
-                    "progress_regressed", "awaiting_visual_progress"})
     return False
 
 
@@ -369,10 +360,6 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return kind in {"observation.available", "spatial.world_state"}
     if capability_id == "short_horizon_spatial_control":
         return kind in {"agent.decision", "cpu.dynamic_candidate_evaluation"}
-    if capability_id == "generated_controller_replay_validation":
-        return kind == "controller.lifecycle" and _state(event) in {"generated", "validated", "rejected"}
-    if capability_id == "controller_effectiveness_monitoring":
-        return kind in {"controller.lifecycle", "agent.decision"}
     return False
 
 

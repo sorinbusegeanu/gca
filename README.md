@@ -201,13 +201,17 @@ corrected structured contract; individual V5.1 capabilities can be toggled with 
 `--v51-*` options. The corrected full-duration run and the superseded diagnostic run are
 distinguished in [`docs/experiments/V5.1.md`](docs/experiments/V5.1.md).
 
-V6 adds a persistent, network-disabled Docker worker for model-generated visual
-controllers. The controller receives current and recent screenshots, public instructions,
-and actual execution outcomes; it returns validated keyboard/mouse proposals through the
-same `ActionExecutor` used by the CPU explorer and macros. Run a V6 experiment with
-`.venv/bin/python -m gca.benchmark --suite gga-practice --agent hybrid --hybrid-config V6`.
-The default profile is GPT-6-Luna/medium. See [`docs/experiments/V6.md`](docs/experiments/V6.md)
-for sandbox limits, reproducible commands, validation evidence and benchmark status.
+Historically, V6 added a persistent, network-disabled Docker worker for model-generated
+visual controllers. That executable-code capability was removed from the active runtime
+in V10.2.58. Current strategic outputs are declarative and validated; native reusable
+behaviors and typed macros are executed by GCA's existing action path. Historical V6
+artifacts and experiment documentation remain available for reference; V6 controller
+commands describe the retired runtime and are no longer executable.
+
+The active runtime uses declarative visual entity definitions and validated native
+behavior plans rather than model-generated executable code. See
+[`docs/experiments/V10.2.58.md`](docs/experiments/V10.2.58.md) for the migration and
+regression evidence.
 
 For local Game2Player-4B compatibility checks, use `--hybrid-config V6.4-4B-Native`
 for upstream Qwen computer-use output, or `V6.4-4B-Structured` for the compact

@@ -22,11 +22,11 @@ The architecture should progressively combine:
 
 - Game2Player's browser runtime, environment management, model integration and evaluation infrastructure.
 - VISTA-inspired visual memory, inspection and persistent reasoning.
-- AutoPILOT-inspired action macros and runtime-generated closed-loop Python controllers.
-- Asynchronous strategic reasoning and real-time controller execution.
-- Reusable visual algorithms, game mechanics and gameplay controllers.
+- Typed action macros and declarative, observation-revalidated native gameplay behaviors.
+- Asynchronous strategic reasoning and real-time CPU/native behavior execution.
+- Reusable visual algorithms, game mechanics and native gameplay behaviors.
 - Automated skill acquisition and cross-game knowledge transfer.
-- Online learning and controller optimization.
+- Online learning and behavior-policy optimization.
 
 These capabilities represent the architectural direction. Implement them incrementally according to approved development initiatives.
 
@@ -118,15 +118,15 @@ The architecture should progressively support:
 
 - Precise input timing.
 - Open-loop action sequences.
-- Closed-loop visual controllers.
+- Observation-driven native behavior execution.
 - Continuous observation and action execution.
 - Background strategic reasoning.
 - Controller interruption and replacement.
 - Detection of stagnation, failure and significant environmental changes.
 
-Measure observation latency, inference latency, action latency and controller execution performance.
+Measure observation latency, inference latency, action latency and behavior execution performance.
 
-Runtime-generated code must execute within a controlled environment exposing only permitted capabilities, with resource limits and reliable termination.
+Strategic model output remains declarative. Native behavior plans are validated against supported controls and re-evaluated against current observations; executable model-generated code is not part of the runtime.
 
 ## 8. Reusable gameplay intelligence
 
@@ -137,7 +137,7 @@ Organize accumulated intelligence into:
 - Visual perception algorithms.
 - Object detection and tracking.
 - Game mechanics and physics models.
-- Gameplay controllers.
+- Gameplay behaviors and policies.
 - Navigation and planning algorithms.
 - Strategy knowledge.
 - Reward extraction and optimization.

@@ -44,8 +44,6 @@ def _response(**overrides):
         "confidence": 0.75,
         "execution_mode": "cpu",
         "macro": None,
-        "controller": None,
-        "controller_decision": "continue",
     }
     return value | overrides
 
@@ -58,12 +56,10 @@ def test_v7_response_checks_candidate_ids_and_coaching_fields():
         validate_v7_response(_response(preferred_actions=["unknown"]), candidate_ids={"right"})
     with pytest.raises(ValueError, match="trial_duration"):
         validate_v7_response(_response(trial_duration_s=1.7), candidate_ids={"right", "jump", "idle"})
-    normalized = validate_v7_response(_response(macro="not_required",
-        controller_decision="replace"), candidate_ids={"right", "jump", "idle"})
+    normalized = validate_v7_response(_response(macro="not_required"),
+        candidate_ids={"right", "jump", "idle"})
     assert normalized["macro"] is None
-    assert normalized["controller_decision"] == "continue"
-    assert set(normalized["_normalizations"]) == {
-        "macro_placeholder_to_null", "unmatched_replace_directive_to_continue"}
+    assert set(normalized["_normalizations"]) == {"macro_placeholder_to_null"}
 
 
 def test_v7_response_safely_normalizes_mode_conflicts_to_cpu_or_selected_mode():
@@ -72,13 +68,6 @@ def test_v7_response_safely_normalizes_mode_conflicts_to_cpu_or_selected_mode():
         candidate_ids={"right", "jump", "idle"})
     assert missing_macro["execution_mode"] == "cpu"
     assert "empty_macro_mode_to_cpu" in missing_macro["_normalizations"]
-
-    unrequested_controller = validate_v7_response(
-        _response(controller={"source": "must not activate"}),
-        candidate_ids={"right", "jump", "idle"})
-    assert unrequested_controller["controller"] is None
-    assert unrequested_controller["controller_decision"] == "continue"
-    assert "discarded_controller_outside_controller_mode" in unrequested_controller["_normalizations"]
 
     unrequested_macro = validate_v7_response(
         _response(execution_mode="cpu", macro="hold ArrowRight 800"),
@@ -92,7 +81,7 @@ def test_v7_dynamic_schema_uses_exact_candidate_vocabulary_and_cache():
     schema = structured_response_schema(V7_RESPONSE_SCHEMA_VERSION, {"left", "jump"})
     assert schema["properties"]["preferred_actions"]["items"]["enum"] == ["jump", "left"]
     assert schema["properties"]["action_combinations"]["items"]["items"]["enum"] == ["jump", "left"]
-    assert schema["properties"]["execution_mode"]["enum"] == ["cpu", "macro", "controller"]
+    assert schema["properties"]["execution_mode"]["enum"] == ["cpu", "macro"]
 
 
 def test_v71_command_schema_matches_authoritative_specs_and_runtime_bounds():
@@ -137,7 +126,7 @@ def test_v81_duration_is_optional_in_schema_and_defaults_to_no_guidance():
     assert len(fixtures) == 7
     for fixture in fixtures:
         response = {key: value for key, value in fixture["response"].items()
-                    if key not in {"visual_findings", "objective_model", "addressed_objective_id"}}
+        if key not in {"visual_findings", "objective_model", "addressed_objective_id", "controller_decision"}}
         assert "trial_duration_s" not in response, fixture["request_id"]
         ids = set(response["preferred_actions"]) | set(response["ineffective_actions"])
         for combination in response["action_combinations"]:
@@ -179,31 +168,6 @@ def test_v71_invalid_macro_keeps_valid_strategic_guidance():
     assert cpu_with_unrequested_macro["_macro_validation_error"]
 
 
-def test_v7_controller_mode_reuses_validated_v6_controller_contract():
-    condition = {"scene_id": None, "screenshot_similarity_max_distance": 0.8,
-        "visual_state": "any", "held_keys": None,
-        "remaining_time_min_s": None, "remaining_time_max_s": None}
-    controller = {"source": "class Controller:\n    def initialize(self, context): pass\n"
-        "    def process(self, observation): return {'actions': []}\n"
-        "    def terminate(self, reason): pass\n",
-        "objective": "move toward the exit", "mechanics": ["arrows move"],
-        "visual_detection": "track player", "action_selection": "move toward exit",
-        "applicability": "active playfield", "expected_progress": ["player moves"],
-        "termination_conditions": ["screen changes"], "handoff_conditions": ["no movement"],
-        "max_age_s": 30, "max_lifetime_s": 120, "scene_dependent": False,
-        "conditions": condition, "ongoing_conditions": condition}
-    value = _response(execution_mode="controller", controller=controller,
-                      controller_decision="replace")
-    accepted = validate_v7_response(value, candidate_ids={"right", "jump", "idle"})
-    assert accepted["controller_decision"] == "replace"
-
-    safe_fallback = validate_v7_response(
-        _response(execution_mode="controller", controller=None,
-                  controller_decision="continue"),
-        candidate_ids={"right", "jump", "idle"})
-    assert safe_fallback["execution_mode"] == "cpu"
-    assert safe_fallback["controller"] is None
-    assert "invalid_controller_mode_to_cpu" in safe_fallback["_normalizations"]
 
 
 def test_v7_mode_selects_versioned_coaching_prompt_and_contract():
@@ -228,7 +192,7 @@ def test_v71_mode_uses_a_separate_typed_macro_contract():
     assert v7.vlm.action_contract.structured_schema["properties"]["macro"]["type"] == ["string", "null"]
     assert v71.vlm.action_contract.structured_name == "v7_1_strategic_coaching"
     assert v71.vlm.action_contract.structured_schema["properties"]["macro"]["type"] == "array"
-    assert "typed command" in v71.vlm.config.prompt_suffix
+    assert "structured JSON objects" in v71.vlm.config.prompt_suffix
     assert "DSL strings" in V71_COACHING_INSTRUCTIONS
     assert "select macro mode and return one tap command" in V71_COACHING_INSTRUCTIONS
     assert "V7.1" in parser()._option_string_actions["--hybrid-config"].choices
@@ -271,11 +235,11 @@ def test_event_detector_prioritizes_deduplicates_and_coalesces_during_inference(
     scene = detector.emit("scene_change", observation_id="o2", scene_id="s1", now=2)
     assert scene and not detector.can_request(now=5)
     assert detector.emit("scene_change", observation_id="o3", scene_id="s1", now=3) is None
-    assert detector.emit("controller_failure", observation_id="o3", scene_id="s1", now=3)
+    assert detector.emit("lifecycle_recovery_failure", observation_id="o3", scene_id="s1", now=3)
     assert not detector.can_request(now=10.9)
     assert detector.can_request(now=11)
     pending = detector.take_for_request(now=11)
-    assert [item.kind for item in pending] == ["controller_failure", "scene_change"]
+    assert [item.kind for item in pending] == ["lifecycle_recovery_failure", "scene_change"]
 
 
 def test_strategy_assessment_requires_actual_execution_and_repeated_stagnation():
@@ -373,14 +337,12 @@ def test_v71_invalid_macro_keeps_guidance_and_records_validation_fallback(tmp_pa
         assert proposal.action_program is None
         assert proposal.response_mode == "cpu"
         assert "fallback" in proposal.response_reason
-        assert proposal.controller_decision == "continue"
         assert harness.metrics["response_modes"]["cpu"] == 1
         assert harness.metrics["response_modes"]["macro"] == 0
         assert harness.metrics["response_mode_events"][-1]["requested_mode"] == "macro"
         assert harness.metrics["response_mode_events"][-1]["effective_mode"] == "cpu"
         strategy_update = proposal.staged_strategic_update["scene_state"]["strategy"]
         assert strategy_update["execution_mode"] == "cpu"
-        assert strategy_update["controller_requested"] is False
         assert harness.metrics["macro_validation_attempts"] == 1
         assert harness.metrics["macro_validation_successes"] == 0
         assert harness.metrics["macro_compilation_attempts"] == 0
@@ -392,7 +354,7 @@ def test_v71_invalid_macro_keeps_guidance_and_records_validation_fallback(tmp_pa
     asyncio.run(run())
 
 
-def test_v71_compilation_failure_updates_staged_mode_and_preserves_controller_decision(tmp_path, monkeypatch):
+def test_v71_compilation_failure_updates_staged_mode(tmp_path, monkeypatch):
     import harnesses.hybrid as hybrid_module
 
     def fail_compile(*_args, **_kwargs):
@@ -432,13 +394,11 @@ def test_v71_compilation_failure_updates_staged_mode_and_preserves_controller_de
         assert proposal.guidance.immediate_objective == "reach the exit"
         assert proposal.action_program is None
         assert proposal.response_mode == "cpu"
-        assert proposal.controller_decision == "continue"
         assert harness.metrics["response_modes"]["cpu"] == 1
         assert harness.metrics["response_modes"]["macro"] == 0
         assert harness.metrics["response_mode_events"][-1]["requested_mode"] == "macro"
         assert harness.metrics["response_mode_events"][-1]["effective_mode"] == "cpu"
         assert proposal.staged_strategic_update["scene_state"]["strategy"]["execution_mode"] == "cpu"
-        assert proposal.staged_strategic_update["scene_state"]["strategy"]["controller_requested"] is False
         assert harness.metrics["macro_compilation_attempts"] == 1
         assert len([event for event in harness.metrics["macro_events"]
                     if event.get("state") == "compilation_attempted"]) == 1
@@ -497,7 +457,7 @@ def test_v71_coordinate_macro_survives_one_second_when_latest_target_is_unchange
         proposal = replace(proposal, staged_strategic_update={
             "persistent_knowledge": {"confidence": 0.7},
             "scene_state": {"objective": "reach the exit",
-                "strategy": {"execution_mode": "macro", "controller_requested": False}},
+                "strategy": {"execution_mode": "macro"}},
         })
         harness._episode_id = "ep"
         harness._commit_strategic_update(proposal)
@@ -523,12 +483,12 @@ def test_bug18_older_macro_terminal_cannot_overwrite_newer_strategic_owner():
     old = StrategicProposal(StrategicRequest("r-old", "ep", "ep:0", 1, 10, "old"),
         ActionContract().normalize([]), 1, proposal_id="proposal-old", macro_id="macro-old",
         staged_strategic_update={"scene_state": {"objective": "old",
-            "strategy": {"execution_mode": "macro", "controller_requested": False}}})
+            "strategy": {"execution_mode": "macro"}}})
     harness._committed_update_ids.update({"proposal-old", "proposal-new"})
     harness._strategic_state_owner_proposal_id = "proposal-new"
     harness.strategic_state = {"persistent_knowledge": {}, "scene_state": {"objective": "new",
-            "strategy": {"execution_mode": "controller", "controller_requested": True}}}
-    harness.metrics["response_modes"].update({"macro": 1, "cpu": 0, "controller": 1})
+            "strategy": {"execution_mode": "behavior"}}}
+    harness.metrics["response_modes"].update({"macro": 1, "cpu": 0})
     harness.metrics["response_mode_events"].append({"proposal_id": "proposal-old",
         "requested_mode": "macro", "selected_mode": "macro", "effective_mode": "macro"})
     harness.metrics["macro_events"].append({"macro_id": "macro-old", "state": "generated"})
@@ -536,30 +496,9 @@ def test_bug18_older_macro_terminal_cannot_overwrite_newer_strategic_owner():
     assert harness._record_macro_terminal(old, state="rejected", reason="stale_macro_rejected")
     assert harness._strategic_state_owner_proposal_id == "proposal-new"
     assert harness.strategic_state["scene_state"]["objective"] == "new"
-    assert harness.strategic_state["scene_state"]["strategy"]["execution_mode"] == "controller"
+    assert harness.strategic_state["scene_state"]["strategy"]["execution_mode"] == "behavior"
 
 
-def test_bug19_suppressed_macro_records_active_controller_as_owner():
-    from harnesses.runtime import StrategicProposal, StrategicRequest
-
-    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
-    harness._active_generated_runtime = SimpleNamespace(controller_id="generated:owner", _closed=False)
-    proposal = StrategicProposal(StrategicRequest("r", "ep", "ep:0", 1, 10, "objective"),
-        ActionContract().normalize([]), 1, proposal_id="p", macro_id="m")
-    harness.metrics["response_modes"].update({"macro": 1, "controller": 0})
-    harness.metrics["response_mode_events"].append({"proposal_id": "p", "requested_mode": "macro",
-        "selected_mode": "macro", "effective_mode": "macro"})
-    harness.metrics["macro_events"].append({"macro_id": "m", "state": "generated"})
-
-    assert harness._record_macro_terminal(proposal, state="rejected",
-        reason="suppressed_by_active_controller")
-    event = harness.metrics["response_mode_events"][-1]
-    assert event["requested_mode"] == "macro"
-    assert event["effective_mode"] == event["selected_mode"] == "controller"
-    assert event.get("executed_mode") is None
-    assert event["execution_owner"] == "generated:owner"
-    assert harness.metrics["response_modes"]["controller"] == 1
-    assert harness.metrics["response_modes"]["macro"] == 0
 
 
 def test_bug20_interruption_preserves_macro_execution_history():
@@ -576,7 +515,7 @@ def test_bug20_interruption_preserves_macro_execution_history():
     harness.metrics["macro_compilation_successes"] = 1
     harness.metrics["macro_execution_attempts"] = 1
 
-    assert harness._record_macro_terminal(proposal, state="interrupted", reason="controller_handoff")
+    assert harness._record_macro_terminal(proposal, state="interrupted", reason="execution_handoff")
     event = harness.metrics["response_mode_events"][-1]
     assert event["requested_mode"] == event["selected_mode"] == event["executed_mode"] == "macro"
     assert event["effective_mode"] == "cpu"
@@ -630,64 +569,12 @@ def test_bug28_actual_program_dispatch_is_recorded_before_interruption():
     asyncio.run(run())
 
 
-def test_bug33_generated_controller_macro_records_actual_dispatch_without_response():
-    from gca.gga_benchmark import _execute_program, _record_macro_input_dispatch
 
-    async def run():
-        harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
-        proposal = SimpleNamespace(proposal_id="generated-p", controller_id="generated:1")
-        context = {}
-        class Executor:
-            async def execute(self, action):
-                _record_macro_input_dispatch(harness, proposal, "generated-m", context)
-                _record_macro_input_dispatch(harness, proposal, "generated-m", context)
-        events = []
-        await _execute_program(Executor(), [{"action": "press_key", "key": "a"}], {},
-            time.monotonic(), execution_id="generated-m", controller_id="generated:1",
-            execution_context=context, execution_events=events)
-        dispatched = [e for e in harness.metrics["macro_events"] if e["state"] == "input_dispatched"]
-        assert len(dispatched) == 1
-        assert dispatched[0]["controller_id"] == "generated:1"
-        assert dispatched[0]["execution_owner"] == "macro:generated-m"
-        assert dispatched[0]["execution_id"] == events[0]["execution_id"]
-        assert any(e["state"] == "completed" and e["controller_id"] == "generated:1" for e in events)
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("controller_active", [True, False])
-@pytest.mark.parametrize("terminal_state", ["rejected", "interrupted", "compilation_failed"])
-def test_bug34_macro_terminal_uses_actual_execution_owner(controller_active, terminal_state):
-    from harnesses.runtime import StrategicProposal, StrategicRequest
-
-    harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
-    if controller_active:
-        harness._active_generated_runtime = SimpleNamespace(controller_id="generated:1", _closed=False)
-    proposal = StrategicProposal(StrategicRequest("r", "ep", "ep:0", 1, 10, "objective"),
-        ActionContract().normalize([]), 1, proposal_id="p", macro_id="m")
-    harness.metrics["response_modes"]["macro"] = 1
-    harness.metrics["response_mode_events"].append({"proposal_id": "p", "requested_mode": "macro",
-        "effective_mode": "macro", "selected_mode": "macro", "executed_mode": "macro",
-        "execution_owner": "macro:m"})
-    assert harness._record_macro_terminal(proposal, state=terminal_state, reason="runtime_failure")
-    event = harness.metrics["response_mode_events"][-1]
-    assert event["effective_mode"] == ("controller" if controller_active else "cpu")
-    assert event["effective_execution_owner"] == ("generated:1" if controller_active else harness.controller_id)
-    assert event["execution_owner"] == "macro:m" and event["executed_mode"] == "macro"
-
-
-def test_bug26_final_controller_failure_arbitration_selects_cpu():
-    from harnesses.hybrid import _final_execution_mode
-
-    assert _final_execution_mode(macro_selected=False, generated_controller=False,
-        controller_preserved=False, controller_terminated=True, immediate_used=False,
-        requested_mode="controller") == "cpu"
 
 
 def test_immediate_model_action_has_its_own_execution_mode():
     from harnesses.hybrid import _final_execution_mode
-    assert _final_execution_mode(macro_selected=False, generated_controller=False,
-        controller_preserved=False, controller_terminated=False, immediate_used=True,
-        requested_mode="native-qwen") == "immediate"
+    assert _final_execution_mode(macro_selected=False, immediate_used=True) == "immediate"
 
 
 def test_productive_strategy_continues_through_short_pause_then_reassesses_stagnation():
@@ -744,35 +631,32 @@ def test_bug24_scene_identity_ignores_expected_per_action_visual_changes():
     assert _macro_scene_transitioned("ep:0", "ep:1")
 
 
-def test_bug22_generated_controller_compile_attempts_are_registered_once():
+def test_macro_compile_attempt_is_registered_once():
     harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
-    assert harness._register_macro_compilation_attempt("generated-macro", "controller-proposal",
-        controller_id="generated:1")
-    assert not harness._register_macro_compilation_attempt("generated-macro", "controller-proposal",
-        controller_id="generated:1")
-    proposal = SimpleNamespace(macro_id="generated-macro", proposal_id="controller-proposal")
+    assert harness._register_macro_compilation_attempt("model-macro", "model-proposal")
+    assert not harness._register_macro_compilation_attempt("model-macro", "model-proposal")
+    proposal = SimpleNamespace(macro_id="model-macro", proposal_id="model-proposal")
     harness._record_runtime_macro_compilation(proposal, success=True)
     attempts = [event for event in harness.metrics["macro_events"]
-                if event.get("macro_id") == "generated-macro" and
+                if event.get("macro_id") == "model-macro" and
                 event.get("state") == "compilation_attempted"]
     assert len(attempts) == 1
     assert harness.metrics["macro_compilation_attempts"] == 1
     assert harness.metrics["macro_compilation_successes"] == 1
 
 
-def test_bug22_generated_controller_compile_failure_has_one_attempt_and_terminal_state():
+def test_macro_compile_failure_has_one_attempt_and_terminal_state():
     harness = HybridHarness(model_id="codex-player", response_mode="v7.1-coaching")
-    harness._register_macro_compilation_attempt("generated-failure", "controller-proposal",
-        controller_id="generated:1")
-    proposal = SimpleNamespace(macro_id="generated-failure", proposal_id="controller-proposal",
+    harness._register_macro_compilation_attempt("model-failure", "model-proposal")
+    proposal = SimpleNamespace(macro_id="model-failure", proposal_id="model-proposal",
                                staged_strategic_update=None)
     harness._record_runtime_macro_compilation(proposal, success=False,
-        reason="invalid controller macro: bad command")
+        reason="invalid macro command")
     attempts = [event for event in harness.metrics["macro_events"]
-                if event.get("macro_id") == "generated-failure" and
+                if event.get("macro_id") == "model-failure" and
                 event.get("state") == "compilation_attempted"]
     terminal = [event for event in harness.metrics["macro_events"]
-                if event.get("macro_id") == "generated-failure" and
+                if event.get("macro_id") == "model-failure" and
                 event.get("state") == "compilation_failed"]
     assert len(attempts) == len(terminal) == 1
     assert harness.metrics["macro_compilation_attempts"] == 1

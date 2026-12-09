@@ -564,13 +564,13 @@ def test_discrete_fallback_gate_checks_ownership_and_limits_one_action():
         {"action": "press_key", "key": "ArrowDown", "duration": .05}])
 
     owned, owned_permit = harness._gate_initial_objective_discrete_fallback(
-        plan, observation, controller_owned=True)
+        plan, observation, higher_priority_owner=True)
     assert owned is plan
     assert not owned_permit
     assert harness._discrete_objective_pending_observation_id is None
 
     selected, permitted = harness._gate_initial_objective_discrete_fallback(
-        plan, observation, controller_owned=False)
+        plan, observation, higher_priority_owner=False)
     assert permitted
     assert len(selected.actions) == 1
     assert selected.actions[0]["key"] == "ArrowUp"
@@ -990,23 +990,6 @@ def test_productive_macro_repeat_gets_fresh_identity_and_recompilation(tmp_path,
     assert repeated.repetition_count == 1
 
 
-def test_v82_default_capabilities_route_mechanics_discovery_for_minimal_profile():
-    from harnesses.capabilities import CapabilityConfig
-    from harnesses.base import HarnessObservation
-    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
-        response_mode="v8.1b-coaching")
-    assert harness.capabilities == CapabilityConfig()
-    harness.lifecycle_enabled = False
-    harness._entity_discovery_attempts = 3
-    harness.objective_reward_mode = "disabled"
-    harness.strategic_state["objective_model"] = {"current_id": "goal"}
-    harness._v7_trigger_events = ({"kind": "stagnation", "event_id": "st-1"},)
-    observation = HarnessObservation(0, 0.0, episode_id="episode", observation_id="obs")
-    assert harness._select_v81c_request_type(observation) == "mechanics_discovery"
-    harness._v7_trigger_events = ()
-    harness.temporal_memory = SimpleNamespace(summary=lambda limit: {
-        "effects": [{"actions": ["same-action"]}] * 4})
-    assert harness._select_v81c_request_type(observation) == "controller_development"
 
 
 def test_current_visual_opportunity_schedules_behavior_development_before_episode_end():
@@ -1022,8 +1005,8 @@ def test_current_visual_opportunity_schedules_behavior_development_before_episod
     harness._current_entity_evidence = lambda: [{"semantic_role": "resource", "entity_type": "coin"}]
     observation = HarnessObservation(0, 2.0, remaining_s=25.0,
         episode_id="episode", observation_id="opportunity")
-    assert harness._select_v81c_request_type(observation) == "controller_development"
-    assert "behavior development" in harness._last_capability_route_reason
+    assert harness._select_v81c_request_type(observation) == "strategy_reassessment"
+    assert "behavior plan" in harness._last_capability_route_reason
 
 
 def test_behavior_development_is_not_started_when_inference_cannot_finish():
@@ -1039,34 +1022,25 @@ def test_behavior_development_is_not_started_when_inference_cannot_finish():
     harness._current_entity_evidence = lambda: [{"semantic_role": "resource", "entity_type": "coin"}]
     observation = HarnessObservation(0, 58.0, remaining_s=2.0,
         episode_id="episode", observation_id="late-opportunity")
-    assert harness._select_v81c_request_type(observation) != "controller_development"
+    assert harness._select_v81c_request_type(observation) != "strategy_reassessment"
 
 
-def test_controller_development_accepts_structured_behavior_proposals():
-    from harnesses.hybrid import (V81C_PROMPTS, V81C_RESPONSE_SCHEMA_VERSION,
-        adapt_v81_minimal_response)
-    definition = {"behavior_type": "follow_target", "objective": "collect the coin",
-        "target_entity_type": "coin", "target_region": None,
-        "controls": {"right": "ArrowRight"}, "parameters": {"duration_s": .2},
-        "completion_condition": {"kind": "entity_absent", "entity_type": "coin"},
-        "failure_condition": {}}
-    program = {"objective": "collect the coin", "expected_progress": ["coin gets closer"],
-        "applicability": {"lifecycle_states": ["active"], "entity_type": "coin"},
-        "completion_condition": {"kind": "entity_absent", "entity_type": "coin"},
-        "failure_condition": {}}
-    adapted = adapt_v81_minimal_response({"execution_mode": "behavior",
-        "expected_outcome": "The coin disappears after collection", "macro": [],
-        "controller": None, "program_definition": program,
-        "reusable_behavior": definition}, "controller_development", set())
-    assert adapted["execution_mode"] == "cpu"
-    assert adapted["reusable_behavior"] == definition
-    assert adapted["program_definition"] == program
-    assert adapted["_strategy_selection"]["execution_mechanism"] == "behavior"
-    schema = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":controller_development", set())
-    assert "behavior" in schema["properties"]["execution_mode"]["enum"]
-    assert all(name in V81C_PROMPTS["controller_development"] for name in (
-        "follow_target", "avoid_threat", "intercept_target", "maintain_position",
-        "repeat_interaction", "follow_path"))
+def test_strategy_reassessment_schema_accepts_native_behavior_plans():
+    from harnesses.hybrid import V81C_PROMPTS, V81C_RESPONSE_SCHEMA_VERSION
+    from harnesses.cpu.behaviors import validate_behavior_plan
+    plan = {"steps": [{"id": "approach-coin", "priority": 4,
+        "condition": {"kind": "entity_present", "entity_type": "coin"},
+        "behavior": {"behavior_type": "follow_target", "objective": "collect coin",
+            "target_entity_type": "coin", "target_region": None,
+            "controls": {"right": "ArrowRight"}, "parameters": {"duration_s": .2},
+            "completion_condition": {"kind": "entity_absent", "entity_type": "coin"},
+            "failure_condition": {}}}]}
+    schema = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":strategy_reassessment", set())
+    assert "behavior_plan" in schema["properties"]
+    assert "controller" not in schema["properties"]
+    assert "follow_target" in V81C_PROMPTS["strategy_reassessment"]
+    assert validate_behavior_plan(plan, allowed_keys={"ArrowRight"})[0]["behavior"]["behavior_type"] == "follow_target"
+
 
 
 def test_missing_player_entity_discovery_outranks_routine_coaching():
@@ -2996,7 +2970,7 @@ def test_behavior_lifecycle_traces_confirmed_physical_dispatch():
     assert emitted[0][0][1]["physical_dispatch_id"] == "dispatch-1"
 
 
-def test_behavior_selection_trace_uses_declared_controller_decision_note():
+def test_behavior_selection_trace_uses_declared_execution_owner_note():
     from harnesses.hybrid import _proposal_selection_reason
 
     proposal = ControllerProposal(

@@ -1189,9 +1189,7 @@ class GGAAgentAdapter:
                 return [dict(action) for action in macro_proposal.action_program.actions], "macro", macro_proposal
         decision = getattr(proposal, "decision", proposal)
         actions = list(getattr(getattr(decision, "plan", None), "actions", ()) or ())
-        controller_id = str(getattr(proposal, "controller_id", "") or
-                            getattr(self.harness, "controller_id", "gca"))
-        mode = "controller" if "generated" in controller_id else "cpu"
+        mode = "cpu"
         if getattr(decision, "immediate_action", None):
             actions = [dict(decision.immediate_action)]
             mode = "immediate"

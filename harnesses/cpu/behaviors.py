@@ -182,7 +182,7 @@ def plan_spatial_action(position, velocity, target, threats, *, controls,
                         inertia_s=.25, response_delay_s=0.0,
                         horizon_s=.6, step_s=.2, collision_radius_px=24.0,
                         bounds=None):
-    """Shared bounded planner used by CPU exploration and generated controllers."""
+    """Shared bounded planner used by CPU exploration and native behavior plans."""
     from .spatial import MotionParameters, plan_short_horizon
     result = plan_short_horizon(position, velocity, target, threats,
         controls=controls, model=MotionParameters(float(max_speed_px_s),

@@ -705,11 +705,11 @@ mouse commands only when enabled: [{"command":"click","x":320,"y":240,"button":"
 {"command":"drag","x1":320,"y1":240,"x2":400,"y2":240,"duration_ms":300,
 "button":"left"}]. Keep every coordinate inside the runtime viewport. Use
 CPU coaching for preferences among autonomous candidates, a macro for a short coherent
-open-loop sequence, and a generated controller when actions need repeated visual
+open-loop sequence, or a bounded reusable behavior plan when actions need repeated visual
 feedback. When the visible screen explicitly instructs a single start or restart
 keypress, select macro mode and return one tap command for that key, with count 1 and
 the minimum valid interval. Never use CPU mode for that single instructed keypress.
-Use CPU coaching for ongoing exploration. Compose the existing reusable behaviors with bounded ordered steps, conditions, and priorities when useful; do not return executable source code. Never use evaluator-only state.
+Use CPU coaching for ongoing exploration. Compose the existing reusable behaviors with bounded ordered steps, conditions, and priorities when useful; never return executable source code. Never use evaluator-only state.
 For coordinate macros, use a conservative target-region similarity limit of 0.02; the
 runtime checks the target at arbitration and again immediately before each coordinate
 command. Missing, changed, displaced or replaced targets must reject or interrupt the macro.
@@ -741,8 +741,7 @@ def validate_v7_response(value: Any, *, candidate_ids: set[str],
         normalizations.append("macro_placeholder_to_null")
     # Some local-model responses populate every optional field regardless of
     # the selected mode. Treat the explicit execution_mode as authoritative;
-    # never activate a controller or macro that the selected mode does not
-    # request. A missing macro program safely falls back to CPU coaching.
+    # never activate a macro that the selected mode does not request. A missing macro program safely falls back to CPU coaching.
     if value["execution_mode"] == "macro" and not value["macro"]:
         value["execution_mode"] = "cpu"
         normalizations.append("empty_macro_mode_to_cpu")
@@ -821,7 +820,7 @@ def validate_v71_response(value: Any, *, candidate_ids: set[str],
             checked_macro = list(validate_typed_macro(macro, macro_constraints))
         except (ActionProgramError, TypeError, ValueError) as exc:
             macro_error = str(exc)[:300]
-        # V7 owns all shared strategy and controller checks. A placeholder here
+        # V7 owns all shared strategy checks. A placeholder here
         # ensures a bad macro cannot cause otherwise-valid guidance to be discarded.
         raw["macro"] = ("v7.1-typed-macro" if macro_error is None
                         else "v7.1-invalid-macro")
@@ -2129,10 +2128,6 @@ class HybridHarness:
                                  history_steps=min(vlm_config.history_steps, 8))
         response_instructions = (
             None if response_mode == "native-qwen" else
-            V6_INSTRUCTIONS + "\n\nFor this controller-generation validation probe, once active gameplay is visible, "
-            "choose mode=controller and return a concise, screenshot-conditioned controller "
-            "that uses public controls; use CPU or one macro only for title/restart handling."
-            if response_mode == "v6-structured" and self.controller_generation_probe else
             V51_INSTRUCTIONS if response_mode == "v5.1-structured" else
             V6_INSTRUCTIONS if response_mode == "v6-structured" else
             (V71_COACHING_INSTRUCTIONS + "\nDerive objective_model from public instructions, controls, the current screenshot and established knowledge. Keep the primary objective identity stable; preserve established claims verbatim unless a supported refinement is justified. Keep the same IDs for intermediate objectives and resource definitions; IDs represent identity, not wording. Each claim requires verifiable evidence {kind, reference, observation_id}: cite public_instruction/control_definition with a source reference, or screenshot with the exact current observation ID. Do not replace documented evidence with weaker visual/hypothesis evidence. When later evidence explicitly invalidates prior knowledge, set refinement_reason to `supersedes: <exact prior claim text>` for claim lists or `supersedes: id:<stable-id>` for intermediate objectives/resources, followed by the supporting reason. Only supersede a claim when cited evidence supports the contradiction. Omit unknown claims with empty text or arrays, and do not repeat current resource quantities as persistent resource definitions. Resource definitions require importance critical/high/medium/low; raise or lower importance when supporting evidence justifies it. Dynamic quantities belong in transient scene interpretation. List prioritized intermediate objectives (1 is highest), select current_id, and set addressed_objective_id to that exact objective. Make coaching objective, guidance, strategy, and expected outcomes serve the accepted primary objective and addressed intermediate objective. Progress indicators are observable evidence, never evaluator scores.") if response_mode in {"v8.0-coaching", "v8.1-coaching"} else
@@ -2154,7 +2149,7 @@ class HybridHarness:
                 "lifecycle labels title/overlay/loading/active/failure/success/recovery/uncertain; explicit action rejection indicators; "
                 "or reusable mechanics cues. Each finding must give a normalized screenshot region [x,y,width,height], "
                 "a visible visual_anchor, semantic meaning, and confidence 0..1. Omit associated_action or use null when no action is supported. "
-                "Identify active gameplay from visible evidence. During lifecycle recovery propose a validated alternative action, macro or controller. "
+                "Identify active gameplay from visible evidence. During lifecycle recovery propose a validated alternative action or macro. "
                 "For rejection cues specify the causal associated_action only when supported by evidence. "
                 "Use canonical press_key/press_keys or click/click_hold/mouse_move actions only; mouse x/y are normalized "
                 "to the screenshot and grounded in the region. Use null or an empty array when uncertain; never infer evaluator state. "
@@ -2247,17 +2242,6 @@ class HybridHarness:
         self._learned_visual_finding_proposal_ids: set[str] = set()
         self._macro_compilation_attempt_ids: set[str] = set()
         self._harness_context: HarnessContext | None = None
-        self._active_generated_runtime: IsolatedControllerRuntime | None = None
-        self._active_generated_spec: GeneratedControllerSpec | None = None
-        self._active_generated_started_s: float | None = None
-        self._active_generated_scene_id: str | None = None
-        self._active_generated_proposal: StrategicProposal | None = None
-        self._active_controller_screenshot_owner: str | None = None
-        self._pending_runtime_cleanup: list[IsolatedControllerRuntime] = []
-        self._cleanup_tasks: set[asyncio.Task] = set()
-        self._cleanup_runtimes: set[IsolatedControllerRuntime] = set()
-        self._pending_controller_activation: tuple[GeneratedControllerSpec, IsolatedControllerRuntime,
-                                                   StrategicProposal, asyncio.Task] | None = None
 
     @staticmethod
     def _new_metrics() -> dict[str, Any]:
@@ -2294,14 +2278,10 @@ class HybridHarness:
             "cpu_fallback_decisions": 0, "model_responses_received": 0,
             "schema_preparation_s": [], "schema_cache_hits": 0, "schema_cache_misses": 0,
             "macro_generation_attempts": 0, "raw_model_outputs": [],
-            "response_modes": {"macro": 0, "cpu": 0, "strategic": 0,
-                                "controller": 0, "native-qwen": 0},
-            "response_requested_modes": {"macro": 0, "cpu": 0, "strategic": 0,
-                                         "controller": 0, "native-qwen": 0},
-            "response_selected_modes": {"macro": 0, "cpu": 0, "strategic": 0,
-                                         "controller": 0, "native-qwen": 0},
-            "response_executed_modes": {"macro": 0, "cpu": 0, "strategic": 0,
-                                         "controller": 0, "native-qwen": 0},
+            "response_modes": {"macro": 0, "cpu": 0, "strategic": 0, "native-qwen": 0},
+            "response_requested_modes": {"macro": 0, "cpu": 0, "strategic": 0, "native-qwen": 0},
+            "response_selected_modes": {"macro": 0, "cpu": 0, "strategic": 0, "native-qwen": 0},
+            "response_executed_modes": {"macro": 0, "cpu": 0, "strategic": 0, "native-qwen": 0},
             "response_mode_events": [],
             "structured_response_attempts": 0, "structured_response_valid": 0,
             "structured_response_invalid": 0, "structured_response_received": 0,
@@ -2326,15 +2306,6 @@ class HybridHarness:
             "inference_events": [], "proposal_events": [], "macro_events": [],
             "macro_normalizations": [],
             "applicability_rejections": 0, "ineffective_memory_applied": 0,
-            "controllers_generated": 0, "controllers_validated": 0,
-            "controllers_rejected": 0, "controllers_activated": 0,
-            "controllers_terminated": 0, "controller_decisions": 0,
-            "controller_directives_rejected": 0,
-            "controller_decision_latency_s": [], "controller_generation_latency_s": [],
-            "controller_lifetime_s": [], "controller_events": [],
-            "controller_handoff_reasons": {}, "controller_active_input_s": 0.0,
-            "controller_waiting_s": 0.0, "controller_ownership_s": 0.0,
-            "controller_sources": [],
             "penalty_selection_changes": 0,
             "lifecycle": {"states": {}, "transitions": 0, "start_attempts": 0,
                 "restart_attempts": 0, "successful_transitions": 0,
@@ -2726,13 +2697,13 @@ class HybridHarness:
 
         kinds = {str(event.get("kind")) for event in self._v7_trigger_events}
         strategy_kinds = {"objective_completed", "strategy_failure", "strategy_regression",
-            "controller_failure", "opportunity_discovered", "threat_change", "resource_change",
+            "lifecycle_recovery_failure", "opportunity_discovered", "threat_change", "resource_change",
             "visible_progress", "periodic_review", "stagnation", "objective_initialized", "objective_progress",
             "objective_regression"}
         strategy_events = kinds & strategy_kinds
         urgent_strategy_event = bool(strategy_events & {
             "objective_completed", "strategy_failure", "strategy_regression",
-            "controller_failure", "objective_regression", "threat_change"})
+            "lifecycle_recovery_failure", "objective_regression", "threat_change"})
         strategy_due = self._strategy_version > 0 and (
             self._strategy_last_outcome in {"failed", "regressing", "stagnant", "completed"} or
             bool(strategy_events))
@@ -2743,6 +2714,9 @@ class HybridHarness:
             "action_loop", "stagnation", "mechanic_candidate", "action_rejection",
             "action_effect_uncertain", "objective_unexplained_change", "entity_discovered"})
         entity_missing_roles = self._missing_entity_discovery_roles()
+        behavior_prerequisite_gaps = (self.explorer.behavior_prerequisite_gaps(
+            self._current_entity_evidence()) if self.capabilities.reusable_behaviors else [])
+        behavior_prerequisite_due = bool(behavior_prerequisite_gaps)
         provisional_entity_tracks = self._fresh_provisional_entity_tracks(observation)
         provisional_discovery_due = (len(provisional_entity_tracks) >= 2 and
             bool(entity_missing_roles) and self.lifecycle_manager.state in {"unknown", "uncertain"})
@@ -2789,7 +2763,8 @@ class HybridHarness:
             entity_source_block is None and
             self._entity_discovery_attempts < 8 and
             now - self._entity_discovery_last_request_s >= entity_retry_delay and
-            (player_definition_due or not self.visual_entity_descriptions or self._visual_entity_refinement_due() or
+            (player_definition_due or behavior_prerequisite_due or
+             not self.visual_entity_descriptions or self._visual_entity_refinement_due() or
              periodic_entity_inventory_due))
         rejection_due = mandatory == "rejection_investigation"
         if rejection_due and "action_rejection" in kinds:
@@ -3334,6 +3309,10 @@ class HybridHarness:
                 "provisional_objective": provisional,
                 "latest_coaching_goal": (self._last_minimal_coaching or {}).get("goal"),
                 "expected_deliverable": "validated primary objective, immediate sub-objective, approach, indicators, and testable mechanics hypotheses"}
+        elif request_type == "entity_discovery":
+            additional = {"behavior_prerequisite_gaps": self.explorer.behavior_prerequisite_gaps(
+                    self._current_entity_evidence()),
+                "requested_resolution": "define or refine screenshot-grounded visual detectors for the missing player, target, or motion evidence"}
         elif request_type == "mechanics_discovery":
             additional = {"current_goal": (self._last_minimal_coaching or {}).get("goal"),
                 "established_mechanics": (self.strategic_state.get("mechanics") or [])[:3]}
@@ -3594,12 +3573,12 @@ class HybridHarness:
         return now < next_action_s
 
     def _gate_initial_objective_discrete_fallback(self, plan: ActionPlan,
-            observation: HarnessObservation, *, controller_owned: bool
+            observation: HarnessObservation, *, higher_priority_owner: bool
             ) -> tuple[ActionPlan, bool]:
         """Gate eligible CPU fallback plans, allowing one physical discrete input."""
         # Ownership and action availability must be resolved before consulting
         # or mutating the objective-discovery cadence.
-        if controller_owned or not plan.actions:
+        if higher_priority_owner or not plan.actions:
             return plan, False
         if not self._initial_objective_pending_for_discrete_controls():
             return plan, False
@@ -4371,12 +4350,11 @@ class HybridHarness:
             visual_tracking_latency_s = max(0.0, time.monotonic() - tracking_started)
 
         cpu_started = time.monotonic()
-        controller_owned_at_observation = False
         self.scene_id = current_scene_id
         cpu = await self.explorer.decide(
             observation, before_select=apply_current_context,
             before_action_selection=refresh_entity_candidates,
-            select_action=not controller_owned_at_observation)
+            select_action=True)
         writer = getattr(self, "trace_writer", None)
         if writer is not None:
             candidate_rows = []
@@ -4529,13 +4507,10 @@ class HybridHarness:
             if len(self._published_explorer_knowledge_ids) > 2048:
                 self._published_explorer_knowledge_ids = set(
                     list(self._published_explorer_knowledge_ids)[-1024:])
-        if not controller_owned_at_observation:
-            self._schedule_mechanics_experiment(observation, current_scene_id)
+        self._schedule_mechanics_experiment(observation, current_scene_id)
         if self.capabilities.tactical_vlm:
             score_rows = self.explorer.last_selection_scores
-            if controller_owned_at_observation:
-                self._tactical_last_cpu_choice = cpu.candidate_id
-            elif score_rows:
+            if score_rows:
                 baseline = max(score_rows, key=lambda row: float(row.get("final_score", 0.0)) -
                     float(row.get("tactical_preference", 0.0)))
                 self._tactical_last_cpu_choice = str(baseline.get("candidate_id"))
@@ -5098,15 +5073,7 @@ class HybridHarness:
                 if applicability_failures:
                     self._record_rejection("macro_applicability_conditions_failed")
 
-        # Executable controller ownership was removed; native CPU behaviors and
-        # typed action macros are the only reusable execution mechanisms.
         controller_release_inputs = False
-        controller_terminated_this_decision = False
-        preserve_active_controller = False
-        controller_just_activated = False
-        generated_controller_id = None
-        generated_result = None
-        generated_decision_latency_s = 0.0
 
         if not self.macro_execution_enabled:
             if macro_proposal is not None:
@@ -5127,20 +5094,13 @@ class HybridHarness:
         # Select the executable plan only after arbitration has resolved ownership.
         # Macro programs are dispatched by the runner; their ordinary plan must be
         # empty so a CPU/native action cannot execute alongside them.
-        if controller_just_activated:
-            selected_plan = ActionPlan.empty()
-        elif macro_proposal is not None:
+        if macro_proposal is not None:
             selected_plan = ActionPlan.empty()
             immediate_used = False
-        elif generated_controller_id is not None:
-            selected_plan = (ActionPlan(list(generated_result.actions))
-                             if generated_result is not None and generated_result.actions
-                             else ActionPlan.empty())
-        elif not controller_terminated_this_decision and not immediate_used:
+        elif not immediate_used:
             selected_plan = cpu.decision.plan
 
         lifecycle_control = lifecycle_decision.control_required
-        recovery_controller = False
         recovery_macro = strategic_recovery and macro_proposal is completed and completed is not None
         recovery_immediate = strategic_recovery and immediate_used
         if self.lifecycle_manager._awaiting_transition or self.lifecycle_manager.recovery_program_running:
@@ -5162,7 +5122,7 @@ class HybridHarness:
             self.lifecycle_manager.finish_recovery_program(observation)
             controller_release_inputs = True
 
-        lifecycle_control = bool(lifecycle_control or continuing_macro or recovery_controller
+        lifecycle_control = bool(lifecycle_control or continuing_macro
                                  or recovery_macro or recovery_immediate)
         if lifecycle_control and continuing_macro:
             if macro_proposal is not None:
@@ -5172,7 +5132,7 @@ class HybridHarness:
             controller_release_inputs = False
             self.explorer.discard_pending_outcome()
             selected_plan = ActionPlan.empty()
-        elif lifecycle_control and (recovery_controller or recovery_macro or recovery_immediate):
+        elif lifecycle_control and (recovery_macro or recovery_immediate):
             self.explorer.discard_pending_outcome()
             self._lifecycle_macro_proposal = None
             if recovery_macro:
@@ -5210,7 +5170,7 @@ class HybridHarness:
         # interval to gather two animation-baseline frames. Explicit recovery,
         # active controller ownership and newly proposed macros retain priority.
         if (self.lifecycle_manager.requires_idle_baseline and not lifecycle_control and
-                not controller_owned_at_observation and macro_proposal is None):
+                macro_proposal is None):
             selected_plan = ActionPlan.empty()
             immediate_used = False
             controller_release_inputs = True
@@ -5227,8 +5187,7 @@ class HybridHarness:
 
         discrete_fallback_plan, _fallback_permitted = (
             self._gate_initial_objective_discrete_fallback(selected_plan, observation,
-                controller_owned=bool(lifecycle_control or generated_controller_id is not None or
-                    macro_proposal is not None or immediate_used)))
+                higher_priority_owner=bool(lifecycle_control or macro_proposal is not None or immediate_used)))
         if discrete_fallback_plan is not selected_plan:
             if not discrete_fallback_plan.actions:
                 self.metrics.setdefault("objective_initialization_input_pauses", 0)
@@ -5318,19 +5277,10 @@ class HybridHarness:
         elif macro_proposal is not None:
             self._record_macro_selection(macro_proposal, mode="macro",
                 execution_owner=f"macro:{macro_proposal.macro_id or 'runtime'}")
-        elif generated_controller_id is not None and completed is not None:
-            if completed.response_mode != "macro":
-                self._record_macro_selection(completed, mode="controller",
-                    execution_owner=generated_controller_id)
-        elif completed is not None and completed.response_mode in {"macro", "cpu", "controller"}:
+        elif completed is not None and completed.response_mode in {"macro", "cpu"}:
             selected_mode = _final_execution_mode(macro_selected=macro_proposal is not None,
-                generated_controller=generated_controller_id is not None,
-                controller_preserved=preserve_active_controller,
-                controller_terminated=controller_terminated_this_decision,
-                immediate_used=immediate_used, requested_mode=completed.response_mode)
-            owner = (getattr(active_before_arbitration, "controller_id", None)
-                     if preserve_active_controller else
-                     self.controller_id if selected_mode == "cpu" else selected_mode)
+                immediate_used=immediate_used)
+            owner = self.controller_id if selected_mode == "cpu" else selected_mode
             self._record_macro_selection(completed, mode=selected_mode,
                 execution_owner=str(owner or selected_mode))
         if lifecycle_decision.escalate:
@@ -5338,15 +5288,15 @@ class HybridHarness:
                 ("lifecycle_state=" + lifecycle_decision.state,
                  *lifecycle_decision.evidence[:3]))
         if lifecycle_decision.recovery_failed:
-            self._emit_v81_event("controller_failure", observation, current_scene_id,
+            self._emit_v81_event("lifecycle_recovery_failure", observation, current_scene_id,
                 ("lifecycle_recovery_failed", lifecycle_decision.state,
                  "bounded lifecycle retries exhausted"))
-        result = replace(cpu, controller_id=(generated_controller_id or self.controller_id),
-                         candidate_id=(None if (lifecycle_control or generated_controller_id or immediate_used or macro_proposal)
+        result = replace(cpu, controller_id=self.controller_id,
+                         candidate_id=(None if (lifecycle_control or immediate_used or macro_proposal)
                                        else cpu.candidate_id),
                          release_inputs=bool(controller_release_inputs or
                             (cpu.release_inputs and not lifecycle_control and
-                             generated_controller_id is None and not immediate_used and
+                             not immediate_used and
                              macro_proposal is None)),
                          decision=decision,
                          macro_proposal=macro_proposal)
@@ -5354,7 +5304,6 @@ class HybridHarness:
         if self._tactical_candidate_id:
             final_owner = ("lifecycle" if lifecycle_control else
                 "macro" if macro_proposal is not None else
-                "generated_controller" if generated_controller_id is not None else
                 "model" if immediate_used else "cpu" if result.candidate_id else "none")
             selection_event = _tactical_selection_event(
                 request_id=self._tactical_recommendation_id,
@@ -5448,11 +5397,8 @@ class HybridHarness:
             "selected_action": selected_plan.actions[0] if selected_plan.actions else None,
             "selected_execution_mode": _final_execution_mode(
                 macro_selected=macro_proposal is not None,
-                generated_controller=generated_controller_id is not None,
-                controller_preserved=preserve_active_controller,
-                controller_terminated=controller_terminated_this_decision,
                 immediate_used=immediate_used,
-                requested_mode=completed.response_mode if completed is not None else None),
+            ),
             "execution_lifecycle_owner": "lifecycle" if lifecycle_control else None,
             "strategic_recovery_applicable": strategic_recovery,
             "cpu_suppressed_by_lifecycle": bool(lifecycle_control and cpu.decision.plan.actions),
@@ -5484,14 +5430,6 @@ class HybridHarness:
             **({} if lean_artifacts else {"temporal_memory": self.temporal_memory.summary()}),
             "action_effects": [asdict(effect) for effect in new_effects],
             "internal_reward_updates": list(self.explorer.last_reward_updates),
-            "generated_controller_id": generated_controller_id,
-            "generated_controller_result": ({
-                "actions": list(generated_result.actions),
-                "progress": generated_result.progress,
-                "confidence": generated_result.confidence,
-                "handoff_reason": generated_result.handoff_reason,
-                "decision_latency_s": generated_result.decision_latency_s,
-            } if generated_result else None),
             "learned_penalty_effect": penalty_effect,
             "lifecycle": {"state": lifecycle_decision.state,
                 "transition": lifecycle_decision.transition,
@@ -5580,7 +5518,6 @@ class HybridHarness:
             "lifecycle_and_rejection": round(lifecycle_rejection_completed -
                 recognition_completed, 6),
             "arbitration": round(arbitration_completed - arbitration_started, 6),
-            "generated_controller_call": round(generated_decision_latency_s, 6),
             "hybrid_total": round(time.monotonic() - decision_started, 6),
         }
         self.last_trace["cpu_internal_stage_latency_s"] = dict(
@@ -6377,8 +6314,6 @@ class HybridHarness:
         self.metrics["inference_events"].append({"request_id": proposal.request.request_id,
             "state": "completed", "proposal_id": proposal.proposal_id})
         if proposal.request.episode_id != self._episode_id:
-            if proposal.generated_runtime is not None:
-                self._pending_runtime_cleanup.append(proposal.generated_runtime)
             self.metrics["proposals_rejected"] += 1
             self.metrics["proposal_events"].append({"proposal_id": proposal.proposal_id,
                 "request_id": proposal.request.request_id, "state": "cross_episode_rejected"})
@@ -6490,8 +6425,6 @@ class HybridHarness:
         candidates = [item.candidate_id for item in self.temporal_memory._effects
                       if getattr(item, "actual_input", False) and item.candidate_id]
         action_loop = len(candidates) >= 5 and len(set(candidates[-5:])) <= 2
-        controller_failure = False
-        controller_handoff = any("handoff" in str(item).lower() for item in evidence)
         death_or_restart = any(any(word in str(item).lower()
                                   for word in ("death", "restart", "game over"))
                                for item in evidence)
@@ -6503,7 +6436,7 @@ class HybridHarness:
             observation_id=observation_id, scene_id=scene_id,
             elapsed_s=float(observation.t), evidence=evidence,
             stagnant=bool(getattr(signal, "stagnated", False)), action_loop=action_loop,
-            controller_failure=controller_failure, controller_handoff=controller_handoff,
+            lifecycle_recovery_failure=False,
             death_or_restart=death_or_restart, visible_progress=visible_progress,
             mechanic_candidate=mechanic_candidate)
         for event in emitted:
@@ -6569,7 +6502,6 @@ class HybridHarness:
                 stagnant=getattr(signal, "stagnated", None),
                 actual_input=bool(actual), objective_progress=visible_progress,
                 objective_reward=objective_reward, objective_completed=objective_completed,
-                objective_failed=controller_failure,
                 applicability_valid=(not bool(getattr(signal, "scene_changed", False))))
             self._strategy_last_outcome = status
             self.strategic_event_detector.adapt_review_frequency(
@@ -6749,13 +6681,11 @@ class HybridHarness:
             strategy = update.get("scene_state", {}).get("strategy")
             if isinstance(strategy, dict):
                 strategy["execution_mode"] = mode
-                strategy["controller_requested"] = mode == "controller"
         if (proposal.proposal_id in self._committed_update_ids and
                 self._strategic_state_owner_proposal_id == proposal.proposal_id):
             strategy = self.strategic_state.get("scene_state", {}).get("strategy")
             if isinstance(strategy, dict):
                 strategy["execution_mode"] = mode
-                strategy["controller_requested"] = mode == "controller"
         event = next((item for item in reversed(self.metrics["response_mode_events"])
                       if item.get("proposal_id") == proposal.proposal_id), None)
         if event is None:
@@ -6771,11 +6701,7 @@ class HybridHarness:
         event["arbitration_outcome"] = reason
         if execution_owner is not None:
             event["effective_execution_owner"] = execution_owner
-        if reason == "suppressed_by_active_controller":
-            execution_owner = execution_owner or (
-                getattr(self._active_generated_runtime, "controller_id", None) or "controller")
-            self._record_macro_selection(proposal, mode="controller", execution_owner=execution_owner)
-        elif event.get("executed_mode") is None:
+        if event.get("executed_mode") is None:
             previous_selected = event.get("selected_mode")
             counts = self.metrics.setdefault("response_selected_modes", {})
             if previous_selected != mode:
@@ -6783,8 +6709,7 @@ class HybridHarness:
                     counts[previous_selected] = max(0, int(counts[previous_selected]) - 1)
                 counts[mode] = int(counts.get(mode, 0)) + 1
             event["selected_mode"] = mode
-        if execution_owner is not None and (
-                event.get("executed_mode") is None or reason == "suppressed_by_active_controller"):
+        if execution_owner is not None and event.get("executed_mode") is None:
             event["execution_owner"] = execution_owner
 
     def _record_macro_selection(self, proposal: StrategicProposal, *, mode: str,
@@ -6998,13 +6923,8 @@ class HybridHarness:
         if proposal is not None and state in {
                 "interrupted", "execution_failed", "rejected", "expired",
                 "validation_failed", "compilation_failed"}:
-            runtime = self._active_generated_runtime
-            controller_owned = (runtime is not None and not getattr(runtime, "_closed", True)
-                                and reason != "episode_end")
-            self._set_macro_effective_mode(proposal,
-                mode="controller" if controller_owned else "cpu", reason=reason,
-                execution_owner=(getattr(runtime, "controller_id", None)
-                    if controller_owned else self.controller_id))
+            self._set_macro_effective_mode(proposal, mode="cpu", reason=reason,
+                execution_owner=self.controller_id)
         response_event = next((item for item in reversed(self.metrics["response_mode_events"])
                                if item.get("proposal_id") == proposal_id), None)
         if response_event is not None:
@@ -7812,62 +7732,6 @@ class HybridHarness:
         active = [record for record in self.execution_progress_tracker.records.values()
                   if record.terminal_state == "active"]
         for record in active:
-            if (record.execution_type == "generated_controller" and
-                    getattr(self.capabilities, "controller_effectiveness_monitoring", False) and
-                    self._active_generated_runtime is not None and
-                    self._active_generated_runtime.controller_id == record.execution_id):
-                measurements = []
-                for measurement in self.objective_reward_engine.last_measurements:
-                    if not measurement.valid or not isinstance(measurement.value, (int, float)) or isinstance(measurement.value, bool):
-                        continue
-                    indicator = self.objective_reward_engine.indicators.get(measurement.indicator_id)
-                    if indicator is not None and indicator.category in {
-                            "score", "progress", "objective", "resource", "health"}:
-                        measurements.append((float(indicator.importance), measurement, indicator))
-                if measurements:
-                    _, measurement, indicator = max(measurements, key=lambda row: row[0])
-                    value = float(measurement.value)
-                    if indicator.reward_direction == "decrease":
-                        value = -value
-                    elif indicator.reward_direction == "target" and isinstance(indicator.target_value, (int, float)):
-                        value = -abs(value - float(indicator.target_value))
-                    key = (record.execution_id, measurement.indicator_id, measurement.indicator_revision)
-                    state = self._controller_monitor_state.setdefault(key, {
-                        "value": None, "stagnant": 0, "regressed": 0})
-                    previous = state.get("value")
-                    delta = value - previous if isinstance(previous, (int, float)) else None
-                    tolerance = max(1e-6, float(indicator.extraction_parameters.get("value_tolerance", 0.0)))
-                    monitoring_status = ("baseline" if delta is None else
-                        "progress_observed" if delta > tolerance else
-                        "progress_regressed" if delta < -tolerance else "progress_stagnant")
-                    inputs = (observation.action_outcome.input_events
-                              if observation.action_outcome is not None else ())
-                    confirmed_inputs = sum(1 for event in inputs if isinstance(event, Mapping) and
-                        event.get("event") in {"keydown", "keyup", "mousedown", "mouseup", "mousemove"} and
-                        (event.get("controller_id") in {None, record.execution_id} or
-                         event.get("owner") == record.execution_id))
-                    state["value"] = value
-                    state["stagnant"] = state.get("stagnant", 0) + 1 if monitoring_status == "progress_stagnant" else 0
-                    state["regressed"] = state.get("regressed", 0) + 1 if monitoring_status == "progress_regressed" else 0
-                    self.metrics["controller_events"].append({
-                        "controller_id": record.execution_id, "execution_id": record.execution_id,
-                        "state": "effectiveness", "monitoring_status": monitoring_status,
-                        "indicator_id": measurement.indicator_id,
-                        "indicator_revision": measurement.indicator_revision,
-                        "value": measurement.value, "delta": delta,
-                        "confirmed_input_count": confirmed_inputs,
-                        "stagnant_observations": state["stagnant"],
-                        "regressed_observations": state["regressed"],
-                        "observation_id": measurement.observation_id,
-                        "source_timestamp_monotonic_s": measurement.captured_at_monotonic_s,
-                        "evaluator_data_used": False,
-                    })
-                    if confirmed_inputs and state["regressed"] >= 2:
-                        record.decision = "interrupt"
-                        self._pending_execution_interrupt_reason = "controller_visual_progress_regressed"
-                    elif confirmed_inputs and state["stagnant"] >= self.execution_progress_tracker.max_stagnant_windows:
-                        record.decision = "interrupt"
-                        self._pending_execution_interrupt_reason = "controller_visual_progress_stagnated"
             applicable = record.applicability
             if self._program_applicability_failures(applicable, scene_id=scene_id,
                     lifecycle=lifecycle, objective_id=current_objective, entities=entities):
@@ -10324,16 +10188,6 @@ class HybridHarness:
                 "max_tap_count": macro_constraints.max_tap_count,
             } if macro_constraints else None),
             "measured_inference_latency_s": known_latency,
-            "active_controller": ({
-                "controller_id": self._active_generated_runtime.controller_id,
-                "controller_version": self._active_generated_spec.version,
-                "objective": self._active_generated_spec.objective,
-                "remaining_lifetime_s": max(0.0, self.controller_max_lifetime_s -
-                    (time.monotonic() - (self._active_generated_started_s or time.monotonic()))),
-            } if self._active_generated_runtime and self._active_generated_spec else None),
-            "controller_api": "gca.controller.v1",
-            "controller_imports": ["math", "statistics", "random", "collections",
-                                   "itertools", "PIL", "numpy", "cv2", "vision"],
         }
         public_info["inference_deadline_monotonic_s"] = source_time + REQUEST_DEADLINE_S
         augmented = replace(observation, game_knowledge=GameKnowledge(tuple(facts), source_time),
@@ -10358,10 +10212,6 @@ class HybridHarness:
             source_capture_timestamp_uncertain=bool(observation.capture_timestamp_uncertain),
             candidate_ids=tuple(candidate["id"] for candidate in candidates),
             source_screenshot_path=str(observation.screenshot_archive_path or observation.screenshot_path),
-            target_controller_id=(self._active_generated_runtime.controller_id
-                                  if self._active_generated_runtime else None),
-            target_controller_version=(self._active_generated_spec.version
-                                       if self._active_generated_spec else None),
             triggering_events=tuple(self._v7_trigger_events),
             lifecycle_state=self.lifecycle_manager.recovery_context_state if self.lifecycle_enabled else None,
             lifecycle_evidence_key=self.lifecycle_manager._evidence_key if self.lifecycle_enabled else None,
@@ -10376,8 +10226,6 @@ class HybridHarness:
         self.metrics["inference_events"].append({"request_id": request.request_id,
             "episode_id": request.episode_id, "observation_id": request.observation_id,
             "scene_id": request.source_scene_id,
-            "target_controller_id": request.target_controller_id,
-            "target_controller_version": request.target_controller_version,
             "state": "scheduled", "deadline_monotonic_s": request.deadline_monotonic_s})
         self._task_request_id = request.request_id
         self._task_request_type = request.request_type
@@ -10461,10 +10309,6 @@ class HybridHarness:
             candidate_ids=tuple(candidate["id"] for candidate in candidates),
             source_screenshot_path=str(observation.screenshot_archive_path or observation.screenshot_path),
             source_pointer_normalized=source_pointer_normalized,
-            target_controller_id=(self._active_generated_runtime.controller_id
-                                  if self._active_generated_runtime else None),
-            target_controller_version=(self._active_generated_spec.version
-                                       if self._active_generated_spec else None),
             triggering_events=tuple(self._v7_trigger_events),
             lifecycle_state=self.lifecycle_manager.recovery_context_state if self.lifecycle_enabled else None,
             lifecycle_evidence_key=self.lifecycle_manager._evidence_key if self.lifecycle_enabled else None,
@@ -10849,7 +10693,6 @@ class HybridHarness:
             staged_update = None
             applicability_conditions: dict[str, Any] = {}
             guidance_candidate_ids: tuple[str, ...] = ()
-            generated_controller: GeneratedControllerSpec | None = None
             if structured_mode:
                 v7_coaching = None
                 if self.response_mode in V7_RESPONSE_MODES:
@@ -11221,8 +11064,6 @@ class HybridHarness:
                         "guidance": {"preferred_actions": list(v7_coaching["preferred_actions"]),
                             "ineffective_actions": list(v7_coaching["ineffective_actions"]),
                             "recommended_trial_duration_s": v7_coaching["trial_duration_s"]},
-                        "controller": v7_coaching["controller"],
-                        "controller_decision": v7_coaching["controller_decision"],
                     }
                 else:
                     response = None
@@ -11284,7 +11125,6 @@ class HybridHarness:
                         "reassessment_conditions": v7_coaching["reassessment_conditions"],
                         "action_combinations": v7_coaching["action_combinations"],
                         "execution_mode": v7_coaching["execution_mode"],
-                        "controller_requested": v7_coaching["execution_mode"] == "controller",
                         "addressed_objective_id": addressed_objective_id or None,
                         "confidence": v7_coaching["confidence"]} if v7_coaching else None),
                     },
@@ -11365,40 +11205,6 @@ class HybridHarness:
                     guidance_candidate_ids = tuple(dict.fromkeys((*preferred, *ineffective,
                         *(item for group in (v7_coaching or {}).get("action_combinations", ())
                           for item in group))))
-                if self.response_mode in {"v6-structured", *V7_RESPONSE_MODES}:
-                    controller = response["controller"]
-                    if response_mode == "controller":
-                        generated_controller = GeneratedControllerSpec(
-                            source=controller["source"], objective=controller["objective"],
-                            mechanics=tuple(controller["mechanics"]),
-                            applicability=controller["applicability"],
-                            expected_progress=tuple(controller["expected_progress"]),
-                            termination_conditions=tuple(controller["termination_conditions"]),
-                            handoff_conditions=tuple(controller["handoff_conditions"]),
-                            max_age_s=float(controller["max_age_s"]),
-                            max_lifetime_s=float(controller["max_lifetime_s"]),
-                            scene_dependent=controller["scene_dependent"],
-                            conditions=dict(controller["conditions"]),
-                            ongoing_conditions=dict(controller["ongoing_conditions"]),
-                        )
-                        applicability = generated_controller.applicability
-                        applicability_conditions = {
-                            "activation": dict(controller["conditions"]),
-                            "ongoing": dict(controller["ongoing_conditions"]),
-                        }
-                        max_program_age_s = generated_controller.max_age_s
-                        program_source = None
-                        scene_dependent = generated_controller.scene_dependent
-                        self.metrics["controllers_generated"] += 1
-                        self.metrics["controller_sources"].append({
-                            "controller_id": None,
-                            "request_id": request.request_id,
-                            "source": generated_controller.source,
-                            "objective": generated_controller.objective,
-                            "mechanics": list(generated_controller.mechanics),
-                            "applicability": generated_controller.applicability,
-                            "expected_progress": list(generated_controller.expected_progress),
-                        })
                 if request.request_type == "objective_understanding":
                     validation_completed = time.monotonic()
                     validation_event = {
@@ -11567,74 +11373,6 @@ class HybridHarness:
                         strategy_update = staged_update["scene_state"].get("strategy")
                         if strategy_update is not None:
                             strategy_update["execution_mode"] = "cpu"
-        generated_runtime = None
-        if generated_controller is not None:
-            validation_started = time.monotonic()
-            controller_id = f"generated:{uuid.uuid4().hex}"
-            for source_record in reversed(self.metrics["controller_sources"]):
-                if source_record.get("request_id") == request.request_id:
-                    source_record["controller_id"] = controller_id
-                    break
-            try:
-                validator = IsolatedControllerRuntime(
-                    generated_controller.source, controller_id=controller_id,
-                    decision_budget_s=self.controller_decision_budget_s,
-                    cpu_limit=self.controller_cpu_limit,
-                    memory_limit_mb=self.controller_memory_limit_mb)
-                if self._harness_context is None:
-                    raise RuntimeError("episode context unavailable for controller validation")
-                validation_frames = controller_validation_sequence(observation, max_frames=3)
-                smoke_results = await dry_run_controller(
-                    validator, self._harness_context, validation_frames)
-                await validator.close("smoke_validation_complete")
-                await validator.wait_closed()
-                # A second worker is the live instance. Smoke state and its unexecuted
-                # output cannot leak into controller-local state or action history.
-                generated_runtime = IsolatedControllerRuntime(
-                    generated_controller.source, controller_id=controller_id,
-                    decision_budget_s=self.controller_decision_budget_s,
-                    cpu_limit=self.controller_cpu_limit,
-                    memory_limit_mb=self.controller_memory_limit_mb)
-                await generated_runtime.start(self._harness_context)
-                self.metrics["controllers_validated"] += 1
-                self.metrics["controller_events"].append({
-                    "controller_id": controller_id, "request_id": request.request_id,
-                    "state": "validated", "smoke_latency_s": round(time.monotonic() - validation_started, 6),
-                    "smoke_action_count": sum(len(result.actions) for result in smoke_results),
-                    "dry_run_observation_ids": [item.observation_id for item in validation_frames],
-                    "dry_run_decision_count": len(smoke_results),
-                    "dry_run_max_decision_latency_s": max(
-                        (result.decision_latency_s for result in smoke_results), default=0.0),
-                    "dry_run_stateful_replay": len(validation_frames) > 1,
-                })
-            except asyncio.CancelledError:
-                if generated_runtime is not None:
-                    await generated_runtime.close("inference_cancelled")
-                    await generated_runtime.wait_closed()
-                if "validator" in locals():
-                    await validator.close("inference_cancelled")
-                    await validator.wait_closed()
-                raise
-            except Exception as exc:
-                if generated_runtime is not None:
-                    await generated_runtime.close("validation_failed")
-                    await generated_runtime.wait_closed()
-                if "validator" in locals():
-                    await validator.close("validation_failed")
-                    await validator.wait_closed()
-                self.metrics["controllers_rejected"] += 1
-                self.metrics["controller_events"].append({
-                    "controller_id": controller_id, "request_id": request.request_id,
-                    "state": "rejected", "reason": f"{type(exc).__name__}: {exc}"[:500],
-                    "validation_latency_s": round(time.monotonic() - validation_started, 6),
-                })
-                self._record_rejection("generated_controller_validation_failed")
-                generated_runtime = None
-                generated_controller = None
-                response_mode = "cpu"
-                response_reason = "generated controller rejected; autonomous CPU fallback"
-            self.metrics["controller_generation_latency_s"].append(
-                round(time.monotonic() - validation_started, 6))
         requested_response_mode = requested_response_mode or response_mode
         proposal_id = uuid.uuid4().hex
         proposal = StrategicProposal(
@@ -11655,10 +11393,6 @@ class HybridHarness:
             applicability_conditions=(native_conditions or applicability_conditions),
             context_fingerprint=request.source_scene_hash,
             guidance_candidate_ids=guidance_candidate_ids,
-            generated_controller=generated_controller,
-            generated_runtime=generated_runtime,
-            controller_decision=response.get("controller_decision", "continue")
-                if structured_mode and self.response_mode in {"v6-structured", *V7_RESPONSE_MODES} else "continue",
         )
         if macro_id:
             for event in self.metrics["macro_events"]:

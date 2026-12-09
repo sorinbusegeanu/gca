@@ -814,6 +814,7 @@ def test_v10x_profiles_add_each_spatial_capability_incrementally():
     assert v102["capabilities"]["robust_spatial_correlation"] is True
     assert v102["capabilities"]["visual_navigation_reconstruction"] is True
     assert v102["capabilities"]["spatial_control_primitives"] is True
+    # Historical V10.2 profile remains readable for prior benchmark records.
     assert v102["capabilities"]["controller_replay_validation"] is True
     assert v102["capabilities"]["controller_effectiveness_monitoring"] is True
     assert v103["capabilities"] == v102["capabilities"]
@@ -848,8 +849,7 @@ def test_v102_resolved_capabilities_reach_the_instantiated_hybrid_harness(monkey
     assert all(resolved[name] for name in (
         "spatial_world_model", "autonomous_object_discovery",
         "robust_spatial_correlation", "visual_navigation_reconstruction",
-        "spatial_control_primitives", "controller_replay_validation",
-        "controller_effectiveness_monitoring"))
+        "spatial_control_primitives"))
 
 
 def test_official_hybrid_factory_applies_low_effort_only_to_objective_initialization():
@@ -866,3 +866,17 @@ def test_official_hybrid_factory_applies_low_effort_only_to_objective_initializa
     assert harness.vlm._request_profile(None, thinking="low").request_options["effort"] == "low"
     assert harness.vlm.request_reasoning_effort("minimal_coaching") == "medium"
     assert harness.vlm._request_profile(None, thinking="medium").request_options["effort"] == "medium"
+
+
+def test_adapter_does_not_route_legacy_generated_owner_to_executable_mode():
+    from harnesses.actions import ActionPlan
+    from harnesses.base import Decision
+
+    adapter = GGAAgentAdapter.__new__(GGAAgentAdapter)
+    proposal = SimpleNamespace(controller_id="generated:historical",
+        decision=Decision(plan=ActionPlan([{"action": "press_key", "key": "ArrowRight"}])),
+        macro_proposal=None)
+    actions, mode, macro = adapter._program_for(proposal, observation=None)
+    assert actions == [{"action": "press_key", "key": "ArrowRight"}]
+    assert mode == "cpu"
+    assert macro is None

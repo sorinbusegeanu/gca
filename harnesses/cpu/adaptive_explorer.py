@@ -356,6 +356,36 @@ class AdaptiveExplorer:
         self._tactical_candidates.clear()
         self.assessor.reset()
 
+    def behavior_prerequisite_gaps(self, entities: list[dict[str, Any]]) -> list[str]:
+        """Describe perception/spatial prerequisites missing from current tracks."""
+        fresh = []
+        for row in entities:
+            if not isinstance(row, dict) or row.get("missed_observations", 0) != 0:
+                continue
+            try:
+                confidence = float(row.get("confidence", 0.0))
+                position = row.get("centroid")
+                if (confidence < .45 or not isinstance(position, (tuple, list)) or
+                        len(position) != 2 or not all(math.isfinite(float(v)) for v in position)):
+                    continue
+            except (TypeError, ValueError):
+                continue
+            fresh.append(row)
+        roles = {str(row.get("semantic_role", "")).casefold() for row in fresh}
+        gaps = []
+        if not roles.intersection({"player", "avatar"}):
+            gaps.append("player_localization")
+        if not roles.intersection({"target", "resource", "objective", "interactable", "threat", "enemy", "hazard"}):
+            gaps.append("actionable_entity_definition")
+        if any(role in roles for role in {"target", "resource", "objective", "interactable"}):
+            if not any(isinstance(row.get("velocity"), (tuple, list)) and
+                       len(row["velocity"]) == 2 and
+                       all(math.isfinite(float(value)) for value in row["velocity"])
+                       for row in fresh if str(row.get("semantic_role", "")).casefold() in
+                       {"target", "resource", "objective", "interactable"}):
+                gaps.append("target_motion_estimate")
+        return gaps
+
     def update_visual_candidates(self, entities: list[dict[str, Any]], *,
                                  player_position: tuple[float, float] | None = None,
                                  player_velocity: tuple[float, float] | None = None,

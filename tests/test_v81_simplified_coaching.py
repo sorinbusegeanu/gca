@@ -21,7 +21,7 @@ from harnesses.hybrid import (
 from harnesses.lifecycle import (collect_eligible_dispatches,
     RejectionFeedback)
 from harnesses.macros import MacroRuntimeConstraints, macro_command_reference
-from tests.test_generated_controller import _context
+from tests.harness_fixtures import basic_harness_context
 
 
 def test_v81b_and_v81c_minimal_prompts_and_schemas_are_identical():
@@ -86,7 +86,7 @@ def test_v81f_schema_has_optional_mechanic_and_keeps_b_coaching_prompt():
 
 def test_minimal_context_contains_only_allowed_gameplay_categories(tmp_path):
     harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching")
-    context = _context()
+    context = basic_harness_context()
     harness._game = context.game
     harness.explorer.public_brief = "Move to the exit. Controls: arrows."
     current = tmp_path / "current.png"
@@ -158,22 +158,14 @@ def test_v81b_default_profile_can_reassess_strategy_on_objective_event():
     assert harness._select_v81c_request_type(None) == "strategy_reassessment"
 
 
-def test_v85_strategy_contract_exposes_objective_and_execution_choices():
-    from harnesses.hybrid import (V81C_RESPONSE_SCHEMA_VERSION,
-        adapt_v81_minimal_response)
-    schema = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":strategy_reassessment",
-        {"move"})
-    assert schema["properties"]["execution_mechanism"]["enum"] == [
-        "cpu", "macro", "behavior", "controller"]
-    assert "addressed_objective_id" in schema["properties"]
-    adapted = adapt_v81_minimal_response({"decision": "adjust", "goal": "collect item",
-        "preferred_actions": ["move"], "ineffective_actions": [], "macro": [],
-        "execution_mechanism": "behavior", "addressed_objective_id": "collect",
-        "approach": "follow resource", "reusable_behavior": {"behavior_type": "follow_target"}},
-        "strategy_reassessment", {"move"})
-    assert adapted["execution_mode"] == "cpu"
-    assert adapted["_strategy_selection"] == {"execution_mechanism": "behavior",
-        "addressed_objective_id": "collect", "approach": "follow resource"}
+def test_strategy_contract_exposes_native_behavior_composition_without_code_generation():
+    from harnesses.hybrid import V81C_RESPONSE_SCHEMA_VERSION
+    schema = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":strategy_reassessment", {"move"})
+    assert schema["properties"]["execution_mechanism"]["enum"] == ["cpu", "macro", "behavior"]
+    assert "behavior_plan" in schema["properties"]
+    assert "controller" not in schema["properties"]
+    assert "executable source code" in V81C_PROMPTS["strategy_reassessment"]
+
 
 
 def test_v81c_schemas_are_request_specific_and_use_existing_contracts():
@@ -182,16 +174,17 @@ def test_v81c_schemas_are_request_specific_and_use_existing_contracts():
                                           set(), constraints)
     lifecycle = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":lifecycle_recovery",
                                            set(), constraints)
-    controller = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":controller_development",
-                                            set(), constraints)
+    reassessment = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":strategy_reassessment",
+                                               set(), constraints)
     assert objective["required"] == ["objective_model", "initial_guidance",
         "progress_indicators", "initial_mechanics_hypotheses"]
     assert objective["properties"]["initial_guidance"]["properties"]["preferred_actions"]["items"]["enum"]
     assert lifecycle["required"] == ["state", "evidence", "visual_findings", "macro"]
     assert lifecycle["properties"]["visual_findings"]["items"]["properties"]["kind"]["enum"] == ["lifecycle"]
-    assert controller["properties"]["controller"]["anyOf"][0] == structured_response_schema(
-        "gca-v6", set(), constraints)["properties"]["controller"]
+    assert "behavior_plan" in reassessment["properties"]
+    assert "controller" not in reassessment["properties"]
     assert lifecycle["properties"]["macro"]["items"]["anyOf"]
+
 
 
 def test_minimal_response_candidate_deduplication_and_macro_translation():
@@ -223,19 +216,20 @@ def test_v81c_specialized_adapters_preserve_only_supplied_updates():
     assert reassessment["objective"] == "Try jumping"
 
 
-def test_lifecycle_and_controller_responses_enforce_mode_contracts():
+def test_lifecycle_and_native_behavior_responses_enforce_contracts():
     lifecycle = adapt_v81_minimal_response({"state": "title", "evidence": "Press start is visible.",
         "visual_findings": [], "macro": [{"command": "tap", "key": "Space",
             "count": 1, "interval_ms": 50}]}, "lifecycle_recovery", set())
     assert lifecycle["execution_mode"] == "macro"
-    independent = adapt_v81_minimal_response({"state": "Active gameplay", "evidence": "Start visible.",
-        "visual_findings": [{"kind": "rejection"}], "macro": []},
-        "lifecycle_recovery", set())
-    assert independent["objective"] == "Enter or resume gameplay from active state"
-    assert independent["visual_findings"] == [{"kind": "rejection"}]
-    with pytest.raises(ValueError, match="nonempty macro"):
-        adapt_v81_minimal_response({"execution_mode": "macro", "expected_outcome": "move",
-            "macro": [], "controller": None}, "controller_development", set())
+    plan = {"steps": [{"id": "approach", "priority": 2,
+        "condition": {"kind": "entity_present", "entity_type": "coin"},
+        "behavior": {"behavior_type": "follow_target", "objective": "collect coin",
+            "target_entity_type": "coin", "target_region": None,
+            "controls": {"right": "ArrowRight"}, "parameters": {"duration_s": .2},
+            "completion_condition": {}, "failure_condition": {}}}]}
+    from harnesses.cpu.behaviors import validate_behavior_plan
+    assert validate_behavior_plan(plan, allowed_keys={"ArrowRight"})[0]["id"] == "approach"
+
 
 
 @pytest.mark.parametrize("mode", [
@@ -419,7 +413,7 @@ def test_entity_discovery_context_names_exact_current_source_observation(tmp_pat
     async def run():
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
             objective_reward_mode="disabled", capabilities={"entity_discovery": True})
-        await harness.activate(_context())
+        await harness.activate(basic_harness_context())
         harness.lifecycle_manager.state = "active"
         screenshot = tmp_path / "current.png"
         Image.new("RGB", (32, 32), "black").save(screenshot)
@@ -756,7 +750,7 @@ def test_entity_discovery_response_reaches_detector_registry_without_tracking(tm
     from harnesses.runtime import StrategicRequest
 
     async def run():
-        context = _context()
+        context = basic_harness_context()
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
             objective_reward_mode="disabled", capabilities={"slow_llm": True,
                 "entity_discovery": True, "entity_tracking": False})
@@ -890,7 +884,7 @@ def test_provisional_objective_exists_immediately_after_episode_activation():
     async def run():
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
             objective_reward_mode="coach")
-        context = _context()
+        context = basic_harness_context()
         await harness.activate(context)
         provisional = harness.strategic_state["provisional_objective"]
         assert provisional["status"] == "provisional"
@@ -1033,7 +1027,7 @@ def test_v10240_is_default_complete_profile_and_abti_matches():
     from gca.gga_benchmark import (DEFAULT_CURRENT_VERSION,
         _VERSION_EXECUTION_PROFILES, _resolve_version_execution_profile)
     from tools.abti.cli import _parser as abti_parser
-    assert DEFAULT_CURRENT_VERSION == "V10.2.57"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.58"
     assert abti_parser().parse_args(["benchmark"]).version == DEFAULT_CURRENT_VERSION
     assert abti_parser().parse_args(["benchmark"]).runs == 1
     args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.8"])
@@ -1046,7 +1040,7 @@ def test_v10240_is_default_complete_profile_and_abti_matches():
     assert args.hybrid_response_mode == "v8.1b-coaching"
     assert args.objective_reward_mode == "coach"
     assert all(getattr(args, name) for name in profile["capabilities"])
-    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.57",
+    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.58",
         "--no-continuous-capture", "--objective-reward-mode", "learn"])
     assert _resolve_version_execution_profile(ablated, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"
@@ -1112,7 +1106,7 @@ def test_v81b_proposal_uses_cpu_guidance_and_typed_macro_compiler(tmp_path):
     from harnesses.runtime import StrategicRequest
 
     async def run():
-        context = _context()
+        context = basic_harness_context()
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching")
         await harness.activate(context)
         candidate_ids = tuple(candidate["id"] for candidate in harness.explorer.action_candidates())
@@ -1207,7 +1201,7 @@ def test_v81f_tactical_memory_is_episode_scoped():
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1f-coaching")
         harness.tactical_memory.goal = "old episode goal"
         harness.tactical_memory.add_mechanic("old episode mechanic", observation_id="old-observation")
-        await harness.activate(_context())
+        await harness.activate(basic_harness_context())
         assert harness.tactical_memory.summary(scene_id=harness.scene_id)["current_goal"] is None
         assert not harness.tactical_memory.mechanics
         await harness.close()
@@ -1224,7 +1218,7 @@ def test_v81f_accepted_mechanic_is_committed_to_tactical_memory(tmp_path):
 
     async def run():
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1f-coaching")
-        await harness.activate(_context())
+        await harness.activate(basic_harness_context())
         candidates = tuple(item["id"] for item in harness.explorer.action_candidates())
         response = {"situation": "Shots stop at the wall.", "goal": "Move around the wall.",
             "preferred_actions": [], "ineffective_actions": [], "macro": [],
@@ -1268,7 +1262,7 @@ def test_v81c_objective_request_commits_only_validated_objective_shape(tmp_path)
     from tests.test_v80_objectives import model
 
     async def run():
-        context = _context()
+        context = basic_harness_context()
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1c-coaching",
             objective_reward_mode="disabled")
         await harness.activate(context)
@@ -1372,7 +1366,7 @@ def test_objective_and_indicator_retries_include_actionable_validation_feedback(
     async def run():
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
             objective_reward_mode="coach")
-        await harness.activate(_context())
+        await harness.activate(basic_harness_context())
         harness.metrics["objective_validation_errors"].append({
             "request_id": "bad-objective", "reason": "claim observation_id is required"})
         harness.metrics["indicator_validation_errors"].append({
@@ -1407,7 +1401,7 @@ def test_indicator_discovery_emits_compact_validation_diagnostics(tmp_path):
     async def run():
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
             objective_reward_mode="coach")
-        await harness.activate(_context())
+        await harness.activate(basic_harness_context())
         harness._episode_id = "indicator-episode"
         harness.strategic_state["objective_model"] = validate_objective_model(model())
 
@@ -1464,7 +1458,7 @@ def test_indicator_discovery_reaches_reward_registry_through_production_proposal
     async def run():
         harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
             objective_reward_mode="coach")
-        await harness.activate(_context())
+        await harness.activate(basic_harness_context())
         harness._episode_id = "indicator-episode"
         harness.strategic_state["objective_model"] = validate_objective_model(model())
 
@@ -1524,7 +1518,7 @@ def test_tactical_prompt_uses_validated_objective_claims_and_relevant_mechanics(
     harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
         capabilities={"tactical_vlm": True})
     harness.strategic_state["objective_model"] = validate_objective_model(model())
-    harness._harness_context = _context()
+    harness._harness_context = basic_harness_context()
     harness.mechanics_memory.register(MechanicsHypothesis(
         hypothesis_id="move-mechanic", context="episode:0|", action_sequence=("right",),
         expected_outcome="player moves toward exit", objective_relevance=.9,

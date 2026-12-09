@@ -26,8 +26,9 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "spatial_world_model_resource_navigation", "multi_frame_strategic_visual_context",
         "autonomous_cpu_object_discovery", "adaptive_spatial_motion_model",
         "visual_navigation_reconstruction", "short_horizon_spatial_control",
-        "generated_controller_replay_validation", "controller_effectiveness_monitoring",
     } <= ids
+    assert "generated_controller_replay_validation" not in ids
+    assert "controller_effectiveness_monitoring" not in ids
 
 
 def test_health_distinguishes_disabled_not_exercised_pass_and_failed_capabilities_per_game():
@@ -246,8 +247,6 @@ def test_v102_capability_health_requires_and_recognizes_runtime_evidence():
         "robust_spatial_correlation": True,
         "visual_navigation_reconstruction": True,
         "spatial_control_primitives": True,
-        "controller_replay_validation": True,
-        "controller_effectiveness_monitoring": True,
     }
     config = {"games": ["asteroid_capitalist"], "capabilities": capabilities}
     events = [
@@ -261,12 +260,6 @@ def test_v102_capability_health_requires_and_recognizes_runtime_evidence():
         _event("cpu.dynamic_candidate_evaluation", "asteroid_capitalist", {
             "spatial_control_candidate_count": 3,
         }, 3),
-        _event("controller.lifecycle", "asteroid_capitalist", {
-            "state": "validated", "dry_run_decision_count": 2,
-        }, 4),
-        _event("controller.lifecycle", "asteroid_capitalist", {
-            "state": "effectiveness", "monitoring_status": "progress_observed",
-        }, 5),
     ]
     health = build_capability_health({"episode": events}, config, {})
     rows = {row["capability_id"]: row for row in health["aggregate"]}
@@ -275,8 +268,6 @@ def test_v102_capability_health_requires_and_recognizes_runtime_evidence():
         "adaptive_spatial_motion_model",
         "visual_navigation_reconstruction",
         "short_horizon_spatial_control",
-        "generated_controller_replay_validation",
-        "controller_effectiveness_monitoring",
     ):
         assert rows[capability_id]["successful_outputs"] == 1
         assert rows[capability_id]["status"] == "PASS"
@@ -290,8 +281,6 @@ def test_v102_capability_health_does_not_pass_without_measured_outputs():
         "robust_spatial_correlation": True,
         "visual_navigation_reconstruction": True,
         "spatial_control_primitives": True,
-        "controller_replay_validation": True,
-        "controller_effectiveness_monitoring": True,
     }}, {})
     rows = {row["capability_id"]: row for row in health["aggregate"]}
     for capability_id in (
@@ -299,8 +288,6 @@ def test_v102_capability_health_does_not_pass_without_measured_outputs():
         "adaptive_spatial_motion_model",
         "visual_navigation_reconstruction",
         "short_horizon_spatial_control",
-        "generated_controller_replay_validation",
-        "controller_effectiveness_monitoring",
     ):
         assert rows[capability_id]["successful_outputs"] == 0
 

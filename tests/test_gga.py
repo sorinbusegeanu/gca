@@ -26,7 +26,6 @@ from gca.gga import (
     normalize_gga_score,
 )
 from gca.gga_benchmark import (
-    GeneratedInputTimeTracker,
     _RamScreenshotStore,
     _json_compatible,
     same_owned_held_action,
@@ -345,7 +344,7 @@ def test_unversioned_standard_gga_dry_run_resolves_v10232_and_spatial_capabiliti
         "--output", str(tmp_path / "default-v102")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V10.2.57"
+    assert config["benchmark_version"] == "V10.2.58"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300
@@ -356,9 +355,10 @@ def test_unversioned_standard_gga_dry_run_resolves_v10232_and_spatial_capabiliti
     assert set(config["capabilities"]) == {field.name for field in fields(CapabilityConfig)}
     for name in ("spatial_world_model", "autonomous_object_discovery",
         "robust_spatial_correlation", "visual_navigation_reconstruction",
-        "spatial_control_primitives", "controller_replay_validation",
-        "controller_effectiveness_monitoring"):
+        "spatial_control_primitives"):
         assert config["capabilities"][name] is True
+    assert "controller_replay_validation" not in config["capabilities"]
+    assert "controller_effectiveness_monitoring" not in config["capabilities"]
 
 
 def test_v10_dry_run_records_spatial_world_model_capability(tmp_path, capsys):
@@ -794,25 +794,12 @@ def test_repeated_held_action_uses_executor_state_and_controller_ownership() -> 
     action = {"action": "set_keys", "keys": ["a"]}
     executor = Executor()
     assert same_owned_held_action(action, executor,
-        {"controller_id": "generated:old"}, "generated:old")
+        {"controller_id": "cpu:old"}, "cpu:old")
     assert not same_owned_held_action(action, executor,
-        {"controller_id": "generated:old"}, "generated:new")
+        {"controller_id": "cpu:old"}, "cpu:new")
     executor._pressed_keys.clear()
     assert not same_owned_held_action(action, executor,
         {"controller_id": "generated:old"}, "generated:old")
-
-
-def test_generated_controller_input_time_pairs_numeric_mouse_buttons_and_keys() -> None:
-    tracker = GeneratedInputTimeTracker()
-    owner = "generated:test"
-    tracker.record({"controller_id": owner, "event": "mousedown", "button": 0}, 10.0)
-    tracker.record({"controller_id": owner, "event": "keydown", "key": "ArrowUp"}, 10.1)
-    tracker.record({"controller_id": owner, "event": "mouseup", "button": 0}, 10.2)
-    tracker.record({"controller_id": owner, "event": "keyup", "key": "ArrowUp"}, 10.3)
-    tracker.record({"controller_id": "cpu", "event": "keydown", "key": "a"}, 10.0)
-    tracker.record({"controller_id": owner, "event": "mousedown", "button": 2}, 10.5)
-    tracker.record({"controller_id": owner, "event": "mouseup", "button": 2}, 10.7)
-    assert tracker.finish(11.0) == pytest.approx(0.5)
 
 
 def test_agent_context_has_public_brief_but_no_evaluator_metadata() -> None:
