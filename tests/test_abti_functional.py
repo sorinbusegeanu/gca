@@ -272,6 +272,39 @@ def test_functional_effectiveness_classifications_include_reasons_and_dependenci
     assert "because" in report_text
 
 
+def test_g2_effectiveness_uses_localization_coverage_not_only_latest_player_position():
+    rows = []
+    for index in range(10):
+        available = index == 9
+        rows.append(event(index + 1, "spatial.world_state", {
+            "player_track_id": "player-1", "player_identity_confidence": .9,
+            "player_identity_provenance": "validated_semantic_player_identification",
+            "player_position_available": available,
+            "player_position": [100, 80] if available else None,
+            "player_position_source_observation_id": f"o{index}" if available else None,
+            "source_observation_id": f"o{index}",
+        }, observation_id=f"o{index}", elapsed=index / 5))
+    rows.extend([
+        event(11, "lifecycle.evidence", {"state": "active"}, elapsed=2.0),
+        event(12, "visual.entity_track", {"entity_type": "player", "semantic_role": "player",
+            "track_id": "player-1", "state": "tracked", "centroid_viewport_px": [100, 80],
+            "source_frame_id": 12}, elapsed=2.0),
+        event(13, "visual.entity_track", {"entity_type": "flower", "semantic_role": "resource",
+            "track_id": "flower-1", "state": "tracked", "centroid_viewport_px": [145, 80],
+            "source_frame_id": 12}, elapsed=2.0),
+    ])
+
+    report = analysis._functional_diagnostics({"ep-1": rows}, component_trace_windows=[],
+        objective_reward_pipeline={}, lifecycle_confirmation_gates={}, investigation={})
+    g2 = report["per_game"]["blarglike"]["episode_summaries"]["ep-1"]["groups"]["G2"]
+
+    assert g2["player_position_observations"] == 10
+    assert g2["player_position_available_count"] == 1
+    assert g2["player_position_coverage"] == 0.1
+    assert g2["effectiveness"]["classification"] == "Degraded"
+    assert "10%" in g2["effectiveness"]["justification"]
+
+
 def test_functional_effectiveness_marks_objective_progress_blocked_by_missing_prerequisites():
     report = analysis._functional_diagnostics({"ep-1": [
         event(1, "agent.started", {"agent": "gca"}, elapsed=.1)]},

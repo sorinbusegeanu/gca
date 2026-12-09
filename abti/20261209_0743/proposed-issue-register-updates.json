@@ -1,0 +1,173 @@
+{
+  "benchmark": "20261209_0743",
+  "issues": [
+    {
+      "issue_id": "V10-REUSABLE-BEHAVIOR-EFFECT",
+      "title": "Reusable behavior effects remain unverified",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The reusable behavior pipeline recorded 23 candidates, 4 CPU selections and 3 behavior dispatches, with 0 progress or completion outcomes. At observation gga-1:blarglike:744, follow_target was available and CPU-selected (event 2d9eb2e21d2f478daa2cec7968aec45a), then physically dispatched (event 03415a252a904623ab8a09378c9c9ed5). Screenshots show leftward movement toward the visible battery, but no supported objective progress is linked. At observation gga-1:blarglike:748, follow_path was CPU-selected (event 8c4648e6c33b40888b920f8efb57b453) and dispatched (event c612d1ba3b2b403ca81b2054e5d62875); its before/after images show leftward movement, but do not establish progress toward the stairs or a resource. At observation gga-1:blarglike:752, follow_target was CPU-selected (event 9e9290d93e6645c59caa08f6820b784d) and dispatched (event 0a4a7561b1ed4e4ea376a1c01ee283a6); the images show leftward movement, but do not establish that the selected target was reached. For these actions, selection, arbitration and dispatch are recorded separately; none establishes the expected behavior effect.",
+      "source": "Supplied trace evidence: cpu.action_selection events 2d9eb2e21d2f478daa2cec7968aec45a, 8c4648e6c33b40888b920f8efb57b453, 9e9290d93e6645c59caa08f6820b784d; dispatch references 03415a252a904623ab8a09378c9c9ed5, c612d1ba3b2b403ca81b2054e5d62875, 0a4a7561b1ed4e4ea376a1c01ee283a6; observations gga-1:blarglike:744, :748, :752 and corresponding supplied pre/post screenshots.",
+      "root_cause": "The supplied evidence does not establish whether missing outcomes reflect ineffective behaviors, unsuitable targets, or incomplete outcome attribution.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For dispatched reusable behaviors, do subsequent visual observations establish target approach, resource collection, stair arrival or another objective change, and are those outcomes linked to the correct candidate and trial?",
+      "functions": [
+        "F3",
+        "F6",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The reusable behavior pipeline recorded 23 candidates, 4 CPU selections and 3 behavior dispatches, with 0 progress or completion outcomes. At observation gga-1:blarglike:744, follow_target was available and CPU-selected (event 2d9eb2e21d2f478daa2cec7968aec45a), then physically dispatched (event 03415a252a904623ab8a09378c9c9ed5). Screenshots show leftward movement toward the visible battery, but no supported objective progress is linked. At observation gga-1:blarglike:748, follow_path was CPU-selected (event 8c4648e6c33b40888b920f8efb57b453) and dispatched (event c612d1ba3b2b403ca81b2054e5d62875); its before/after images show leftward movement, but do not establish progress toward the stairs or a resource. At observation gga-1:blarglike:752, follow_target was CPU-selected (event 9e9290d93e6645c59caa08f6820b784d) and dispatched (event 0a4a7561b1ed4e4ea376a1c01ee283a6); the images show leftward movement, but do not establish that the selected target was reached. For these actions, selection, arbitration and dispatch are recorded separately; none establishes the expected behavior effect.",
+      "classification_source": "Supplied trace evidence: cpu.action_selection events 2d9eb2e21d2f478daa2cec7968aec45a, 8c4648e6c33b40888b920f8efb57b453, 9e9290d93e6645c59caa08f6820b784d; dispatch references 03415a252a904623ab8a09378c9c9ed5, c612d1ba3b2b403ca81b2054e5d62875, 0a4a7561b1ed4e4ea376a1c01ee283a6; observations gga-1:blarglike:744, :748, :752 and corresponding supplied pre/post screenshots.",
+      "classification_root_cause": "The supplied evidence does not establish whether missing outcomes reflect ineffective behaviors, unsuitable targets, or incomplete outcome attribution.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective progress rewards are not attributed to actions",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run emitted 3 objective rewards and 3 measurement changes, but 0 attributed rewards and 0 learning updates. One reward stopped with reason reward_has_no_action_execution_or_trial_link. E-06 found no applicable strategic guidance followed by attributed progress in its 20-second horizon; this is temporal association evidence and does not establish causation. Exact supplied reward evidence references include ffcd0e727ac5492998f289550ab7e46b, 70d5af16144640dda2ab2ccf2ce30061, 5731b869578d4196a822ecd508117fd9 and 8728f9f5f0044294af471bc83258a43b.",
+      "source": "`harnesses/rewards.py`, `ObjectiveRewardTracker.process_measurements` (the eligibility filter and uncertain-transition branch around lines 1280–1410); `harnesses/hybrid.py` emits objective reward events and forwards attributed dispatch IDs to learning around lines 4262–4344. Relevant trace: `episodes/20261209_0743_r01_01_blarglike_blarglike/trace.jsonl`, sequences 5062–5088 and 5594–5612. Screenshot inspected: `episodes/20261209_0743_r01_01_blarglike_blarglike/screenshots/frame-000000160.jpg`.",
+      "root_cause": "The supported linkage failure is at the attribution eligibility gate: uncertain capture timing empties the candidate action set before attribution. The trace contains same-observation dispatch/trial records, but capture ordering is not sufficiently certain to tie them to the observed transition. The supplied evidence does not establish why those measurement capture timestamps are marked uncertain, so the upstream timestamp-provenance producer remains unresolved.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which reward events can be linked unambiguously to an action candidate, trial and physical dispatch, and where does the linkage fail for the unattributed changes?",
+      "functions": [
+        "F1",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run emitted 3 objective rewards and 3 measurement changes, but 0 attributed rewards and 0 learning updates. One reward stopped with reason reward_has_no_action_execution_or_trial_link. E-06 found no applicable strategic guidance followed by attributed progress in its 20-second horizon; this is temporal association evidence and does not establish causation. Exact supplied reward evidence references include ffcd0e727ac5492998f289550ab7e46b, 70d5af16144640dda2ab2ccf2ce30061, 5731b869578d4196a822ecd508117fd9 and 8728f9f5f0044294af471bc83258a43b.",
+      "classification_source": "Supplied ABTI checks G5, E-06 and V82-05–V82-10; supplied finding blarglike:objective_reward_unattributed; exact reward evidence references listed in the finding.",
+      "classification_root_cause": "Reward changes lack a sufficiently unambiguous link to a physical dispatch or action trial. The evidence does not identify which producer or correlation step failed.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode `20261209_0743_r01_01_blarglike_blarglike`, the three emitted objective reward events are trace events `5f44540637c1487fa9c3b6f0f629b52b` (sequence 5072; nutrients, observation `gga-1:blarglike:956`), `954d019ea11c4d55876bc2683301f6a6` (sequence 5075; floor, observation `gga-1:blarglike:956`), and `907d1923f4c34d508849668c7dd65ce1` (sequence 5604; score, observation `gga-1:blarglike:1028`). Each has empty attributed dispatch/execution/trial IDs, null candidate/context, and zero attribution confidence. The trace does show a physical dispatch and trial for each reward observation: observation 956 has dispatch `f6d19d30779441018a7811e14ce46263:0:0`, execution `f6d19d30779441018a7811e14ce46263`, trial `a91762e10e9240c1a7436835675b9303`, candidate `action:0d44223ff9a2d01f`; observation 1028 has dispatch `91af7f17710641a3ba4f8b367fec5858:0:0`, execution `91af7f17710641a3ba4f8b367fec5858`, trial `76738e50c70f4e16bd51fdf3c0a853fa`, same candidate. These are records with the same observation IDs, but they do not establish that the actions caused changes first seen in those observations. The reward measurements mark capture timing uncertain, and `ObjectiveRewardTracker.process_measurements` clears eligible actions when transition timing is uncertain. Therefore none of the three changes can be linked unambiguously to a causal action candidate/trial/dispatch from this evidence. The reward events correctly preserve that uncertainty rather than fabricating attribution. Screenshot `episodes/20261209_0743_r01_01_blarglike_blarglike/screenshots/frame-000000160.jpg` shows the HUD at nutrients 1, floor 1, score 1; it is not an exact pre/post pair for the later changes.",
+      "confidence": "High for the immediate attribution gate and for the conclusion that no reward is unambiguously attributable; medium for ruling out any earlier causative action because the referenced change observations do not have exact screenshot pre/post evidence here.",
+      "correction": "Instrument the measurement capture path to preserve a trustworthy capture ordering/timestamp provenance alongside each observation. Permit attribution only when the changed observation is demonstrably after the dispatch and the candidate, trial, and physical dispatch references resolve consistently; otherwise continue emitting an explicitly unattributed reward. Add bounded trace evidence for the timestamp uncertainty reason so upstream uncertainty can be localized.",
+      "test": "Add focused unit tests for `ObjectiveRewardTracker.process_measurements`: (1) uncertain capture ordering leaves attribution IDs empty and learning ineligible; (2) a trustworthy post-dispatch measurement attributes the unique candidate, trial, execution, and dispatch; (3) ambiguous multiple candidates remain unattributed. Add a trace-level regression fixture matching the V10.2.50 pattern: dispatch and trial share the changed observation ID while its capture timing is uncertain, and assert no causal attribution is emitted.",
+      "acceptance": "For the V10.2.50 fixture, all 3 objective rewards remain unattributed while capture timing is uncertain; no learning update occurs from them. For a controlled fixture with a uniquely ordered post-dispatch measurement, 100% of eligible events must carry resolvable candidate, trial, execution, and physical-dispatch IDs, with no cross-observation or duplicate attribution. Emit the uncertainty reason for every withheld attribution. Benchmark gameplay is not required to verify this linkage correction, and score impact remains unvalidated.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F1",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "V10.2.50",
+        "blocks_progression": false,
+        "justification": "The runtime enforces a conservative attribution rule, but the measurement path records uncertain capture timing without enough provenance to establish ordering and localize why attribution is withheld. This is a corrective defect within the current V10 capability scope; no roadmap scope change is implied. Progression impact is not demonstrated by this one issue investigation."
+      },
+      "uncertainties": "The evidence establishes the immediate gate and the three unattributed changes, but not the upstream cause of capture timestamp uncertainty. No exact pre/post screenshot pair is supplied for observations 956 or 1028; the inspected frame 160 cannot establish their visual transitions. No causal gameplay outcome is claimed. This proposal does not change the persistent issue register.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V10-MACRO-COMPILATION",
+      "title": "Generated macros fail typed compilation",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Two macros were generated and both passed validation, but neither compiled: macro_compilation_attempts=2, macro_compilation_successes=0, macro_typed_compilation_successes=2, macros_accepted=0. Recorded rejection reasons include response_parse_error:controller_development response must be an object (2 occurrences), alongside scene invalidation and applicability failures. These counts do not establish which rejection reason applies to each macro.",
+      "source": "`agents/codecs.py:215` (`structured_response_arguments`); `agents/client.py:392` (structured response extraction and schema validation); `harnesses/hybrid.py:896` (`adapt_v81_minimal_response`); `harnesses/hybrid.py:1363-1372` (controller-development schema and required fields). The trace events and response payloads are in the referenced episode trace at sequences 4142, 4146, 5776, and 5778.",
+      "root_cause": "Both responses failed the declared controller-development response schema before macro adaptation or compilation. `structured_response_arguments` extracts the named function arguments, and the client validates them against a schema that requires `controller`; the model omitted that field. Schema validation therefore leaves `structured_response` null, after which `adapt_v81_minimal_response` emits the generic “response must be an object” error. The trace confirms these two rejections, but provides no macro IDs linking them to the aggregate compilation counters; those counters alone cannot establish that these were the two counted compilation attempts.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For each rejected macro, which exact lifecycle event and response payload caused rejection, and does the response conform to the controller-development parser contract?",
+      "functions": [
+        "F6",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Two macros were generated and both passed validation, but neither compiled: macro_compilation_attempts=2, macro_compilation_successes=0, macro_typed_compilation_successes=2, macros_accepted=0. Recorded rejection reasons include response_parse_error:controller_development response must be an object (2 occurrences), alongside scene invalidation and applicability failures. These counts do not establish which rejection reason applies to each macro.",
+      "classification_source": "Supplied T-03 agent_metrics and rejection_reasons; no exact macro lifecycle event IDs or repository source references were supplied.",
+      "classification_root_cause": "The evidence shows a mismatch at the controller-development response parsing boundary, but does not establish whether the parser, response shape, or another rejection caused each failed compilation.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In trace `episodes/20261209_0743_r01_01_blarglike_blarglike/trace.jsonl`, controller-development response event `8d96e8532aab4b9bb59ae2ee46e78f91` (sequence 4142, observation `gga-1:blarglike:704`, request `28b24bac918942ec95f8ba03c21f30a1`) is followed by rejection event `ed0cc0df831345819515713cb6c6b0a1` (sequence 4146): `response_parse_failed`, reason `controller_development response must be an object`. The second response event `e52f4dcd30304f0695ff5c3482870773` (sequence 5776, observation `gga-1:blarglike:1000`, request `6eb02025bc48411ebe091983140a86dd`) is followed by rejection event `7221e903ef5d4dc981420ecfb0032cb9` (sequence 5778) with the same reason. Both `raw_text` values contain a `v81c_controller_development` function-call envelope whose arguments specify `execution_mode`, `expected_outcome`, and `macro`; both omit `controller`. Both have `structured_response: null`. Relevant screenshot paths: `episodes/20261209_0743_r01_01_blarglike_blarglike/screenshots/frame-000000704.jpg` and `episodes/20261209_0743_r01_01_blarglike_blarglike/screenshots/frame-000001000.jpg`.",
+      "confidence": "High for the cause of both trace rejections and their schema nonconformance; unresolved whether they correspond to the aggregate two macro compilation attempts.",
+      "correction": "Make controller-development responses reliable against the existing contract: include `\"controller\": null` in generated macro-mode arguments and in the focused prompt/example, and preserve a specific schema-validation error in the rejection record so omitted required fields are distinguishable from a non-object response. Do not treat these rejected payloads as compiled macros.",
+      "test": "Add a focused test using the two observed argument shapes: assert that omission of `controller` fails schema validation with a missing-required-field diagnostic and is not counted as typed compilation; assert that the same payload with `\"controller\": null` adapts as macro mode and proceeds to typed macro compilation. Also cover controller mode with a non-null controller.",
+      "acceptance": "For controller-development macro responses, the model supplies all required schema fields, including `controller: null`; valid arguments produce a non-null structured response and reach typed compilation. Invalid arguments retain a precise schema error. In a matched read-only artifact analysis, each rejection is correlated to its request/observation, and aggregate compilation counts are not attributed to these rejections without matching macro lifecycle IDs.",
+      "updated_classification": {
+        "category": "CAPABILITY_GAP",
+        "severity": "medium",
+        "functions": [
+          "F6",
+          "F7"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The parser enforces its declared schema; both model payloads omit a required field. Evidence supports a response-contract compliance gap, while it does not show a parser defect or a link between these rejections and the aggregate compilation-attempt counters. V10 is the authoritative spatial understanding and world-modelling milestone."
+      },
+      "uncertainties": "The two trace rejections are clearly identified, but neither rejection event contains a macro ID or a compilation lifecycle reference. The supplied aggregate claim that two macros were generated and typed-validated cannot be reconciled to these requests from the available trace evidence. No semantic decision or causal gameplay effect is assessed.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V10-DECISION-TIMEOUT",
+      "title": "One decision timed out during the episode",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "blarglike",
+      "evidence": "The run reports one decision timeout and no execution errors. R-05 cites event d2d81b6a388a497eaca2632e2766816f at elapsed gameplay time 27.6 seconds. The supplied evidence does not include its decision phase details or an associated screenshot pair.",
+      "source": "Trace: episodes/20261209_0743_r01_01_blarglike_blarglike/trace.jsonl, lines 2435–2436, 2456, 2464 and 2470. Adapter functions: GGAAgentAdapter.step and _emit_decision_timing in agents/gga_adapter.py. Screenshot: episodes/20261209_0743_r01_01_blarglike_blarglike/screenshots/frame-000000552.jpg.",
+      "root_cause": "The adapter’s whole harness decision call exceeded its deadline. The recorded inner CPU assessment and selection took about 0.011 s, while the measured decision phases total about 0.019 s (hybrid_total was 0.092 s); approximately 0.377 s is unattributed. The evidence identifies the timed-out phase as the complete harness decision, but does not localize the excess wait to a specific internal operation.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Which decision phase timed out at event d2d81b6a388a497eaca2632e2766816f, and did the timeout suppress a useful action?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The run reports one decision timeout and no execution errors. R-05 cites event d2d81b6a388a497eaca2632e2766816f at elapsed gameplay time 27.6 seconds. The supplied evidence does not include its decision phase details or an associated screenshot pair.",
+      "classification_source": "Supplied R-05 evidence event d2d81b6a388a497eaca2632e2766816f; per-game metrics report decision_timeouts=1 and execution_errors=0.",
+      "classification_root_cause": "The event is identified as an action execution error or timeout, but the supplied evidence does not establish its precise cause or gameplay effect.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "At trace event d2d81b6a388a497eaca2632e2766816f, observation gga-1:blarglike:552 exceeded the 0.15 s decision budget. Its later runtime.decision_timing event 979291655a9647948652237aaaeac103 records status=completed_late and latency=0.395357 s. Before the timeout, cpu.action_selection event bfbb81e9a14c4cd6a0d7ed6bbd96f26a selected ArrowRight (candidate action:2ddac5e22c8f2383); the adapter then returned its timeout skip, so that selection was not delivered as this decision’s action. The observation was post-action to execution 6f90fb0547f341ebbd9c05f5c2c35ef9 from observation gga-1:blarglike:548. The screenshot at frame-000000552.jpg is that post-action frame; it does not establish whether another ArrowRight would have been useful.",
+      "confidence": "High that the adapter deadline fired and suppressed the selected action for this observation; low on the source of the unaccounted latency and whether that action would have helped gameplay.",
+      "correction": "Instrument and isolate the time spent inside the harness decision call, including waits around asynchronous or shared work, so the unattributed interval can be assigned to a concrete operation. Preserve the existing bounded-deadline fallback; avoid dispatching a late proposal for a stale observation. Consider a corrective change only after the delayed operation is identified.",
+      "test": "Proposed regression test in tests/test_gga_adapter.py: inject a decision coroutine whose CPU selection completes quickly but whose remaining work is delayed beyond the configured deadline. Assert that step returns the safe timeout action within the deadline, emits one timeout and a completed_late timing record with phase accounting that locates the delay, does not dispatch the late action, and safely processes the next observation.",
+      "acceptance": "In the deterministic delayed-decision test, timeout is emitted at the configured 0.15 s budget (allowing 20 ms scheduling tolerance), the selected late action has zero dispatches, and recorded phase plus explicitly attributed wait time accounts for at least 95% of total decision latency. In a matched benchmark, decision_timeouts should be zero for the affected workload; gameplay usefulness must be evaluated separately with repeated matched runs and action-linked evidence.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "low",
+        "functions": [
+          "F7"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "A single deadline breach and suppressed selection are confirmed, but the latency source and gameplay usefulness are not. The evidence supports further investigation, not a registered defect correction or a version assignment."
+      },
+      "uncertainties": "Previously established: The roughly 0.377 s unattributed interval is not explained by the recorded decision phases. Although the timeout prevented the selected ArrowRight from being dispatched for observation 552, screenshot and trace evidence do not establish that repeating it would have produced useful progress. No decision-quality classification is warranted.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

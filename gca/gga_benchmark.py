@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.51"
+DEFAULT_CURRENT_VERSION = "V10.2.57"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -865,6 +865,30 @@ _VERSION_EXECUTION_PROFILES["V10.2.50"] = {
 _VERSION_EXECUTION_PROFILES["V10.2.51"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.50"],
     "profile_description": "V10.2.51 additionally matches discovered canonical action-kind constraints such as press_key:ArrowDown to the exact physical action, enabling causal objective reward attribution without broadening action eligibility",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.52"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.51"],
+    "profile_description": "V10.2.52 recovers structured tactical action responses that omit behavior text by deriving a bounded label from the returned action, while preserving strict validation for other response kinds",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.53"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.52"],
+    "profile_description": "V10.2.53 adapts compact progress-indicator attribution metadata to the strict runtime schema and matches canonical action kinds to exact physical actions for conservative objective reward attribution",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.54"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.53"],
+    "profile_description": "V10.2.54 retains player templates whose normalized search region is smaller than the source crop by a few pixels, expanding only within a bounded pixel margin and area ratio",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.55"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.54"],
+    "profile_description": "V10.2.55 preserves the V10.2.54 gameplay profile and fixes ABTI classification of namespaced finding IDs, using portable escaped artifact paths so saved investigations can complete",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.56"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.55"],
+    "profile_description": "V10.2.56 retains a recent confirmed spatial player identity against weaker provisional candidates, records final tactical influence after current arbitration, and accepts namespaced ABTI finding IDs and path:function investigation references",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.57"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.56"],
+    "profile_description": "V10.2.57 preserves the V10.2.56 gameplay configuration and reports measured player-position coverage across spatial observations and active-gameplay observations, so a single recent position cannot imply sustained localization",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

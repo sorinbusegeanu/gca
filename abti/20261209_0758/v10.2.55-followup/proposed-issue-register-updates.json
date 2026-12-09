@@ -1,0 +1,233 @@
+{
+  "benchmark": "20261209_0758",
+  "issues": [
+    {
+      "issue_id": "R-09",
+      "title": "Action starvation from 40.0 s through episode end",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "R-09 and R-10 report one 19.8-second gap with valid action proposals, from 40.0 s to 59.8 s. The reported preceding execution is c18940192a2041108e7744d4052ff457. The run still records 182 effective actions and 181 confirmed physical inputs overall; this does not explain the gap.",
+      "source": "Previously established: Trace: `episodes/20261209_0758_r01_01_blarglike_blarglike/trace.jsonl`, lines 4463–4465 (preceding execution and paired observation), 4520 (event `106c32c01fde4d5aae746cf064daddcf`), and 6117 (observation `gga-1:blarglike:1196`). Screenshot: `episodes/20261209_0758_r01_01_blarglike_blarglike/screenshots/frame-000000800.jpg`. Source functions: `LifecycleManager` state-specific transition/action handling in `harnesses/lifecycle.py` around lines 2110–2138; lifecycle arbitration and action suppression in the hybrid decision path in `harnesses/hybrid.py` around lines 5704–5758, with trace fields assembled around lines 6029–6031.\n\nLatest investigation: Trace `episodes/20261209_0758_r01_01_blarglike_blarglike/trace.jsonl`: lines 4463–4465 show the preceding dispatch and paired observation; line 4520 contains event `106c32c01fde4d5aae746cf064daddcf`; line 6117 contains observation `gga-1:blarglike:1196`. Screenshot: `episodes/20261209_0758_r01_01_blarglike_blarglike/screenshots/frame-000000800.jpg`. Source functions: `tools/abti/runtime_evidence.py:episode_runtime` constructs starvation intervals; `tools/abti/checks.py` R-09/R-10 evaluation filters and reports them; `harnesses/hybrid.py` lifecycle arbitration sets `execution_lifecycle_owner` and `cpu_suppressed_by_lifecycle`.",
+      "root_cause": "Previously established: The reported gap is a terminal-state interval mislabeled as action starvation. The lifecycle manager identified success, and lifecycle ownership suppressed ordinary CPU proposals. The displayed terminal screen confirms that success detection was appropriate for this episode. The evidence does not establish why the success transition first occurred, and that is not needed to answer why dispatch did not resume.\n\nLatest investigation: Dispatch did not resume because the lifecycle manager continued to own execution after recognizing terminal success. The reported action-starvation failure is a checker false positive: `episode_runtime` in `tools/abti/runtime_evidence.py` counts valid, undispatched proposals during lifecycle-owned intervals without excluding terminal success/failure states; `tools/abti/checks.py` then reports those intervals in R-09 and R-10.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which lifecycle or arbitration transitions suppressed proposals after execution c18940192a2041108e7744d4052ff457, and why did dispatch not resume before 59.8 s?",
+      "functions": [
+        "F7",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "R-09 and R-10 report one 19.8-second gap with valid action proposals, from 40.0 s to 59.8 s. The reported preceding execution is c18940192a2041108e7744d4052ff457. The run still records 182 effective actions and 181 confirmed physical inputs overall; this does not explain the gap.",
+      "classification_source": "episodes/gga-1:blarglike/trace.jsonl; event 106c32c01fde4d5aae746cf064daddcf; first observation gga-1:blarglike:800; last observation gga-1:blarglike:1196. Repository source references were not included in the supplied evidence.",
+      "classification_root_cause": "Unresolved. R-09 and R-10 identify the gap and lifecycle ownership but do not establish why valid proposals were not dispatched.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Previously established: In artifact `/home/zodrak/gca/data/experiments/V10.2.54/20261209_0758`, execution `c18940192a2041108e7744d4052ff457` dispatched ArrowUp at 39.8 s. At 40.0 s, event `106c32c01fde4d5aae746cf064daddcf` records a CPU proposal but selects `skip`, with `cpu_suppressed_by_lifecycle=true`, `execution_lifecycle_owner=lifecycle`, and lifecycle state `success`. The screenshot for observation `gga-1:blarglike:800`, `episodes/20261209_0758_r01_01_blarglike_blarglike/screenshots/frame-000000800.jpg`, visibly shows Battery 0/50 and “MISSION SUCCESS — Press R to restart”. At observation `gga-1:blarglike:1196` (59.8 s), the decision still records lifecycle success and suppresses the CPU proposal. Thus dispatch did not resume because the episode had reached its terminal success state; the trace supports a deliberate lifecycle stop, not unexplained arbitration loss.\n\nLatest investigation: At 39.8 s, execution `c18940192a2041108e7744d4052ff457` dispatched ArrowUp; the paired post-action observation is `gga-1:blarglike:796`. At 40.0 s, decision event `106c32c01fde4d5aae746cf064daddcf` for `gga-1:blarglike:800` selected `skip` while recording lifecycle state `success`, lifecycle ownership, and CPU proposal suppression. Screenshot `episodes/20261209_0758_r01_01_blarglike_blarglike/screenshots/frame-000000800.jpg` shows Battery 0/50 and “MISSION SUCCESS — Press 'R' to restart.” At 59.8 s, observation `gga-1:blarglike:1196` still records success and lifecycle ownership. This supports intentional terminal-state suppression throughout the reported interval.",
+      "confidence": "Previously established: High for why dispatch remained suppressed; medium-high that the interval should be excluded from the starvation finding, based on the supplied screenshot and trace lifecycle state.\n\nLatest investigation: High that terminal lifecycle ownership explains the absence of dispatch and that the cited screenshot supports success classification. The evidence does not establish what caused the success transition itself.",
+      "correction": "Previously established: Correct the R-09/R-10 investigation logic so an interval beginning with an authoritative `success` or `failure` lifecycle state is not counted as unexplained action starvation. Preserve the lifecycle stop behavior; if terminal classification is later challenged, investigate that separately with the transition’s source screenshot and evidence.\n\nLatest investigation: Update starvation interval classification so intervals beginning in authoritative terminal lifecycle states (`success` or `failure`) are not reported as unexplained action starvation or unresolved lifecycle ownership. Preserve reporting for prolonged no-dispatch intervals while the lifecycle is active or otherwise unresolved.",
+      "test": "Previously established: Add a focused regression test using a trace fixture with a CPU proposal, lifecycle `success`, lifecycle ownership, and `skip`, followed by further success-state observations without dispatch. Assert that R-09/R-10 do not report unexplained starvation for that interval. Include a contrasting active-state fixture with valid proposals suppressed and no dispatch, which must still trigger the check.\n\nLatest investigation: Add a focused regression fixture with a valid CPU proposal, lifecycle state `success`, lifecycle ownership, and `skip`, followed by further success-state decisions without dispatch; assert R-09/R-10 report no unexplained starvation and identify terminal ownership. Add an active-state fixture with valid proposals suppressed and no dispatch; assert the prolonged interval still triggers the checks.",
+      "acceptance": "Previously established: For the terminal-success fixture, R-09/R-10 report zero unexplained starvation seconds after the success transition and identify the terminal lifecycle state as the interval owner. For the active-state control fixture, the same checks continue to flag a prolonged no-dispatch interval. No runtime gameplay behavior is changed by this correction.\n\nLatest investigation: For the terminal-state fixture, R-09/R-10 report zero unexplained starvation after the terminal transition. For the active-state control, prolonged no-dispatch remains flagged. No gameplay behavior changes. This is a proposed correction and was not implemented or tested because this investigation was read-only.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "low",
+        "functions": [
+          "F7",
+          "F8"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "V10.2.54",
+        "blocks_progression": false,
+        "justification": "The trace and screenshot explain the reported non-dispatch as terminal success, while source inspection confirms the R-09/R-10 analysis path counts terminal-state suppression as starvation. This is a reporting defect in lifecycle/starvation classification; the corrective patch has not been made, and the proposal does not update the persistent register."
+      },
+      "uncertainties": "Previously established: The evidence identifies why actions were suppressed and confirms the visible terminal state at 40.0 s. It does not prove what caused the success transition itself. No semantic action-quality classification was made; the evidence is about lifecycle arbitration and terminal status, not whether earlier gameplay choices caused the outcome.\n\nLatest investigation: The evidence confirms why dispatch remained suppressed, but not why the lifecycle success transition first occurred. No semantic action-quality assessment was made. No files were modified and no gameplay was run.",
+      "investigation_history": [
+        {
+          "fingerprint": "f160efcb2d8906e23a5202efe7558fea33c13c604e293a7f6bf4c62f72d91db2",
+          "recorded_at": "2026-12-09T08:28:21Z",
+          "result": {
+            "status": "complete",
+            "confirmed_evidence": "In artifact `/home/zodrak/gca/data/experiments/V10.2.54/20261209_0758`, execution `c18940192a2041108e7744d4052ff457` dispatched ArrowUp at 39.8 s. At 40.0 s, event `106c32c01fde4d5aae746cf064daddcf` records a CPU proposal but selects `skip`, with `cpu_suppressed_by_lifecycle=true`, `execution_lifecycle_owner=lifecycle`, and lifecycle state `success`. The screenshot for observation `gga-1:blarglike:800`, `episodes/20261209_0758_r01_01_blarglike_blarglike/screenshots/frame-000000800.jpg`, visibly shows Battery 0/50 and “MISSION SUCCESS — Press R to restart”. At observation `gga-1:blarglike:1196` (59.8 s), the decision still records lifecycle success and suppresses the CPU proposal. Thus dispatch did not resume because the episode had reached its terminal success state; the trace supports a deliberate lifecycle stop, not unexplained arbitration loss.",
+            "root_cause": "The reported gap is a terminal-state interval mislabeled as action starvation. The lifecycle manager identified success, and lifecycle ownership suppressed ordinary CPU proposals. The displayed terminal screen confirms that success detection was appropriate for this episode. The evidence does not establish why the success transition first occurred, and that is not needed to answer why dispatch did not resume.",
+            "confidence": "High for why dispatch remained suppressed; medium-high that the interval should be excluded from the starvation finding, based on the supplied screenshot and trace lifecycle state.",
+            "source": "Trace: `episodes/20261209_0758_r01_01_blarglike_blarglike/trace.jsonl`, lines 4463–4465 (preceding execution and paired observation), 4520 (event `106c32c01fde4d5aae746cf064daddcf`), and 6117 (observation `gga-1:blarglike:1196`). Screenshot: `episodes/20261209_0758_r01_01_blarglike_blarglike/screenshots/frame-000000800.jpg`. Source functions: `LifecycleManager` state-specific transition/action handling in `harnesses/lifecycle.py` around lines 2110–2138; lifecycle arbitration and action suppression in the hybrid decision path in `harnesses/hybrid.py` around lines 5704–5758, with trace fields assembled around lines 6029–6031.",
+            "correction": "Correct the R-09/R-10 investigation logic so an interval beginning with an authoritative `success` or `failure` lifecycle state is not counted as unexplained action starvation. Preserve the lifecycle stop behavior; if terminal classification is later challenged, investigate that separately with the transition’s source screenshot and evidence.",
+            "test": "Add a focused regression test using a trace fixture with a CPU proposal, lifecycle `success`, lifecycle ownership, and `skip`, followed by further success-state observations without dispatch. Assert that R-09/R-10 do not report unexplained starvation for that interval. Include a contrasting active-state fixture with valid proposals suppressed and no dispatch, which must still trigger the check.",
+            "acceptance": "For the terminal-success fixture, R-09/R-10 report zero unexplained starvation seconds after the success transition and identify the terminal lifecycle state as the interval owner. For the active-state control fixture, the same checks continue to flag a prolonged no-dispatch interval. No runtime gameplay behavior is changed by this correction.",
+            "updated_classification": {
+              "category": "INVESTIGATION",
+              "severity": "low",
+              "functions": [
+                "F7",
+                "F8"
+              ],
+              "roadmap_milestone": "V10",
+              "target_version": "Unresolved",
+              "blocks_progression": false,
+              "justification": "The specific reported non-dispatch interval is explained by visually confirmed terminal success and lifecycle ownership, so it does not support a runtime defect or progression block. The remaining actionable item is to correct the starvation check’s terminal-state handling; no authoritative finer roadmap milestone is evidenced here."
+            },
+            "uncertainties": "The evidence identifies why actions were suppressed and confirms the visible terminal state at 40.0 s. It does not prove what caused the success transition itself. No semantic action-quality classification was made; the evidence is about lifecycle arbitration and terminal status, not whether earlier gameplay choices caused the outcome.",
+            "decision_assessments": []
+          }
+        }
+      ],
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "GCA-ABTI-LOW-SCORE-01",
+      "title": "Very low Blarglike score with no established cause",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The 60-second run scored raw 2 and normalized 0.0011098779. The compatible V10.2.53 comparison scored 0.0; the incompatible historical V10.2 result was 0.1120976693. One episode does not establish a cause or reliable score improvement. The run also records 4 model calls, 131034 tokens, 182 effective actions, and no execution errors or decision timeouts.",
+      "source": "`harnesses/hybrid.py` emits CPU selections and selected behavior lifecycle records in the selection block around lines 4702–4743. `harnesses/cpu/adaptive_explorer.py` constructs reusable behavior actions around lines 810–843, and `harnesses/cpu/behaviors.py::follow_target` delegates to `_movement_toward`. These functions identify the relevant decision path but do not establish a source defect from this run.",
+      "root_cause": "Unresolved. The trace shows repeated movement selections alongside battery declines and no attributable objective progress, but it does not reliably link those outcomes to the selected actions. Score measurement gaps and the lack of matched, comparable episodes prevent identifying a gameplay defect or establishing recurrence.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which trace-linked decisions or runtime conditions explain the low score, and do they recur in matched episodes?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The 60-second run scored raw 2 and normalized 0.0011098779. The compatible V10.2.53 comparison scored 0.0; the incompatible historical V10.2 result was 0.1120976693. One episode does not establish a cause or reliable score improvement. The run also records 4 model calls, 131034 tokens, 182 effective actions, and no execution errors or decision timeouts.",
+      "classification_source": "Supplied run metrics and reference comparison; repository source references were not included in the supplied evidence.",
+      "classification_root_cause": "Unresolved. Score differences and run metrics do not identify a causal gameplay defect.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode `20261209_0758_r01_01_blarglike_blarglike`, CPU selected `follow_target` toward a pink flower at observation `gga-1:blarglike:612` (selection event `9570aaafb447411b9ee3de47d7676c43`); the matching dispatch at trace line 2891 used ArrowRight. At observation `gga-1:blarglike:616`, CPU selected `follow_path` (event `f4f267be293747adb8ebb989c654021d`) and dispatched ArrowRight at line 2926. Screenshots `frame-000000612.jpg` and `frame-000000616.jpg` show the player at different positions, but the trace timing and adjacent actions do not establish which action caused the visible change. Battery reward events at observations 612 and 616 were detrimental, while score measurements were unavailable or uncertain; these rewards have no attributed execution or trial IDs. The compatible V10.2.53 trace has no `behavior.lifecycle` events, so it cannot establish recurrence of these selected behaviors. The historical V10.2 trace lacks compatible action and reward events for comparison.",
+      "confidence": "High that the supplied evidence does not establish causation or recurrence; low on any proposed gameplay explanation.",
+      "correction": "For a follow-up investigation, make the reusable-behavior evidence chain resolve each selection to its dispatched action, subsequent observation pair, and any objective reward. Preserve inconclusive status when score indicators are unreadable or attribution is absent. Then compare at least three matched Blarglike episodes before proposing a behavior-selection change.",
+      "test": "Add a synthetic ABTI regression fixture with a selected reusable behavior, correlated dispatch, pre/post observations, and objective reward. Verify that a supported reward is attributed to the correct trial, while missing or ambiguous correlation remains inconclusive. Exercise the fixture with valid and unavailable score measurements.",
+      "acceptance": "Across at least three matched Blarglike episodes, report the selected behavior, dispatch, pre/post observation IDs, and attributable objective reward for each assessed action. Require zero false attributions in synthetic ambiguous cases, and report recurrence only when the same trace-linked failure appears in at least two episodes. Do not claim a score improvement without a comparable gameplay benchmark.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F5",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace supports an unresolved investigation into behavior effectiveness and reward attribution. It does not demonstrate a defect or justify assigning a corrective patch version."
+      },
+      "uncertainties": "The supplied 60-second result is one episode. Screenshots and trace events are not sufficiently aligned to determine the visible movement’s cause. Score extraction is unavailable for the reviewed observations, and the comparison traces do not provide matched behavior evidence.",
+      "investigation_status": "failed"
+    },
+    {
+      "issue_id": "blarglike:reusable_behavior_effect_unverified",
+      "title": "Reusable behavior outcomes remain unverified",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The run reports 46 reusable-behavior candidate records, 10 CPU-selected behaviors, 10 final arbitrations, 10 physical dispatches, and zero behavior progress/completion events. The selected behaviors at observations gga-1:blarglike:612, :616, :636, :672, :740, and :788 have linked pre/post screenshots, but the supplied evidence does not establish target identity accuracy or objective progress for those dispatches. At :640, the behavior candidates were rejected by CPU ranking while a spatial-plan action was selected.",
+      "source": "Previously established: Trace: episodes/20261209_0758_r01_01_blarglike_blarglike/trace.jsonl, including the cited CPU selection events and dispatches at lines 2876–2894 (:612), 2908–2929 (:616), 3090–3110 (:636), 3405–3424 (:672), 3989–4011 (:740), and 4416–4433 (:788). Screenshot paths: episodes/20261209_0758_r01_01_blarglike_blarglike/screenshots/frame-000000612.jpg, frame-000000616.jpg, frame-000000620.jpg, and frame-000000636.jpg. Relevant source functions: harnesses/cpu/adaptive_explorer.py:add_behavior and reusable behavior candidate generation (around lines 700–735, 832–855); harnesses/cpu/behaviors.py:follow_target and reusable_behavior_step (around lines 124–130, 378–392); tools/abti/analysis.py behavior dispatch/outcome correlation (around lines 2592–2628).\n\nLatest investigation: Trace: data/experiments/V10.2.54/20261209_0758/episodes/20261209_0758_r01_01_blarglike_blarglike/trace.jsonl, cited event IDs above; paired post-action observation :792 for the :788 dispatch. Screenshots: data/experiments/V10.2.54/20261209_0758/episodes/20261209_0758_r01_01_blarglike_blarglike/screenshots/frame-000000612.jpg, frame-000000616.jpg, frame-000000620.jpg, frame-000000636.jpg. Source functions: harnesses/cpu/adaptive_explorer.py:add_behavior (candidate construction around line 702); harnesses/cpu/behaviors.py:follow_target and reusable_behavior_step (around lines 124 and 351); tools/abti/analysis.py behavior dispatch/outcome correlation (around lines 2652–2674). Roadmap reference: docs/roadmap.md, V10 — Spatial understanding and world modelling.",
+      "root_cause": "Previously established: Unresolved for target identity accuracy and aggregate behavior effectiveness. The candidate records carry target track IDs, but the inspected evidence does not link those IDs to verified target positions across pre/post observations. A specific follow-target dispatch at :612 was followed by a wall-collision message and no visible objective increase; the available evidence cannot establish causality or generalize that outcome to the other dispatched behaviors.\n\nLatest investigation: Unresolved for target identity accuracy and aggregate behavior effectiveness. The executor checks target entity type, track ID, confidence, missed observations, and freshness before generating follow/intercept steps, but the evidence does not establish that the selected tracks accurately identify the intended targets or that dispatched movement produces progress. A specific follow_target movement at :612 was blocked during the observed interval; causality remains unresolved.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For selected and dispatched behaviors, do accurate target tracks and the executed movement produce measurable objective progress in subsequent observations?",
+      "functions": [
+        "F2",
+        "F3",
+        "F6",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The run reports 46 reusable-behavior candidate records, 10 CPU-selected behaviors, 10 final arbitrations, 10 physical dispatches, and zero behavior progress/completion events. The selected behaviors at observations gga-1:blarglike:612, :616, :636, :672, :740, and :788 have linked pre/post screenshots, but the supplied evidence does not establish target identity accuracy or objective progress for those dispatches. At :640, the behavior candidates were rejected by CPU ranking while a spatial-plan action was selected.",
+      "classification_source": "Supplied G3 functional diagnostics and component_decision_windows; events daa3252744004a74bd50962ecb263ba7, d69a50f3d0ca444ea85fc67c85601388, 3487b957e7ee40b0aee3015d4feafe99, 7a4413ab86704b32841ea7ada446bad7, 750e5af322704cba8da1fc59e6f08ddc, bc7c7d1ad5d448908d137519dd97aea5; repository source references were not included in the supplied evidence.",
+      "classification_root_cause": "Unresolved. Candidate availability, CPU selection, final arbitration, and physical dispatch are recorded, but no attributed progress or completion evidence establishes behavior effectiveness.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Previously established: The six cited CPU selections were followed by input.dispatched and behavior.lifecycle physical_dispatch events, but none of these behaviors has a linked progress or completion event. Their selection event IDs are daa3252744004a74bd50962ecb263ba7 (:612), d69a50f3d0ca444ea85fc67c85601388 (:616), 3487b957e7ee40b0aee3015d4feafe99 (:636), 7a4413ab86704b32841ea7ada446bad7 (:672), 750e5af322704cba8da1fc59e6f08ddc (:740), and bc7c7d1ad5d448908d137519dd97aea5 (:788). For :612, the selected pink_flower track led to ArrowRight dispatch (502153a0ef4c4819973ea6395d3e724b); the supplied screenshot at :620 shows the player beside a wall and the message “Ooof! You’ve run into a wall!”, while the visible nutrient and score counters remain unchanged from :612. This is evidence of a blocked movement episode, but does not establish that track :2 identified the intended flower or that this dispatch caused the collision. The supplied screenshots show no measurable nutrient or score gain across the inspected observations. The trace’s zero behavior progress/completion events support the absence of attributable lifecycle evidence, not proof that every movement failed.\n\nLatest investigation: Trace episodes/20261209_0758_r01_01_blarglike_blarglike/trace.jsonl records CPU selection, input dispatch, and behavior.lifecycle physical_dispatch for observations gga-1:blarglike:612 (selection daa3252744004a74bd50962ecb263ba7; dispatch 502153a0ef4c4819973ea6395d3e724b; target track entity:23d5557743:pink_flower:2), :616 (d69a50f3d0ca444ea85fc67c85601388; 31c609dfe57e4e1cbe4ebb65292ab511; follow_path, no target track), :636 (3487b957e7ee40b0aee3015d4feafe99), :672 (7a4413ab86704b32841ea7ada446bad7), :740 (750e5af322704cba8da1fc59e6f08ddc), and :788 (bc7c7d1ad5d448908d137519dd97aea5; 252cbeaf2fcf426aabfc996b077fb77c; target track entity:23d5557743:pink_flower:4). Screenshots frame-000000612.jpg, frame-000000616.jpg, frame-000000620.jpg, and frame-000000636.jpg show the player, flowers, walls, and HUD. At :620 the game displays “Ooof! You’ve run into a wall!” and the HUD remains at Nutrients 1, Floor 1, Score 1; intervening frames show battery declining. At :788 and the paired post-action observation :792, nutrients remain 1 and battery remains 0. These observations show no objective gain in the inspected windows. They do not verify that the candidate track IDs corresponded to the apparent flowers or establish that the selected movement caused the collision. In the cited trace windows, dispatch lifecycle events have no linked progress/completion outcome.",
+      "confidence": "Previously established: High that lifecycle progress/completion is unrecorded for these cited behaviors; medium that the :612 movement episode was obstructed; low that target-track identity or behavior effectiveness is established.\n\nLatest investigation: High that the cited selections and dispatches occurred and that lifecycle progress/completion was not recorded for them. Medium that the :612 interval included obstructed movement. Low that target identity accuracy or general behavior effectiveness is established.",
+      "correction": "Previously established: For follow_target and intercept_target, validate that the current target track is fresh and that the proposed movement has a traversable route before dispatch; otherwise select a reachable target or abstain. Emit bounded trace data linking the target track and position, player position, selected action, dispatch, subsequent track state, and any objective progress/failure outcome. Preserve uncertainty when no progress signal is available.\n\nLatest investigation: For follow_target and intercept_target, validate that the target track is fresh and semantically supported, then check whether the proposed short movement is traversable before dispatch. Replan toward an observed reachable route or abstain when blocked. Record bounded candidate/trial-correlated evidence for target and player positions before and after dispatch, action execution, and any measurable objective progress, failure, or unresolved result. Do not infer progress from dispatch alone.",
+      "test": "Previously established: Add a deterministic regression test in tests/test_cpu_explorer.py that supplies a fresh target beyond a blocked route and verifies the candidate is rejected or replanned toward a reachable route, with a specific reason recorded. Add a trace-correlation test verifying a dispatched behavior links later progress or failure to its candidate and trial, while leaving the outcome unresolved when neither is observed. Not run; this was a read-only investigation.\n\nLatest investigation: Add deterministic tests in tests/test_cpu_explorer.py for a fresh target behind a blocked route: the behavior must be rejected or replanned, with a reason. Add trace-correlation tests verifying that dispatch and subsequent progress/failure events retain candidate and trial IDs, and that absent outcome evidence remains unresolved. Tests were not run as this was a read-only investigation.",
+      "acceptance": "Previously established: In deterministic tests, blocked target routes must not produce an unqualified follow/intercept dispatch, and all dispatched behavior outcomes must correlate by candidate/trial without falsely labeling missing evidence as progress. In a matched Blarglike validation run, at least 90% of dispatched target behaviors must have auditable pre/post target and player positions plus a recorded progress, failure, or unresolved outcome; report the proportion showing reduced target distance or objective-indicator increase separately. Gameplay improvement remains unvalidated until measured.\n\nLatest investigation: Deterministic tests must show that blocked routes do not yield unqualified follow/intercept dispatches and that missing outcome evidence remains unresolved. In a matched Blarglike validation run, at least 90% of dispatched target behaviors must have auditable pre/post target and player positions and a correlated progress, failure, or unresolved outcome. Report separately the fraction with reduced target distance and the fraction with an objective-indicator increase. Gameplay improvement remains unvalidated until measured.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F2",
+          "F3",
+          "F6",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V10 — Spatial understanding and world modelling (F2/F3/F6/F7)",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The evidence confirms selected and physically dispatched behaviors without attributed progress/completion and one blocked movement interval. It does not establish target identity accuracy or causal behavior failure, so a DEFECT classification and corrective patch version are unsupported."
+      },
+      "uncertainties": "Previously established: Previously established: The supplied screenshot references do not include post-action screenshots for all six selections. The event payloads establish selection and physical dispatch, but the inspected evidence does not give an independently verified mapping from the selected track IDs to target pixels across observations. The wall message at :620 is temporally near the :612 dispatch, but action causality is unresolved. No gameplay was run and no files were modified.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line\n\nLatest investigation: The supplied and retrieved evidence does not independently map the selected target track IDs to verified flower positions across pre/post observations. The :612 wall message is temporally near its dispatch but does not prove that dispatch caused the collision. Several cited selections lack retrieved paired screenshots in the compact evidence. No gameplay was run and no files were modified.",
+      "investigation_history": [
+        {
+          "fingerprint": "493595c8e4cc3263600db15f8201436eeadd55843805a05b4176fd2367c6f328",
+          "recorded_at": "2026-12-09T08:28:56Z",
+          "result": {
+            "status": "incomplete",
+            "confirmed_evidence": "The six cited CPU selections were followed by input.dispatched and behavior.lifecycle physical_dispatch events, but none of these behaviors has a linked progress or completion event. Their selection event IDs are daa3252744004a74bd50962ecb263ba7 (:612), d69a50f3d0ca444ea85fc67c85601388 (:616), 3487b957e7ee40b0aee3015d4feafe99 (:636), 7a4413ab86704b32841ea7ada446bad7 (:672), 750e5af322704cba8da1fc59e6f08ddc (:740), and bc7c7d1ad5d448908d137519dd97aea5 (:788). For :612, the selected pink_flower track led to ArrowRight dispatch (502153a0ef4c4819973ea6395d3e724b); the supplied screenshot at :620 shows the player beside a wall and the message “Ooof! You’ve run into a wall!”, while the visible nutrient and score counters remain unchanged from :612. This is evidence of a blocked movement episode, but does not establish that track :2 identified the intended flower or that this dispatch caused the collision. The supplied screenshots show no measurable nutrient or score gain across the inspected observations. The trace’s zero behavior progress/completion events support the absence of attributable lifecycle evidence, not proof that every movement failed.",
+            "root_cause": "Unresolved for target identity accuracy and aggregate behavior effectiveness. The candidate records carry target track IDs, but the inspected evidence does not link those IDs to verified target positions across pre/post observations. A specific follow-target dispatch at :612 was followed by a wall-collision message and no visible objective increase; the available evidence cannot establish causality or generalize that outcome to the other dispatched behaviors.",
+            "confidence": "High that lifecycle progress/completion is unrecorded for these cited behaviors; medium that the :612 movement episode was obstructed; low that target-track identity or behavior effectiveness is established.",
+            "source": "Trace: episodes/20261209_0758_r01_01_blarglike_blarglike/trace.jsonl, including the cited CPU selection events and dispatches at lines 2876–2894 (:612), 2908–2929 (:616), 3090–3110 (:636), 3405–3424 (:672), 3989–4011 (:740), and 4416–4433 (:788). Screenshot paths: episodes/20261209_0758_r01_01_blarglike_blarglike/screenshots/frame-000000612.jpg, frame-000000616.jpg, frame-000000620.jpg, and frame-000000636.jpg. Relevant source functions: harnesses/cpu/adaptive_explorer.py:add_behavior and reusable behavior candidate generation (around lines 700–735, 832–855); harnesses/cpu/behaviors.py:follow_target and reusable_behavior_step (around lines 124–130, 378–392); tools/abti/analysis.py behavior dispatch/outcome correlation (around lines 2592–2628).",
+            "correction": "For follow_target and intercept_target, validate that the current target track is fresh and that the proposed movement has a traversable route before dispatch; otherwise select a reachable target or abstain. Emit bounded trace data linking the target track and position, player position, selected action, dispatch, subsequent track state, and any objective progress/failure outcome. Preserve uncertainty when no progress signal is available.",
+            "test": "Add a deterministic regression test in tests/test_cpu_explorer.py that supplies a fresh target beyond a blocked route and verifies the candidate is rejected or replanned toward a reachable route, with a specific reason recorded. Add a trace-correlation test verifying a dispatched behavior links later progress or failure to its candidate and trial, while leaving the outcome unresolved when neither is observed. Not run; this was a read-only investigation.",
+            "acceptance": "In deterministic tests, blocked target routes must not produce an unqualified follow/intercept dispatch, and all dispatched behavior outcomes must correlate by candidate/trial without falsely labeling missing evidence as progress. In a matched Blarglike validation run, at least 90% of dispatched target behaviors must have auditable pre/post target and player positions plus a recorded progress, failure, or unresolved outcome; report the proportion showing reduced target distance or objective-indicator increase separately. Gameplay improvement remains unvalidated until measured.",
+            "updated_classification": {
+              "category": "INVESTIGATION",
+              "severity": "medium",
+              "functions": [
+                "F2",
+                "F3",
+                "F6",
+                "F8",
+                "F9"
+              ],
+              "roadmap_milestone": "V10 — Spatial understanding and world modelling (F2/F3/F6/F7)",
+              "target_version": "Unresolved",
+              "blocks_progression": false,
+              "justification": "Evidence confirms dispatches without attributed progress/completion and one apparent blocked movement episode, but does not establish target identity accuracy or causal behavior failure. A defect classification and corrective patch version are therefore unsupported."
+            },
+            "uncertainties": "Previously established: The supplied screenshot references do not include post-action screenshots for all six selections. The event payloads establish selection and physical dispatch, but the inspected evidence does not give an independently verified mapping from the selected track IDs to target pixels across observations. The wall message at :620 is temporally near the :612 dispatch, but action causality is unresolved. No gameplay was run and no files were modified.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+            "decision_assessments": [
+              {
+                "game_id": "blarglike",
+                "event_id": "daa3252744004a74bd50962ecb263ba7",
+                "observation_id": "gga-1:blarglike:612",
+                "component": "cpu",
+                "classification": "ineffective",
+                "confidence": 0.68,
+                "causal_status": "unresolved",
+                "reason": "The selected follow_target action dispatched ArrowRight. The supplied later screenshot at observation :620 shows a wall-collision message with unchanged visible nutrient and score counters. The track-to-flower identity is not verified and causality is not established, so this assessment is limited to the observed movement episode.",
+                "evidence_references": [
+                  "trace line 2876 selection event daa3252744004a74bd50962ecb263ba7",
+                  "trace line 2891 dispatch event 502153a0ef4c4819973ea6395d3e724b",
+                  "trace line 2894 physical dispatch event 1697f088251d4340b5b26e52d028a3cb"
+                ],
+                "screenshot_paths": [
+                  "episodes/20261209_0758_r01_01_blarglike_blarglike/screenshots/frame-000000612.jpg",
+                  "episodes/20261209_0758_r01_01_blarglike_blarglike/screenshots/frame-000000620.jpg"
+                ],
+                "visual_appropriateness": "inappropriate",
+                "visual_evidence_basis": "The pre-action view shows a wall between the player and the rightward corridor; the later supplied view shows a wall-collision message. The selected track’s identity and exact path are not independently verified."
+              }
+            ]
+          }
+        }
+      ],
+      "investigation_status": "complete"
+    }
+  ]
+}

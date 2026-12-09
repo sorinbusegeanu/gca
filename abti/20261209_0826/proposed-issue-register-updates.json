@@ -1,0 +1,201 @@
+{
+  "benchmark": "20261209_0826",
+  "issues": [
+    {
+      "issue_id": "blarglike:reusable_behavior_effect_unverified",
+      "title": "Reusable behavior outcomes are not established",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run reports 17 reusable-behavior candidates, 4 CPU selections and 4 physical dispatches, but zero progress or completion outcomes. At observation gga-1:blarglike:1040, CPU selected a follow_target behavior (event 0bf3a6bccaf34d5a91e5e7e7124a9b0f), which passed final arbitration and was dispatched (event 780df11dba084b089c670de4e3a18c67). The paired frames show the player remains far from the selected battery; the HUD then shows Battery 0 and mission success by observation gga-1:blarglike:1044. This supports an ineffective instance, but does not establish the general cause of missing outcome attribution.",
+      "source": "`HybridHarness._evaluate_active_reusable_behavior` and its terminal lifecycle emission: harnesses/hybrid.py:8440-8492. Reward-driven CPU behavior lifecycle emission: harnesses/hybrid.py:4235-4268. ABTI candidate/outcome matching and counting: tools/abti/analysis.py:2590-2630 and 2635-2675. Evidence trace: episodes/20261209_0826_r01_01_blarglike_blarglike/trace.jsonl, especially events fc4f869549414cfe9a08271330c6363f, 484f555a625c4f6989ae62a87c97d4f1, and reward events at observation gga-1:blarglike:1044.",
+      "root_cause": "The outcome monitor does not consistently monitor CPU-opportunity behavior dispatches. `_evaluate_active_reusable_behavior` evaluates only `_active_reusable_behavior`, which is set by the strategic reusable-behavior path. CPU-opportunity candidates instead get progress/regression lifecycle events in the objective-reward handling path only when a reward event already carries that candidate ID. In this trace, subsequent battery and score events were unattributed, so that path emitted no behavior outcome. The ABTI pipeline then counts progress/completion only from candidate-linked `behavior.lifecycle` records. Thus missing attribution masks possible outcomes; the monitor does not independently associate later visual progress with this CPU dispatch. The observed battery depletion and unchanged score suggest this instance was ineffective, but do not establish that the ArrowLeft dispatch caused the outcome.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Why do dispatched reusable behaviors lack outcome records, and does the behavior outcome monitor correctly associate later visual progress with these dispatches?",
+      "functions": [
+        "F3",
+        "F6",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V11 persistent skill retrieval and adaptation"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The run reports 17 reusable-behavior candidates, 4 CPU selections and 4 physical dispatches, but zero progress or completion outcomes. At observation gga-1:blarglike:1040, CPU selected a follow_target behavior (event 0bf3a6bccaf34d5a91e5e7e7124a9b0f), which passed final arbitration and was dispatched (event 780df11dba084b089c670de4e3a18c67). The paired frames show the player remains far from the selected battery; the HUD then shows Battery 0 and mission success by observation gga-1:blarglike:1044. This supports an ineffective instance, but does not establish the general cause of missing outcome attribution.",
+      "classification_source": "Trace events 0bf3a6bccaf34d5a91e5e7e7124a9b0f, 780df11dba084b089c670de4e3a18c67; observations gga-1:blarglike:1040 and gga-1:blarglike:1044. Repository source function/line reference is unavailable in the supplied evidence.",
+      "classification_root_cause": "Unresolved: selected behavior dispatches have no matched progress/completion outcome records; the supplied evidence does not establish whether the behavior, outcome attribution, or both caused the gap.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "For episode 20261209_0826_r01_01_blarglike_blarglike, observation gga-1:blarglike:1040 selected candidate action:semantic:behavior:follow_target:orange_battery:primary:entity:dfaec9c4f6:orange_battery:5 (event fc4f869549414cfe9a08271330c6363f); it was physically dispatched as ArrowLeft (event 484f555a625c4f6989ae62a87c97d4f1) and execution feedback was recorded. At observation gga-1:blarglike:1044, battery changed 1→0 and score remained 4; the reward events had no candidate or execution attribution. No progress/completion lifecycle event is linked to the selected candidate. The exact screenshots are episodes/20261209_0826_r01_01_blarglike_blarglike/screenshots/frame-000001040.jpg and frame-000001044.jpg under the artifact root.",
+      "confidence": "High that CPU-opportunity dispatches lack an independent visual outcome association path; medium that this explains the reported missing outcomes generally. Causal effect of this specific action is unresolved.",
+      "correction": "Add bounded observation-based monitoring for every dispatched CPU behavior, keyed by candidate, trial, execution, and source observation. Compare its declared expected effect and target against later fresh visual/entity and objective-indicator evidence; emit candidate-linked progress, regression, completion, failure, or explicit unresolved/expired lifecycle records. Keep reward learning attribution separate and require its existing unambiguous evidence; do not infer causal reward attribution from temporal proximity alone.",
+      "test": "Add a deterministic regression fixture with a CPU-opportunity behavior that is selected and physically dispatched, followed by an objective-indicator change without candidate attribution. Assert that the monitor emits an outcome linked to that exact candidate, trial, execution, and later observation; assert unrelated candidate changes do not link, ambiguous visual evidence remains unresolved, and strategic behavior monitoring continues to pass.",
+      "acceptance": "In deterministic fixtures, every dispatched CPU behavior receives either a candidate-linked outcome or an explicit unresolved/expired record by the configured monitoring horizon; at least 95% of outcome records have exact candidate, execution, and source/later observation correlations, with zero cross-candidate links. Confirm the assessment against one retained trace. Treat gameplay-score impact as unvalidated until a benchmark runs.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F3",
+          "F6",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V10 Spatial understanding and world modelling",
+        "target_version": "V10.2.56",
+        "blocks_progression": false,
+        "justification": "The runtime has behavior dispatch evidence but its visual outcome monitor only independently evaluates strategic active behaviors; CPU-opportunity outcomes depend on reward events already attributed to those candidates. This is a current traceability and monitoring defect within V10's spatial/world evidence path. The proposed classification does not update the persistent register or authorize roadmap scope changes."
+      },
+      "uncertainties": "The 1040 and 1044 screenshots show the player still separated from the selected battery; at 1044 the HUD shows battery 0, unchanged score 4, and mission success text. This supports an ineffective instance, but the interval includes other gameplay dynamics and the reward records have no action attribution, so causal status remains unresolved. The finding establishes the CPU behavior monitor gap in this case, not that all 17 candidates or all 4 dispatches share one outcome.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "blarglike:score_regression",
+      "title": "Blarglike score remains far below the historical V10.2 result",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "V10.2.56 scored raw 4 and normalized 0.0033296 in one 60-second episode. Its compatible V10.2.54 reference scored 0.0011099, while the contextual V10.2 result scored 0.1120977. The run records a regression of 0.1087680 against V10.2. A single episode and incompatible historical profile do not establish a cause.",
+      "source": "Trace: episodes/20261209_0826_r01_01_blarglike_blarglike/trace.jsonl, lines 2243–2247, 2268–2272, 3466–3469, 6325–6328, and 6361–6364. Screenshots: episodes/20261209_0826_r01_01_blarglike_blarglike/screenshots/frame-000000460.jpg, frame-000000464.jpg, frame-000000648.jpg, frame-000001040.jpg, and frame-000001044.jpg. No source-file references were supplied, so the implementing source function cannot be confirmed.",
+      "root_cause": "A localized CPU selection/learning failure is supported: at observations :460 and :464 it repeated an ArrowRight trial despite visible wall-collision feedback, while tactical guidance did not change the CPU choice. This explains ineffective behavior in that window, but does not establish the cause of the episode’s low final score or whether the low score reproduces under matched conditions.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which trace-linked behavior explains the low score, and does it reproduce in a matched benchmark comparison?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10 spatial/world modelling",
+        "V11 persistent skills",
+        "V12 policy optimization"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "V10.2.56 scored raw 4 and normalized 0.0033296 in one 60-second episode. Its compatible V10.2.54 reference scored 0.0011099, while the contextual V10.2 result scored 0.1120977. The run records a regression of 0.1087680 against V10.2. A single episode and incompatible historical profile do not establish a cause.",
+      "classification_source": "Benchmark summary and reference records supplied for run 20261209_0826; no source function/line reference is available in the supplied evidence.",
+      "classification_root_cause": "Unresolved. The supplied run shows low score and a large historical gap, but does not establish which decision or capability caused it.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In run 20261209_0826_r01_01_blarglike, observations gga-1:blarglike:460 and :464 correspond to screenshots showing the player in the same position, the wall-collision message, score 1 and nutrients 1, while battery falls from 11 to 10. Trace lines 2243–2244 end and restart an ArrowRight action trial; lines 2246–2247 show the CPU retained ArrowRight and the tactical ArrowDown recommendation was not selected (final owner CPU, changed_cpu_decision=false). Later, CPU selected follow_target toward orange batteries at observation :648 (line 3467; event 8df509c28a404683acfad967005e2a65) and :1040 (line 6326; event 0bf3a6bccaf34d5a91e5e7e7124a9b0f), then follow_path at :1044 (line 6362; event 8f1aa7ab14bf4adcb92eca9e72cdf492). Screenshots at :1040 and :1044 show floor 2, nutrients 2, score 4; the latter shows battery 0 and mission success. These later selections are not evidence that the actions executed or caused the score. The supplied V10.2.54 reference is also low-scoring, but the available index does not establish a matched comparison; the contextual V10.2 result is not comparable evidence.",
+      "confidence": "Medium for the repeated ineffective ArrowRight behavior; low for attributing the final score gap to it.",
+      "correction": "Inspect the CPU action-selection and outcome-update path for whether visible collision/no-progress evidence is attributed to the active action trial and penalizes repeating that action. Ensure a tactical recommendation that is rejected as ineffective does not mask the CPU’s unchanged choice. Source function and exact implementation change remain unresolved pending source inspection.",
+      "test": "Add a trace-backed regression fixture using the :460/:464 screenshots and corresponding action-trial, selection, and feedback events. Assert that after confirmed ArrowRight wall collision with no positional or objective progress, the next equivalent decision does not select ArrowRight absent new evidence of applicability; assert that a rejected tactical recommendation is not recorded as having changed CPU selection.",
+      "acceptance": "In the replay fixture, collision feedback must be correlated to the active trial, and the immediately following decision must avoid the same wall-blocked action unless new evidence supports it. For gameplay acceptance, run at least three matched 60-second Blarglike episodes for the current and corrected profiles with identical seed, model, runtime, and scoring protocol; report per-run normalized scores and require the corrected profile’s mean to exceed the current profile’s mean without any run scoring below the current profile’s minimum. Do not claim acceptance until those runs complete.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F5",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace supports a localized CPU no-progress repetition, but does not establish that it caused the low episode score or show a verified matched comparison. Keep the score-regression issue under investigation; no persistent register change is implied."
+      },
+      "uncertainties": "Previously established: The exact source function is unavailable from the supplied source references. The later semantic selections have no confirmed execution/outcome linkage in the supplied evidence. The V10.2.54 comparison is reported as compatible but its run-level seed, duration, and configuration are not established here; the V10.2 historical result is explicitly contextual. Thus low-score reproducibility and causal attribution remain unresolved.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "run-20261209_0826-T05",
+      "title": "Tactical recommendation influence is sparse and outcome coverage is zero",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "T-05 reports 293 recommendations, one selected and dispatched, zero CPU-decision changes, and zero attributed outcomes. T-04 reports 295 successful tactical requests. This establishes low observed influence in this episode, but not whether recommendations were inappropriate or arbitration suppressed useful advice. The supplied tactical decision windows do not identify a recommendation event or candidate for visual review.",
+      "source": "Trace: `episodes/20261209_0826_r01_01_blarglike_blarglike/trace.jsonl`, lines 2241 and 2246–2247 for observation 460, and lines 2271–2273 for observation 464. Source functions: `Hybrid._tactical_authority_for` at `harnesses/hybrid.py:6780` (authority based on freshness and outcome evidence, including periodic bounded exploration), and the tactical-selection event emission in the hybrid decision path around `harnesses/hybrid.py:5996`. Screenshots: `episodes/20261209_0826_r01_01_blarglike_blarglike/screenshots/frame-000000460.jpg` and `frame-000000464.jpg`.",
+      "root_cause": "Unresolved as to recommendation quality and outcome. The trace establishes non-selection: the CPU chose ArrowRight while the tactical candidate proposed ArrowDown. Source `Hybrid` authority policy in `harnesses/hybrid.py` grants only advisory authority under `limited_outcome_evidence`, except bounded periodic exploration; the selected events are consistent with that policy. No recommendation-to-dispatch-to-outcome causal chain is evidenced for these samples.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For fresh tactical recommendations, what were the recommendation, matching arbitration result, physical dispatch, and paired visual outcome?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 reports 293 recommendations, one selected and dispatched, zero CPU-decision changes, and zero attributed outcomes. T-04 reports 295 successful tactical requests. This establishes low observed influence in this episode, but not whether recommendations were inappropriate or arbitration suppressed useful advice. The supplied tactical decision windows do not identify a recommendation event or candidate for visual review.",
+      "classification_source": "ABTI T-04 and T-05 observations supplied for run 20261209_0826; no implementation source function/line reference is available in the supplied evidence.",
+      "classification_root_cause": "Unresolved: evidence does not connect representative tactical recommendations to final arbitration and subsequent outcomes.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode `20261209_0826_r01_01_blarglike_blarglike`, fresh recommendation request `f9f95e4fec2b471d91a92b72754b7718` for observation `gga-1:blarglike:460` recommended `ArrowDown` (`action:0d44223ff9a2d01f`), age 0.316s. Arbitration record `6600a7eb9f094bd3a8e00496017cc030` says `selected=false`, CPU candidate `action:2ddac5e22c8f2383` (`ArrowRight`), and `changed_cpu_decision=false`; CPU selection event `31f5ad4cca73488fb7e86ab4d9e959b9` confirms it selected ArrowRight. There is no evidence in the cited chain that the tactical candidate was physically dispatched. At the following indexed observation `gga-1:blarglike:464`, recommendation `action:0d44223ff9a2d01f` was again not selected; arbitration left the CPU’s ArrowRight candidate in control. Screenshot `frame-000000460.jpg` shows battery 11/50, nutrients 1, floor 1, and the player near the lower center of the visible dungeon; `frame-000000464.jpg` shows battery 10/50 and a changed player position. The images do not establish what ArrowDown would have done or whether it was a better choice. These two fresh recommendations therefore show arbitration suppressing the advice, but do not establish that the advice was useful or that suppression caused an outcome.",
+      "confidence": "High for the recorded recommendations, arbitration outcomes, and CPU selections; low for any claim about tactical quality or causal gameplay effect.",
+      "correction": "For the next authorized corrective initiative, preserve advisory arbitration while outcome evidence is limited, and ensure every fresh tactical recommendation can be joined by request/candidate/observation ID to arbitration, any physical dispatch, and subsequent visual/objective outcome assessment. Record an explicit terminal state when a recommendation is rejected or expires so outcome coverage gaps can be distinguished from missing telemetry. Do not raise tactical authority based on these observations alone.",
+      "test": "Add a deterministic regression test that feeds a fresh tactical ArrowDown recommendation alongside a CPU ArrowRight selection under limited outcome evidence and asserts: the recommendation-selection event records `selected=false`, `changed_cpu_decision=false`, and `final_owner=cpu`; no tactical dispatch is recorded; and the record remains explicitly outcome-unattributed. Add a companion case for a recommendation selected during bounded exploration and verify request/candidate/observation identity carries through dispatch and terminal outcome attribution.",
+      "acceptance": "On synthetic cases, all recommendation-selection records reconcile to exactly one arbitration terminal state; selected recommendations reconcile to dispatch or an explicit dispatch failure, and unselected recommendations produce no tactical dispatch. On a retained benchmark artifact, report denominators for fresh recommendations, selected, physically dispatched, and outcomes attributed, with no inferred outcomes. Any future gameplay-quality claim requires paired pre/post screenshots and trace-linked outcome evidence.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F7",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.7",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The requested evidence confirms low influence for the inspected recommendations but cannot establish whether the advice was appropriate or what dispatching it would have caused. Retain the investigation classification; a defect or corrective patch is not supported."
+      },
+      "uncertainties": "The inspected observations do not include a tactical dispatch or a linked outcome. The indexed screenshots show scene changes but do not identify the acting component or provide a counterfactual. No recommendation can be semantically judged or causally attributed from this evidence.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "run-20261209_0826-R07",
+      "title": "One strategic inference request has no recorded terminal event",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "blarglike",
+      "evidence": "R-07 reports 5 requests and 4 responses, with one request lacking a response or inference terminal. The unmatched request is 957073ac81484edba61ff2a9a66134ee; the run completed with no execution errors or decision timeouts. The evidence does not establish whether this request was still pending at episode end or was lost.",
+      "source": "data/experiments/V10.2.56/20261209_0826/episodes/20261209_0826_r01_01_blarglike_blarglike/trace.jsonl lines 6475–6476; harnesses/hybrid.py request scheduling and propose lifecycle emission; tools/abti/checks.py R-07 reconciliation around lines 1103–1153.",
+      "root_cause": "Confirmed trace omission: the request has no recorded terminal state in the full trace. Whether inference remained pending at episode end or its terminal was lost cannot be established from this artifact. The 90-second deadline and absence of a terminal do not establish that the inference actually completed or failed.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Does the unmatched request have a terminal state in the full trace or was its terminal event omitted?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "low_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "R-07 reports 5 requests and 4 responses, with one request lacking a response or inference terminal. The unmatched request is 957073ac81484edba61ff2a9a66134ee; the run completed with no execution errors or decision timeouts. The evidence does not establish whether this request was still pending at episode end or was lost.",
+      "classification_source": "ABTI R-07 event 167efd30dd524c9797f0ff72742dd4a0; request ID 957073ac81484edba61ff2a9a66134ee. No implementation source function/line reference is available in the supplied evidence.",
+      "classification_root_cause": "Unresolved inference lifecycle reconciliation for one request.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The full trace contains exactly two occurrences of request_id 957073ac81484edba61ff2a9a66134ee: capability.request_routed at line 6475 and model.request.created at line 6476, both for observation gga-1:blarglike:1056. Searching that ID in the trace finds no model.response or model.inference_lifecycle terminal event. The created event records a deadline 90 seconds after creation. Source functions: harnesses/hybrid.py request scheduling around _route... (lines 11236 onward) and propose (around 11281 onward); propose emits terminal response events on success, timeout, cancellation, and exceptions (around lines 11332–11500).",
+      "confidence": "High that the trace lacks a terminal; low on the underlying inference outcome.",
+      "correction": "Ensure strategic tasks that are still active when an episode stops are awaited or explicitly cancelled, and emit a terminal lifecycle event before closing the trace. Preserve request ID correlation across task shutdown so the final state is attributable to the original request.",
+      "test": "Add a deterministic async lifecycle test that starts a strategic request, ends the episode while inference is pending, and verifies that the same request ID receives exactly one terminal state (completed, timed out, failed, or cancelled) in the trace. Also cover each existing propose exit path and verify R-07 reconciles the request.",
+      "acceptance": "In the pending-at-episode-end test and each terminal-path test, every model.request.created strategic request has exactly one correlated terminal model.response or model.inference_lifecycle event before trace closure; R-07 reports zero unmatched requests. Keep the deadline and shutdown bounded, and do not claim gameplay score improvement absent a benchmark.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "low",
+        "functions": [
+          "F5",
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace omission is confirmed, but available evidence cannot distinguish a still-pending request at episode shutdown from a missing terminal emission. Keep classification as investigation until shutdown state or reproduction identifies the mechanism."
+      },
+      "uncertainties": "Previously established: No terminal record or screenshot is needed to resolve the trace-level question. The evidence does not show whether the request task remained active, was cancelled during shutdown, or completed without its terminal event being persisted. No semantic gameplay decision assessment is supported for this lifecycle issue.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

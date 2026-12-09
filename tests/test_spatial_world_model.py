@@ -9,6 +9,7 @@ import pytest
 from harnesses.cpu.spatial import (
     SpatialWorldModel,
     SpatialUpdateWorker,
+    capability_evidence,
     estimate_interception,
     estimate_time_to_collision,
     find_grid_path,
@@ -374,6 +375,27 @@ def test_semantic_identity_evidence_survives_unambiguous_track_id_reassociation(
     assert snapshot.entities["cpu:new"].velocity[0] > 0
     assert snapshot.identity_diagnostics["reassociation"]["accepted"] == [
         {"from_track_id": "cpu:old", "to_track_id": "cpu:new"}]
+
+
+def test_recent_confirmed_player_identity_is_not_replaced_by_weak_motion_candidate():
+    model = SpatialWorldModel(minimum_identity_observations=3)
+    screen = Image.new("RGB", (96, 64), "black")
+    first = model.update_frame(screen, observation_id="o1", episode_id="ep", scene_id="s",
+        timestamp_s=1.0, entities=[{"track_id": "semantic-player", "semantic_role": "player",
+            "centroid": (20, 24), "confidence": .95,
+            "appearance_signature": "yellow-avatar", "source_observation_id": "o1"}])
+    assert first.player_track_id == "semantic-player"
+    model._identity_scores["weak-motion-track"] = .5
+    model._identity_observations["weak-motion-track"] = 2
+
+    next_snapshot = model.update_frame(screen, observation_id="o2", episode_id="ep", scene_id="s",
+        timestamp_s=2.0, entities=[{"track_id": "weak-motion-track", "semantic_role": "unknown",
+            "centroid": (40, 24), "confidence": .8, "source_observation_id": "o2"}])
+
+    assert model._player_track_id == "semantic-player"
+    assert capability_evidence(next_snapshot)["player_position_available"] is False
+    assert next_snapshot.identity_diagnostics["identity_retention"]["reason"] == \
+        "weaker_candidate_than_recent_confirmed_identity"
 
 
 def test_confirmed_motion_identity_reassociates_ambiguous_tracks_using_input_response():

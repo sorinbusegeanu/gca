@@ -18,6 +18,18 @@ def test_classification_guidance_keeps_implemented_defects_in_current_version():
     assert set(staged.ISSUE_SCHEMA["properties"]) == set(staged.ISSUE_SCHEMA["required"])
 
 
+def test_namespaced_finding_ids_are_valid_and_have_portable_artifact_paths():
+    classification = {"issues": [issue("blarglike:reusable_behavior_effect_unverified")],
+        "decision_assessments": []}
+
+    validated = staged.validate_and_consolidate_classification(
+        classification, staged.roadmap_versions(), current_version="V10.2.54")
+
+    assert validated["issues"][0]["issue_id"] == "blarglike:reusable_behavior_effect_unverified"
+    assert staged._issue_artifact_slug(validated["issues"][0]["issue_id"]) == \
+        "blarglike~3Areusable_behavior_effect_unverified"
+
+
 def test_completed_investigation_accepts_exact_trace_id_without_label_prefix():
     completed = result()
     completed["confirmed_evidence"] = "Trace event 679bae715d60437598aa2f3ebf0de6c5 confirms the failure."
@@ -195,6 +207,14 @@ def test_completed_investigation_accepts_function_names_near_repository_paths():
     staged.validate_investigation(completed, staged.roadmap_versions(), current_version="V10.2.34")
     assert staged._validated_saved_completion(
         completed, staged.roadmap_versions(), current_version="V10.2.34") == completed
+
+
+def test_completed_investigation_accepts_path_colon_function_source_reference():
+    completed = result() | {
+        "source": "harnesses/cpu/behaviors.py:follow_target and "
+            "tests/test_spatial_world_model.py:test_player_identity"}
+
+    staged.validate_investigation(completed, staged.roadmap_versions(), current_version="V10.2.54")
 
 
 def test_resume_promotes_saved_complete_investigation_after_validation_gap(tmp_path, monkeypatch):

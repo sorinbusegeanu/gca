@@ -165,6 +165,28 @@ def _tactical_selection_event(*, request_id: str | None, candidate_id: str,
     }
 
 
+def _reconcile_tactical_recommendation_event(
+        recommendation_event: dict[str, Any], selection_event: Mapping[str, Any] | None
+        ) -> dict[str, Any]:
+    """Set recommendation influence only from the matching final arbitration."""
+    matching = bool(selection_event and
+        selection_event.get("request_id") == recommendation_event.get("request_id") and
+        selection_event.get("observation_id") == recommendation_event.get("observation_id"))
+    if not matching:
+        recommendation_event.update(selected=False, changed_cpu_decision=False,
+            final_owner=None, cpu_candidate_id=None,
+            arbitration_evidence="matching_final_selection_unavailable")
+        return recommendation_event
+    recommendation_event.update(
+        selected=bool(selection_event.get("selected")),
+        changed_cpu_decision=bool(selection_event.get("changed_cpu_decision")),
+        final_owner=selection_event.get("final_owner"),
+        cpu_candidate_id=selection_event.get("cpu_candidate_id"),
+        arbitrated_at_monotonic_s=selection_event.get("arbitrated_at_monotonic_s"),
+        arbitration_evidence="matching_final_selection")
+    return recommendation_event
+
+
 def _context_size_metrics(entries: tuple[ContextEntry, ...] | list[ContextEntry],
                           system_prompt: str, response_schema: Mapping[str, Any], *,
                           model: str = "unknown", context_capacity: int | None = None,
@@ -3961,8 +3983,10 @@ class HybridHarness:
         previous_scene_id = self.scene_id
         current_visual_matches: list[dict[str, Any]] | None = None
         self._pending_execution_interrupt_reason = None
+        recommendation_event: dict[str, Any] | None = None
 
         def apply_current_context(_signal, scene_id: str) -> None:
+            nonlocal recommendation_event
             nonlocal current_guidance_valid, current_scene_id, current_visual_matches
             current_scene_id = scene_id
             self.scene_id = scene_id
@@ -4085,7 +4109,9 @@ class HybridHarness:
                         "authority": authority, "authority_reason": authority_reason,
                         "action": dict(tactical_action) if tactical_action is not None else None,
                         "cpu_preferred_candidate_id": self._tactical_last_cpu_choice,
-                        "changed_cpu_decision": self._tactical_last_changed_decision,
+                        # Final influence is filled after this decision's arbitration.
+                        # Never copy the previous decision's cached result here.
+                        "changed_cpu_decision": False,
                         "visual_findings": finding_results if tactical_recommendation else [],
                         **self._tactical_behavior_context,
                     }
@@ -4094,11 +4120,6 @@ class HybridHarness:
                         tactical_metrics.get("recommendation_event_count", 0)) + 1
                     tactical_metrics["recommendation_events"].append(recommendation_event)
                     del tactical_metrics["recommendation_events"][:-64]
-                    writer = getattr(self, "trace_writer", None)
-                    if writer is not None:
-                        writer.emit("tactical.recommendation", recommendation_event,
-                            correlations={"request_id": tactical_recommendation.request_id,
-                                          "observation_id": observation.observation_id})
                 else:
                     self.explorer.set_tactical_recommendation(None)
                     self._tactical_behavior_context = {}
@@ -5933,6 +5954,7 @@ class HybridHarness:
                              macro_proposal is None)),
                          decision=decision,
                          macro_proposal=macro_proposal)
+        tactical_selection_event = None
         if self._tactical_candidate_id:
             final_owner = ("lifecycle" if lifecycle_control else
                 "macro" if macro_proposal is not None else
@@ -5948,6 +5970,7 @@ class HybridHarness:
                 observation_id=observation.observation_id,
                 arbitrated_at_monotonic_s=time.monotonic())
             selection_event.update(self._tactical_behavior_context)
+            tactical_selection_event = selection_event
             self._tactical_last_changed_decision = selection_event["changed_cpu_decision"]
             self._tactical_arbitrated_at_s = selection_event["arbitrated_at_monotonic_s"]
             tactical_metrics = self.metrics.setdefault("tactical", self.tactical_worker.metrics)
@@ -5973,6 +5996,14 @@ class HybridHarness:
                 writer.emit("tactical.recommendation_selection", selection_event,
                     correlations={key: selection_event[key] for key in
                         ("request_id", "observation_id") if selection_event.get(key)})
+        if recommendation_event is not None:
+            _reconcile_tactical_recommendation_event(
+                recommendation_event, tactical_selection_event)
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("tactical.recommendation", recommendation_event,
+                    correlations={key: recommendation_event.get(key) for key in
+                        ("request_id", "observation_id") if recommendation_event.get(key)})
         arbitration_completed = time.monotonic()
         lean_artifacts = bool(getattr(self, "_lean_artifacts", False))
         tactical_trace = None
@@ -8169,6 +8200,51 @@ class HybridHarness:
                         "reason": "exact frame-prefixed request observation identity"})
                 description = VisualEntityDescription.from_mapping(normalized_item,
                     observation_id=observation_id, source_screenshot=source_screenshot)
+                if (description.recognition_method == "template" and
+                        description.template_region is not None and description.region is not None):
+                    # Normalized boxes supplied by a model can differ by a few
+                    # pixels after rounding. A tightly bounded union preserves
+                    # the source-grounded search while avoiding rejection of a
+                    # valid player crop that extends just beyond that box.
+                    with Image.open(source_screenshot) as source_image:
+                        image_width, image_height = source_image.size
+                    sx, sy, sw, sh = description.region
+                    tx, ty, tw, th = description.template_region
+                    search_box = (round(sx * image_width), round(sy * image_height),
+                                  round((sx + sw) * image_width), round((sy + sh) * image_height))
+                    template_box_px = (round(tx * image_width), round(ty * image_height),
+                                       round((tx + tw) * image_width), round((ty + th) * image_height))
+                    union_box = (min(search_box[0], template_box_px[0]),
+                                 min(search_box[1], template_box_px[1]),
+                                 max(search_box[2], template_box_px[2]),
+                                 max(search_box[3], template_box_px[3]))
+                    expansion = (search_box[0] - union_box[0],
+                                 search_box[1] - union_box[1],
+                                 union_box[2] - search_box[2],
+                                 union_box[3] - search_box[3])
+                    if any(value > 0 for value in expansion):
+                        search_width = max(1, search_box[2] - search_box[0])
+                        search_height = max(1, search_box[3] - search_box[1])
+                        union_width = union_box[2] - union_box[0]
+                        union_height = union_box[3] - union_box[1]
+                        per_edge_limit = (max(4, round(search_width * .25)),
+                                          max(4, round(search_height * .25)),
+                                          max(4, round(search_width * .25)),
+                                          max(4, round(search_height * .25)))
+                        area_ratio = (union_width * union_height) / (search_width * search_height)
+                        if (all(value <= limit for value, limit in zip(expansion, per_edge_limit))
+                                and area_ratio <= 1.5):
+                            corrected_region = (union_box[0] / image_width,
+                                union_box[1] / image_height, union_width / image_width,
+                                union_height / image_height)
+                            self.metrics.setdefault("visual_entity_search_region_expansions", []).append({
+                                "request_id": request_id, "entity_index": index,
+                                "entity_type": description.entity_type,
+                                "source_observation_id": observation_id,
+                                "pixels": max(expansion), "per_edge_pixels": list(expansion),
+                                "area_ratio": round(area_ratio, 4),
+                                "reason": "template_source_rounding_overflow_within_bounded_margin"})
+                            description = replace(description, region=corrected_region)
                 if (description.semantic_role == "player" and
                         set(description.applicable_lifecycle_states) & {"success", "failure"}):
                     # Player appearance is a world entity signature, not a

@@ -388,6 +388,11 @@ def parse_tactical_response(text: str, candidate_ids: set[str], *,
     }[kind] | {"findings"}
     if set(value) - allowed:
         raise ValueError("tactical response contains unexpected fields")
+    if kind == "action" and not value.get("behavior") and isinstance(value.get("action"), dict):
+        # Small local models sometimes return the executable action and its
+        # expected effect but omit the behavior label. Preserve the usable
+        # recommendation with a deterministic label derived from the action.
+        value["behavior"] = describe_action(value["action"])
     if kind != "abstain":
         for field, maximum in (("behavior", 96), ("expected_effect", 120)):
             field_value = value.get(field)

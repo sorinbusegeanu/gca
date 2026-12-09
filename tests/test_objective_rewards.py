@@ -518,9 +518,9 @@ def test_objective_reward_attribution_matches_expected_control_key_in_action_kin
         engine.register([ProgressIndicator.from_mapping(indicator(extraction_parameters={
             "foreground_ranges": [{"lower": [220, 0, 0], "upper": [255, 40, 40]}],
             "attribution_mode": "action_dependent",
-            # Existing discovery responses use this field for both canonical
-            # action kinds and named controls such as ArrowRight.
-            "expected_action_kinds": ["ArrowRight"]}),
+            # Compact discovery can return an action-specific canonical kind;
+            # attribution must match the kind and control as one identity.
+            "expected_action_kinds": ["press_key:ArrowRight"]}),
             observation_id="discovery", screenshot_path=str(paths[0]))])
         origin = time.monotonic()
         rewards = []

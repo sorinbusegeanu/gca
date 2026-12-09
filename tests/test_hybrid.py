@@ -1172,6 +1172,37 @@ def test_entity_discovery_contract_can_return_progress_indicators_with_player_te
     assert expanded["extraction_parameters"]["expected_action_kinds"] == ["ArrowUp", "ArrowDown"]
 
 
+def test_player_template_with_small_search_region_rounding_mismatch_is_retained(tmp_path):
+    from PIL import ImageDraw
+
+    screenshot = tmp_path / "player-template.png"
+    image = Image.new("RGB", (1600, 1000), "black")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((984, 96, 1023, 135), fill=(255, 225, 0), outline="white", width=2)
+    draw.point((994, 108), fill="black")
+    draw.point((1012, 108), fill="black")
+    draw.rectangle((991, 133, 996, 140), fill="white")
+    draw.rectangle((1012, 133, 1017, 140), fill="white")
+    image.save(screenshot)
+    entity = {
+        "entity_type": "yellow_square_bot", "semantic_role": "player",
+        "source_observation_id": "obs-164",
+        "visual_evidence": "Small yellow outlined square figure with two dark eyes and short feet near the upper center.",
+        "search_region": [.61, .095, .025, .04], "recognition_method": "template",
+        "min_area": 30, "max_area": 200,
+        "applicability": {"scene_ids": ["scene-0"], "lifecycle_states": ["active"]},
+        "template_region": [.615, .096, .025, .04], "template_threshold": .75,
+    }
+    harness = HybridHarness.__new__(HybridHarness)
+    harness.metrics = {}
+    accepted = harness._validate_visual_entity_discovery([entity],
+        observation_id="obs-164", source_screenshot=str(screenshot))
+    assert len(accepted) == 1
+    assert accepted[0].semantic_role == "player"
+    assert accepted[0].region == pytest.approx((.61, .095, .03, .041))
+    assert harness.metrics["visual_entity_search_region_expansions"][0]["pixels"] == 8
+
+
 def test_lifecycle_recovery_accepts_fresh_same_state_evidence_key_refinement():
     from harnesses.hybrid import _lifecycle_recovery_evidence_matches
 
@@ -1666,6 +1697,27 @@ def test_tactical_selection_event_reflects_final_lifecycle_arbitration():
     assert selected["selected"] is True
     assert selected["changed_cpu_decision"] is True
     assert selected["observation_id"] == "obs-10"
+
+
+def test_tactical_recommendation_is_reconciled_with_current_arbitration_not_prior_decision():
+    from harnesses.hybrid import _reconcile_tactical_recommendation_event
+
+    recommendation = {"request_id": "request-72", "observation_id": "obs-72",
+        "candidate_id": "tactical-down", "cpu_preferred_candidate_id": "cpu-up",
+        "changed_cpu_decision": True}
+    prior_selection = {"request_id": "request-71", "observation_id": "obs-71",
+        "selected": False, "changed_cpu_decision": False}
+    current_selection = {"request_id": "request-72", "observation_id": "obs-72",
+        "selected": True, "changed_cpu_decision": True, "final_owner": "cpu",
+        "cpu_candidate_id": "tactical-down"}
+
+    _reconcile_tactical_recommendation_event(recommendation, current_selection)
+
+    assert recommendation["changed_cpu_decision"] is True
+    assert recommendation["selected"] is True
+    assert recommendation["final_owner"] == "cpu"
+    assert recommendation["cpu_candidate_id"] == "tactical-down"
+    assert prior_selection["changed_cpu_decision"] is False
 
 
 def test_uncertain_lifecycle_with_fresh_cpu_tracks_schedules_semantic_discovery(monkeypatch):

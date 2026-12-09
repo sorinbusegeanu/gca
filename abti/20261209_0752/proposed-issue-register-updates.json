@@ -1,0 +1,200 @@
+{
+  "benchmark": "20261209_0752",
+  "issues": [
+    {
+      "issue_id": "V10-PLAYER-GROUNDING",
+      "title": "Spatial model did not establish player identity or position",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run reports 296 spatial updates but identity confidence 0 and position null. S-02 has only two motion-based identity observations; neither establishes a current position. Relevant trace events: 686eaed469ec428382f6c16dd7b5b417, 9eeaa975d55149bc90b8e6391e2768e1, 165104cfddff4ed3898292d23bd43e3d, 6ad059f0886b4acbbbc6a882541f72d4. The supplied screenshots show the player and other entities, but the evidence does not establish why tracking failed.",
+      "source": "harnesses/cpu/spatial.py:update_frame (semantic evidence ingestion and identity candidate scoring, around lines 810–824 and 883–907; confirmation and candidate diagnostics around lines 1010–1110); harnesses/hybrid.py:_spatial_semantic_player_claims (around lines 9799–9835) accepts only fresh detections matching validated player templates. The harness emits the resulting spatial state in harnesses/hybrid.py around lines 8855–8874.",
+      "root_cause": "The confirmed blocking stage is spatial identity validation: it receives tracked entities but cannot promote an unknown candidate without fresh semantic evidence or sufficient input-correlated motion. At these observations, semantic claims are absent and candidate motion evidence is stationary or lacks causal dispatches, so no fresh player identity or position is published. Why visual discovery/tracking did not supply a validated player-template claim remains unresolved; the evidence does not establish whether discovery omitted the player definition or its detector failed to match it.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which stage prevented fresh player identity and position from reaching spatial candidates despite the visible playfield and repeated spatial updates?",
+      "functions": [
+        "F2",
+        "F3"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run reports 296 spatial updates but identity confidence 0 and position null. S-02 has only two motion-based identity observations; neither establishes a current position. Relevant trace events: 686eaed469ec428382f6c16dd7b5b417, 9eeaa975d55149bc90b8e6391e2768e1, 165104cfddff4ed3898292d23bd43e3d, 6ad059f0886b4acbbbc6a882541f72d4. The supplied screenshots show the player and other entities, but the evidence does not establish why tracking failed.",
+      "classification_source": "Trace: episodes/gga-1:blarglike/trace.jsonl; G2 spatial-model diagnostics. Implementation source and function are not identified in the supplied evidence.",
+      "classification_root_cause": "Unresolved; evidence confirms missing player grounding but does not identify whether detection, tracking, or identity validation caused it.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The four cited `spatial.world_state` events (686eaed469ec428382f6c16dd7b5b417, 9eeaa975d55149bc90b8e6391e2768e1, 165104cfddff4ed3898292d23bd43e3d, 6ad059f0886b4acbbbc6a882541f72d4) correspond to observations gga-1:blarglike:1180, :1184, :1188, and :1192. Each reports no player track, identity confidence 0, no accepted semantic claims, and no player position. Candidate samples are unknown-role tracks without correlated dispatches or displacement. Screenshots at frame-000001184.jpg, frame-000001188.jpg, frame-000001192.jpg, and frame-000001196.jpg visibly show the yellow player sprite; it remains in the same location, with an on-screen wall-collision message. The cited visual.entity_track records at trace lines 7213–7215 and 7279–7281 track pink flowers as resources, not the player.",
+      "confidence": "High that the spatial identity gate withheld publication; medium on the upstream reason no validated player claim reached that gate.",
+      "correction": "Ensure a fresh, screenshot-grounded player-template detection is produced for the visible controlled sprite and passed as a semantic claim to the spatial model. Preserve the conservative identity gate; diagnose and correct the discovery or template-matching stage so stationary or temporarily blocked players can still be grounded from fresh visual evidence.",
+      "test": "Add a deterministic regression using the cited Blarglike screenshot frames and a player template grounded in the visible sprite. Verify the current-frame detection generates a fresh semantic claim, `update_frame` confirms that track, and the emitted spatial state includes its current position and source observation. Also assert that resource tracks are not promoted as the player. This investigation did not run tests.",
+      "acceptance": "On the deterministic fixture, the visible player is identified with confidence >= 0.6 and a non-null position sourced from the current observation, with position freshness <= 0.6 seconds. Resource tracks remain unconfirmed. In a bounded follow-up episode, spatial output must show fresh player identity and position on repeated visible frames; gameplay-score impact remains unvalidated until benchmarked.",
+      "updated_classification": {
+        "category": "CAPABILITY_GAP",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F3"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The V10 spatial model demonstrably cannot establish player identity or position in this visible, stationary-player case. The failed publication gate is confirmed, but the evidence does not isolate a specific defect in discovery or tracking; retain the upstream cause as unresolved."
+      },
+      "uncertainties": "Previously established: The screenshots establish visual visibility, and the trace establishes failure to validate identity. They do not show the player-template definitions or detector results for the player, so they cannot distinguish omitted discovery from failed template matching. No causal gameplay or score impact is inferred. The supplied decision windows lack exact pre/post screenshot pairs for this issue, so no semantic decision assessment is made.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective reward temporal consistency failed for one event",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "V82-03 reports one invalid event among 147 objective reward events: 3019ea436e934dd3b7ec1269106f0183 at observation time 50.0s. Attribution and learning were otherwise observed (38 attributed rewards; 37 learning updates), so the prior broad failure description is not supported for this run. The evidence does not include the invalid event payload or the violated field.",
+      "source": "`tools/abti/checks.py`, V82-03 validation around lines 351–360 (the temporal rule); `harnesses/rewards.py`, `ObjectiveRewardEngine` (reward measurement and attribution implementation; exact event-construction function not identified from this limited source inspection). Trace line 5785 is authoritative for event fields.",
+      "root_cause": "The specific defect is missing temporal predecessor provenance for a classified reward change. The event records a transition and links it to an attributed CPU execution, but omits the observation that established the prior `false` value. The supplied trace does not establish why the predecessor was absent or whether the reward engine lacked a prior confirmed measurement versus failed to propagate it.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which temporal-consistency rule did event 3019ea436e934dd3b7ec1269106f0183 violate, and did that event affect attribution or learning?",
+      "functions": [
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "V82-03 reports one invalid event among 147 objective reward events: 3019ea436e934dd3b7ec1269106f0183 at observation time 50.0s. Attribution and learning were otherwise observed (38 attributed rewards; 37 learning updates), so the prior broad failure description is not supported for this run. The evidence does not include the invalid event payload or the violated field.",
+      "classification_source": "Trace: episodes/gga-1:blarglike/trace.jsonl; event 3019ea436e934dd3b7ec1269106f0183. Implementation source and function are not identified in the supplied evidence.",
+      "classification_root_cause": "Unresolved; the check identifies a temporal-consistency failure but omits the record details needed to locate its cause.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Trace `episodes/20261209_0752_r01_01_blarglike_blarglike/trace.jsonl`, line 5785: event `3019ea436e934dd3b7ec1269106f0183` at 50.0s, observation `gga-1:blarglike:996`. It records `mission_success`, false → true, beneficial reward 1.0, but `previous_observation_id` is null. The temporal rule in `tools/abti/checks.py` requires both source and previous observation IDs for every non-uncertain reward, so this event violates the missing-previous-observation condition. It still has attribution evidence: execution `da1d2a7038ff4c89a7738c7cc88ea969`, trial `7c46d99547124e24a8f2f061caad71b6`, CPU component, and dispatch tied to pre-action observation `gga-1:blarglike:992`. Learning was not applied: `applied_to_learning=false`, `learning_eligible=false`.",
+      "confidence": "High for the violated rule, attribution, and no-learning status; low for the underlying reason the predecessor ID was omitted.",
+      "correction": "At reward-event construction, require a distinct prior observation ID for every non-uncertain change. Populate it from the prior confirmed measurement for the same indicator and lifecycle/scene. If no valid predecessor exists, preserve the measurement as uncertain or suppress the classified change and learning eligibility; emit bounded trace evidence for the rejection reason. Do not infer a predecessor from the action’s pre-action observation unless it actually supplied the previous indicator value.",
+      "test": "Add a focused `ObjectiveRewardEngine` regression test for a terminal `false → true` measurement with no confirmed predecessor: assert it cannot emit a classified reward with a null predecessor or become learning-eligible. Add the paired case with a confirmed prior measurement: assert distinct, ordered observation IDs are emitted and attribution/learning follows the existing eligibility rules.",
+      "acceptance": "Synthetic tests cover absent, valid, identical, and cross-lifecycle predecessor IDs. No non-uncertain objective reward event may have a missing or identical source/predecessor ID; invalid provenance must not be learning-eligible. In a retained trace, verify that the emitted event includes the predecessor ID or is explicitly uncertain/suppressed, while attribution and learning flags agree with the actual pipeline outcome.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "V10.2.53",
+        "blocks_progression": false,
+        "justification": "V82-03 deterministically identifies this event as invalid because its non-uncertain change has no previous observation ID. Trace evidence also confirms that it was attributed but not eligible for or applied to learning. The correction is a provenance/eligibility guard within the objective reward capability; no roadmap scope change is implied."
+      },
+      "uncertainties": "The supplied evidence does not reveal the engine’s exact event-construction function or why no predecessor was attached. Only screenshots at observations 8 and 164 were indexed; no exact pre/post screenshot pair for observation 996 was supplied, so no visual semantic-decision assessment is warranted. The event’s attribution fields demonstrate a link in the attribution record, not that the CPU action caused mission success.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V8.8.9-T05",
+      "title": "Tactical recommendations did not change selected actions",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "T-05 records 292 recommendations, 1 CPU agreement, 0 recommendations selected, 0 changed CPU decisions, 0 tactical dispatches, and 0 attributable outcomes. CPU decisions continued to be selected and dispatched, but this run does not show whether recommendations were unavailable, abstained, stale, or rejected by arbitration. The tactical behavior windows supplied do not link recommendations to confirmed physical execution.",
+      "source": "Trace: `data/experiments/V10.2.53/20261209_0752/episodes/20261209_0752_r01_01_blarglike_blarglike/trace.jsonl`, lines 280/282, 1871/1873, 4671/4677. Arbitration and candidate resolution: `harnesses/hybrid.py::_resolve_tactical_recommendation` (around line 6522) and tactical handoff near lines 4045–4103; selector hook: `harnesses/cpu/adaptive_explorer.py::set_tactical_recommendation` (around line 1695).",
+      "root_cause": "Asynchronous tactical responses commonly completed after the decision for their source observation had already been made. The trace establishes this ordering for the cited examples, but does not establish why no later arbitration selected any response or whether any response remained fresh and applicable then. Overall cause remains partially unresolved.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For the recommendation events in this run, what prevented selection or a changed CPU decision, and were any recommendations valid and fresh at arbitration?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 records 292 recommendations, 1 CPU agreement, 0 recommendations selected, 0 changed CPU decisions, 0 tactical dispatches, and 0 attributable outcomes. CPU decisions continued to be selected and dispatched, but this run does not show whether recommendations were unavailable, abstained, stale, or rejected by arbitration. The tactical behavior windows supplied do not link recommendations to confirmed physical execution.",
+      "classification_source": "Trace: episodes/gga-1:blarglike/trace.jsonl; T-05 summary. The supplied evidence does not identify the relevant arbitration source function or exact recommendation event IDs.",
+      "classification_root_cause": "Unresolved; deterministic totals establish no tactical influence in this episode but not why.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In `V10.2.53/20261209_0752`, valid non-abstaining tactical responses exist. For example, response event `cacaad39d5e6428897a82b638b561d6b` (trace line 282, observation `gga-1:blarglike:72`) selects alias 2 / candidate `action:0d44223ff9a2d01f`; similar valid responses occur at line 1873 / observation `gga-1:blarglike:420` and line 4677 / observation `gga-1:blarglike:860`. But decisions for those observations were already emitted at lines 280, 1871, and 4671 respectively, with IDs `0f0fd399e53d47c5ba769e308f21391f`, `35372ede87914f24aedffe9fa5587042`, and `2196184802a348cb8c6cae4110deb273`. Thus those recommendations could not change their corresponding decisions. The selected responses were syntactically valid and mapped to available candidates; the evidence does not show they were fresh when the next arbitration ran or whether they were rejected there. The first retained screenshot `frame-000000008.jpg` belongs to startup observation `gga-1:blarglike:8`, not these recommendation/decision pairs, so it does not establish their visual appropriateness.",
+      "confidence": "high for response-after-source-decision ordering in cited examples; medium for it explaining the aggregate zero-selection result; low for any claim about later-arbitration freshness or rejection.",
+      "correction": "Preserve and expose response source-observation ID, response completion time, expiry, and the arbitration observation ID. At arbitration, explicitly reject and trace a response if its source observation is no longer the current observation or if its candidate is no longer in the current candidate set; otherwise pass the still-fresh candidate into the selector. If recommendations are intended to affect a later observation, define and validate a bounded freshness policy against current scene/objective and candidate identity rather than applying stale source-frame state implicitly.",
+      "test": "Add deterministic tests with a delayed valid tactical response arriving after its source decision: assert that it is not reported as eligible for that already-completed decision, that the subsequent arbitration records an explicit stale/current-candidate rejection or accepts a still-fresh recommendation under the declared policy, and that accepted recommendations are reflected in selected candidate and dispatch traces. Include an immediate response control case and an expired or scene-mismatched case.",
+      "acceptance": "On a deterministic delayed-response fixture, every completed recommendation has exactly one traceable disposition at arbitration (selected, abstained, stale, candidate unavailable, or other named rejection); none is attributed to its already-completed source decision. In a fresh eligible control case, selection and dispatch IDs match the recommendation candidate. Aggregate counters reconcile with those dispositions without unexplained drops.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F7",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.8.9",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace proves delayed completion relative to source decisions, but does not establish the complete reason all recommendations failed to influence arbitration. The issue remains an investigation; no corrective change or roadmap scope is authorized by this evidence."
+      },
+      "uncertainties": "No exact pre/post screenshots are supplied for the cited recommendations; their semantic quality and visual appropriateness cannot be assessed. The supplied evidence does not prove a later arbitration checked these specific recommendation IDs, nor whether freshness, candidate mismatch, selector preference, or lifecycle arbitration caused non-selection. Decision quality and causal gameplay outcome remain unresolved; no score-based causal inference is made.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V10.2.53-SCORE-REGRESSION",
+      "title": "Blarglike score fell below the matched V10.2.50 result",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "This run scored raw 1 and normalized 0.0, versus V10.2.50's normalized 0.0011098779 under the same 60-second duration. It also scored below historical V10.2 (0.1120976693), which is not a compatible comparison. The current episode reached mission success but ended at score 1; the available evidence does not attribute the regression to a particular decision or capability.",
+      "source": "Current trace: data/experiments/V10.2.53/20261209_0752/episodes/20261209_0752_r01_01_blarglike_blarglike/trace.jsonl; early decision event 9a66a868513a479281885d92015160d8 at observation gga-1:blarglike:8 and retained screenshots frame-000000008.jpg, frame-000000012.jpg, frame-000000032.jpg. Reference trace: data/experiments/V10.2.50/20261209_0743/episodes/20261209_0743_r01_01_blarglike_blarglike/trace.jsonl; matching early decisions and screenshots at the same observation IDs. No gameplay source function is established as causal. The roadmap associates policy optimization with V12, but evidence does not support assigning this issue to that milestone yet.",
+      "root_cause": "Unresolved. No trace-linked difference has been shown to explain why the reference gained one additional point, and recurrence is untested. The objective-learning and strategic-guidance findings remain candidates for follow-up, not demonstrated causes.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which trace-linked differences from V10.2.50 explain the lower score, and do they recur across controlled episodes?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10",
+        "V12"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "This run scored raw 1 and normalized 0.0, versus V10.2.50's normalized 0.0011098779 under the same 60-second duration. It also scored below historical V10.2 (0.1120976693), which is not a compatible comparison. The current episode reached mission success but ended at score 1; the available evidence does not attribute the regression to a particular decision or capability.",
+      "classification_source": "Benchmark summary for run 20261209_0752 and compatible reference 20261209_0743; trace: episodes/gga-1:blarglike/trace.jsonl. No causal source function is established by the supplied evidence.",
+      "classification_root_cause": "Unresolved; a single matched episode comparison establishes the observed difference, not its cause.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The reported score difference is real for these single episodes: V10.2.53 run 20261209_0752 ended at raw 1 and normalized 0.0; V10.2.50 run 20261209_0743 reached raw 2 and normalized 0.0011098779. The current trace’s early CPU decisions match the reference through observations gga-1:blarglike:8–68, including the initial ArrowDown and subsequent skips; retained screenshots at observations 8, 12, and 32 show the same title-to-gameplay transition in both runs. This does not identify a later behavior difference that explains the score gap. The current-run compact evidence reports objective-learning and strategic-guidance findings, but those are not linked to the missing score increment. One episode per version cannot establish recurrence across controlled episodes.",
+      "confidence": "High that the two episode scores differ; low that the supplied evidence explains why.",
+      "correction": "Do not make a policy or runtime change from this comparison alone. Run repeated matched V10.2.53 and V10.2.50 Blarglike episodes under the same seeds and conditions, then trace the first point where actions, attributed rewards, or objective progress diverge. If the objective-learning signal recurs, investigate the reward-to-learning-update-to-later-selection chain before proposing a targeted correction.",
+      "test": "Regression test proposal: add a deterministic trace fixture that exercises a uniquely attributed objective reward and verifies whether it produces an applied learning update and changes a later behavior selection. For gameplay recurrence, collect at least five matched episode pairs and compare trace-linked action/reward divergence alongside scores.",
+      "acceptance": "For the trace fixture, every eligible uniquely attributed reward must resolve to its action/trial/execution and produce the expected update; the later selection must reflect that update. To claim the score regression resolved, evaluate at least five matched episode pairs and report the paired normalized-score differences; the mean paired difference must be nonnegative and the trace review must show no recurring divergence associated with a lower score. Score change alone does not establish causality.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The matched single-episode comparison confirms a score gap but does not establish its cause or recurrence. V12 is a candidate association only; no roadmap assignment or corrective patch is supported yet."
+      },
+      "uncertainties": "The compact evidence contains no matched later action/reward divergence or controlled repeats. No additional causal source function or screenshot pair around the reference score increase was established. The proposal does not update the persistent issue register.",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

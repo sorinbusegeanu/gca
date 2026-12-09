@@ -1046,6 +1046,37 @@ class SpatialWorldModel:
         winner = max(eligible_identity_ids,
             key=identity_confidences.__getitem__, default=None)
         identity_confidence = identity_confidences.get(winner, 0.0) if winner else 0.0
+        identity_retention = None
+        prior_player_id = self._player_track_id
+        prior_player_age = (timestamp - self._player_last_seen_s
+            if self._player_last_seen_s is not None else float("inf"))
+        prior_player_confidence = identity_confidences.get(prior_player_id, 0.0)
+        if (previous_snapshot is not None and not changed and
+                previous_snapshot.episode_id == episode_id and
+                previous_snapshot.scene_id == scene_id and
+                previous_snapshot.player_track_id == prior_player_id):
+            prior_player_confidence = max(prior_player_confidence,
+                previous_snapshot.player_identity_confidence)
+        prior_identity_is_recent = bool(
+            prior_player_id and prior_player_confidence >= .6 and
+            0 <= prior_player_age <= self.max_identity_gap_s)
+        winner_semantic_confidence = self._semantic_identity_confidence.get(winner, 0.0)
+        winner_has_valid_semantic = bool(
+            winner in entity_rows and winner_semantic_confidence >= .7 and
+            entity_rows[winner].semantic_role.casefold() in {"player", "avatar"} and
+            entity_rows[winner].freshness_s <= .6)
+        if (winner and prior_identity_is_recent and winner != prior_player_id and
+                not winner_has_valid_semantic and
+                identity_confidence <= prior_player_confidence):
+            identity_retention = {
+                "retained_track_id": prior_player_id,
+                "challenger_track_id": winner,
+                "retained_confidence": round(prior_player_confidence, 4),
+                "challenger_confidence": round(identity_confidence, 4),
+                "reason": "weaker_candidate_than_recent_confirmed_identity",
+            }
+            winner = prior_player_id
+            identity_confidence = prior_player_confidence
         if identity_confidences:
             best_confidence = max((identity_confidences[track_id]
                 for track_id in eligible_identity_ids), default=0.0)
@@ -1098,6 +1129,7 @@ class SpatialWorldModel:
             "confirmed_track_id": (winner if winner and
                 identity_confidences.get(winner, 0.0) >= .6 else None),
             "confirmation_reason": confirmation_reason,
+            "identity_retention": identity_retention,
             "semantic_claims": semantic_claim_diagnostics,
             "reassociation": {"accepted": reassociations},
             "candidate_samples": sorted(candidate_samples, key=lambda sample: (

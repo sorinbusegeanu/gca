@@ -1530,10 +1530,21 @@ def _functional_effectiveness(group_id: str, group: dict[str, Any],
         snapshots = int(group.get("spatial_snapshot_count") or 0)
         player = group.get("player_identity") or {}
         lifecycle_uncertain = group.get("uncertain_lifecycle_time_fraction")
+        position_coverage = group.get("gameplay_player_position_coverage")
+        coverage_scope = "active-gameplay"
+        if not isinstance(position_coverage, (int, float)):
+            position_coverage = group.get("player_position_coverage")
+            coverage_scope = "recorded"
         if not snapshots and not group.get("lifecycle_state_counts") and not group.get("relevant_entities"):
             classification, reason = "Unproven", "No lifecycle, spatial, or entity-state evidence was recorded."
         elif snapshots and not player.get("track_id") and not group.get("relevant_entities"):
             classification, reason = "Ineffective", "Spatial snapshots were recorded without identifying the player or relevant entities."
+        elif isinstance(position_coverage, (int, float)) and position_coverage < .75:
+            classification = "Ineffective" if position_coverage <= 0 else "Degraded"
+            reason = (f"Usable player localization was available in {position_coverage:.0%} of "
+                f"{coverage_scope} spatial updates ({group.get('player_position_available_count', 0)}/"
+                f"{group.get('player_position_observations', 0)}); a latest position alone does not "
+                "establish sustained localization.")
         elif (not player.get("track_id") or player.get("position") is None or
                 not group.get("lifecycle_state_counts") or
                 (isinstance(lifecycle_uncertain, (int, float)) and lifecycle_uncertain >= .5) or
@@ -2151,6 +2162,25 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             "identity_confidence": latest_spatial.get("player_identity_confidence"),
             "identity_provenance": latest_spatial.get("player_identity_provenance"),
             "position": None, "position_event_id": None}
+        position_rows = [(episode, event, payload) for episode, event, payload in spatial_rows
+            if isinstance(payload.get("player_position_available"), bool)]
+        position_available = sum(bool(payload.get("player_position_available"))
+            for _, _, payload in position_rows)
+        position_coverage = (position_available / len(position_rows) if position_rows else None)
+        lifecycle_state_by_observation = {}
+        for _, event, payload, lifecycle in lifecycle_decisions:
+            observation_id = (payload.get("observation_id") or
+                (event.get("correlations") or {}).get("observation_id"))
+            if observation_id:
+                lifecycle_state_by_observation[str(observation_id)] = str(
+                    lifecycle.get("state") or "unknown")
+        active_position_rows = [(event, payload) for _, event, payload in position_rows
+            if lifecycle_state_by_observation.get(str(payload.get("source_observation_id") or
+                (event.get("correlations") or {}).get("observation_id"))) == "active"]
+        active_position_available = sum(bool(payload.get("player_position_available"))
+            for _, payload in active_position_rows)
+        active_position_coverage = (active_position_available / len(active_position_rows)
+            if active_position_rows else None)
         identity_candidate_rows: list[dict[str, Any]] = []
         semantic_claim_accepted = semantic_claim_rejected = 0
         semantic_rejection_reasons: Counter = Counter()
@@ -2224,6 +2254,14 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             "lifecycle_gate_status": lifecycle_confirmation_gates.get(game, {}).get("diagnostic_status", "not_observed"),
             "lifecycle_rejection_gates": lifecycle_confirmation_gates.get(game, {}).get("rejection_gates", {}),
             "player_identity": player,
+            "player_position_observations": len(position_rows),
+            "player_position_available_count": position_available,
+            "player_position_coverage": (round(position_coverage, 4)
+                if position_coverage is not None else None),
+            "active_player_position_observations": len(active_position_rows),
+            "active_player_position_available_count": active_position_available,
+            "gameplay_player_position_coverage": (round(active_position_coverage, 4)
+                if active_position_coverage is not None else None),
             "relevant_entities": relevant_entities,
             "entity_update_counts_by_role": dict(role_counts),
             "spatial_snapshot_count": len(spatial_rows),

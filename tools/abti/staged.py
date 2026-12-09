@@ -383,7 +383,7 @@ def validate_and_consolidate_classification(value, versions, current_version=Non
         for field in ('title', 'evidence', 'roadmap_milestone', 'target_version'):
             if not issue[field].strip():
                 raise ValueError(f'{ident}: {field} is empty')
-        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', ident):
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}', ident):
             raise ValueError(f'invalid issue ID {ident!r}')
         if ident in unique:
             prior = unique[ident]
@@ -399,6 +399,11 @@ def validate_and_consolidate_classification(value, versions, current_version=Non
             unique[ident] = issue
     value['issues'] = list(unique.values())
     return value
+
+
+def _issue_artifact_slug(issue_id):
+    """Return a portable path component while preserving namespaced issue IDs."""
+    return str(issue_id).replace(':', '~3A')
 
 
 def validate_investigation(value, versions, current_version=None):
@@ -420,7 +425,8 @@ def validate_investigation(value, versions, current_version=None):
             raise ValueError('completed investigation lacks an exact trace event or observation reference')
         source = value['source']
         explicit_source_ref = re.search(
-            r'\b(?:harnesses|gca|env|tools)/[A-Za-z0-9_./-]+\.py(?::\d+|::[A-Za-z_][A-Za-z0-9_.]*)', source)
+            r'\b(?:harnesses|gca|env|tools)/[A-Za-z0-9_./-]+\.py'
+            r'(?::\d+|::[A-Za-z_][A-Za-z0-9_.]*|:[A-Za-z_][A-Za-z0-9_.]*)', source)
         contextual_source_ref = False
         for match in re.finditer(r'\b(?:harnesses|gca|env|tools)/[A-Za-z0-9_./-]+\.py\b', source):
             context = source[max(0, match.start() - 160):min(len(source), match.end() + 160)]
@@ -1106,8 +1112,9 @@ def _investigate_issue_worker(*, issue, prompt, prior_result, previous_item,
     begin = time.monotonic()
     item = dict(previous_item)
     try:
+        artifact_slug = _issue_artifact_slug(issue['issue_id'])
         response = codex_call(prompt, INVESTIGATION_SCHEMA, model, reasoning,
-                              output/'calls'/issue['issue_id'], timeout_s)
+                              output/'calls'/artifact_slug, timeout_s)
         try:
             validate_investigation(response, versions, current_version)
         except ValueError as exc:
@@ -1123,9 +1130,9 @@ def _investigate_issue_worker(*, issue, prompt, prior_result, previous_item,
                 if not response[field].strip():
                     raise ValueError(f"{issue['issue_id']}: completed investigation has empty {field}")
         response = _merge_investigation(prior_result, response)
-        file = output/'issues'/f"{issue['issue_id']}.json"
+        file = output/'issues'/f"{artifact_slug}.json"
         if prior_result and prior_result != response:
-            history_file = output/'issues'/f"{issue['issue_id']}.history.json"
+            history_file = output/'issues'/f"{artifact_slug}.history.json"
             history = load(history_file) or []
             entry = {'fingerprint': previous_item.get('fingerprint'),
                      'recorded_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
@@ -1370,7 +1377,8 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=720,
     max_new_calls = max(0, int(max_issues))
     for issue in ranked:
         ident = issue['issue_id']
-        file = output/'issues'/f'{ident}.json'
+        artifact_slug = _issue_artifact_slug(ident)
+        file = output/'issues'/f'{artifact_slug}.json'
         previous_item = manifest['investigations'].get(ident, {})
         stored_result = load(file)
         source_paths = re.findall(r'(?:harnesses|gca|env|tools)/[A-Za-z0-9_./-]+\.py', issue['source'])
@@ -1383,7 +1391,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=720,
         prior_result = stored_result if prior_matches else None
         if stored_result is not None and not prior_matches:
             old_fingerprint = str(previous_item.get('fingerprint') or digest(stored_result))
-            history_path = output/'issue-history'/f'{ident}-{old_fingerprint[:16]}.json'
+            history_path = output/'issue-history'/f'{artifact_slug}-{old_fingerprint[:16]}.json'
             if not history_path.exists():
                 atomic_json(history_path, stored_result)
             file.unlink(missing_ok=True)
@@ -1392,7 +1400,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=720,
                 'superseded_issue_identity': previous_item.get('issue_identity')}
         if (prior_result and prior_result.get('status') == 'incomplete' and
                 previous_item.get('fingerprint') == issue_key and ident not in rerun):
-            saved_response = load(output/'calls'/ident/'last_response.json')
+            saved_response = load(output/'calls'/artifact_slug/'last_response.json')
             recovered = _validated_saved_completion(saved_response, versions, current_version)
             if recovered is not None:
                 # The prior worker produced a complete structured response, but
@@ -1439,7 +1447,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=720,
             atomic_json(manifest_path, manifest)
             continue
         item = {'status': 'running', 'attempts': previous_item.get('attempts', 0)+1,
-                'output': f'issues/{ident}.json', 'fingerprint': issue_key,
+                'output': f'issues/{_issue_artifact_slug(ident)}.json', 'fingerprint': issue_key,
                 'issue_identity': _issue_identity(issue),
                 'attempt_history': list(previous_item.get('attempt_history') or [])}
         if not item['attempt_history'] and previous_item.get('status') in {
@@ -1569,7 +1577,7 @@ def run(data, root, references, *, model, reasoning, output, timeout_s=720,
                         'acceptance', 'updated_classification', 'uncertainties'):
                 if result.get(key):
                     issue[key] = result[key]
-        history_path = output/'issues'/f"{issue['issue_id']}.history.json"
+        history_path = output/'issues'/f"{_issue_artifact_slug(issue['issue_id'])}.history.json"
         history = load(history_path) or []
         if history:
             issue['investigation_history'] = history

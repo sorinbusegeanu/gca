@@ -102,13 +102,13 @@ def test_tactical_worker_submit_records_separated_full_controls(tmp_path):
     assert captured["text"].splitlines()[0] == "Goal: Reach the exit."
 
 
-def test_tactical_profile_is_sglang_bf16_and_current_profile_is_v10240():
+def test_tactical_profile_is_sglang_bf16_and_current_profile_is_latest_patch():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V10.2.50"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.57"
     profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True
@@ -504,6 +504,16 @@ def test_structured_tactical_behavior_fields_are_bounded_and_validated():
         parse_tactical_response('{"kind":"candidate","id":"1",'
             '"behavior":"approach","target_id":4,"expected_effect":"moves closer"}',
             {"1"}, mode="structured")
+
+
+def test_structured_action_response_infers_behavior_from_action_when_omitted():
+    parsed = parse_tactical_response(
+        '{"kind":"action","action":{"action":"wait"},'
+        '"expected_effect":"player remains stationary"}',
+        set(), mode="structured")
+
+    assert parsed["behavior"] == "wait"
+    assert parsed["expected_effect"] == "player remains stationary"
 
 
 @pytest.mark.parametrize("response", [
