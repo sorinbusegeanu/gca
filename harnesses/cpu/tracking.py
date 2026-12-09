@@ -37,6 +37,10 @@ class VisualEntityDescription:
     template_threshold: float = .82
     evidence: str = ""
     applicable_lifecycle_states: tuple[str, ...] = ()
+    min_width: int = 1
+    max_width: int | None = None
+    min_height: int = 1
+    max_height: int | None = None
 
     @classmethod
     def from_mapping(cls, raw: dict[str, Any], *, observation_id: str,
@@ -44,7 +48,8 @@ class VisualEntityDescription:
         required = {"entity_type", "semantic_role", "source_observation_id",
                     "visual_evidence", "search_region", "recognition_method",
                     "min_area", "max_area", "applicability"}
-        optional = {"color_ranges", "color_space", "shape", "template_region", "template_threshold"}
+        optional = {"color_ranges", "color_space", "shape", "template_region", "template_threshold",
+                    "min_width", "max_width", "min_height", "max_height"}
         if not isinstance(raw, dict) or required - set(raw) or set(raw) - required - optional:
             raise ValueError("visual entity fields do not match the discovery contract")
         entity_type, role = raw["entity_type"], raw["semantic_role"]
@@ -72,6 +77,16 @@ class VisualEntityDescription:
         if (isinstance(min_area, bool) or not isinstance(min_area, int) or min_area < 1 or
                 isinstance(max_area, bool) or not isinstance(max_area, int) or max_area < min_area):
             raise ValueError("component area constraints are invalid")
+        dimensions = {}
+        for axis in ("width", "height"):
+            minimum = raw.get(f"min_{axis}", 1)
+            maximum = raw.get(f"max_{axis}")
+            if (isinstance(minimum, bool) or not isinstance(minimum, int) or minimum < 1 or
+                    (maximum is not None and (isinstance(maximum, bool) or
+                     not isinstance(maximum, int) or maximum < minimum))):
+                raise ValueError(f"component {axis} constraints are invalid")
+            dimensions[f"min_{axis}"] = minimum
+            dimensions[f"max_{axis}"] = maximum
         applicable = raw["applicability"]
         if not isinstance(applicable, dict) or set(applicable) - {"scene_ids", "lifecycle_states"}:
             raise ValueError("applicability may contain scene_ids and lifecycle_states")
@@ -110,7 +125,8 @@ class VisualEntityDescription:
             tuple(applicable.get("scene_ids", ())), observation_id, (x, y, width, height),
             shape, method, max_area, source_screenshot if template_region is not None else None,
             tuple(template_region) if template_region else None,
-            float(threshold), evidence, tuple(states))
+            float(threshold), evidence, tuple(states), dimensions["min_width"],
+            dimensions["max_width"], dimensions["min_height"], dimensions["max_height"])
 
 
 @dataclass(slots=True)
@@ -792,6 +808,10 @@ class ObjectTracker:
             return list(self.tracks.values())
         components = [component for component in progress["components"]
             if (description.max_area is None or component.area <= description.max_area)
+            and description.min_width <= component.bbox[2] - component.bbox[0] <=
+                (description.max_width if description.max_width is not None else math.inf)
+            and description.min_height <= component.bbox[3] - component.bbox[1] <=
+                (description.max_height if description.max_height is not None else math.inf)
             # Edge masks can connect sparse outlines across large parts of a
             # scene. Pixel count alone accepts these as small components even
             # though their boxes plainly exceed the discovered entity scale.

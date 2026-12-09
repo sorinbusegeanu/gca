@@ -377,7 +377,8 @@ class AdaptiveExplorer:
                                  screenshot_path: str | None = None,
                                  visual_frame: Any | None = None,
                                  navigation_direction: str | None = None,
-                                 spatial_control: bool = False) -> None:
+                                 spatial_control: bool = False,
+                                 behavior_plan: list[dict[str, Any]] | None = None) -> None:
         """Refresh bounded action candidates from already recognized entities.
 
         Input positions are source-viewport pixels. Entity descriptions and
@@ -688,6 +689,17 @@ class AdaptiveExplorer:
         self._behavior_candidate_ids = set()
         self._strategic_behavior_candidate_id = None
         self._strategic_behavior_state = None
+        if isinstance(behavior_plan, list) and behavior_plan:
+            from .behaviors import select_behavior_plan_step
+            selected_step = select_behavior_plan_step(
+                behavior_plan, entities=entities,
+                lifecycle_state=supplied_context.get("lifecycle_state"),
+                indicator_states=indicator_states,
+                completed_steps=supplied_context.get("completed_behavior_steps", ()))
+            if selected_step is not None:
+                reusable_behavior = {**selected_step["behavior"],
+                    "_plan_step_id": selected_step["id"],
+                    "_plan_priority": selected_step["priority"]}
         if generate_candidates:
             from .behaviors import reusable_behavior_step
             key_aliases = {"up": ("ArrowUp", "w"), "down": ("ArrowDown", "s"),
@@ -708,7 +720,7 @@ class AdaptiveExplorer:
                     "controls": controls, "parameters": dict(params or {}),
                     "completion_condition": {}, "failure_condition": {},
                     "_target_track_id": target_track, "_source": source}
-                if kind == "maintain_position" and region is None:
+                if kind == "maintain_position" and region is None and not entity_type:
                     return
                 if kind in {"follow_target", "intercept_target", "avoid_threat"} and not entity_type:
                     return
@@ -808,8 +820,11 @@ class AdaptiveExplorer:
                     candidate_rejections.append({"track_id": "strategic_behavior",
                         "reason": "proposal_target_ambiguous_or_unavailable"})
                 if not reusable_behavior.get("target_entity_type") or target_track is not None:
-                    definitions.append(({**reusable_behavior, "_source": "strategic_proposal"},
-                        target_track, -1, 0.0))
+                    is_plan = reusable_behavior.get("_plan_step_id") is not None
+                    definition_priority = float(reusable_behavior.get("_plan_priority", 1.0))
+                    definitions.append(({**reusable_behavior,
+                        "_source": "strategic_plan" if is_plan else "strategic_proposal"},
+                        target_track, -definition_priority if is_plan else -1, 0.0))
 
             for definition, target_track, rank, distance in definitions:
                 kind = str(definition["behavior_type"])
@@ -841,9 +856,10 @@ class AdaptiveExplorer:
                     "_behavior_target_track_id": target_track,
                     "_behavior_objective_id": objective_key,
                     "_behavior_expected_effect": ("complete " + str(definition.get("objective", "objective")))[:160],
-                    "_behavior_source": definition.get("_source", "strategic_proposal")}
+                    "_behavior_source": definition.get("_source", "strategic_proposal"),
+                    "_behavior_plan_step_id": definition.get("_plan_step_id")}
                 self._behavior_candidate_ids.add(behavior_key)
-                if definition.get("_source") == "strategic_proposal":
+                if definition.get("_source") in {"strategic_proposal", "strategic_plan"}:
                     self._strategic_behavior_candidate_id = behavior_key
                     self._strategic_behavior_state = state
                 self._behavior_state = state

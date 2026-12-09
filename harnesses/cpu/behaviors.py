@@ -5,10 +5,7 @@ from dataclasses import dataclass
 import math
 from typing import Sequence
 from PIL import Image
-try:
-    from .perception import color_mask, connected_components, connected_component_mask
-except ImportError:  # standalone file mounted into the isolated controller runtime
-    from gca_controller_perception import color_mask, connected_components, connected_component_mask
+from .perception import color_mask, connected_components, connected_component_mask
 
 
 
@@ -270,8 +267,8 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
         raise ValueError("target_region must be a normalized nonempty rectangle")
     if kind in {"follow_target", "intercept_target", "avoid_threat"} and not entity:
         raise ValueError(f"{kind} requires target_entity_type")
-    if kind == "maintain_position" and region is None:
-        raise ValueError("maintain_position requires target_region")
+    if kind == "maintain_position" and region is None and not entity:
+        raise ValueError("maintain_position requires a target_region or target_entity_type")
     if kind == "avoid_threat" and not region and not entity:
         raise ValueError("avoid_threat requires a threat target")
     controls = value["controls"]
@@ -298,6 +295,8 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
         if name in parameters and (isinstance(parameters[name], bool) or
                 not isinstance(parameters[name], (int, float)) or not math.isfinite(parameters[name])):
             raise ValueError(f"behavior parameter {name} must be finite numeric")
+    if parameters.get("alignment", "both") not in {"both", "x", "y"}:
+        raise ValueError("behavior alignment must be both, x or y")
     if not .05 <= float(parameters.get("duration_s", .2)) <= .2:
         raise ValueError("behavior duration must fit the 200 ms decision cadence")
     if kind == "follow_path":
@@ -348,6 +347,87 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
             "failure_condition": conditions["failure_condition"]}
 
 
+def validate_behavior_plan(value: object, *, allowed_keys=(), allow_mouse=True,
+                           max_steps: int = 6) -> list[dict]:
+    """Validate a bounded declarative composition of existing behavior primitives."""
+    if not isinstance(value, dict) or set(value) != {"steps"}:
+        raise ValueError("behavior_plan must contain only steps")
+    steps = value["steps"]
+    if not isinstance(steps, list) or not 1 <= len(steps) <= max_steps:
+        raise ValueError(f"behavior_plan must contain 1..{max_steps} steps")
+    normalized, seen = [], set()
+    for index, row in enumerate(steps):
+        if not isinstance(row, dict) or set(row) != {"id", "priority", "condition", "behavior"}:
+            raise ValueError(f"behavior_plan step {index} has invalid fields")
+        step_id, priority = row["id"], row["priority"]
+        if not isinstance(step_id, str) or not step_id or len(step_id) > 64 or step_id in seen:
+            raise ValueError("behavior_plan step IDs must be unique nonempty strings")
+        if (isinstance(priority, bool) or not isinstance(priority, (int, float)) or
+                not math.isfinite(priority) or not -100 <= priority <= 100):
+            raise ValueError("behavior_plan priority must be finite and between -100 and 100")
+        condition = row["condition"]
+        if not isinstance(condition, dict) or not condition:
+            raise ValueError("behavior_plan conditions must be nonempty predicates")
+        kind = condition.get("kind")
+        allowed_condition_fields = {
+            "always": {"kind"},
+            "entity_present": {"kind", "entity_type"},
+            "entity_absent": {"kind", "entity_type"},
+            "lifecycle": {"kind", "state"},
+            "indicator": {"kind", "indicator_id", "operator", "value"},
+        }
+        if kind not in allowed_condition_fields or set(condition) != allowed_condition_fields[kind]:
+            raise ValueError(f"behavior_plan step {step_id} has an unsupported condition")
+        if kind in {"entity_present", "entity_absent"} and (
+                not isinstance(condition.get("entity_type"), str) or not condition["entity_type"]):
+            raise ValueError("entity conditions require entity_type")
+        if kind == "lifecycle" and (not isinstance(condition.get("state"), str) or not condition["state"]):
+            raise ValueError("lifecycle condition requires state")
+        if kind == "indicator":
+            if (not isinstance(condition.get("indicator_id"), str) or not condition["indicator_id"] or
+                    condition.get("operator") not in {"eq", "gte", "lte"} or
+                    isinstance(condition.get("value"), bool) or
+                    not isinstance(condition.get("value"), (str, int, float))):
+                raise ValueError("indicator conditions require indicator_id, operator and scalar value")
+        behavior = validate_reusable_behavior(row["behavior"],
+            allowed_keys=allowed_keys, allow_mouse=allow_mouse)
+        seen.add(step_id)
+        normalized.append({"id": step_id, "priority": float(priority),
+            "condition": dict(condition), "behavior": behavior, "sequence": index})
+    return normalized
+
+
+def select_behavior_plan_step(plan: list[dict], *, entities: list[dict],
+                              lifecycle_state: str | None = None,
+                              indicator_states: dict | None = None,
+                              completed_steps=()) -> dict | None:
+    """Choose the highest-priority satisfied step, preserving declared sequence order on ties."""
+    completed = set(completed_steps)
+    indicators = indicator_states or {}
+    def matches(condition: dict) -> bool:
+        kind = condition["kind"]
+        if kind == "always":
+            return True
+        if kind in {"entity_present", "entity_absent"}:
+            present = any(row.get("entity_type") == condition["entity_type"] and
+                row.get("confidence", 0) >= .45 and row.get("missed_observations", 0) == 0
+                for row in entities)
+            return present if kind == "entity_present" else not present
+        if kind == "lifecycle":
+            return lifecycle_state == condition["state"]
+        current = indicators.get(condition["indicator_id"])
+        if current is None:
+            return False
+        operator, expected = condition["operator"], condition["value"]
+        try:
+            actual, expected = float(current), float(expected)
+        except (TypeError, ValueError):
+            return operator == "eq" and current == expected
+        return actual == expected if operator == "eq" else actual >= expected if operator == "gte" else actual <= expected
+    eligible = [step for step in plan if step["id"] not in completed and matches(step["condition"])]
+    return max(eligible, key=lambda step: (step["priority"], -step["sequence"]), default=None)
+
+
 def reusable_behavior_step(definition: dict, *, entities: list[dict], player=None,
                            player_velocity=(0.0, 0.0),
                            controls: dict[str, str], allowed_keys=(), allow_mouse=True,
@@ -392,12 +472,36 @@ def reusable_behavior_step(definition: dict, *, entities: list[dict], player=Non
                              discrete_keys=discrete_keys)
     if kind == "maintain_position":
         region = definition.get("target_region")
-        if player is None or region is None:
+        target_entity = target if entity_type else None
+        if player is None or (region is None and target_entity is None):
             return None
-        desired = ((region[0] + region[2] / 2) * viewport[0],
-                   (region[1] + region[3] / 2) * viewport[1])
+        if target_entity is not None:
+            box = target_entity.get("bbox")
+            if not isinstance(box, (list, tuple)) or len(box) != 4:
+                return None
+            alignment = params.get("alignment", "both")
+            if alignment == "x":
+                desired = (float(target_entity["centroid"][0]), float(player[1]))
+                tolerance = max(float(params.get("tolerance_px", 12)),
+                    (float(box[2]) - float(box[0])) / 2)
+            elif alignment == "y":
+                desired = (float(player[0]), float(target_entity["centroid"][1]))
+                tolerance = max(float(params.get("tolerance_px", 12)),
+                    (float(box[3]) - float(box[1])) / 2)
+            else:
+                desired = tuple(map(float, target_entity["centroid"]))
+                tolerance = float(params.get("tolerance_px", 12))
+        else:
+            desired = ((region[0] + region[2] / 2) * viewport[0],
+                       (region[1] + region[3] / 2) * viewport[1])
+            alignment = params.get("alignment", "both")
+            if alignment == "x":
+                desired = (desired[0], float(player[1]))
+            elif alignment == "y":
+                desired = (float(player[0]), desired[1])
+            tolerance = float(params.get("tolerance_px", 12))
         return maintain_position(player, desired, controls=controls,
-            tolerance_px=float(params.get("tolerance_px", 12)),
+            tolerance_px=tolerance,
             duration=float(params.get("duration_s", .2)),
             discrete_keys=discrete_keys)
     if kind == "repeat_interaction":

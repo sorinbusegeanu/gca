@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.57"
+DEFAULT_CURRENT_VERSION = "V10.2.58"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -889,6 +889,13 @@ _VERSION_EXECUTION_PROFILES["V10.2.56"] = {
 _VERSION_EXECUTION_PROFILES["V10.2.57"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.56"],
     "profile_description": "V10.2.57 preserves the V10.2.56 gameplay configuration and reports measured player-position coverage across spatial observations and active-gameplay observations, so a single recent position cannot imply sustained localization",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.58"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.57"],
+    "capabilities": {key: value for key, value in
+        _VERSION_EXECUTION_PROFILES["V10.2.57"]["capabilities"].items()
+        if key not in {"controller_replay_validation", "controller_effectiveness_monitoring"}},
+    "profile_description": "V10.2.58 removes executable Python controller generation and Docker execution; strategic behavior plans use validated native reusable behaviors",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

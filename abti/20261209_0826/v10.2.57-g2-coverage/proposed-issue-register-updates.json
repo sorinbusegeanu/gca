@@ -1,0 +1,61 @@
+{
+  "benchmark": "20261209_0826",
+  "issues": [
+    {
+      "issue_id": "V10-SPATIAL-LOCALIZATION",
+      "title": "Player localization is unavailable in most spatial observations",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "Spatial diagnostics report player identity confidence 0.0 and position null at observation gga-1:blarglike:1192 (event b1b05d91414440ab800b534442bb595f); position was available in only 50/296 spatial observations. The player remains visually apparent in the supplied frames. The run scored raw 4 / normalized 0.003330, but this single episode does not establish localization as its cause.",
+      "source": "episodes/gga-1:blarglike/trace.jsonl: event b1b05d91414440ab800b534442bb595f; supplied spatial diagnostics; source function/line reference was not provided",
+      "root_cause": "The evidence confirms sparse player localization but does not establish why the visible player was not localized consistently.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Why does the enabled spatial model fail to retain a current player position across most observations despite visible player evidence?",
+      "functions": [
+        "F2",
+        "F3"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Spatial diagnostics report player identity confidence 0.0 and position null at observation gga-1:blarglike:1192 (event b1b05d91414440ab800b534442bb595f); position was available in only 50/296 spatial observations. The player remains visually apparent in the supplied frames. The run scored raw 4 / normalized 0.003330, but this single episode does not establish localization as its cause.",
+      "classification_source": "episodes/gga-1:blarglike/trace.jsonl: event b1b05d91414440ab800b534442bb595f; supplied spatial diagnostics; source function/line reference was not provided",
+      "classification_root_cause": "The evidence confirms sparse player localization but does not establish why the visible player was not localized consistently.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendation outcome and gameplay influence remain unestablished",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Tactical checks report 295/295 successful requests, but only one recommendation selected, one dispatched, and zero attributed outcomes; T-05 marks tactical operation false. The supplied action windows do not identify a tactical recommendation as the selected action, so their screenshots cannot establish tactical decision quality or explain its low influence.",
+      "source": "Supplied benchmark checks T-04 and T-05; supplied component decision windows. No recommendation event ID or source function/line reference was provided.",
+      "root_cause": "The evidence does not show whether recommendations were unavailable, rejected at arbitration, or selected without attributable outcomes.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For fresh tactical recommendations, what were the recommendation, CPU alternative, arbitration result, physical dispatch, and subsequent visual outcome?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Tactical checks report 295/295 successful requests, but only one recommendation selected, one dispatched, and zero attributed outcomes; T-05 marks tactical operation false. The supplied action windows do not identify a tactical recommendation as the selected action, so their screenshots cannot establish tactical decision quality or explain its low influence.",
+      "classification_source": "Supplied benchmark checks T-04 and T-05; supplied component decision windows. No recommendation event ID or source function/line reference was provided.",
+      "classification_root_cause": "The evidence does not show whether recommendations were unavailable, rejected at arbitration, or selected without attributable outcomes.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

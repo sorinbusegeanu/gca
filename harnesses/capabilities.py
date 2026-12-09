@@ -23,8 +23,6 @@ class CapabilityConfig:
     robust_spatial_correlation: bool = False
     visual_navigation_reconstruction: bool = False
     spatial_control_primitives: bool = False
-    controller_replay_validation: bool = False
-    controller_effectiveness_monitoring: bool = False
 
     def __post_init__(self):
         if any(not isinstance(getattr(self, name), bool) for name in self.__dataclass_fields__):
@@ -35,11 +33,15 @@ class CapabilityConfig:
             return cls()
         if isinstance(value, cls):
             return value
-        if not isinstance(value, dict) or set(value) - set(cls.__dataclass_fields__):
+        if not isinstance(value, dict) or set(value) - set(cls.__dataclass_fields__) - {
+                # Historical profiles retain their original serialized identity,
+                # but these removed capabilities are ignored at runtime.
+                "controller_replay_validation", "controller_effectiveness_monitoring"}:
             raise ValueError("capabilities must contain only known boolean switches")
         if any(not isinstance(item, bool) for item in value.values()):
             raise ValueError("capability switches must be booleans")
-        config = cls(**value)
+        config = cls(**{key: item for key, item in value.items()
+                        if key in cls.__dataclass_fields__})
         return config
 
 

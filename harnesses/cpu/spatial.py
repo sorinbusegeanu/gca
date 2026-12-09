@@ -38,6 +38,56 @@ class CameraEstimate:
 
 
 @dataclass(frozen=True, slots=True)
+class SpatialRelation:
+    """Source-grounded pairwise geometry for two current visual tracks."""
+    source_track_id: str | None
+    target_track_id: str | None
+    delta: tuple[float, float]
+    distance_px: float
+    direction: str
+    relative_velocity: tuple[float, float]
+    horizontal_aligned: bool
+    vertical_aligned: bool
+    confidence: float
+    source_observation_id: str | None
+
+
+def spatial_relation(source: Mapping[str, Any], target: Mapping[str, Any], *,
+                     horizontal_tolerance_px: float = 8.0,
+                     vertical_tolerance_px: float = 8.0) -> SpatialRelation:
+    """Compare tracked entities without relying on game-specific coordinates."""
+    source_position = source.get("position", source.get("viewport_position", source.get("centroid")))
+    target_position = target.get("position", target.get("viewport_position", target.get("centroid")))
+    if (not isinstance(source_position, (list, tuple)) or len(source_position) != 2 or
+            not isinstance(target_position, (list, tuple)) or len(target_position) != 2):
+        raise ValueError("spatial relation requires two finite 2D positions")
+    sx, sy = map(float, source_position)
+    tx, ty = map(float, target_position)
+    if not all(math.isfinite(value) for value in (sx, sy, tx, ty,
+            horizontal_tolerance_px, vertical_tolerance_px)):
+        raise ValueError("spatial relation coordinates and tolerances must be finite")
+    dx, dy = tx - sx, ty - sy
+    horizontal = "left" if dx < -horizontal_tolerance_px else "right" if dx > horizontal_tolerance_px else "aligned-x"
+    vertical = "up" if dy < -vertical_tolerance_px else "down" if dy > vertical_tolerance_px else "aligned-y"
+    direction = vertical if horizontal == "aligned-x" else horizontal if vertical == "aligned-y" else f"{vertical}-{horizontal}"
+    sv = source.get("velocity", (0.0, 0.0))
+    tv = target.get("velocity", (0.0, 0.0))
+    if not isinstance(sv, (list, tuple)) or len(sv) != 2 or not isinstance(tv, (list, tuple)) or len(tv) != 2:
+        raise ValueError("spatial relation velocities must be 2D vectors")
+    relative_velocity = (float(tv[0]) - float(sv[0]), float(tv[1]) - float(sv[1]))
+    if not all(math.isfinite(value) for value in relative_velocity):
+        raise ValueError("spatial relation velocities must be finite")
+    confidence = min(float(source.get("confidence", 1.0)), float(target.get("confidence", 1.0)))
+    if not math.isfinite(confidence):
+        raise ValueError("spatial relation confidence must be finite")
+    return SpatialRelation(source.get("track_id"), target.get("track_id"),
+        (dx, dy), math.hypot(dx, dy), direction, relative_velocity,
+        abs(dx) <= horizontal_tolerance_px, abs(dy) <= vertical_tolerance_px,
+        max(0.0, min(1.0, confidence)),
+        str(source.get("source_observation_id") or target.get("source_observation_id") or "") or None)
+
+
+@dataclass(frozen=True, slots=True)
 class MotionParameters:
     """Bounded, observation-derived motion parameters for short simulations."""
     max_speed_px_s: float = 160.0
