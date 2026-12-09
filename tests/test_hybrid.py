@@ -1059,6 +1059,23 @@ def test_initial_objective_understanding_precedes_nonblocking_lifecycle_reasonin
     assert harness._last_capability_route_reason.startswith("initialize_objective_from_public_instructions")
 
 
+def test_active_lifecycle_transition_schedules_nonblocking_objective_refresh():
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching", objective_reward_mode="disabled")
+    harness.lifecycle_enabled = False
+    harness.lifecycle_manager.state = "active"
+    harness._objective_init_attempts = 0
+    harness._objective_refresh_pending = True
+    harness._strategic_requests_since_coaching = 0
+    harness.strategic_state["objective_model"] = {"current_id": "collect"}
+    observation = HarnessObservation(5, 5.0, remaining_s=50,
+        episode_id="ep", observation_id="active-refresh")
+
+    selected = harness._select_v81c_request_type(observation)
+
+    assert selected == "objective_understanding"
+
+
 def test_spatial_semantic_player_claims_are_bound_to_fresh_validated_templates():
     now = 500.0
     harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
@@ -2458,6 +2475,13 @@ def test_cpu_decision_does_not_wait_for_background_inference() -> None:
         controller.vlm = waiting
         context = HarnessContext("game", game, None, ActionContract(), seed=67)
         await controller.activate(context)
+        controller.explorer.candidates.append({
+            "_candidate_key": "behavior:follow_target:resource:goal:resource-1",
+            "_behavior_type": "follow_target", "_behavior_objective": "reach the resource",
+            "_behavior_objective_id": "goal", "_behavior_target_track_id": "resource-1",
+            "_behavior_expected_effect": "player moves closer to resource",
+            "action": "press_key", "key": "Space"})
+        controller._update_visual_entity_candidates = lambda *args, **kwargs: None
         trace_events = []
         controller.trace_writer = SimpleNamespace(emit=lambda event_type, payload, **kwargs:
             trace_events.append((event_type, payload, kwargs)))
@@ -2480,6 +2504,20 @@ def test_cpu_decision_does_not_wait_for_background_inference() -> None:
             assert selection["candidate_scores"]
             assert all("action" in row and "score" in row and "expected_effect" in row
                        for row in selection["candidate_scores"])
+            pool = next(payload for kind, payload, _ in trace_events
+                if kind == "cpu.dynamic_candidate_pool")
+            assert pool["candidate_count"] > 0
+            assert pool["source_observation_id"] == "episode:0"
+            assert any(row["candidate_id"] == next(score["candidate_id"]
+                for score in selection["candidate_scores"]
+                if score.get("behavior_metadata", {}).get("behavior_type") == "follow_target")
+                for row in pool["behavior_candidates"])
+            behavior_score = next(row for row in selection["candidate_scores"]
+                if row.get("behavior_metadata", {}).get("behavior_type") == "follow_target")
+            assert behavior_score["eligible"] is True
+            assert behavior_score["applicable"] is True
+            assert behavior_score["applicability"] == "generated_from_current_observation"
+            assert isinstance(behavior_score["score_components"], dict)
             assert selection["candidate_id"] == proposal.candidate_id
             assert controller.last_trace["entity_tracking"]["track_count"] == 0
             assert controller._task is not None and not controller._task.done()

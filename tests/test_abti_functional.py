@@ -720,3 +720,358 @@ def test_reusable_behavior_pipeline_correlates_candidate_selection_dispatch_and_
     assert group["dispatched_candidate_count"] == 1
     assert group["progress_or_completion_count"] == 1
     assert group["source_counts"] == {"cpu_opportunity": 1}
+
+
+def test_behavior_alternatives_not_selected_are_not_reported_as_a_pipeline_failure():
+    candidate_a = "action:semantic:behavior:follow_target:coin:goal:coin-a"
+    candidate_b = "action:semantic:behavior:follow_target:coin:goal:coin-b"
+    rows = [
+        event(1, "behavior.lifecycle", {"state": "candidate_available",
+            "candidate_id": candidate_a, "behavior_type": "follow_target"},
+            observation_id="o1", candidate_id=candidate_a),
+        event(2, "behavior.lifecycle", {"state": "candidate_available",
+            "candidate_id": candidate_b, "behavior_type": "follow_target"},
+            observation_id="o1", candidate_id=candidate_b),
+        event(3, "behavior.lifecycle", {"state": "selected",
+            "candidate_id": candidate_a, "behavior_type": "follow_target", "trial_id": "t1"},
+            observation_id="o1", candidate_id=candidate_a, trial_id="t1"),
+    ]
+
+    result = analysis._functional_diagnostics({"blarglike": rows},
+        component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={})
+
+    findings = result["per_game"]["blarglike"]["findings"]
+    assert not any(row["finding_id"].endswith("reusable_behavior_not_selected")
+        for row in findings)
+
+
+def test_reusable_behavior_uses_cpu_selection_and_keeps_arbitration_and_dispatch_separate():
+    follow = "behavior-follow-1"
+    intercept = "behavior-intercept-1"
+    behavior_scores = [
+        {"candidate_id": follow, "score": .65, "score_components": {"base": .65},
+         "eligible": True, "selected": True, "behavior_metadata": {
+             "behavior_type": "follow_target", "target_id": "flower-1",
+             "behavior_objective": "collect flowers", "expected_effect": "approach flower"}},
+        {"candidate_id": intercept, "score": .615, "score_components": {"base": .65,
+         "switching_cost": -.035}, "eligible": True, "selected": False,
+         "behavior_metadata": {"behavior_type": "intercept_target", "target_id": "flower-2"}},
+    ]
+    rows = [
+        event(1, "cpu.dynamic_candidate_evaluation", {"candidate_count": 0,
+            "candidates": []}, observation_id="o1"),
+        event(2, "cpu.dynamic_candidate_pool", {"candidate_count": 0, "added": [
+            {"candidate_id": follow, "candidate_key": "behavior:follow_target:flower-1",
+             "behavior_type": "follow_target", "track_id": "flower-1"},
+            {"candidate_id": intercept, "candidate_key": "behavior:intercept_target:flower-2",
+             "behavior_type": "intercept_target", "track_id": "flower-2"}]}, observation_id="o1"),
+        event(3, "cpu.action_selection", {"candidate_id": follow, "trial_id": "t1",
+            "selected_action": {"action": "press_key", "key": "ArrowRight"},
+            "behavior_type": "follow_target", "behavior_objective": "collect flowers",
+            "target_id": "flower-1", "candidate_scores": behavior_scores},
+            observation_id="o1", candidate_id=follow, trial_id="t1"),
+        event(4, "agent.decision", {"selected_execution_mode": "lifecycle",
+            "candidate_id": None, "action": {"action": "wait"},
+            "hybrid": {"execution_lifecycle_owner": "lifecycle", "cpu_candidate_id": follow,
+                       "selected_candidate_id": None, "lifecycle": {"state": "recovery"}}},
+            observation_id="o1"),
+        event(5, "input.dispatched", {"candidate_id": "primitive", "trial_id": "t2",
+            "execution_id": "x2", "event": "keydown"},
+            observation_id="o1", candidate_id="primitive", trial_id="t2", execution_id="x2"),
+    ]
+
+    report = analysis._functional_diagnostics({"ep-1": rows},
+        component_trace_windows=[], objective_reward_pipeline={}, lifecycle_confirmation_gates={})
+    group = report["per_game"]["blarglike"]["groups"]["G3"]["reusable_behavior_pipeline"]
+
+    assert group["candidate_count"] == 2
+    assert group["reported_dynamic_candidate_counts"] == [0, 0]
+    assert group["cpu_selected_count"] == 1
+    assert group["final_arbitrated_count"] == 0
+    assert group["dispatched_candidate_count"] == 0
+    follow_record = next(row for row in group["candidate_records"] if row["candidate_id"] == follow)
+    assert follow_record["behavior_type"] == "follow_target"
+    assert follow_record["target_id"] == "flower-1"
+    assert follow_record["objective"] == "collect flowers"
+    assert follow_record["score_components"] == {"base": .65}
+    assert follow_record["score_details"]["eligible"] is True
+    assert follow_record["cpu_selected"] is True
+    assert follow_record["cpu_selection_outcome"] == "selected"
+    assert follow_record["final_arbitration_reason"] == "lifecycle_recovery_owned"
+    assert follow_record["final_arbitration_outcome"] == "rejected_by_arbitration"
+    assert follow_record["dispatched"] is False
+    assert group["candidate_pool_reconciliations"][0]["count_discrepancy"] is True
+    intercept_record = next(row for row in group["candidate_records"] if row["candidate_id"] == intercept)
+    assert intercept_record["cpu_selection_outcome"] == "rejected_by_cpu_ranking"
+    assert intercept_record["cpu_rejection_reason"] == "lower_score_by:0.035000_than:behavior-follow-1"
+    assert intercept_record["score_components"]["switching_cost"] == -.035
+    assert intercept_record["final_arbitration_outcome"] == "rejected_by_arbitration"
+    assert intercept_record["dispatch_outcome"] == "not_dispatched_after_arbitration"
+    assert any(row["finding_id"].endswith("reusable_behavior_not_selected")
+        for row in report["per_game"]["blarglike"]["findings"]) is False
+
+
+def test_investigation_claim_is_reconciled_with_cpu_selection_evidence():
+    report = analysis._functional_diagnostics({"ep-1": [
+        event(1, "cpu.action_selection", {"candidate_id": "behavior-follow",
+            "behavior_type": "follow_target", "candidate_scores": [{
+                "candidate_id": "behavior-follow", "eligible": True,
+                "behavior_metadata": {"behavior_type": "follow_target"}}]},
+            observation_id="o1", candidate_id="behavior-follow")
+    ]}, component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={})
+    investigation = {"issues": [{"issue_id": "G3-OLD",
+        "title": "Reusable behavior not selected", "affected_games": "blarglike"}]}
+
+    reconciled = analysis._reconcile_functional_investigations(investigation, report)
+
+    assert reconciled["issues"][0]["reconciliation_status"] == "withdrawn_contradicted"
+    assert reconciled["reconciliations"][0]["evidence_references"]
+
+
+def test_prior_staged_behavior_finding_is_withdrawn_when_later_trace_shows_selection():
+    report = analysis._functional_diagnostics({"ep-1": [
+        event(1, "cpu.action_selection", {"candidate_id": "behavior-follow",
+            "behavior_type": "follow_target", "candidate_scores": [{
+                "candidate_id": "behavior-follow", "eligible": True,
+                "behavior_metadata": {"behavior_type": "follow_target"}}]},
+            observation_id="o1", candidate_id="behavior-follow")
+    ]}, component_trace_windows=[], objective_reward_pipeline={},
+        lifecycle_confirmation_gates={})
+    prior = [{"issue_id": "Unresolved", "title": "Reusable behavior not selected",
+        "prior_investigation": {"status": "complete",
+            "root_cause": "The summary omitted the CPU selection event."}}]
+
+    reconciled = analysis._reconcile_functional_investigations({"issues": []}, report, prior)
+
+    row = reconciled["reconciliations"][0]
+    assert row["issue_id"] == "Unresolved"
+    assert row["prior_investigation_status"] == "complete"
+    assert "summary" in row["prior_root_cause"]
+    assert row["evidence_references"]
+
+
+def test_reusable_behavior_summary_trace_and_improvements_share_stage_counts():
+    pipeline = {"candidate_count": 3, "cpu_selected_count": 1,
+        "final_arbitrated_count": 1, "dispatched_candidate_count": 1,
+        "progress_or_completion_count": 0, "candidate_pool_reconciliations": []}
+    coverage = {"visual_judgments_returned": 2, "candidate_observations": 3,
+        "windows_with_pre_and_post_screenshots": 1, "unavailable_reasons": {"post_frame_missing": 1}}
+    functional = {"per_game": {"blarglike": {"groups": {
+        "G3": {"reusable_behavior_pipeline": pipeline,
+            "visual_assessment_coverage": coverage}}}}}
+    rendered = analysis._reusable_behavior_report(functional)
+
+    assert "| blarglike | 3 | 1 | 1 | 1 | 0 | 2 / 3 | 1 | 0 |" in rendered
+    assert "post_frame_missing=1" in rendered
+
+
+def test_issue_findings_are_linked_by_shared_trace_evidence_not_only_game_and_group():
+    failure_ref, lifecycle_ref = "a" * 32, "b" * 32
+    findings = [{"finding_id": "blarglike:behavior_dispatch_failure",
+        "evidence_references": [failure_ref], "group_id": "G4",
+        "expected_normalized_score_impact": "high_potential", "root_cause_key": "cause-a"}]
+    behavior_issue = {"issue_id": "issue-behavior", "evidence": f"Failure event {failure_ref}",
+        "functions": ["F7"], "affected_games": "blarglike"}
+    lifecycle_issue = {"issue_id": "issue-lifecycle", "evidence": f"Lifecycle event {lifecycle_ref}",
+        "functions": ["F7"], "affected_games": "blarglike"}
+
+    assert analysis._findings_linked_to_issue(behavior_issue, findings) == findings
+    assert analysis._findings_linked_to_issue(lifecycle_issue, findings) == []
+    rows = analysis._prioritized_issue_rows([behavior_issue, lifecycle_issue],
+        {"blarglike": {"findings": findings}})
+    assert rows[0]["related_finding_ids"] == ["blarglike:behavior_dispatch_failure"]
+    assert rows[1]["related_finding_ids"] == []
+    assert rows[1]["root_cause_key"] is None
+
+
+def test_reusable_behavior_selection_counts_decisions_not_only_distinct_candidate_ids():
+    candidate = "behavior:follow:stable"
+    rows = []
+    for sequence, observation in ((1, "o1"), (2, "o2")):
+        rows.append(event(sequence, "cpu.action_selection", {
+            "candidate_id": candidate, "behavior_type": "follow_target",
+            "candidate_scores": [{"candidate_id": candidate, "eligible": True,
+                "behavior_metadata": {"behavior_type": "follow_target"}}]},
+            observation_id=observation, candidate_id=candidate))
+    result = analysis._functional_diagnostics({"ep-1": rows}, component_trace_windows=[],
+        objective_reward_pipeline={}, lifecycle_confirmation_gates={})
+    pipeline = result["per_game"]["blarglike"]["groups"]["G3"]["reusable_behavior_pipeline"]
+
+    assert pipeline["cpu_selected_count"] == 2
+    assert pipeline["distinct_selected_candidate_count"] == 1
+
+
+def test_behavior_candidate_pool_evidence_uses_runtime_target_and_applicability_fields():
+    candidate = "action:semantic:behavior:follow_target:flower:goal:flower-7"
+    rows = [
+        event(1, "cpu.dynamic_candidate_pool", {"candidate_count": 1,
+            "behavior_candidates": [{"candidate_id": candidate,
+                "behavior_type": "follow_target", "target_track_id": "flower-7",
+                "current_objective": "collect the flower", "current_objective_id": "collect",
+                "eligibility": "candidate_pool_member",
+                "applicability": "generated_from_current_observation", "action": {"action": "press_key"}}]},
+            observation_id="o1", candidate_id=candidate),
+        event(2, "cpu.action_selection", {"candidate_id": candidate, "candidate_scores": [{
+            "candidate_id": candidate, "score": .65, "eligible": True, "applicable": True,
+            "score_components": {"objective": .3}, "behavior_metadata": {
+                "behavior_type": "follow_target", "target_id": "flower-7"}}]},
+            observation_id="o1", candidate_id=candidate),
+    ]
+
+    result = analysis._functional_diagnostics({"ep-1": rows}, component_trace_windows=[],
+        objective_reward_pipeline={}, lifecycle_confirmation_gates={})
+    pipeline = result["per_game"]["blarglike"]["groups"]["G3"]["reusable_behavior_pipeline"]
+    record = pipeline["candidate_records"][0]
+
+    assert pipeline["candidate_count"] == 1
+    assert record["target_id"] == "flower-7"
+    assert record["current_objective"] == "collect the flower"
+    assert record["eligibility"] == "candidate_pool_member"
+    assert record["applicability"] == "generated_from_current_observation"
+    assert record["eligible"] is True and record["applicable"] is True
+    assert record["score"] == .65
+    assert record["score_components"] == {"objective": .3}
+
+
+def test_runtime_failure_between_cpu_selection_and_decision_is_reported_as_pre_dispatch_failure():
+    candidate = "action:semantic:behavior:follow_target:flower-1"
+    rows = [
+        event(1, "cpu.action_selection", {"candidate_id": candidate, "trial_id": "trial-1",
+            "behavior_type": "follow_target", "candidate_scores": [{
+                "candidate_id": candidate, "score": .7, "eligible": True,
+                "behavior_metadata": {"behavior_type": "follow_target"}}]},
+            observation_id="o1", candidate_id=candidate, trial_id="trial-1"),
+        event(4, "runtime.failure", {"stage": "gca_decision", "error_type": "AttributeError",
+            "error": "ControllerProposal has no attribute reason", "fallback": "skip"}),
+        event(8, "agent.decision", {"observation_id": "o2", "candidate_id": "primitive"},
+            observation_id="o2", candidate_id="primitive"),
+    ]
+
+    result = analysis._functional_diagnostics({"ep-1": rows}, component_trace_windows=[],
+        objective_reward_pipeline={}, lifecycle_confirmation_gates={})
+    pipeline = result["per_game"]["blarglike"]["groups"]["G3"]["reusable_behavior_pipeline"]
+    selected = next(row for row in pipeline["candidate_records"] if row["candidate_id"] == candidate)
+
+    assert selected["cpu_selection_outcome"] == "selected"
+    assert selected["final_arbitration_outcome"] == "decision_failed_before_final_arbitration"
+    assert "AttributeError" in selected["final_arbitration_reason"]
+    assert selected["final_arbitration_correlation"] == "temporal_only_no_explicit_candidate_link"
+    assert selected["dispatch_outcome"] == "not_dispatched_after_decision_failure"
+    assert selected["final_arbitration_event_ids"] == ["event-4"]
+    finding = next(row for row in result["prioritized_findings"]
+        if row["finding_id"].endswith("reusable_behavior_decision_failed_before_arbitration"))
+    assert "ControllerProposal" in finding["recommended_action"]
+    assert "another owner or candidate" not in finding["recommended_action"]
+
+
+def test_behavior_visual_windows_use_retained_frame_files_and_report_missing_pair_reasons(tmp_path):
+    episode_id = "ep-1"
+    episode = tmp_path / "episodes" / episode_id
+    screenshots = episode / "screenshots"
+    screenshots.mkdir(parents=True)
+    (screenshots / "frame-000000010.jpg").write_bytes(b"pre")
+    (screenshots / "frame-000000014.jpg").write_bytes(b"post")
+    selected = event(2, "cpu.action_selection", {"candidate_id": "b1", "trial_id": "t1",
+        "selected_action": {"action": "press_key", "key": "ArrowRight"},
+        "behavior_type": "follow_target", "target_id": "flower-1",
+        "candidate_scores": [{"candidate_id": "b1", "eligible": True,
+            "behavior_metadata": {"behavior_type": "follow_target"}}]},
+        observation_id="gga-1:game:10", candidate_id="b1", trial_id="t1")
+    events = [
+        event(1, "observation.available", {"observation_id": "gga-1:game:10", "frame_id": 10}, observation_id="gga-1:game:10"),
+        selected,
+        event(3, "input.dispatched", {"execution_id": "x1", "candidate_id": "b1",
+            "candidate_trial_id": "t1", "pre_action_observation_id": "gga-1:game:10",
+            "action": {"action": "press_key", "key": "ArrowRight"}},
+            observation_id="gga-1:game:10", candidate_id="b1", trial_id="t1", execution_id="x1"),
+        event(4, "action.execution_feedback", {"execution_id": "x1", "candidate_id": "b1",
+            "candidate_trial_id": "t1", "pre_action_observation_id": "gga-1:game:10",
+            "actual_input": True, "state": "completed"}, execution_id="x1", candidate_id="b1", trial_id="t1"),
+        event(5, "observation.available", {"observation_id": "gga-1:game:14", "frame_id": 14,
+            "paired_execution_id": "x1"}, observation_id="gga-1:game:14"),
+    ]
+    windows = analysis._component_trace_windows({episode_id: events},
+        {"episodes": [{"episode_id": episode_id}], "per_game": {"game": {"episodes": [episode_id], "components": {
+            "cpu": {"decision_records": []}}}}}, root=tmp_path)
+
+    assert len(windows) == 1
+    pair = windows[0]["action_screenshot_pair"]
+    assert pair["pre_action"]["path"].endswith("frame-000000010.jpg")
+    assert pair["post_action"]["path"].endswith("frame-000000014.jpg")
+    assert pair["execution_ids"] == ["x1"]
+
+
+def test_visual_assessment_budget_prioritizes_reusable_behavior_transitions():
+    episode = "ep-1"
+    bad_decisions = [{"classification": "erroneous", "decision_event": {"event_id": f"bad-{i}",
+        "sequence": i}, "observation_id": f"bad-obs-{i}"} for i in range(30)]
+    behavior_event = event(100, "cpu.action_selection", {"candidate_id": "b-follow",
+        "behavior_type": "follow_target", "trial_id": "t1", "candidate_scores": [{
+            "candidate_id": "b-follow", "behavior_metadata": {"behavior_type": "follow_target"}}]},
+        observation_id="behavior-obs", candidate_id="b-follow", trial_id="t1")
+    windows = analysis._component_trace_windows({episode: [behavior_event]},
+        {"episodes": [{"episode_id": episode}], "per_game": {"blarglike": {
+            "episodes": [episode], "components": {"cpu": {"decision_records": bad_decisions}}}}},
+        max_windows_per_game=1)
+
+    assert len(windows) == 1
+    assert windows[0]["behavior_type"] == "follow_target"
+    assert windows[0]["observation_id"] == "behavior-obs"
+
+
+def test_visual_assessment_includes_significant_primitive_behavior_transitions():
+    episode = "ep-1"
+    events = [event(1, "cpu.action_selection", {"candidate_id": "primitive-1",
+        "behavior": "move toward visible exit", "selected_action": {"key": "ArrowRight"},
+        "candidate_scores": []}, observation_id="obs-1", candidate_id="primitive-1")]
+    windows = analysis._component_trace_windows({episode: events}, {
+        "episodes": [{"episode_id": episode}], "per_game": {"blarglike": {
+            "episodes": [episode], "components": {"cpu": {"decision_records": []}}}}},
+        max_windows_per_game=1)
+
+    assert windows[0]["behavior"] == "move toward visible exit"
+    assert windows[0]["observation_id"] == "obs-1"
+
+
+def test_visual_assessment_does_not_publish_missing_direct_screenshot_paths(tmp_path):
+    episode_id = "ep-1"
+    event_row = event(1, "cpu.action_selection", {"candidate_id": "b1",
+        "behavior_type": "follow_target", "screenshot_ref": "screenshots/missing.jpg",
+        "candidate_scores": [{"candidate_id": "b1",
+            "behavior_metadata": {"behavior_type": "follow_target"}}]},
+        observation_id="gga-1:game:1", candidate_id="b1")
+    windows = analysis._component_trace_windows({episode_id: [event_row]},
+        {"episodes": [{"episode_id": episode_id}], "per_game": {"game": {
+            "episodes": [episode_id], "components": {"cpu": {"decision_records": []}}}}},
+        root=tmp_path)
+
+    assert windows[0]["screenshot_ref"] is None
+    assert "decision_screenshot_reference_not_found" in windows[0]["action_screenshot_pair"]["missing"]
+
+
+def test_cpu_selected_behavior_without_final_decision_uses_exact_observation_screenshot(tmp_path):
+    from tools.abti.analysis import _component_trace_windows
+
+    screenshot = tmp_path / "episodes" / "ep-1" / "screenshots" / "frame-000000604.jpg"
+    screenshot.parent.mkdir(parents=True)
+    screenshot.write_bytes(b"frame")
+    events = [
+        event(1, "observation.available", {"observation_id": "obs-604", "frame_id": 604,
+            "screenshot": "episodes/ep-1/screenshots/frame-000000604.jpg"},
+            observation_id="obs-604"),
+        event(2, "cpu.action_selection", {"observation_id": "obs-604", "candidate_id": "b1",
+            "candidate_scores": [{"candidate_id": "b1", "behavior_metadata": {
+                "behavior_type": "follow_target"}}]}, observation_id="obs-604", candidate_id="b1"),
+    ]
+    effectiveness = {"episodes": [{"episode_id": "ep-1"}], "per_game": {"game": {
+        "episodes": ["ep-1"], "components": {"cpu": {"decision_records": []}}}}}
+
+    windows = _component_trace_windows({"ep-1": events}, effectiveness, root=tmp_path)
+
+    assert windows[0]["behavior_type"] == "follow_target"
+    assert windows[0]["screenshot_ref"] == "episodes/ep-1/screenshots/frame-000000604.jpg"
+    assert windows[0]["screenshot_context"] == [{"observation_id": "obs-604",
+        "frame_id": 604, "path": "episodes/ep-1/screenshots/frame-000000604.jpg",
+        "offset_frames": 0}]

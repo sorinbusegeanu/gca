@@ -1305,7 +1305,26 @@ class ObjectiveRewardEngine:
                 trial = str(item.get("trial_id") or
                     f"{item.get('execution_id')}|{item.get('candidate_id') or item.get('controller_id') or 'unknown'}")
                 trials.setdefault(trial, []).append(item)
+            grouped_behavior_sequence = False
             winner_rows = next(iter(trials.values())) if len(trials) == 1 else []
+            if len(trials) > 1:
+                # Repeated physical actions can be separate short CPU trials
+                # while still implementing one stable behavior candidate. They
+                # are attributable as a sequence only when candidate, context,
+                # target and scene are unambiguous across the entire window.
+                candidate_ids_in_window = {str(row.get("candidate_id"))
+                    for row in eligible if row.get("candidate_id")}
+                context_keys_in_window = {str(row.get("context_key"))
+                    for row in eligible if row.get("context_key")}
+                target_ids_in_window = {str(row.get("target_id"))
+                    for row in eligible if row.get("target_id")}
+                all_rows_identified = all(row.get("candidate_id") and row.get("context_key")
+                    for row in eligible)
+                if (eligible and all_rows_identified and len(candidate_ids_in_window) == 1
+                        and len(context_keys_in_window) == 1
+                        and len(target_ids_in_window) <= 1):
+                    winner_rows = eligible
+                    grouped_behavior_sequence = True
             winner = winner_rows[0] if winner_rows else None
             latency = ((first_changed.captured_at_game_time_s - float(
                 winner.get("dispatched_at_game_time_s"))) if winner and frame_clock else
@@ -1316,9 +1335,11 @@ class ObjectiveRewardEngine:
                 first_changed.captured_at_monotonic_s - previous.captured_at_monotonic_s)
             causal_window = interval + delayed_window
             temporal_support = max(0.0, min(1.0, 1.0 - max(0.0, latency or 0.0) / max(.1, causal_window)))
-            attribution_confidence = (max(.50, min(.95, .75 + .2 * temporal_support))
-                                      if winner_rows and len(trials) == 1 and
-                                      not uncertain_transition_time else 0.0)
+            attribution_confidence = (
+                max(.70, min(.80, .70 + .10 * temporal_support))
+                if winner_rows and grouped_behavior_sequence and not uncertain_transition_time else
+                max(.50, min(.95, .75 + .2 * temporal_support))
+                if winner_rows and len(trials) == 1 and not uncertain_transition_time else 0.0)
             attributed_execution_ids = tuple(dict.fromkeys(str(row["execution_id"])
                 for row in winner_rows if row.get("execution_id")))
             attributed_dispatch_ids = tuple(str(row["physical_dispatch_id"])
@@ -1345,7 +1366,9 @@ class ObjectiveRewardEngine:
                 None if first_event_appearance else previous.observation_id,
                 measurement.screenshot_path, measurement.scene_id,
                 original_context, attributed_execution_ids, candidate_id,
-                parts, f"{indicator.label} changed {old_value!r} -> {measurement.value!r}; {classification}",
+                parts, (f"{indicator.label} changed {old_value!r} -> {measurement.value!r}; {classification}" +
+                    ("; attributed to a single-candidate multi-trial action sequence"
+                     if grouped_behavior_sequence else "")),
                 attributed_dispatch_ids=attributed_dispatch_ids,
                 attributed_components=attributed_components,
                 pre_action_observation_ids=tuple(sorted(pre_action_observation_ids)),

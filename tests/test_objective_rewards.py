@@ -534,6 +534,63 @@ def test_official_frame_clock_supports_attribution_when_host_capture_time_is_unc
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(("second_candidate", "grouped"), [
+    ("follow-target", True), ("different-candidate", False)])
+def test_multiple_trial_reward_attribution_requires_one_stable_candidate(
+        tmp_path, second_candidate, grouped):
+    async def run():
+        engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)
+        paths = [tmp_path / f"same-candidate-{index}.png" for index in range(5)]
+        for path, width in zip(paths, (10, 10, 10, 25, 25)):
+            frame(path, width)
+        definition = ProgressIndicator.from_mapping(indicator(extraction_parameters={
+            "foreground_ranges": [{"lower": [220, 0, 0], "upper": [255, 40, 40]}],
+            "attribution_mode": "action_dependent", "expected_action_ids": [
+                "follow-target", "different-candidate"],
+            "delayed_effect_window_s": 1.0}), observation_id="discover",
+            screenshot_path=str(paths[0]))
+        engine.register([definition])
+        origin = time.monotonic()
+        rewards = []
+        for step, path in enumerate(paths):
+            outcome = None
+            if step in {2, 3}:
+                suffix = step
+                candidate_id = "follow-target" if step == 2 else second_candidate
+                outcome = ActionOutcome(
+                    actions=({"action": "press_key", "key": "ArrowRight"},),
+                    execution_events=({"execution_id": f"exec-{suffix}",
+                        "candidate_id": candidate_id, "trial_id": f"trial-{suffix}",
+                        "context_key": "scene|objective=collect", "state": "completed"},),
+                    input_events=({"execution_id": f"exec-{suffix}", "action_index": 0,
+                        "candidate_id": candidate_id, "trial_id": f"trial-{suffix}",
+                        "input_dispatch_monotonic_s": origin + (step - 1) * .2 + .11,
+                        "input_dispatch_game_time_s": (step - 1) * .2 + .11,
+                        "input_dispatch_timestamp_uncertain": False},))
+            observation = HarnessObservation(step, step * .2, screenshot_path=path,
+                episode_id="ep", observation_id=f"seq-{step}",
+                captured_at_monotonic_s=origin + step * .2,
+                capture_timestamp_uncertain=True, action_outcome=outcome)
+            engine.record_executions(observation, scene_id="ep:0")
+            rewards.extend(engine.observe(observation, scene_id="ep:0",
+                objective_ids={"primary"}, lifecycle_state="active"))
+            await asyncio.sleep(.04)
+        event = next(item for item in rewards if item.classification == "beneficial")
+        if grouped:
+            assert event.candidate_id == "follow-target"
+            assert set(event.attributed_execution_ids) == {"exec-2", "exec-3"}
+            assert set(event.attributed_trial_ids) == {"trial-2", "trial-3"}
+            assert len(event.attributed_dispatch_ids) == 2
+            assert event.attribution_confidence > 0
+            assert event.learning_eligible
+        else:
+            assert event.candidate_id is None
+            assert event.attributed_execution_ids == ()
+            assert event.attribution_confidence == 0
+            assert not event.learning_eligible
+    asyncio.run(run())
+
+
 def test_passive_indicator_progress_does_not_reinforce_nearby_cpu_action(tmp_path):
     async def run():
         engine = ObjectiveRewardEngine(enabled=True, confirmation_samples=2)

@@ -40,3 +40,20 @@ def test_readonly_sandbox_preflight_reports_missing_bubblewrap(tmp_path, monkeyp
     result = readonly_sandbox_preflight(tmp_path)
     assert result["status"] == "unavailable"
     assert "not found" in result["error"]
+
+
+def test_codex_session_attaches_images_to_structured_turn(tmp_path):
+    from tools.codex_session import CodexSession
+
+    first = tmp_path / "before.jpg"
+    second = tmp_path / "after.jpg"
+    first.write_bytes(b"before")
+    second.write_bytes(b"after")
+    session = CodexSession(root=tmp_path, run_dir=tmp_path / "run", record_events=False)
+
+    command = session.command(sandbox="read-only", images=[first, second])
+
+    assert command.count("--image") == 2
+    assert str(first.resolve()) in command
+    assert str(second.resolve()) in command
+    assert command[-1] == "-"

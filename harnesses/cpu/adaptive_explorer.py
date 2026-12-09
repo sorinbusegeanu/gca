@@ -769,6 +769,17 @@ class AdaptiveExplorer:
                     {"_path_points": path_points, "duration_s": .2, "lookahead_px": 48}, 0)
 
             if isinstance(reusable_behavior, dict):
+                proposal_objective_id = reusable_behavior.get("objective_id")
+                if (proposal_objective_id and self._current_objective_id and
+                        str(proposal_objective_id) != self._current_objective_id):
+                    candidate_rejections.append({"track_id": "strategic_behavior",
+                        "reason": "proposal_objective_stale"})
+                    reusable_behavior = None
+            if isinstance(reusable_behavior, dict):
+                reusable_behavior = {**reusable_behavior,
+                    "objective": objective_text[:160],
+                    "objective_id": self._current_objective_id or
+                        reusable_behavior.get("objective_id")}
                 requested_target_track = reusable_behavior.get("_target_track_id")
                 matching_targets = [row for row in entities
                     if row.get("entity_type") == reusable_behavior.get("target_entity_type") and

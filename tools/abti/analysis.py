@@ -2244,10 +2244,14 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                 chosen_row = next((row for row in payload.get("candidate_scores", [])
                     if isinstance(row, dict) and row.get("candidate_id") == chosen), None)
                 behavior_by_observation.setdefault(behavior_key, {}).update({
-                    "selected_candidate_id": chosen, "trial_id": payload.get("trial_id"),
+                    "selected_candidate_id": chosen, "cpu_selected_candidate_id": chosen,
+                    "trial_id": payload.get("trial_id"),
                     "observation_id": observation_id,
+                    "cpu_selected_action": payload.get("selected_action"),
                     "selected_action": payload.get("selected_action"),
                     "behavior": payload.get("behavior") or ((chosen_row or {}).get("behavior_metadata") or {}).get("behavior"),
+                    "behavior_type": payload.get("behavior_type") or ((chosen_row or {}).get("behavior_metadata") or {}).get("behavior_type"),
+                    "objective": payload.get("behavior_objective") or ((chosen_row or {}).get("behavior_metadata") or {}).get("behavior_objective"),
                     "intended_effect": payload.get("expected_effect"),
                     "expected_effect": payload.get("expected_effect"),
                     "target_id": payload.get("target_id") or ((chosen_row or {}).get("behavior_metadata") or {}).get("target_id"),
@@ -2281,25 +2285,29 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                         "expected_effect": payload.get("expected_effect") or row.get("expected_effect")})
             elif kind == "agent.decision":
                 row = behavior_by_observation.setdefault(behavior_key, {})
+                hybrid = payload.get("hybrid") if isinstance(payload.get("hybrid"), dict) else {}
+                final_candidate = payload.get("candidate_id") or hybrid.get("selected_candidate_id")
                 row.update({"final_action": payload.get("action"),
                     "selected_action": payload.get("action") or row.get("selected_action"),
                     "observation_id": observation_id,
                     "behavior": payload.get("behavior") or row.get("behavior"),
                     "target_id": payload.get("target_id") or row.get("target_id"),
                     "final_mode": payload.get("selected_execution_mode"),
-                    "execution_owner": payload.get("execution_lifecycle_owner") or payload.get("selected_execution_mode"),
-                    "execution_id": payload.get("execution_id"),
-                    "final_candidate_id": payload.get("candidate_id"),
+                    "execution_owner": payload.get("execution_lifecycle_owner") or hybrid.get("execution_lifecycle_owner") or payload.get("selected_execution_mode"),
+                    "execution_id": payload.get("execution_id") or hybrid.get("execution_id"),
+                    "final_candidate_id": final_candidate,
+                    "arbitration_reason": (payload.get("arbitration_reason") or hybrid.get("arbitration_reason") or
+                        payload.get("note") or hybrid.get("note")),
                     "final_trial_id": payload.get("candidate_trial_id") or payload.get("trial_id"),
                     "decision_source": row.get("decision_source") or payload.get("selected_execution_mode"),
                     "decision_event_id": event.get("event_id"),
-                    "candidate_id": payload.get("candidate_id") or row.get("selected_candidate_id")})
+                    "candidate_id": final_candidate or row.get("selected_candidate_id")})
         observed_behaviours = sorted(behavior_by_observation.items(),
             key=lambda item: (item[0][0], float(item[1].get("elapsed_s") or 0)))
         transitions = []
         previous_behaviour: dict[str, dict[str, Any]] = {}
         signature_fields = ("behavior", "target_id", "selected_action", "expected_effect", "intended_effect", "selection_rationale",
-            "decision_source", "strongest_alternative", "final_mode")
+            "decision_source", "strongest_alternative", "final_mode", "behavior_type")
         for (episode_id, _observation_id), row in observed_behaviours:
             row["episode_id"] = episode_id
             linked = assessments.get((game, episode_id, str(row.get("observation_id") or "")), [])
@@ -2332,9 +2340,10 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
         groups["G3"]["behaviour_transitions"] = [row for row in transition_rows
             if row.get("selected_action") is not None or row.get("final_action") is not None]
         groups["G3"]["selected_behaviours"] = [{key: row.get(key) for key in (
-            "elapsed_s", "behavior", "target_id", "target", "expected_effect",
+            "elapsed_s", "behavior", "behavior_type", "target_id", "target", "expected_effect",
             "intended_effect", "selection_rationale", "decision_source", "selected_action",
-            "final_mode", "visual_appropriateness", "event_id")}
+            "cpu_candidate_id", "final_candidate_id", "final_mode", "execution_owner",
+            "visual_appropriateness", "event_id")}
             for row in groups["G3"]["behaviour_transitions"]]
         groups["G3"]["independent_visual_assessments"] = dict(Counter(
             row.get("visual_appropriateness", "unclear") for _, row in observed_behaviours))
@@ -2342,12 +2351,298 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             if event.get("event_type") == "behavior.lifecycle"]
         behavior_state_counts = Counter(str(payload.get("state") or "unknown")
             for _, _, payload in behavior_lifecycle_rows)
-        behavior_candidate_ids = {str(payload.get("candidate_id"))
-            for _, _, payload in behavior_lifecycle_rows
-            if payload.get("state") == "candidate_available" and payload.get("candidate_id")}
-        behavior_selected_ids = {str(payload.get("candidate_id"))
-            for _, _, payload in behavior_lifecycle_rows
-            if payload.get("state") == "selected" and payload.get("candidate_id")}
+        behavior_candidate_rows: dict[tuple[str, str, str], dict[str, Any]] = {}
+        pool_counts_by_observation: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+
+        def behavior_key(candidate_id, episode_id, observation_id):
+            return (str(episode_id), str(observation_id or ""), str(candidate_id or ""))
+
+        def behavior_record(episode_id, observation_id, candidate_id):
+            if not candidate_id:
+                return None
+            key = behavior_key(candidate_id, episode_id, observation_id)
+            return behavior_candidate_rows.setdefault(key, {
+                "episode_id": str(episode_id), "observation_id": str(observation_id or ""),
+                "candidate_id": str(candidate_id), "behavior_type": None, "target_id": None,
+                "objective": None, "eligible": None, "applicable": None,
+                "score": None, "score_components": {}, "candidate_event_ids": [],
+                "cpu_selection_event_ids": [], "final_arbitration_event_ids": [],
+                "dispatch_event_ids": [], "outcome_event_ids": [],
+                "cpu_selected": False, "final_arbitrated": False, "dispatched": False,
+                "progress_or_completed": False, "cpu_selection_outcome": "not_observed",
+                "cpu_rejection_reason": None, "final_arbitration_outcome": "not_observed",
+                "dispatch_outcome": "not_observed",
+            })
+
+        for episode_id, event, payload in payload_events:
+            kind = event.get("event_type")
+            obs_id = str(payload.get("source_observation_id") or payload.get("observation_id") or
+                (event.get("correlations") or {}).get("observation_id") or "")
+            if kind in {"cpu.dynamic_candidate_evaluation", "cpu.dynamic_candidate_pool"}:
+                pool_candidates = (payload.get("behavior_candidates") or payload.get("candidates") or
+                    payload.get("added") or [])
+                pool_counts_by_observation[(str(episode_id), obs_id)].append({
+                    "event_id": event.get("event_id"), "event_type": kind,
+                    "candidate_count": payload.get("candidate_count"),
+                    "candidate_ids": [str(row.get("candidate_id")) for row in pool_candidates
+                        if isinstance(row, dict) and row.get("candidate_id")],
+                    "behavior_candidate_ids": [str(row.get("candidate_id")) for row in pool_candidates
+                        if isinstance(row, dict) and row.get("candidate_id") and (
+                            row.get("behavior_type") or
+                            ((row.get("behavior_metadata") or {}).get("behavior_type")
+                                if isinstance(row.get("behavior_metadata"), dict) else None) or
+                            ":behavior:" in str(row.get("candidate_id")))],
+                })
+            if kind == "behavior.lifecycle" and payload.get("state") == "candidate_available":
+                candidate_id = payload.get("candidate_id") or (event.get("correlations") or {}).get("candidate_id")
+                record = behavior_record(episode_id, obs_id, candidate_id)
+                if record is not None:
+                    record.update({"behavior_type": payload.get("behavior_type") or record.get("behavior_type"),
+                        "target_id": payload.get("target_track_id") or record.get("target_id"),
+                        "target_entity_type": payload.get("target_entity_type"),
+                        "objective": payload.get("objective") or payload.get("behavior_objective") or record.get("objective"),
+                        "eligible": payload.get("eligible", record.get("eligible")),
+                        "applicable": payload.get("applicable", record.get("applicable")),
+                        "source": payload.get("source"),
+                        "candidate_key": payload.get("candidate_key")})
+                    record["candidate_event_ids"].append(event.get("event_id"))
+            if kind == "behavior.lifecycle" and payload.get("state") == "selected":
+                candidate_id = payload.get("candidate_id") or (event.get("correlations") or {}).get("candidate_id")
+                record = behavior_record(episode_id, obs_id, candidate_id)
+                if record is not None:
+                    record.update({"behavior_type": payload.get("behavior_type") or record.get("behavior_type"),
+                        "target_id": payload.get("target_track_id") or payload.get("target_id") or record.get("target_id"),
+                        "objective": payload.get("objective") or record.get("objective"),
+                        "objective_id": payload.get("objective_id") or record.get("objective_id"),
+                        "trial_id": payload.get("trial_id") or (event.get("correlations") or {}).get("trial_id"),
+                        "cpu_selected": True, "cpu_selection_outcome": "selected",
+                        "selection_event_id": event.get("event_id")})
+                    record["cpu_selection_event_ids"].append(event.get("event_id"))
+                    record["candidate_event_ids"].append(event.get("event_id"))
+            if kind == "cpu.dynamic_candidate_pool":
+                for candidate in (payload.get("behavior_candidates") or payload.get("candidates") or payload.get("added") or []):
+                    if not isinstance(candidate, dict) or not candidate.get("candidate_id"):
+                        continue
+                    if not candidate.get("behavior_type") and ":behavior:" not in str(candidate.get("candidate_id")):
+                        continue
+                    record = behavior_record(episode_id, obs_id, candidate.get("candidate_id"))
+                    if record is not None:
+                        record.update({"behavior_type": candidate.get("behavior_type") or record.get("behavior_type"),
+                            "target_id": candidate.get("target_track_id") or candidate.get("track_id") or record.get("target_id"),
+                            "target_entity_type": candidate.get("entity_type"),
+                            "source": candidate.get("behavior_source"),
+                            "candidate_key": candidate.get("candidate_key"),
+                            "objective": candidate.get("objective") or record.get("objective"),
+                            "current_objective": candidate.get("current_objective") or record.get("current_objective"),
+                            "current_objective_id": candidate.get("current_objective_id") or record.get("current_objective_id"),
+                            "objective_id": candidate.get("objective_id") or record.get("objective_id"),
+                            "expected_effect": candidate.get("expected_effect") or record.get("expected_effect"),
+                            "eligibility": candidate.get("eligibility") or record.get("eligibility"),
+                            "applicability": candidate.get("applicability") or record.get("applicability"),
+                            "eligible": candidate.get("eligible", record.get("eligible")),
+                            "applicable": candidate.get("applicable", record.get("applicable")),
+                            "source": candidate.get("behavior_source") or candidate.get("source") or record.get("source"),
+                            "action": candidate.get("action") or record.get("action")})
+                        record["candidate_event_ids"].append(event.get("event_id"))
+            if kind == "cpu.dynamic_candidate_evaluation":
+                for candidate in payload.get("candidates") or []:
+                    if not isinstance(candidate, dict) or not candidate.get("candidate_id"):
+                        continue
+                    metadata = candidate.get("behavior_metadata") if isinstance(candidate.get("behavior_metadata"), dict) else {}
+                    if not metadata.get("behavior_type") and ":behavior:" not in str(candidate.get("candidate_id")):
+                        continue
+                    record = behavior_record(episode_id, obs_id, candidate.get("candidate_id"))
+                    if record is not None:
+                        record.update({"behavior_type": metadata.get("behavior_type") or record.get("behavior_type"),
+                            "target_id": metadata.get("target_id") or candidate.get("track_id") or record.get("target_id"),
+                            "objective": metadata.get("behavior_objective") or record.get("objective"),
+                        "objective_id": metadata.get("behavior_objective_id") or record.get("objective_id"),
+                            "eligible": candidate.get("eligible", record.get("eligible")),
+                            "applicable": candidate.get("applicable", record.get("applicable")),
+                            "score": candidate.get("score", record.get("score")),
+                            "score_components": candidate.get("score_components") or record.get("score_components"),
+                            "source": candidate.get("source") or record.get("source")})
+                        record["candidate_event_ids"].append(event.get("event_id"))
+            if kind == "cpu.action_selection":
+                scores = payload.get("candidate_scores") or []
+                chosen = str(payload.get("candidate_id") or "")
+                chosen_score_row = next((row for row in scores if isinstance(row, dict) and
+                    str(row.get("candidate_id") or "") == chosen), {})
+                chosen_score = chosen_score_row.get("score", chosen_score_row.get("final_score"))
+                for score_row in scores:
+                    if not isinstance(score_row, dict) or not score_row.get("candidate_id"):
+                        continue
+                    metadata = score_row.get("behavior_metadata") if isinstance(score_row.get("behavior_metadata"), dict) else {}
+                    candidate_id = str(score_row.get("candidate_id"))
+                    if not metadata.get("behavior_type") and ":behavior:" not in candidate_id and not (
+                            candidate_id == chosen and payload.get("behavior_type")):
+                        continue
+                    record = behavior_record(episode_id, obs_id, candidate_id)
+                    if record is None:
+                        continue
+                    record.update({"behavior_type": metadata.get("behavior_type") or
+                            (payload.get("behavior_type") if candidate_id == chosen else None) or record.get("behavior_type"),
+                        "target_id": metadata.get("target_id") or
+                            (payload.get("target_id") if candidate_id == chosen else None) or record.get("target_id"),
+                        "objective": metadata.get("behavior_objective") or
+                            (payload.get("behavior_objective") if candidate_id == chosen else None) or record.get("objective"),
+                        "expected_effect": metadata.get("expected_effect") or score_row.get("expected_effect"),
+                        "current_objective": payload.get("objective") or
+                            metadata.get("behavior_objective") or record.get("current_objective"),
+                        "current_objective_provenance": ("decision_objective" if payload.get("objective") else
+                            "candidate_behavior_objective_fallback" if metadata.get("behavior_objective") else
+                            record.get("current_objective_provenance")),
+                        "objective_id": payload.get("objective_id") or record.get("objective_id"),
+                        "eligible": score_row.get("eligible", record.get("eligible")),
+                        "eligibility_reason": score_row.get("eligibility_reason"),
+                        "applicable": score_row.get("applicable", record.get("applicable")),
+                        "score": score_row.get("score", score_row.get("final_score", record.get("score"))),
+                        "score_components": score_row.get("score_components") or record.get("score_components"),
+                        "score_details": {key: value for key, value in score_row.items()
+                            if key not in {"action", "behavior_metadata"}},
+                        "action": score_row.get("action"),
+                        "cpu_selected": candidate_id == chosen,
+                        "cpu_selection_outcome": "selected" if candidate_id == chosen else
+                            ("rejected_ineligible" if score_row.get("eligible") is False else
+                             "rejected_by_cpu_ranking"),
+                        "cpu_rejection_reason": None if candidate_id == chosen else
+                            (str(score_row.get("eligibility_reason") or "candidate_not_eligible")
+                                if score_row.get("eligible") is False else
+                             (f"lower_score_by:{float(chosen_score) - float(score_row.get('score', score_row.get('final_score'))):.6f}_than:{chosen}"
+                                if isinstance(chosen_score, (int, float)) and
+                                   isinstance(score_row.get("score", score_row.get("final_score")), (int, float)) else
+                              f"not_selected_by_cpu:{chosen}")),
+                        "cpu_selected_candidate_id": chosen or None,
+                        "selection_event_id": event.get("event_id"),
+                        "selection_sequence": event.get("sequence"),
+                        "trial_id": payload.get("trial_id") if candidate_id == chosen else record.get("trial_id")})
+                    if event.get("event_id") not in record["candidate_event_ids"]:
+                        record["candidate_event_ids"].append(event.get("event_id"))
+                    if candidate_id == chosen:
+                        record["cpu_selection_event_ids"].append(event.get("event_id"))
+
+        # Final arbitration is authoritative at agent.decision. A CPU selection
+        # is retained as a counterfactual even when lifecycle/controller ownership
+        # replaces it before the official action is returned.
+        final_decisions = {}
+        for episode_id, event, payload in payload_events:
+            if event.get("event_type") != "agent.decision":
+                continue
+            observation_id = str(payload.get("observation_id") or
+                (event.get("correlations") or {}).get("observation_id") or "")
+            hybrid = payload.get("hybrid") if isinstance(payload.get("hybrid"), dict) else {}
+            final_candidate = payload.get("candidate_id") or hybrid.get("selected_candidate_id")
+            final_decisions[(str(episode_id), observation_id)] = (event, payload, hybrid, final_candidate)
+        for key, record in behavior_candidate_rows.items():
+            final = final_decisions.get((record["episode_id"], record["observation_id"]))
+            if final:
+                event, payload, hybrid, final_candidate = final
+                if final_candidate and str(final_candidate) == record["candidate_id"]:
+                    record["final_arbitrated"] = True
+                    record["final_arbitration_outcome"] = "selected_by_final_arbitration"
+                    record["final_arbitration_event_ids"].append(event.get("event_id"))
+                    record["final_arbitration_reason"] = "candidate_selected_by_final_arbitration"
+                else:
+                    owner = payload.get("execution_lifecycle_owner") or hybrid.get("execution_lifecycle_owner")
+                    lifecycle = hybrid.get("lifecycle") if isinstance(hybrid.get("lifecycle"), dict) else {}
+                    record["final_arbitration_reason"] = (
+                        "lifecycle_recovery_owned" if owner == "lifecycle" else
+                        str(hybrid.get("arbitration_reason") or payload.get("arbitration_reason") or
+                            lifecycle.get("recovery_reason") or "different_candidate_or_execution_owner_selected"))
+                    record["final_arbitration_outcome"] = "rejected_by_arbitration"
+                    record["final_arbitration_event_ids"].append(event.get("event_id"))
+            else:
+                record["final_arbitration_reason"] = "no_final_decision_for_observation"
+                record["final_arbitration_outcome"] = "not_observed"
+
+        # Some runtimes can fail while constructing the final proposal, before
+        # agent.decision exists. Correlate only a nearby failure after the CPU
+        # selection and before the next final decision; label this temporal
+        # association explicitly because the failure event may lack candidate IDs.
+        decisions_by_episode: dict[str, list[int]] = defaultdict(list)
+        failures_by_episode: dict[str, list[tuple[int, dict[str, Any], dict[str, Any]]]] = defaultdict(list)
+        for episode_id, event, payload in payload_events:
+            sequence = event.get("sequence")
+            if not isinstance(sequence, int):
+                continue
+            if event.get("event_type") == "agent.decision":
+                decisions_by_episode[str(episode_id)].append(sequence)
+            elif event.get("event_type") == "runtime.failure":
+                failures_by_episode[str(episode_id)].append((sequence, event, payload))
+        for record in behavior_candidate_rows.values():
+            sequence = record.get("selection_sequence")
+            if not record.get("cpu_selected") or not isinstance(sequence, int) or record.get("final_arbitrated"):
+                continue
+            next_decision = min((value for value in decisions_by_episode.get(record["episode_id"], [])
+                if value > sequence), default=sequence + 17)
+            failure = next(((failure_sequence, event, payload)
+                for failure_sequence, event, payload in failures_by_episode.get(record["episode_id"], [])
+                if sequence < failure_sequence < next_decision and failure_sequence - sequence <= 16), None)
+            if failure is None:
+                continue
+            _, event, payload = failure
+            error_type = payload.get("error_type") or payload.get("exception_type") or "runtime_failure"
+            error = payload.get("error") or payload.get("message") or "final decision failed before dispatch"
+            record.update({"final_arbitration_outcome": "decision_failed_before_final_arbitration",
+                "final_arbitration_reason": f"runtime_failure:{error_type}:{error}",
+                "final_arbitration_correlation": "temporal_only_no_explicit_candidate_link",
+                "final_arbitration_event_ids": [*record.get("final_arbitration_event_ids", []),
+                    event.get("event_id")]})
+
+        for episode_id, event, payload in payload_events:
+            kind = event.get("event_type")
+            if kind not in {"input.dispatched", "action.execution_feedback", "behavior.lifecycle"}:
+                continue
+            observation_id = str(payload.get("source_observation_id") or payload.get("pre_action_observation_id") or
+                payload.get("observation_id") or (event.get("correlations") or {}).get("observation_id") or "")
+            candidate_id = str(payload.get("candidate_id") or (event.get("correlations") or {}).get("candidate_id") or "")
+            trial_id = str(payload.get("candidate_trial_id") or payload.get("trial_id") or
+                (event.get("correlations") or {}).get("trial_id") or "")
+            execution_id = str(payload.get("execution_id") or (event.get("correlations") or {}).get("execution_id") or "")
+            matching = []
+            for key, record in behavior_candidate_rows.items():
+                if key[0] != str(episode_id):
+                    continue
+                if (candidate_id and candidate_id == record["candidate_id"] or
+                        trial_id and trial_id == str(record.get("trial_id") or "")):
+                    matching.append(record)
+                elif observation_id and observation_id == record["observation_id"] and kind == "behavior.lifecycle" and candidate_id == record["candidate_id"]:
+                    matching.append(record)
+            for record in matching:
+                if kind == "input.dispatched":
+                    record["dispatched"] = True
+                    record["dispatch_outcome"] = "confirmed_input_dispatched"
+                    record["dispatch_event_ids"].append(event.get("event_id"))
+                    record["execution_id"] = execution_id or record.get("execution_id")
+                elif kind == "action.execution_feedback" and payload.get("actual_input") is True:
+                    record["execution_feedback_event_ids"] = record.get("execution_feedback_event_ids", []) + [event.get("event_id")]
+                    record["execution_id"] = execution_id or record.get("execution_id")
+                elif kind == "behavior.lifecycle" and payload.get("state") in {"progress", "completed"}:
+                    record["progress_or_completed"] = True
+                    record["outcome_event_ids"].append(event.get("event_id"))
+                    record["outcome"] = payload.get("state")
+                elif kind == "behavior.lifecycle" and payload.get("state") in {
+                        "failed", "interrupted", "rejected", "expired"}:
+                    record["outcome"] = payload.get("state")
+                    record["outcome_reason"] = payload.get("reason") or payload.get("failure_reason")
+                    record["outcome_event_ids"].append(event.get("event_id"))
+
+        for record in behavior_candidate_rows.values():
+            if not record.get("dispatched"):
+                if not record.get("final_arbitrated"):
+                    record["dispatch_outcome"] = ("not_dispatched_after_decision_failure"
+                        if record.get("final_arbitration_outcome") == "decision_failed_before_final_arbitration"
+                        else "not_dispatched_after_arbitration")
+                    record.setdefault("dispatch_reason", record.get("final_arbitration_reason"))
+                else:
+                    record["dispatch_outcome"] = "selected_but_no_confirmed_input_dispatch"
+                    record.setdefault("dispatch_reason", record.get("outcome_reason") or
+                        "no_matching_input_dispatched_event")
+
+        behavior_records = list(behavior_candidate_rows.values())
+        behavior_candidate_ids = {row["candidate_id"] for row in behavior_records}
+        behavior_selected_ids = {row["candidate_id"] for row in behavior_records if row["cpu_selected"]}
+        behavior_selection_count = sum(bool(row["cpu_selected"]) for row in behavior_records)
         behavior_feedback_execution_ids = {str(payload.get("execution_id"))
             for _, event, payload in payload_events
             if event.get("event_type") == "action.execution_feedback" and
@@ -2373,16 +2668,98 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             "source_counts": dict(Counter(str(payload.get("source") or "unknown")
                 for _, _, payload in behavior_lifecycle_rows
                 if payload.get("state") == "candidate_available")),
-            "candidate_count": len(behavior_candidate_ids),
-            "selected_count": len(behavior_selected_ids),
-            "dispatched_candidate_count": len(behavior_dispatch_ids),
-            "progress_or_completion_count": len(behavior_progress_ids),
+            "candidate_count": len(behavior_records),
+            "selected_count": behavior_selection_count,
+            "cpu_selected_count": behavior_selection_count,
+            "distinct_selected_candidate_count": len(behavior_selected_ids),
+            "final_arbitrated_count": sum(bool(row["final_arbitrated"]) for row in behavior_records),
+            "dispatched_candidate_count": sum(bool(row["dispatched"]) for row in behavior_records),
+            "progress_or_completion_count": sum(bool(row["progress_or_completed"]) for row in behavior_records),
+            "reported_dynamic_candidate_counts": [item["candidate_count"]
+                for items in pool_counts_by_observation.values() for item in items
+                if item.get("candidate_count") is not None],
+            "candidate_pool_reconciliations": [
+                {"episode_id": episode_id, "observation_id": observation_id,
+                 "reported_candidate_count": pool_item.get("candidate_count"),
+                 "reported_event_id": pool_item.get("event_id"),
+                 "reported_event_type": pool_item.get("event_type"),
+                 "candidate_ids_in_event": pool_item.get("candidate_ids", []),
+                 "behavior_candidate_ids_in_event": pool_item.get("behavior_candidate_ids", []),
+                 "scored_behavior_candidate_ids": [record["candidate_id"] for record in behavior_records
+                    if record["episode_id"] == episode_id and record["observation_id"] == observation_id and
+                    record.get("selection_event_id")],
+                 "count_discrepancy": bool(pool_item.get("candidate_count") == 0 and (
+                    pool_item.get("behavior_candidate_ids") or any(
+                        record["episode_id"] == episode_id and record["observation_id"] == observation_id and
+                        record.get("selection_event_id") for record in behavior_records)))}
+                for (episode_id, observation_id), items in pool_counts_by_observation.items()
+                for pool_item in items],
+            "candidate_records": behavior_records,
             "candidate_event_ids": [event.get("event_id") for _, event, payload in behavior_lifecycle_rows
-                if payload.get("state") == "candidate_available"][:32],
-            "selected_event_ids": [event.get("event_id") for _, event, payload in behavior_lifecycle_rows
-                if payload.get("state") == "selected"][:32],
+                if payload.get("state") == "candidate_available"][:32] +
+                [event.get("event_id") for _, event, payload in payload_events
+                 if event.get("event_type") == "cpu.action_selection" and
+                 any((isinstance(row, dict) and ((row.get("behavior_metadata") or {}).get("behavior_type") or
+                     ":behavior:" in str(row.get("candidate_id")))) for row in payload.get("candidate_scores", []))][:32],
+            "selected_event_ids": list(dict.fromkeys(
+                [event.get("event_id") for _, event, payload in behavior_lifecycle_rows
+                 if payload.get("state") == "selected"] +
+                [event.get("event_id") for _, event, payload in payload_events
+                 if event.get("event_type") == "cpu.action_selection" and payload.get("candidate_id") in behavior_selected_ids]))[:32],
             "outcome_event_ids": [event.get("event_id") for _, event, payload in behavior_lifecycle_rows
                 if payload.get("state") in {"progress", "regression", "completed", "failed", "interrupted"}][:32],
+        }
+        # Visual assessment coverage is about behavior transitions, not only
+        # reusable-behavior candidates. The transition set includes primitive
+        # CPU behavior changes that were previously invisible to this metric.
+        behavior_obs = {(str(row.get("episode_id") or ""), str(row.get("observation_id") or ""))
+            for row in groups["G3"].get("behaviour_transitions", []) if row.get("observation_id")}
+        sampled_behavior_windows = [window for window in component_trace_windows
+            if str(window.get("game_id") or "").casefold() == str(game).casefold() and
+            (window.get("behavior_type") or window.get("behavior") or window.get("candidate_ids"))]
+        sampled_behavior_obs = {(str(window.get("episode_id") or ""),
+            str(window.get("observation_id") or "")) for window in sampled_behavior_windows}
+        missing_visual = Counter()
+        for window in sampled_behavior_windows:
+            pair = window.get("action_screenshot_pair") or {}
+            if not pair.get("pre_action"):
+                missing_visual.update(pair.get("missing") or ["pre_action_screenshot_not_retained"])
+            if pair.get("pre_action") and not pair.get("post_action"):
+                missing_visual.update(pair.get("missing") or ["post_action_screenshot_not_retained"])
+            if not pair.get("execution_ids"):
+                missing_visual["confirmed_execution_not_linked_to_decision"] += 1
+        visual_judgments = 0
+        for episode_id, observation_id in behavior_obs:
+            linked_rows = assessments.get((game, episode_id, observation_id), [])
+            if any(row.get("visual_appropriateness") in {"appropriate", "inappropriate"}
+                   for row in linked_rows):
+                visual_judgments += 1
+            elif linked_rows:
+                missing_visual["assessment_returned_unclear"] += 1
+            elif (episode_id, observation_id) not in sampled_behavior_obs:
+                missing_visual["not_sampled_within_assessment_budget"] += 1
+            else:
+                missing_visual["assessment_not_returned"] += 1
+        opportunity_count = len(behavior_obs)
+        groups["G3"]["visual_assessment_coverage"] = {
+            "candidate_opportunities": len(behavior_records),
+            "candidate_observations": opportunity_count,
+            "behavior_transitions": len(groups["G3"].get("behaviour_transitions", [])),
+            "behavior_transition_observations": opportunity_count,
+            "reusable_behavior_candidate_observations": len({(row["episode_id"], row["observation_id"])
+                for row in behavior_records if row.get("observation_id")}),
+            "cpu_selected_observations": len({(row["episode_id"], row["observation_id"])
+                for row in behavior_records if row.get("cpu_selected") and row.get("observation_id")}),
+            "sampled_for_assessment": len(sampled_behavior_obs),
+            "assessment_windows": len(sampled_behavior_windows),
+            "windows_with_pre_and_post_screenshots": sum(bool(
+                (window.get("action_screenshot_pair") or {}).get("pre_action") and
+                (window.get("action_screenshot_pair") or {}).get("post_action"))
+                for window in sampled_behavior_windows),
+            "visual_judgments_returned": visual_judgments,
+            "assessment_coverage_fraction": round(visual_judgments / opportunity_count, 4)
+                if opportunity_count else None,
+            "unavailable_reasons": dict(missing_visual),
         }
 
         dispatch_rows = [(episode, event, payload) for episode, event, payload in payload_events
@@ -2690,16 +3067,43 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
                     if row.get("visual_appropriateness") == "inappropriate"][:8],
                 "Correct the selection rationale or applicability gate for the visually inappropriate recommendations and replay their exact screenshot pairs.", bad_visual)
         behavior_pipeline = groups["G3"].get("reusable_behavior_pipeline", {})
-        if behavior_pipeline.get("candidate_count", 0) > behavior_pipeline.get("selected_count", 0):
+        selected_behavior_rows = [row for row in behavior_pipeline.get("candidate_records", [])
+            if row.get("cpu_selected")]
+        decision_failures = [row for row in selected_behavior_rows
+            if row.get("final_arbitration_outcome") == "decision_failed_before_final_arbitration"]
+        if decision_failures:
+            failure_reasons = list(dict.fromkeys(str(row.get("dispatch_reason") or
+                row.get("final_arbitration_reason") or "decision failed before final arbitration")
+                for row in decision_failures))
+            add_finding("G4", "reusable_behavior_decision_failed_before_arbitration",
+                "confirmed_runtime_failure", "high_potential",
+                [event_id for row in decision_failures
+                    for event_id in row.get("final_arbitration_event_ids", [])],
+                "A reusable behavior was CPU-selected, then decision processing failed before final arbitration and physical dispatch. "
+                f"Recorded failure: {'; '.join(failure_reasons)}. Inspect the benchmark source revision's decision-selection path; "
+                "the trace does not show an alternate final owner, selected candidate, or physical input.", len(decision_failures),
+                priority="high", root_cause_key=f"{game}:decision_failure_before_behavior_arbitration")
+        elif (behavior_pipeline.get("candidate_count", 0) > 0 and
+                behavior_pipeline.get("cpu_selected_count", behavior_pipeline.get("selected_count", 0)) == 0):
             add_finding("G3", "reusable_behavior_not_selected", "observed_failure", "high_potential",
                 behavior_pipeline.get("candidate_event_ids", [])[:8],
-                "Inspect the candidate score and arbitration chain for applicable reusable behaviors; preserve productive behavior candidates ahead of primitive coverage and record the rejection reason.",
-                behavior_pipeline["candidate_count"] - behavior_pipeline.get("selected_count", 0))
-        elif behavior_pipeline.get("selected_count", 0) > behavior_pipeline.get("dispatched_candidate_count", 0):
+                "No reusable behavior was selected by CPU scoring despite behavior candidates being created. Inspect eligibility and score components, then compare CPU selection with final arbitration; do not count candidate generation as execution.",
+                behavior_pipeline["candidate_count"])
+        elif (behavior_pipeline.get("cpu_selected_count", behavior_pipeline.get("selected_count", 0)) >
+                behavior_pipeline.get("final_arbitrated_count", 0) and
+                any(row.get("final_arbitration_event_ids") and
+                    row.get("final_arbitration_outcome") not in {
+                        "decision_failed_before_final_arbitration", "not_observed"}
+                    for row in behavior_pipeline.get("candidate_records", []))):
+            add_finding("G4", "reusable_behavior_not_arbitrated", "observed_failure", "high_potential",
+                behavior_pipeline.get("selected_event_ids", [])[:8],
+                "CPU selected a reusable behavior but final arbitration selected another owner or candidate. Follow the same observation, candidate and trial IDs; preserve the arbitration reason and distinguish suppression from dispatch failure.",
+                behavior_pipeline["cpu_selected_count"] - behavior_pipeline.get("final_arbitrated_count", 0))
+        elif behavior_pipeline.get("final_arbitrated_count", 0) > behavior_pipeline.get("dispatched_candidate_count", 0):
             add_finding("G4", "reusable_behavior_not_dispatched", "observed_failure", "high_potential",
                 behavior_pipeline.get("selected_event_ids", [])[:8],
-                "Follow each behavior selection through the executor using candidate and trial IDs; correct failed arbitration or dispatch and retain an explicit terminal outcome.",
-                behavior_pipeline["selected_count"] - behavior_pipeline.get("dispatched_candidate_count", 0))
+                "A reusable behavior reached final arbitration but lacks correlated physical dispatch. Follow candidate, trial and execution IDs and record the explicit executor outcome.",
+                behavior_pipeline["final_arbitrated_count"] - behavior_pipeline.get("dispatched_candidate_count", 0))
         elif behavior_pipeline.get("dispatched_candidate_count", 0) > behavior_pipeline.get("progress_or_completion_count", 0):
             add_finding("G5", "reusable_behavior_effect_unverified", "insufficient_evidence", "unknown",
                 behavior_pipeline.get("selected_event_ids", [])[:8],
@@ -2968,26 +3372,7 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
     impact_rank = {"high_potential": 0, "medium_potential": 1, "low_potential": 2, "unknown": 3}
     findings.sort(key=lambda row: (impact_rank.get(row["expected_normalized_score_impact"], 4),
         -row.get("frequency", 0), row["game_id"] if "game_id" in row else row["finding_id"]))
-    issue_rows = []
-    for issue in investigation.get("issues", []):
-        functions = issue.get("functions") or []
-        groups = sorted({FUNCTION_TO_GROUP[function] for function in functions if function in FUNCTION_TO_GROUP})
-        affected = str(issue.get("affected_games") or "").lower()
-        related = [finding for game_row in per_game.values() for finding in game_row.get("findings", [])
-            if finding["group_id"] in groups and
-            (not affected or next((game for game in per_game if finding["finding_id"].startswith(game + ":")), "").lower() in affected)]
-        impact = min((row["expected_normalized_score_impact"] for row in related),
-            key=lambda value: impact_rank.get(value, 4), default="unknown")
-        root_cause_keys = sorted({row.get("root_cause_key") for row in related if row.get("root_cause_key")})
-        issue_rows.append({**issue, "functional_groups": groups,
-            "expected_normalized_score_impact": impact,
-            "related_finding_ids": [row["finding_id"] for row in related],
-            "root_cause_key": root_cause_keys[0] if len(root_cause_keys) == 1 else issue.get("root_cause_key"),
-            "normalized_score_impact_measured": None})
-    issue_rows.sort(key=lambda row: (impact_rank.get(row["expected_normalized_score_impact"], 4),
-        not bool(row.get("blocks_progression")),
-        {"critical": 0, "high": 1, "medium": 2, "low": 3}.get(row.get("severity"), 4),
-        row.get("issue_id", "")))
+    issue_rows = _prioritized_issue_rows(investigation.get("issues", []), per_game)
     if _include_episode_summaries:
         for episode_id, episode_events in events_by_episode.items():
             if not episode_events:
@@ -3045,7 +3430,14 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
             episode_groups["G2"]["perception_weaknesses"] = perception_weaknesses
             episode_groups["G3"]["behavior_summary"] = [
                 {"behavior": row.get("behavior"),
+                 "behavior_type": row.get("behavior_type"),
                  "action": row.get("final_action") or row.get("selected_action"),
+                 "cpu_selected_action": row.get("cpu_selected_action"),
+                 "cpu_candidate_id": row.get("cpu_selected_candidate_id"),
+                 "final_candidate_id": row.get("final_candidate_id"),
+                 "final_mode": row.get("final_mode"),
+                 "execution_owner": row.get("execution_owner"),
+                 "execution_id": row.get("execution_id"),
                  "expected_effect": row.get("expected_effect"),
                  "tactical_recommendation": row.get("tactical_recommendation"),
                  "intended_effect": row.get("intended_effect"),
@@ -3083,6 +3475,49 @@ def _functional_diagnostics(events_by_episode: dict[str, list[dict[str, Any]]], 
         "interpretation": "Expected normalized-score impact is qualitative priority only; no numeric gain is claimed without matched benchmark evidence."}
 
 
+def _findings_linked_to_issue(issue: dict[str, Any], findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Link an investigation only to findings sharing explicit trace references."""
+    references = {str(value) for value in issue.get("related_finding_ids", []) or [] if value}
+    for field in ("evidence", "confirmed_evidence", "source"):
+        value = issue.get(field)
+        if isinstance(value, str):
+            references.update(re.findall(r"\b[0-9a-f]{32}\b", value, re.I))
+    linked = []
+    for finding in findings:
+        finding_refs = {str(value) for value in finding.get("evidence_references", []) or [] if value}
+        finding_refs.add(str(finding.get("finding_id") or ""))
+        if references & finding_refs:
+            linked.append(finding)
+    return linked
+
+
+def _prioritized_issue_rows(issues: list[dict[str, Any]], per_game: dict[str, Any]) -> list[dict[str, Any]]:
+    """Attach deterministic findings only where the issue cites the same evidence."""
+    impact_rank = {"high_potential": 0, "medium_potential": 1, "low_potential": 2, "unknown": 3}
+    issue_rows = []
+    for issue in issues:
+        functions = issue.get("functions") or []
+        groups = sorted({FUNCTION_TO_GROUP[function] for function in functions if function in FUNCTION_TO_GROUP})
+        affected = str(issue.get("affected_games") or "").lower()
+        game_findings = [finding for game_row in per_game.values() for finding in game_row.get("findings", [])
+            if (not affected or next((game for game in per_game
+                if finding["finding_id"].startswith(game + ":")), "").lower() in affected)]
+        related = _findings_linked_to_issue(issue, game_findings)
+        impact = min((row["expected_normalized_score_impact"] for row in related),
+            key=lambda value: impact_rank.get(value, 4), default="unknown")
+        root_cause_keys = sorted({row.get("root_cause_key") for row in related if row.get("root_cause_key")})
+        issue_rows.append({**issue, "functional_groups": groups,
+            "expected_normalized_score_impact": impact,
+            "related_finding_ids": [row["finding_id"] for row in related],
+            "root_cause_key": root_cause_keys[0] if len(root_cause_keys) == 1 else issue.get("root_cause_key"),
+            "normalized_score_impact_measured": None})
+    issue_rows.sort(key=lambda row: (impact_rank.get(row["expected_normalized_score_impact"], 4),
+        not bool(row.get("blocks_progression")),
+        {"critical": 0, "high": 1, "medium": 2, "low": 3}.get(row.get("severity"), 4),
+        row.get("issue_id", "")))
+    return issue_rows
+
+
 def _functional_summary_report(data: dict[str, Any]) -> str:
     functional = data.get("functional_diagnostics") or {}
     lines = ["## Functional diagnostics (G1-G6)", "",
@@ -3107,11 +3542,17 @@ def _functional_summary_report(data: dict[str, Any]) -> str:
                     result += f" Justification: {effectiveness['justification']}"
                     if group_id == "G3" and group.get("reusable_behavior_pipeline"):
                         pipeline = group["reusable_behavior_pipeline"]
-                        result += ("; reusable behavior candidates/selected/dispatched/progress="
+                        result += ("; reusable behavior candidates/CPU-selected/finally-arbitrated/dispatched/progress="
                             f"{pipeline.get('candidate_count', 0)}/"
-                            f"{pipeline.get('selected_count', 0)}/"
+                            f"{pipeline.get('cpu_selected_count', pipeline.get('selected_count', 0))}/"
+                            f"{pipeline.get('final_arbitrated_count', 0)}/"
                             f"{pipeline.get('dispatched_candidate_count', 0)}/"
                             f"{pipeline.get('progress_or_completion_count', 0)}")
+                        coverage = group.get("visual_assessment_coverage") or {}
+                        result += ("; independent visual behavior review="
+                f"{coverage.get('visual_judgments_returned', 0)}/"
+                f"{coverage.get('behavior_transition_observations', coverage.get('candidate_observations', 0))} behavior-transition observations; "
+                            f"{coverage.get('windows_with_pre_and_post_screenshots', 0)} paired windows")
                     if effectiveness.get("upstream_dependencies"):
                         result += " Upstream dependencies: " + ", ".join(effectiveness["upstream_dependencies"]) + "."
                     failures = group.get("context_management_failures") or []
@@ -3135,11 +3576,17 @@ def _functional_summary_report(data: dict[str, Any]) -> str:
                 result += f" Justification: {effectiveness['justification']}"
                 if group_id == "G3" and group.get("reusable_behavior_pipeline"):
                     pipeline = group["reusable_behavior_pipeline"]
-                    result += ("; reusable behavior candidates/selected/dispatched/progress="
+                    result += ("; reusable behavior candidates/CPU-selected/finally-arbitrated/dispatched/progress="
                         f"{pipeline.get('candidate_count', 0)}/"
-                        f"{pipeline.get('selected_count', 0)}/"
+                        f"{pipeline.get('cpu_selected_count', pipeline.get('selected_count', 0))}/"
+                        f"{pipeline.get('final_arbitrated_count', 0)}/"
                         f"{pipeline.get('dispatched_candidate_count', 0)}/"
                         f"{pipeline.get('progress_or_completion_count', 0)}")
+                    coverage = group.get("visual_assessment_coverage") or {}
+                    result += ("; independent visual behavior review="
+                    f"{coverage.get('visual_judgments_returned', 0)}/"
+                    f"{coverage.get('behavior_transition_observations', coverage.get('candidate_observations', 0))} behavior-transition observations; "
+                        f"{coverage.get('windows_with_pre_and_post_screenshots', 0)} paired windows")
                 if effectiveness.get("upstream_dependencies"):
                     result += " Upstream dependencies: " + ", ".join(effectiveness["upstream_dependencies"]) + "."
                 failures = group.get("context_management_failures") or []
@@ -3169,6 +3616,45 @@ def _functional_summary_report(data: dict[str, Any]) -> str:
                 f"{f' ({refs})' if refs else ''}: {issue['root_cause']} Correction: {issue['correction']}")
     else:
         lines.append("No completed root-cause investigation is available for this report; unresolved findings remain hypotheses.")
+    return "\n".join(lines) + "\n"
+
+
+def _reusable_behavior_report(functional: dict[str, Any]) -> str:
+    """Render one shared G3 evidence table for summary, trace, and improvement reports."""
+    lines = ["## Reusable behavior evidence", "",
+        "Counts distinguish candidate availability, CPU selection, final arbitration, confirmed dispatch, and recorded progress. A CPU selection does not imply it won final arbitration or executed.", "",
+        "| Game | Candidates | CPU selected | Final arbitration | Dispatched | Progress / completion | Visual judgments / opportunities | Exact paired frames | Pool-count discrepancies |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    rows = []
+    for game, game_row in sorted((functional.get("per_game") or {}).items()):
+        groups = game_row.get("groups", {})
+        if not groups and game_row.get("episode_summaries"):
+            groups = {group_id: group for episode in game_row["episode_summaries"].values()
+                for group_id, group in (episode.get("groups") or {}).items()}
+        pipeline = (groups.get("G3") or {}).get("reusable_behavior_pipeline")
+        if not pipeline:
+            continue
+        coverage = (groups.get("G3") or {}).get("visual_assessment_coverage") or {}
+        discrepancies = [row for row in pipeline.get("candidate_pool_reconciliations", [])
+            if row.get("count_discrepancy")]
+        lines.append(f"| {game} | {pipeline.get('candidate_count', 0)} | "
+            f"{pipeline.get('cpu_selected_count', pipeline.get('selected_count', 0))} | "
+            f"{pipeline.get('final_arbitrated_count', 0)} | "
+            f"{pipeline.get('dispatched_candidate_count', 0)} | "
+            f"{pipeline.get('progress_or_completion_count', 0)} | "
+            f"{coverage.get('visual_judgments_returned', 0)} / {coverage.get('behavior_transition_observations', coverage.get('candidate_observations', 0))} | "
+            f"{coverage.get('windows_with_pre_and_post_screenshots', 0)} | {len(discrepancies)} |")
+        rows.append((game, pipeline, coverage, discrepancies))
+    if not rows:
+        lines.append("| No reusable-behavior trace evidence | 0 | 0 | 0 | 0 | 0 | 0 / 0 | 0 | 0 |")
+    for game, pipeline, coverage, discrepancies in rows:
+        reasons = coverage.get("unavailable_reasons") or {}
+        lines.extend(["", f"### {game} evidence details", ""])
+        if reasons:
+            lines.append("Visual assessment unavailable or not returned: " +
+                "; ".join(f"{reason}={count}" for reason, count in sorted(reasons.items())) + ".")
+        for row in discrepancies[:8]:
+            refs = ", ".join(filter(None, [row.get("reported_event_id"), *row.get("scored_behavior_candidate_ids", [])]))
+            lines.append(f"- Candidate-pool count mismatch at episode `{row.get('episode_id')}`, observation `{row.get('observation_id')}`: reported `{row.get('reported_candidate_count')}`, score evidence lists {len(row.get('scored_behavior_candidate_ids', []))} behavior candidates; refs: {refs or 'none'}.")
     return "\n".join(lines) + "\n"
 
 
@@ -3378,7 +3864,7 @@ def _visual_decision_assessment_report(investigation: dict[str, Any]) -> str:
 
 
 def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
-                             effectiveness: dict[str, Any], *, max_windows_per_game: int = 6,
+                             effectiveness: dict[str, Any], *, max_windows_per_game: int = 24,
                              root: Path | None = None) -> list[dict[str, Any]]:
     """Select bounded, correlated trace excerpts around weak decisions for Codex."""
     episodes = {episode.get("episode_id"): episode
@@ -3393,18 +3879,89 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
                     or row.get("recommendation_assessed_independently")]
             rows.sort(key=lambda row: (
                 0 if row.get("screenshot_ref") else 1,
+                row.get("behavior_priority", 2),
                 0 if row.get("classification") == "erroneous" else
                 1 if row.get("recommendation_assessed_independently") else
                 2 if row.get("classification") == "ineffective" else 3,
                 (row.get("decision_event") or {}).get("sequence", 0)))
             by_component[component_name] = rows
+        # Include behavior transitions and reusable candidates even when
+        # deterministic outcome attribution is inconclusive; otherwise the
+        # visual review only sees choices already labelled as failures.
+        for episode_id in game_report.get("episodes", []):
+            previous_behavior_signature = None
+            for event in events_by_episode.get(episode_id, []):
+                if event.get("event_type") != "cpu.action_selection":
+                    continue
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                score_rows = [row for row in payload.get("candidate_scores", []) if isinstance(row, dict)]
+                behaviors = [row for row in score_rows if
+                    (row.get("behavior_metadata") or {}).get("behavior_type") or
+                    ":behavior:" in str(row.get("candidate_id") or "")]
+                chosen_id = str(payload.get("candidate_id") or "")
+                chosen_row = next((row for row in behaviors
+                    if str(row.get("candidate_id") or "") == chosen_id), {})
+                metadata = chosen_row.get("behavior_metadata") or {}
+                behavior_type = payload.get("behavior_type") or metadata.get("behavior_type")
+                behavior_label = payload.get("behavior") or metadata.get("behavior")
+                signature = ((behavior_label, payload.get("target_id") or metadata.get("target_id"),
+                    payload.get("selected_action"), payload.get("expected_effect"))
+                    if behavior_label else None)
+                is_transition = signature is not None and signature != previous_behavior_signature
+                if signature is not None:
+                    previous_behavior_signature = signature
+                if not behaviors and not behavior_type and not is_transition:
+                    continue
+                event_ref = {key: event.get(key) for key in (
+                    "event_id", "sequence", "event_type", "elapsed_gameplay_s")
+                    if event.get(key) is not None}
+                rows = by_component.setdefault("cpu", [])
+                if any(row.get("decision_event", {}).get("event_id") == event.get("event_id") for row in rows):
+                    continue
+                rows.append({"component": "cpu", "classification": "inconclusive",
+                    "reason": ("reusable behavior candidate requires independent visual review" if behaviors or behavior_type
+                        else "significant CPU behavior transition requires independent visual review"),
+                    "decision_event": event_ref,
+                    "observation_id": payload.get("observation_id") or
+                        (event.get("correlations") or {}).get("observation_id"),
+                    "candidate_id": chosen_id or None, "trial_id": payload.get("trial_id"),
+                    "candidate_ids": [str(row.get("candidate_id")) for row in behaviors if row.get("candidate_id")],
+                    "behavior_type": behavior_type,
+                    "behavior": behavior_label,
+                    "behavior_selected_by_cpu": bool(behavior_type),
+                    "behavior_priority": 0 if behaviors or behavior_type else 1,
+                    "screenshot_ref": payload.get("screenshot_ref"),
+                    "recommendation_assessed_independently": False,
+                    "evidence": [event_ref]})
+        # Behavior selections and alternatives are separate assessment targets;
+        # sort again after inserting them so earlier generic decision failures
+        # cannot crowd every reusable-behavior window out of the small budget.
+        for rows in by_component.values():
+            rows.sort(key=lambda row: (
+                row.get("behavior_priority", 2),
+                0 if row.get("screenshot_ref") else 1,
+                0 if row.get("classification") == "erroneous" else
+                1 if row.get("recommendation_assessed_independently") else
+                2 if row.get("classification") == "ineffective" else 3,
+                (row.get("decision_event") or {}).get("sequence", 0)))
         chosen = []
+        # Reserve the bounded budget for actual behavior changes and reusable
+        # candidates first. Evenly sample long transition sequences so reviews
+        # cover the episode instead of only its startup.
+        behavior_rows = [row for row in by_component.get("cpu", [])
+            if row.get("behavior_priority", 2) < 2]
+        if len(behavior_rows) > max_windows_per_game:
+            indices = sorted({round(index * (len(behavior_rows) - 1) /
+                max(1, max_windows_per_game - 1)) for index in range(max_windows_per_game)})
+            behavior_rows = [behavior_rows[index] for index in indices]
+        chosen.extend(behavior_rows[:max_windows_per_game])
         component_names = [name for name in ("cpu", "tactical_llm", "strategic_llm")
                            if by_component.get(name)]
         for index in range(max((len(by_component[name]) for name in component_names), default=0)):
             for component_name in component_names:
                 rows = by_component[component_name]
-                if index < len(rows) and len(chosen) < max_windows_per_game:
+                if (index < len(rows) and len(chosen) < max_windows_per_game and
+                        rows[index] not in behavior_rows):
                     chosen.append(rows[index])
         if len(chosen) < max_windows_per_game:
             chosen.extend(game_report.get("action_sequence_assessments", [])[
@@ -3429,17 +3986,22 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
             if source_decision is not None:
                 decision_payload = source_decision["payload"]
             observation_screenshots: dict[str, dict[str, Any]] = {}
+            observation_frames: dict[str, int] = {}
             for event in events:
                 payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
                 kind = event.get("event_type")
                 if kind == "observation.available":
                     observation_id = payload.get("observation_id") or (event.get("correlations") or {}).get("observation_id")
                     screenshot = payload.get("screenshot")
+                    frame_id = payload.get("frame_id")
                 elif kind == "evidence.screenshot_retained":
                     observation_id = payload.get("observation_id") or (event.get("correlations") or {}).get("observation_id")
                     screenshot = payload.get("path")
+                    frame_id = payload.get("frame_id")
                 else:
                     continue
+                if observation_id and isinstance(frame_id, int):
+                    observation_frames[str(observation_id)] = frame_id
                 if not observation_id or not isinstance(screenshot, str):
                     continue
                 episode_dir = root / "episodes" / episode_id if root is not None else None
@@ -3452,6 +4014,32 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
                         "frame_id": payload.get("frame_id"),
                         "path": image_path.relative_to(root).as_posix(),
                     }
+            # Sampled frames retained by the diagnostic ring may lack a
+            # screenshot_retained event. Recover exact, never nearest, pairs.
+            episode_dir = root / "episodes" / episode_id if root is not None else None
+            screenshot_dir = episode_dir / "screenshots" if episode_dir is not None else None
+            if screenshot_dir is not None and screenshot_dir.is_dir():
+                frame_to_observations: dict[int, list[str]] = defaultdict(list)
+                observation_ids = {str((row.get("payload") or {}).get("observation_id") or
+                    (row.get("correlations") or {}).get("observation_id") or "") for row in events}
+                for observation_id in observation_ids:
+                    if not observation_id:
+                        continue
+                    frame_id = observation_frames.get(observation_id)
+                    if frame_id is None:
+                        suffix = re.search(r":(\d+)$", observation_id)
+                        frame_id = int(suffix.group(1)) if suffix else None
+                    if frame_id is not None:
+                        frame_to_observations[int(frame_id)].append(observation_id)
+                for path in screenshot_dir.iterdir():
+                    match = re.search(r"(?:frame-)?(\d+)\.(?:png|jpe?g)$", path.name, re.I)
+                    if not match:
+                        continue
+                    frame_id = int(match.group(1))
+                    for observation_id in frame_to_observations.get(frame_id, []):
+                        observation_screenshots.setdefault(observation_id, {
+                            "observation_id": observation_id, "frame_id": frame_id,
+                            "path": path.relative_to(root).as_posix()})
             action_pair = {"pre_action": None, "post_action": None, "missing": []}
             decision_observation = str(decision.get("observation_id") or
                 decision_payload.get("observation_id") or "")
@@ -3491,6 +4079,7 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
                 action_pair["missing"].append("confirmed_execution_not_linked_to_decision")
             else:
                 execution_payload = execution["payload"]
+                action_pair["execution_ids"] = [execution_payload.get("execution_id")]
                 pre_id = execution_payload.get("pre_action_observation_id")
                 action_pair["pre_action"] = observation_screenshots.get(str(pre_id))
                 if action_pair["pre_action"] is None:
@@ -3545,10 +4134,26 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
                     relative = item[1].relative_to(root).as_posix()
                     screenshot_context.append({"path": relative, "frame_id": item[0],
                         "offset_frames": item[0] - source_frame})
+            # CPU selection can precede a failed or missing final agent.decision.
+            # In that path, recover the exact source image from the observation
+            # event instead of requiring source_frame_id on the decision payload.
+            if not screenshot_context:
+                source_observation_screenshot = observation_screenshots.get(decision_observation)
+                if source_observation_screenshot:
+                    screenshot_context.append({**source_observation_screenshot,
+                        "offset_frames": 0})
             direct_screenshot = decision_payload.get("screenshot_ref")
             if direct_screenshot and not screenshot_context:
-                screenshot_context.append({"path": direct_screenshot,
-                    "frame_id": source_frame, "offset_frames": 0})
+                direct_path = Path(str(direct_screenshot))
+                possible_paths = ([direct_path] if direct_path.is_absolute() else
+                    [root / direct_path, episode_dir / direct_path] if root is not None and episode_dir is not None else [])
+                existing_path = next((path for path in possible_paths if path.is_file()), None)
+                if (existing_path is not None and root is not None and
+                        existing_path.resolve().is_relative_to(root.resolve())):
+                    screenshot_context.append({"path": existing_path.resolve().relative_to(root.resolve()).as_posix(),
+                        "frame_id": source_frame, "offset_frames": 0})
+                else:
+                    action_pair["missing"].append("decision_screenshot_reference_not_found")
             selected = events[max(0, position - 5):position + 8]
             related_ids = {decision.get("observation_id"), decision.get("candidate_id"), decision.get("trial_id")}
             related_ids.update(decision.get("candidate_ids", []))
@@ -3595,9 +4200,16 @@ def _component_trace_windows(events_by_episode: dict[str, list[dict[str, Any]]],
                 "classification": decision.get("classification"), "reason": decision.get("reason"),
                 "observation_id": decision.get("observation_id"),
                 "component": decision.get("component"),
+                "behavior_type": decision.get("behavior_type"),
+                "behavior": decision.get("behavior"),
+                "behavior_selected_by_cpu": decision.get("behavior_selected_by_cpu", False),
+                "candidate_ids": decision.get("candidate_ids", []),
                 "action_screenshot_pair": action_pair,
-                "screenshot_ref": decision.get("screenshot_ref") or (
-                    screenshot_context[0]["path"] if screenshot_context else None),
+                # Only publish a reference the evidence collector actually
+                # resolved to a retained file. A trace's direct reference can
+                # be stale or relative to the runtime working directory.
+                "screenshot_ref": (screenshot_context[0]["path"]
+                    if screenshot_context else None),
                 "screenshot_context": screenshot_context, "events": compact})
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for window in windows:
@@ -4080,6 +4692,73 @@ def _improvements_report(investigation: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _reconcile_functional_investigations(investigation: dict[str, Any],
+                                         functional: dict[str, Any],
+                                         prior_issues: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Preserve investigation history while withdrawing claims contradicted by trace facts."""
+    reconciliations = []
+    issue_rows = list(investigation.get("issues", []))
+    known_ids = {str(row.get("issue_id")) for row in issue_rows}
+    issue_rows.extend(row for row in (prior_issues or [])
+        if str(row.get("issue_id")) not in known_ids)
+    for issue in issue_rows:
+        title = str(issue.get("title") or "").casefold()
+        if "reusable behavior not selected" not in title and "reusable behaviour not selected" not in title:
+            continue
+        affected = str(issue.get("affected_games") or "").casefold()
+        selected = []
+        for game, row in functional.get("per_game", {}).items():
+            if affected and game.casefold() not in affected:
+                continue
+            groups = row.get("groups", {})
+            if not groups and row.get("episode_summaries"):
+                groups = {group_id: group for episode in row["episode_summaries"].values()
+                    for group_id, group in (episode.get("groups") or {}).items()}
+            pipeline = (groups.get("G3") or {}).get("reusable_behavior_pipeline") or {}
+            if pipeline.get("cpu_selected_count", pipeline.get("selected_count", 0)):
+                selected.append((game, pipeline))
+        if selected:
+            references = list(dict.fromkeys(event_id for _, pipeline in selected
+                for event_id in pipeline.get("selected_event_ids", [])))[:16]
+            note = ("The original zero-selection claim is contradicted by later deterministic trace evidence: "
+                "CPU selected at least one reusable behavior. Current reports distinguish CPU selection, "
+                "final arbitration and physical dispatch; retain the original classification as history only.")
+            issue["reconciliation_status"] = "withdrawn_contradicted"
+            issue["reconciliation_note"] = note
+            issue["reconciliation_evidence_references"] = references
+            reconciliations.append({"issue_id": issue.get("issue_id"),
+                "status": "withdrawn_contradicted", "reason": note,
+                "evidence_references": references,
+                "prior_investigation_status": (issue.get("prior_investigation") or {}).get("status"),
+                "prior_root_cause": (issue.get("prior_investigation") or {}).get("root_cause")})
+    investigation["reconciliations"] = reconciliations
+    return investigation
+
+
+def _prior_reusable_behavior_issues(root: Path) -> list[dict[str, Any]]:
+    """Read older staged behavior findings for explicit reconciliation in labeled replays."""
+    stage = root / "abti" / "staged-investigation"
+    classification_path = stage / "classification.json"
+    try:
+        classification = json.loads(classification_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    previous = []
+    for issue in classification.get("issues", []):
+        title = str(issue.get("title") or "").casefold()
+        if "reusable behavior not selected" not in title and "reusable behaviour not selected" not in title:
+            continue
+        item_path = stage / "issues" / f"{issue.get('issue_id')}.json"
+        try:
+            investigation = json.loads(item_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            investigation = None
+        previous.append({**issue, "prior_investigation": investigation,
+            "prior_classification_path": str(classification_path.relative_to(root)),
+            "prior_investigation_path": str(item_path.relative_to(root)) if item_path.is_file() else None})
+    return previous
+
+
 def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, Any], *, report_label=None) -> None:
     out=root/"abti"
     run_id=str(data["benchmark"]["config"].get("run_id") or root.name)
@@ -4106,8 +4785,14 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     trace += "\n" + _objective_reward_pipeline_report(data.get("objective_reward_pipeline", {}))
     trace += "\n" + _lifecycle_confirmation_gates_report(
         data.get("lifecycle_confirmation_gates", {}))
+    trace += "\n" + _reusable_behavior_report(data.get("functional_diagnostics", {}))
     trace += "\n" + _functional_timeline_report(data.get("functional_diagnostics", {}))
     trace += "\n" + _visual_decision_assessment_report(investigation)
+    if investigation.get("reconciliations"):
+        trace += "\n## Investigation reconciliation with deterministic evidence\n\n"
+        for row in investigation["reconciliations"]:
+            refs = ", ".join(row.get("evidence_references", [])) or "no event IDs supplied"
+            trace += f"- **{row.get('issue_id')} — {row.get('status')}:** {row.get('reason')} Evidence: {refs}.\n"
     coverage = data.get("original_checklist_coverage", [])
     if coverage:
         coverage_counts = Counter(str(row.get("coverage") or "unknown") for row in coverage)
@@ -4153,7 +4838,16 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     functional_investigation = dict(investigation)
     if data.get("functional_diagnostics", {}).get("prioritized_issues"):
         functional_investigation["issues"] = data["functional_diagnostics"]["prioritized_issues"]
-    improvements = _improvements_report(functional_investigation)
+    improvements = (_improvements_report(functional_investigation) + "\n" +
+        _reusable_behavior_report(data.get("functional_diagnostics", {})))
+    if investigation.get("reconciliations"):
+        improvements += "\n## Historical findings reconciled with current trace evidence\n\n"
+        for row in investigation["reconciliations"]:
+            references = ", ".join(row.get("evidence_references", [])) or "no event IDs available"
+            improvements += (f"- **{row.get('issue_id')} — {row.get('status')}:** {row.get('reason')} "
+                f"Current trace evidence: {references}. Prior investigation status: "
+                f"{row.get('prior_investigation_status') or 'not recorded'}; prior root cause: "
+                f"{row.get('prior_root_cause') or 'not recorded'}.\n")
     for directory in mirrors:
         directory.mkdir(parents=True,exist_ok=True)
         (directory/"abti-summary.md").write_text(summary,encoding="utf-8")
@@ -4163,7 +4857,14 @@ def _write_reports(root: Path, data: dict[str, Any], investigation: dict[str, An
     data["investigation"]={key:investigation.get(key) for key in (
         "status", "artifact_access", "inspected_games", "evidence_references",
         "evidence_limitations", "failure_reason", "duration_s", "token_usage",
-        "quality_notes", "issues", "issue_count", "actionable_improvement_count", "investigation_counts", "investigation_attempt_counts", "investigation_details", "cumulative_investigation_duration_s", "total_recorded_issue_calls", "current_version") if key in investigation}
+        "quality_notes", "issues", "issue_count", "actionable_improvement_count",
+        "decision_assessments", "investigation_counts", "investigation_attempt_counts",
+        "investigation_details", "classification_freshness", "classification_failure",
+        "classification_duration_s", "issue_timeout_s", "investigation_duration_s",
+        "cumulative_investigation_duration_s", "new_investigation_calls",
+        "total_recorded_issue_calls", "parallel_investigation_workers",
+        "investigation_timeout_allocations_s", "reused_investigations",
+        "remaining_total_budget_s", "current_version", "reconciliations") if key in investigation}
     data["proposed_issue_register_updates"] = {
         "benchmark": run_id, "issues": investigation.get("issues", []),
     }
@@ -4276,5 +4977,7 @@ def analyse_artifacts(root: Path, *, references: list[Path] | None=None,
     investigation["component_trace_windows"] = component_trace_windows
     data["functional_diagnostics"] = _functional_diagnostics(
         events_by_episode, investigation=investigation, **functional_inputs)
+    _reconcile_functional_investigations(investigation, data["functional_diagnostics"],
+        _prior_reusable_behavior_issues(root) if report_label else [])
     _write_reports(root, data, investigation, report_label=report_label)
     return data

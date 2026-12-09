@@ -1058,7 +1058,8 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     def fake_investigate(data,*args,**kwargs):
         calls.append(kwargs)
         return {"status":"complete","duration_s":2.5,"token_usage":{"input_tokens":20,"output_tokens":4},
-            "trace_analysis":"# Trace Analysis\nconfirmed evidence","improvements":"# Improvements\n1. Fix with test.","quality_notes":"Actionable."}
+            "trace_analysis":"# Trace Analysis\nconfirmed evidence","improvements":"# Improvements\n1. Fix with test.","quality_notes":"Actionable.",
+            "classification_freshness":"current","decision_assessments":[]}
     monkeypatch.setattr(analysis.staged,"run",fake_investigate)
     data=analysis.analyse_artifacts(root,references=[])
     assert len(calls)==1 and data["configuration_validity"]=="valid"
@@ -1072,6 +1073,8 @@ def test_trace_ingestion_summary_and_report_mirroring(tmp_path, monkeypatch):
     structured=json.loads((root/"abti"/"analysis.json").read_text())
     assert structured["investigation"]["duration_s"]==2.5
     assert structured["investigation"]["token_usage"]["input_tokens"]==20
+    assert structured["investigation"]["classification_freshness"] == "current"
+    assert structured["investigation"]["decision_assessments"] == []
     assert structured["component_effectiveness"]["overall"]["components"]["cpu"]["invocation_count"] == 1
     assert structured["component_trace_windows"] == []
     assert set(structured["functional_diagnostics"]["group_definitions"]) == {

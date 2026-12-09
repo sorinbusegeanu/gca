@@ -1029,6 +1029,42 @@ class SpatialWorldModel:
                 role: sum(entity.semantic_role == role for entity in entity_rows.values())
                 for role in sorted({entity.semantic_role for entity in entity_rows.values()})},
         }
+        # Keep a confirmed player's last grounded position usable through a
+        # short visual miss. The position remains tied to its original frame,
+        # is explicitly marked as a bounded prediction, and expires before it
+        # can become stale navigation evidence.
+        previous_snapshot = self._latest_snapshot
+        player_id = self._player_track_id
+        if (player_id and player_id not in entity_rows and not changed and
+                previous_snapshot is not None and
+                previous_snapshot.episode_id == episode_id and
+                previous_snapshot.scene_id == scene_id and
+                previous_snapshot.player_track_id == player_id):
+            previous_player = previous_snapshot.entities.get(player_id)
+            age = (timestamp - previous_player.source_timestamp_s
+                   if previous_player is not None else float("inf"))
+            if (previous_player is not None and
+                    previous_player.semantic_role.casefold() in {"unknown", "player", "avatar"} and
+                    0 <= age <= .6 and previous_player.freshness_s <= .6):
+                world = previous_player.predicted_position(age)
+                viewport = (world[0] + self._camera_offset[0],
+                    world[1] + self._camera_offset[1])
+                speed = math.hypot(*previous_player.velocity)
+                entity_rows[player_id] = SpatialEntity(
+                    previous_player.track_id, previous_player.semantic_role,
+                    viewport, world, previous_player.velocity,
+                    previous_player.acceleration, previous_player.direction,
+                    tuple(previous_player.predicted_position(age + horizon)
+                        for horizon in self.prediction_horizons_s),
+                    previous_player.confidence, age,
+                    previous_player.source_observation_id,
+                    previous_player.source_timestamp_s,
+                    previous_player.provenance + "+bounded_occlusion_prediction",
+                    previous_player.input_response_delay_s,
+                    previous_player.input_response_consistency,
+                    previous_player.viewport_position,
+                    speed, previous_player.estimated_acceleration_px_s2,
+                    previous_player.estimated_inertia_s)
         snapshot = SpatialSnapshot(episode_id, scene_id, observation_id, timestamp,
             camera.displacement, camera.confidence, entity_rows, self._player_track_id,
             identity_confidence if self._player_track_id else 0.0,

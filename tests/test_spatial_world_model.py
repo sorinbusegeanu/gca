@@ -74,6 +74,45 @@ def test_input_correlation_identifies_player_and_retains_identity_through_occlus
     assert model.movement_cost_samples["right"] >= 2
 
 
+def test_confirmed_player_position_survives_brief_visual_occlusion_with_provenance():
+    from harnesses.cpu.spatial import capability_evidence
+    model = SpatialWorldModel()
+    scene = shifted_scene(0)
+    first = model.update_frame(scene, observation_id="player-visible", episode_id="ep",
+        scene_id="scene", timestamp_s=10.0, entities=[{
+            "track_id": "player-template-1", "semantic_role": "player",
+            "centroid": (40.0, 24.0), "confidence": .9,
+            "source_observation_id": "player-visible", "captured_at_monotonic_s": 10.0}])
+    assert first.player_track_id == "player-template-1"
+    missing = model.update_frame(scene, observation_id="player-occluded", episode_id="ep",
+        scene_id="scene", timestamp_s=10.25, entities=[])
+
+    assert missing.player_track_id == "player-template-1"
+    assert missing.player_claim_valid("player-template-1")
+    player = missing.entities["player-template-1"]
+    assert player.freshness_s == pytest.approx(.25)
+    assert player.source_observation_id == "player-visible"
+    assert "occlusion" in player.provenance
+    evidence = capability_evidence(missing)
+    assert evidence["player_position_available"]
+    assert evidence["player_position_source_observation_id"] == "player-visible"
+    from harnesses.hybrid import _merge_confirmed_spatial_player
+    from harnesses.cpu import AdaptiveExplorer
+    merged = _merge_confirmed_spatial_player([], missing, episode_id="ep",
+        scene_id="scene", decision_timestamp_s=10.25)
+    explorer = AdaptiveExplorer()
+    explorer.viewport = (96, 64)
+    explorer._allowed_keys = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"}
+    target = {"track_id": "resource", "entity_type": "resource",
+        "semantic_role": "resource", "centroid": (70.0, 24.0),
+        "confidence": .9, "missed_observations": 0,
+        "captured_at_monotonic_s": 10.25, "episode_id": "ep", "scene_id": "scene"}
+    explorer.update_visual_candidates([*merged, target], timestamp_s=10.25,
+        episode_id="ep", scene_id="scene")
+    assert any(row.get("_behavior_type") == "follow_target"
+        for row in explorer.candidates)
+
+
 def test_input_motion_correlation_never_promotes_a_known_non_player_track():
     model = SpatialWorldModel(minimum_identity_observations=1)
     screen = Image.new("RGB", (96, 64), "black")

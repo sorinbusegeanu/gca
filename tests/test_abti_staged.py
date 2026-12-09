@@ -30,6 +30,10 @@ def test_classification_evidence_bounds_verbose_diagnostics_and_trace_payloads()
     diagnostic = {"per_game": {"game-a": {"groups": {
         "G3": {"event_count": 10, "selected_behaviours": [
             {"event_id": "ev-1", "action": "right", "huge_debug_dump": "x" * 100_000}],
+            "reusable_behavior_pipeline": {"candidate_count": 2, "cpu_selected_count": 1,
+                "candidate_records": [{"candidate_id": "behavior-1", "score_components": {"switching_cost": .03}}]},
+            "visual_assessment_coverage": {"behavior_transition_observations": 10,
+                "visual_judgments_returned": 2},
             "private_image_bytes": "x" * 100_000},
         "G5": {"objective_reward_pipeline": {"measurements": 20,
             "debug": "x" * 100_000}, "valid_measurements": 0}},
@@ -37,6 +41,9 @@ def test_classification_evidence_bounds_verbose_diagnostics_and_trace_payloads()
     compact = _compact_functional_classification(diagnostic)
     assert len(json.dumps(compact).encode()) < 10_000
     assert compact["game-a"]["groups"]["G3"]["selected_behaviours_samples"][0]["event_id"] == "ev-1"
+    assert compact["game-a"]["groups"]["G3"]["reusable_behavior_pipeline"]["cpu_selected_count"] == 1
+    assert compact["game-a"]["groups"]["G3"]["visual_assessment_coverage"][
+        "behavior_transition_observations"] == 10
 
     windows = [{"game_id": "game-a", "episode_id": "ep-1", "classification": "ineffective",
         "observation_id": "obs-1", "component": "cpu", "screenshot_ref": "episodes/ep-1/frame.png",
@@ -44,9 +51,66 @@ def test_classification_evidence_bounds_verbose_diagnostics_and_trace_payloads()
             "payload": {"action": {"key": "right"}, "debug_image": "x" * 100_000}}
             for i in range(20)]} for _ in range(30)]
     bounded = _classification_decision_windows({"component_trace_windows": windows})
-    assert len(bounded) == 12
+    assert len(bounded) == 24
     assert all(len(row["events"]) <= 6 for row in bounded)
     assert len(json.dumps(bounded).encode()) < 100_000
+
+
+def test_visual_assessment_attachments_include_exact_paired_frames_and_provenance(tmp_path):
+    from tools.abti.staged import _classification_visual_attachments
+
+    before = tmp_path / "episodes" / "ep-1" / "screenshots" / "pre.jpg"
+    after = tmp_path / "episodes" / "ep-1" / "screenshots" / "post.jpg"
+    before.parent.mkdir(parents=True)
+    before.write_bytes(b"before")
+    after.write_bytes(b"after")
+    data = {"component_trace_windows": [{"game_id": "blarglike", "episode_id": "ep-1",
+        "component": "cpu", "observation_id": "obs-4", "behavior_type": "follow_target",
+        "behavior_selected_by_cpu": True,
+        "action_screenshot_pair": {
+            "pre_action": {"path": "episodes/ep-1/screenshots/pre.jpg"},
+            "post_action": {"path": "episodes/ep-1/screenshots/post.jpg"},
+            "execution_ids": ["exec-5"]},
+        "events": [{"event_type": "cpu.action_selection", "event_id": "event-3"}]}]}
+
+    images, records = _classification_visual_attachments(data, tmp_path)
+
+    assert images == [before.resolve(), after.resolve()]
+    assert records == [{"game_id": "blarglike", "episode_id": "ep-1", "component": "cpu",
+        "observation_id": "obs-4", "behavior_type": "follow_target",
+        "behavior_selected_by_cpu": True, "event_id": "event-3", "execution_ids": ["exec-5"],
+        "images": [{"index": 1, "role": "pre_action", "path": "episodes/ep-1/screenshots/pre.jpg"},
+            {"index": 2, "role": "post_action", "path": "episodes/ep-1/screenshots/post.jpg"}]}]
+
+
+def test_visual_assessment_attachments_reject_missing_and_outside_artifact_paths(tmp_path):
+    from tools.abti.staged import _classification_visual_attachments
+
+    outside = tmp_path.parent / "outside.jpg"
+    outside.write_bytes(b"outside")
+    data = {"component_trace_windows": [{"game_id": "blarglike", "episode_id": "ep-1",
+        "observation_id": "obs-4", "behavior_type": "follow_target",
+        "screenshot_ref": str(outside), "action_screenshot_pair": {
+            "pre_action": {"path": "missing.jpg"}, "post_action": None}}]}
+
+    images, records = _classification_visual_attachments(data, tmp_path)
+
+    assert images == []
+    assert records == []
+
+
+def test_classification_retry_preserves_supported_visual_assessment_over_unclear_duplicate():
+    from tools.abti.staged import _merge_decision_assessments
+
+    judged = {"game_id": "blarglike", "event_id": "evt-1", "observation_id": "obs-1",
+        "component": "cpu", "visual_appropriateness": "inappropriate", "confidence": 0.9,
+        "visual_evidence_basis": "pre/post images show no movement"}
+    retry_unclear = {**judged, "visual_appropriateness": "unclear", "confidence": 0.3,
+        "visual_evidence_basis": "image contents unavailable"}
+
+    merged = _merge_decision_assessments([retry_unclear], [judged])
+
+    assert merged == [judged]
 
 
 def test_current_patch_version_is_valid_defect_target_but_not_roadmap_milestone():
@@ -119,6 +183,69 @@ def test_completed_investigation_requires_trace_and_source_references():
         "source": "the objective reward module"}
     with pytest.raises(ValueError, match="repository source reference"):
         staged.validate_investigation(invalid, {"V8.1"}, current_version="V8.1")
+
+
+def test_completed_investigation_accepts_function_names_near_repository_paths():
+    completed = result() | {
+        "source": ("Source functions: `refresh_entity_candidates` and CPU selection trace emission "
+            "in harnesses/hybrid.py; `AdaptiveExplorer._score_candidate` and switching-cost "
+            "calculation in harnesses/cpu/adaptive_explorer.py.")
+    }
+
+    staged.validate_investigation(completed, staged.roadmap_versions(), current_version="V10.2.34")
+    assert staged._validated_saved_completion(
+        completed, staged.roadmap_versions(), current_version="V10.2.34") == completed
+
+
+def test_resume_promotes_saved_complete_investigation_after_validation_gap(tmp_path, monkeypatch):
+    calls = []
+    incomplete = result() | {"status": "incomplete"}
+
+    def first_call(prompt, schema, model, reasoning, directory, timeout):
+        calls.append(directory.name)
+        return {"issues": [issue("G3-RECOVERY")]} if directory.name == "classification" else incomplete
+
+    monkeypatch.setattr(staged, "codex_call", first_call)
+    opts = dict(model="m", reasoning="medium", output=tmp_path/"out", max_issues=1)
+    staged.run(dataset(), tmp_path, [], **opts)
+    output = tmp_path / "out"
+    saved = result() | {"source": (
+        "Source function: `refresh_entity_candidates` in harnesses/hybrid.py; "
+        "`AdaptiveExplorer._score_candidate` in harnesses/cpu/adaptive_explorer.py.")}
+    staged.atomic_json(output/"calls"/"G3-RECOVERY"/"last_response.json", saved)
+    calls.clear()
+
+    def should_reuse(prompt, schema, model, reasoning, directory, timeout):
+        calls.append(directory.name)
+        raise AssertionError("a valid saved completion should be promoted without a new model call")
+
+    monkeypatch.setattr(staged, "codex_call", should_reuse)
+    resumed = staged.run(dataset(), tmp_path, [], **opts)
+
+    assert calls == []
+    assert resumed["issues"][0]["investigation_status"] == "complete"
+    assert resumed["investigation_counts"]["complete"] == 1
+    assert json.loads((output/"issues"/"G3-RECOVERY.json").read_text())["status"] == "complete"
+
+
+def test_investigation_result_is_not_reused_when_issue_id_is_reassigned():
+    old_issue = {"issue_id": "V10.2.34-01", "title": "Lifecycle ownership timeout",
+        "category": "DEFECT", "source": "harnesses/lifecycle.py:VisualLifecycleManager.observe"}
+    new_issue = {"issue_id": "V10.2.34-01", "title": "Behavior selection fails before arbitration",
+        "category": "INVESTIGATION", "source": "harnesses/hybrid.py:HybridHarness.decide"}
+    previous = {"fingerprint": "old-evidence", "issue_identity": staged._issue_identity(old_issue)}
+
+    assert not staged._prior_result_matches_issue(previous, new_issue, "new-evidence")
+    assert staged._prior_result_matches_issue(previous, old_issue, "new-evidence")
+
+
+def test_explicit_issue_rerun_overrides_classification_investigation_eligibility():
+    issue = {"issue_id": "V10.2.34-01", "needs_investigation": False,
+        "expected_normalized_score_impact": "high_potential", "blocks_progression": True,
+        "severity": "high", "investigation_priority": "high"}
+
+    assert staged.rank_issues([issue], previous_items={}, rerun=(issue["issue_id"],)) == [issue]
+    assert staged.rank_issues([issue], previous_items={}, rerun=()) == []
 
 
 def test_parallel_issue_jobs_overlap():
@@ -215,6 +342,20 @@ def test_classification_retries_once_with_precise_roadmap_validation_error(tmp_p
     assert 'candidate roadmap association' in calls[1][1]
     assert json.loads((out/'investigation-manifest.json').read_text())[
         'stages']['classification']['attempts'] == 2
+
+
+def test_classification_budget_does_not_reserve_issue_time_when_issue_limit_is_zero(tmp_path, monkeypatch):
+    seen_timeouts = []
+    def classify(prompt, schema, model, reasoning, directory, timeout):
+        seen_timeouts.append(timeout)
+        return {'issues': []}
+    monkeypatch.setattr(staged, 'codex_call', classify)
+
+    staged.run(dataset(), tmp_path, [], model='gpt-6-luna', reasoning='medium',
+        output=tmp_path/'out', timeout_s=20, issue_timeout_s=200,
+        total_budget_s=100, max_issues=0)
+
+    assert seen_timeouts == [20]
 
 
 def test_nested_large_trace_evidence_is_compacted_recursively():

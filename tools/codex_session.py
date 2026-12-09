@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -217,10 +217,11 @@ class CodexSession:
         schema: Mapping[str, Any],
         *,
         sandbox: str = "workspace-write",
+        images: Sequence[str | Path] = (),
     ) -> dict[str, Any]:
         while True:
             try:
-                return self._turn(prompt, schema, sandbox=sandbox)
+                return self._turn(prompt, schema, sandbox=sandbox, images=images)
             except AgentUsageLimitError as exc:
                 if not self.wait_for_usage_limit:
                     raise
@@ -269,13 +270,14 @@ class CodexSession:
         schema: Mapping[str, Any],
         *,
         sandbox: str,
+        images: Sequence[str | Path] = (),
     ) -> dict[str, Any]:
         self.schema_path.write_text(
             json.dumps(schema, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
         self.response_path.unlink(missing_ok=True)
-        command = self.command(sandbox=sandbox)
+        command = self.command(sandbox=sandbox, images=images)
         process = subprocess.Popen(
             command,
             cwd=self.root,
@@ -325,7 +327,7 @@ class CodexSession:
             raise CodexProtocolError("Codex final response must be a JSON object")
         return result
 
-    def command(self, *, sandbox: str) -> list[str]:
+    def command(self, *, sandbox: str, images: Sequence[str | Path] = ()) -> list[str]:
         command = [self.codex]
         if self.web_search:
             command.append("--search")
@@ -355,6 +357,17 @@ class CodexSession:
             command.append("--approve-for-me")
         else:
             command.extend(["--sandbox", sandbox])
+        resolved_images = []
+        for image in images:
+            image_path = Path(image).expanduser().resolve()
+            if not image_path.is_file():
+                raise FileNotFoundError(f"Codex image attachment does not exist: {image_path}")
+            resolved_images.append(image_path)
+        # Attach images as exec options before schemas, optional `resume`, and prompt.
+        insert_at = command.index("exec") + 1
+        for image_path in resolved_images:
+            command[insert_at:insert_at] = ["--image", str(image_path)]
+            insert_at += 2
         if self.thread_id:
             command.extend(["resume", self.thread_id, "-"])
         else:

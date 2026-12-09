@@ -12,8 +12,9 @@ from harnesses.actions import ActionContract
 from harnesses.base import Decision, HarnessObservation
 from harnesses.hybrid import HybridHarness, V80_RESPONSE_SCHEMA_VERSION, structured_response_schema
 from harnesses.objectives import (merge_objectives, validate_objective_model,
-    select_current_objective, next_intermediate_objective)
-from harnesses.runtime import StrategicProposal, StrategicRequest
+    select_current_objective, next_intermediate_objective,
+    advance_lifecycle_entry_objective)
+from harnesses.runtime import StrategicGuidance, StrategicProposal, StrategicRequest
 from tests.test_v7_strategy import _response
 from tests.test_generated_controller import _context
 
@@ -86,6 +87,99 @@ def test_intermediate_objective_selection_preserves_knowledge_and_skips_complete
     assert selected["primary"] == source["primary"]
     assert next_intermediate_objective(selected, "start") == "move"
     assert next_intermediate_objective(selected, "start", unavailable_ids={"move"}) is None
+
+
+def test_verified_active_transition_retires_only_lifecycle_entry_objective():
+    source = model()
+    source["current_id"] = "start"
+    advanced, completed_id = advance_lifecycle_entry_objective(
+        source, previous_state="title", current_state="active")
+    assert completed_id == "start"
+    assert advanced["current_id"] == "move"
+    unrelated = copy.deepcopy(source)
+    unrelated["intermediate"][1]["claim"] = claim("collect the battery")
+    unchanged, completed_id = advance_lifecycle_entry_objective(
+        unrelated, previous_state="title", current_state="active")
+    assert completed_id is None
+    assert unchanged["current_id"] == "start"
+
+
+def test_lifecycle_objective_transition_refreshes_guidance_and_interrupts_stale_behavior():
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.0-coaching")
+        harness._episode_id = "ep"
+        objective_model = model()
+        objective_model["current_id"] = "start"
+        harness.strategic_state = {"objective_model": objective_model,
+            "scene_state": {"objective": objective_model["primary"]["text"],
+                "sub_objective": "begin play", "addressed_objective_id": "start"},
+            "tactical_guidance": {"objective_id": "start", "immediate_objective": "begin play",
+                "preferred_actions": ["start-key"], "ineffective_actions": ["old-key"]}}
+        harness._active_reusable_behavior = {"behavior_type": "follow_target",
+            "objective_id": "start", "applicability": {}}
+        harness._active_behavior_started_s = time.monotonic()
+        observation = HarnessObservation(1, 1.0, episode_id="ep", observation_id="ep:1")
+        harness._advance_lifecycle_entry_objective(observation,
+            previous_state="title", current_state="active", transition="title->active",
+            evidence=("verified active gameplay",))
+        assert harness.strategic_state["objective_model"]["current_id"] == "move"
+        assert harness.strategic_state["scene_state"]["addressed_objective_id"] == "move"
+        assert harness.strategic_state["tactical_guidance"]["objective_id"] == "move"
+        assert harness.strategic_state["tactical_guidance"]["immediate_objective"] == "move right"
+        assert harness.strategic_state["tactical_guidance"]["preferred_actions"] == []
+        assert harness._active_reusable_behavior is None
+        assert harness._objective_refresh_pending
+        await harness.close()
+    asyncio.run(run())
+
+
+def test_strategic_refresh_cannot_restore_lifecycle_completed_objective():
+    async def run():
+        harness = HybridHarness(model_id="codex-player", response_mode="v8.0-coaching")
+        harness._episode_id = "ep"
+        prior = model(); prior["current_id"] = "move"
+        harness.strategic_state = {"objective_model": prior, "scene_state": {}}
+        harness._completed_objective_ids.add("start")
+        proposed = model(); proposed["current_id"] = "start"
+        now = time.monotonic()
+        proposal = StrategicProposal(StrategicRequest("r", "ep", "ep:2", now,
+            now + 30, "refresh", request_type="objective_understanding"),
+            ActionContract().normalize([]), now,
+            staged_strategic_update={"objective_model": proposed,
+                "scene_state": {"addressed_objective_id": "start"}})
+        harness._commit_strategic_update(proposal)
+        assert harness.strategic_state["objective_model"]["current_id"] == "move"
+        await harness.close()
+    asyncio.run(run())
+
+
+def test_objective_initialized_after_gameplay_is_active_advances_entry_objective():
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.0-coaching")
+    harness._episode_id = "ep"
+    harness.lifecycle_manager.state = "active"
+    harness._latest_observation = HarnessObservation(12, 12.0, episode_id="ep",
+        observation_id="ep:12", scene_id="ep:0")
+    proposed = model()
+    proposed["current_id"] = "start"
+    now = time.monotonic()
+    request = StrategicRequest("late-objective", "ep", "ep:8", now,
+        now + 30, "initial objective", request_type="objective_understanding")
+    proposal = StrategicProposal(request, ActionContract().normalize([]), now,
+        guidance=StrategicGuidance("title screen", "begin play",
+            preferred_actions=("start",), ineffective_actions=("old",)),
+        staged_strategic_update={"objective_model": proposed,
+            "scene_state": {"addressed_objective_id": "start",
+                "sub_objective": "begin play"}})
+
+    harness._commit_strategic_update(proposal)
+
+    assert harness.strategic_state["objective_model"]["current_id"] == "move"
+    assert harness._completed_objective_ids == {"start"}
+    assert harness.strategic_state["scene_state"]["addressed_objective_id"] == "move"
+    assert harness._objective_refresh_pending
+    assert harness.strategic_state["tactical_guidance"]["objective_id"] == "move"
+    assert harness.strategic_state["tactical_guidance"]["immediate_objective"] == "move right"
+    assert harness.strategic_state["tactical_guidance"]["preferred_actions"] == []
 
 
 def test_primary_persistence_and_evidence_based_refinement():

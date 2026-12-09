@@ -1,0 +1,37 @@
+{
+  "benchmark": "20261208_2045",
+  "issues": [
+    {
+      "issue_id": "V886-03",
+      "title": "Repeated discrete-control trials show little visible progress",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "Across the supplied windows, CPU selections repeatedly test Arrow keys with 0.05-second presses. In the supplied screenshot pairs, the robot position appears unchanged between frames 168/172, 276/280, and 1124/1128; later frames show battery depletion and score remaining 1. Yet selection, dispatch, and apparent lack of movement do not establish whether this is incorrect action-effect attribution, game timing, or ineffective policy. Dynamic candidate evaluation reports zero candidates in these examples. The run’s objective reward pipeline recorded 133 objective events but zero attributed rewards or learning updates; ABTI finding blarglike:objective_reward_unattributed supports that evidence gap.",
+      "source": "harnesses/cpu/behaviors.py; harnesses/cpu/adaptive_explorer.py; tools/abti/analysis.py (exact function/line references unavailable in supplied evidence). Trace events: cpu.action_selection c75770f9da184fdb89e5a2eb5b9549b4 at observation gga-1:blarglike:1124; 296ad7b6eabd4e75b4c7737b2c8ec06e at gga-1:blarglike:168; 030b6f86c6614299a66eb266624128ff at gga-1:blarglike:276. Dispatch and feedback for the first pair: execution 745f41bc5158492b81382f9c563416ad, associated observation gga-1:blarglike:1124; other provided windows similarly record completed CPU feedback. Objective-reward finding references include bee636e55b1d4166bd130e15a63d4f80 and a706848d885445efa146e4ceed57401b.",
+      "root_cause": "Unresolved whether the repeated control tests are ineffective choices or whether the observed lack of movement reflects game mechanics, timing, or missing action-effect attribution. The visual pairs and trace support investigating the repeated behavior and reward attribution, but do not establish a specific implementation defect.",
+      "roadmap_milestone": "V8.3",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Do repeated short Arrow-key presses produce the expected in-game movement, and when they do not, does the action-effect learner reliably attribute the outcome and prevent repeated ineffective selections?",
+      "functions": [
+        "F2",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.3",
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Across the supplied windows, CPU selections repeatedly test Arrow keys with 0.05-second presses. In the supplied screenshot pairs, the robot position appears unchanged between frames 168/172, 276/280, and 1124/1128; later frames show battery depletion and score remaining 1. Yet selection, dispatch, and apparent lack of movement do not establish whether this is incorrect action-effect attribution, game timing, or ineffective policy. Dynamic candidate evaluation reports zero candidates in these examples. The run’s objective reward pipeline recorded 133 objective events but zero attributed rewards or learning updates; ABTI finding blarglike:objective_reward_unattributed supports that evidence gap.",
+      "classification_source": "harnesses/cpu/behaviors.py; harnesses/cpu/adaptive_explorer.py; tools/abti/analysis.py (exact function/line references unavailable in supplied evidence). Trace events: cpu.action_selection c75770f9da184fdb89e5a2eb5b9549b4 at observation gga-1:blarglike:1124; 296ad7b6eabd4e75b4c7737b2c8ec06e at gga-1:blarglike:168; 030b6f86c6614299a66eb266624128ff at gga-1:blarglike:276. Dispatch and feedback for the first pair: execution 745f41bc5158492b81382f9c563416ad, associated observation gga-1:blarglike:1124; other provided windows similarly record completed CPU feedback. Objective-reward finding references include bee636e55b1d4166bd130e15a63d4f80 and a706848d885445efa146e4ceed57401b.",
+      "classification_root_cause": "Unresolved whether the repeated control tests are ineffective choices or whether the observed lack of movement reflects game mechanics, timing, or missing action-effect attribution. The visual pairs and trace support investigating the repeated behavior and reward attribution, but do not establish a specific implementation defect.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

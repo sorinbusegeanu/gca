@@ -1,0 +1,150 @@
+{
+  "benchmark": "20261208_2354",
+  "issues": [
+    {
+      "issue_id": "V887-01",
+      "title": "Objective reward reaches measurement but produces no learning update",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "In run 20261208_2354, 202 objective measurements included 63 valid measurements and one attributed objective reward, but objective_learning_updates=0. V82-06 reports zero learning updates; the finding blarglike:objective_learning_not_adapting has frequency 214 and recommends tracing eligibility through application. The single 60-second episode scored 0 normalized; this custom subset is not the standard benchmark.",
+      "source": "Trace: data/experiments/V10.2.38/20261208_2354/episodes/20261208_2354_r01_01_blarglike_blarglike/trace.jsonl, sequences 6424–6427 and 6445; principal event ID 5567f0f6b3784f5bac5cdb7844346d24, decision event ID a4bf7147e99249a097b0615f74d3652b. Source boundaries: harnesses/rewards.py::ObjectiveRewardEngine measurement/attribution eligibility (event construction around line 1377); harnesses/hybrid.py objective reward application loop (around lines 4166–4185); harnesses/cpu/adaptive_explorer.py::apply_objective_reward (around line 1222) rejects zero rewards; harnesses/cpu/adaptive_explorer.py::_score_candidate and _objective_stat (around lines 1860–1930) use stored objective statistics in candidate scoring. Roadmap authority: docs/roadmap.md, V8.2 objective-aligned reward extraction acceptance.",
+      "root_cause": "The event was attributed and passed eligibility, but it was neutral with zero reward. harnesses/cpu/adaptive_explorer.py::apply_objective_reward explicitly returns false when reward == 0, so it does not update CPU reward statistics. This is consistent with the implementation’s stated objective of learning from nonzero objective evidence; the trace does not establish a failure to apply a valid positive or negative reward. The ABTI finding therefore overstates what this event proves by treating an attributed neutral change as a missed learning update.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Why was the attributed reward not applied to CPU learning, and does a valid application change a later action selection?",
+      "functions": [
+        "F1",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V8.3"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "In run 20261208_2354, 202 objective measurements included 63 valid measurements and one attributed objective reward, but objective_learning_updates=0. V82-06 reports zero learning updates; the finding blarglike:objective_learning_not_adapting has frequency 214 and recommends tracing eligibility through application. The single 60-second episode scored 0 normalized; this custom subset is not the standard benchmark.",
+      "classification_source": "Supplied ABTI evidence: G5 objective_reward_pipeline and finding blarglike:objective_learning_not_adapting; trace event references fe635a36aeab4d8cbc2e55a0132e5d76, fbfce29b48a54cc5989f7d762faed5c4, 40c1a74a5de74acbaef1f8f18aff8a97, 31b97ff150bf4437846233e65c1f6f97, and 7a0bfd12b4ac4e45aac7528068c16024. No repository function or line reference was supplied, so the cause is unresolved.",
+      "classification_root_cause": "An attributed reward was observed, but evidence does not show why it failed learning eligibility or application, nor whether an update would alter later selection.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In run 20261208_2354, event 5567f0f6b3784f5bac5cdb7844346d24 (sequence 6424, observation gga-1:blarglike:1192) records the only CPU-attributed objective change: battery 20.0→19.0, classification neutral, reward 0.0, candidate action:79f5e0b637a7b713, seven attributed physical dispatches, four trial IDs, and learning_eligible=true. It explicitly has applied_to_learning=false. The other objective events at sequences 6425–6427 are uncertain, have no attribution, and have reward 0.0. The final observed CPU decision is at observation gga-1:blarglike:1196, event a4bf7147e99249a097b0615f74d3652b; it selects ArrowUp, and its trace rationale reports objective=0.000. No objective learning update event is present. Screenshot paths retrieved from the compact index: episodes/20261208_2354_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg, frame-000000164.jpg, and frame-000000436.jpg. They do not show the reward transition’s exact pre/post observations, so they support no semantic action-quality judgment.",
+      "confidence": "High (0.97) that zero reward explains the skipped update. Whether a nonzero applied reward changes a later action selection is not demonstrated by this run.",
+      "correction": "No runtime correction is supported by this evidence. Correct the investigation interpretation: distinguish an eligible attributed neutral measurement from a nonzero reward eligible for a CPU update. If later evidence finds a nonzero attributed reward that is not applied, trace its eligibility dimensions and return value through harnesses/hybrid.py::objective reward application and AdaptiveExplorer.apply_objective_reward before changing behavior.",
+      "test": "Add or use deterministic unit coverage for both branches: an eligible neutral event with reward 0.0 is not recorded as an objective learning update; an otherwise identical eligible positive or negative event updates the candidate’s objective statistics exactly once. Then verify selection impact with a controlled candidate pair and fixed context: after applying a nonzero reward to one candidate, _score_candidate reports changed objective exploitation and _select chooses that candidate under conditions where the score change reverses the baseline ranking. This investigation ran no tests.",
+      "acceptance": "For the suspected pipeline defect to be closed as a defect, produce a retained trace or deterministic fixture with a nonzero reward, valid candidate/context/trial/dispatch references, all confidence dimensions meeting configured minima, and exactly one applied learning update. Demonstrate a changed subsequent candidate score and a changed selection in the controlled ranking fixture. Preserve neutral zero-reward cases as zero updates and duplicate applications as no-ops. Gameplay benefit remains unvalidated until a matched benchmark measures it; do not infer causality from score change alone.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "This trace resolves why the reported event did not update learning: its attributed battery change was neutral and had reward 0.0, which the learner intentionally rejects. It does not establish the second requested claim that a valid nonzero application changes a later choice. Keep investigation open for a deterministic nonzero-reward influence check; no register change is made."
+      },
+      "uncertainties": "No nonzero attributed reward and no applied objective learning update occurred in this episode, so causal influence on a later action is unobservable here. The supplied compact index’s wording “one attributed objective reward” refers to the neutral battery event; it is not evidence of a positive or negative reward. Screenshots available in the index are not exact pre/post captures for that event.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V886-01",
+      "title": "Objective-aligned reward does not demonstrate influence on gameplay selection",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run reports 186 objective reward events but only one attributed reward and zero objective-learning updates. V82-10 has zero evaluator alignment pairs; V82-06 and V82-07 have insufficient evidence. The reported objective guidance had no attributable progress within its 20-second horizon. This does not establish that the reward pipeline caused the score result.",
+      "source": "Artifact trace: episodes/20261208_2354_r01_01_blarglike_blarglike/trace.jsonl, lines 582, 597, 614 and 6424. Deterministic evidence supplied in the issue reports V82-10 pairs=0 and V82-06 learning_updates=0. No source references were supplied, and no source files were inspected.",
+      "root_cause": "This episode does not demonstrate reward or strategic guidance changing subsequent selection and progress. For the sampled guidance events, trace fields explicitly show no selection influence. The observed neutral reward was not applied to learning. These facts explain the absence of demonstrated influence in the indexed evidence, but do not establish a defect in the underlying implementation or that the pipeline caused the episode's score.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Do valid objective rewards and guidance cause measurable changes in subsequent decisions and progress under a controlled comparison?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2",
+        "V8.3",
+        "V8.7"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run reports 186 objective reward events but only one attributed reward and zero objective-learning updates. V82-10 has zero evaluator alignment pairs; V82-06 and V82-07 have insufficient evidence. The reported objective guidance had no attributable progress within its 20-second horizon. This does not establish that the reward pipeline caused the score result.",
+      "classification_source": "Supplied ABTI checks E-06, V82-05 through V82-07, V82-10 and G5/G6; E-06 references events 79c9dcb3a1f24a939a9abbc7cce42d28, eb4208d402ad41fd8e47e2d49dcaa653, and 0ee121e7a7ec4e2fbb979a9763ab2373. No repository function or line reference was supplied.",
+      "classification_root_cause": "Reward-to-selection influence and strategic guidance effectiveness are not established by this episode; no causal attribution is available.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode gga-1:blarglike, the indexed guidance events 79c9dcb3a1f24a939a9abbc7cce42d28, eb4208d402ad41fd8e47e2d49dcaa653 and 0ee121e7a7ec4e2fbb979a9763ab2373 (trace lines 582, 597 and 614; observations gga-1:blarglike:136, :140 and :144) were accepted and applicable, but each reported candidate_scores_modified=false and action_selection_changed=false. The indexed V82-10 result reports zero evaluator alignment pairs. A later reward event at line 6424, observation gga-1:blarglike:1192, recorded a neutral battery change, reward 0.0, attribution confidence 0.7 and applied_to_learning=false. The evidence index reports zero CPU learning updates.",
+      "confidence": "High that the cited guidance events did not alter selection and that the cited reward did not update learning; low that this establishes the behavior of the full reward/guidance pipeline or a causal effect on gameplay.",
+      "correction": "For a controlled follow-up, make valid, attributed objective rewards eligible for a traceable learning update, then compare matched runs with reward-to-selection updates enabled versus disabled. Emit linked evidence for reward event, applied update, candidate scores, selected action and subsequent evaluator progress. Treat guidance as influential only when its recorded counterfactual differs from the selected action or trial duration.",
+      "test": "Add a deterministic regression using a valid attributed reward and competing candidates: assert exactly one learning update, changed candidate score and changed selection when the update is enabled; assert no update and baseline selection when disabled. Include neutral or unattributed reward cases that must not update. Add an integration comparison that preserves the same seed, game, model, duration and initial conditions across enabled and disabled arms.",
+      "acceptance": "Regression cases pass with duplicate application count zero. In a preregistered matched comparison, collect at least 3 valid evaluator-alignment pairs and show directional agreement of at least 0.5; report per-pair reward, update, pre/post selection and evaluator progress. Keep causal claims unresolved unless the controlled arms show a reproducible difference. No gameplay was run for this investigation.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F5",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The indexed trace establishes no selection change for sampled guidance events and no learning update for the cited reward, but does not establish a code defect or the causal effect asked about. The permitted evidence did not include an authoritative roadmap lookup or source references, so milestone and corrective version remain unresolved."
+      },
+      "uncertainties": "No controlled enabled/disabled gameplay comparison was present. The provided screenshots are not paired to a verified reward-driven pre/post decision sequence, so semantic decision quality and causal progress were not assessed. Proposal only; no persistent register change.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-03",
+      "title": "Blarglike score regression in a nonstandard short run",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The custom 60-second run scored 0.0 normalized, compared with 0.0011098779 in the compatible V10.2.37 reference and 0.1120976693 in the historical V10.2 reference. The run had one episode, so this outcome does not establish a cause or a standard-benchmark regression.",
+      "source": "Trace index: data/experiments/V10.2.38/20261208_2354/abti/deterministic-evidence.json, component_trace_windows for gga-1:blarglike:160 (events at sequence 673 and 678). Source function references were not supplied or retrieved. No source change is justified.",
+      "root_cause": "Unresolved. The supplied evidence supports an ineffective-looking ArrowUp probe in the current run, but provides no matched V10.2.37 behavior interval or evidence connecting this action to the score difference. The one-episode custom run also cannot establish a repeatable regression.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which trace-supported behavior differences explain the compatible-reference score change, if any, across matched gameplay intervals?",
+      "functions": [
+        "F5",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The custom 60-second run scored 0.0 normalized, compared with 0.0011098779 in the compatible V10.2.37 reference and 0.1120976693 in the historical V10.2 reference. The run had one episode, so this outcome does not establish a cause or a standard-benchmark regression.",
+      "classification_source": "Supplied benchmark reference comparison and per-game result for run 20261208_2354; no repository function or line reference was supplied.",
+      "classification_root_cause": "Unknown. The custom game subset, single episode and different reference compatibility prevent attribution from score comparison alone.",
+      "registered_issue_evidence": "## V81-03 · Score regressions\n\nAgainst V8.0-corrected, Asteroid Capitalist fell from 640 to 300 and Cavebots\nfrom 223 to 165. Acceptance requires matched trace intervals that explain the\nbehavioral differences and a regression test for any confirmed defect.",
+      "confirmed_evidence": "The V10.2.38 deterministic index pairs CPU action selection at observation gga-1:blarglike:160 with the next screenshot, observation gga-1:blarglike:164, via execution 476629a2984844b7bea4bef38eca7221. The selected action is ArrowUp for 50 ms; the before/after screenshots show no clear player displacement, while the battery decreases from 20 to 19 and a wall-collision message is visible. The V10.2.37 index has no corresponding pair at that interval, so this behavior cannot explain a compatible-reference difference. No matched trace evidence supports a cause for the score change.",
+      "confidence": "High that the available evidence does not establish a cause; medium that the indexed ArrowUp probe produced no visible movement.",
+      "correction": "No code correction is supported by this comparison. For a follow-up, capture and compare equivalent pre-action observation, selected action, execution feedback, post-action screenshot, and reward events in both compatible runs; only then correct a confirmed action-selection or execution difference.",
+      "test": "Regression test proposal: add a trace-backed comparison fixture with matched gameplay intervals from both versions. Assert that each selected action is paired to its execution and post-action observation, and that missing reference evidence yields an inconclusive result rather than a causal attribution. If a repeatable ArrowUp selection defect is confirmed, add a focused CPU action-selection test for the reproduced state.",
+      "acceptance": "Keep V81-03 unresolved until a compatible matched interval identifies a repeatable behavior difference. For any confirmed defect, require the regression test to pass and a fixed-protocol rerun to show the targeted behavior is corrected; record gameplay impact only after that benchmark runs, without attributing score changes from a single episode.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F8"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The requested matched-reference behavior comparison is unsupported by the available compatible-reference index. The current-run action pair does not establish why scores differed."
+      },
+      "uncertainties": "Previously established: The supplied compatible-reference index does not expose an equivalent 8-second action/screenshot pair. No source function can be named from the supplied evidence. The screenshot pair is consistent with no visible movement after ArrowUp, but action attribution to that visual state is associated rather than proven causal.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

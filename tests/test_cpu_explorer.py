@@ -1256,6 +1256,33 @@ def test_strategic_behavior_uses_target_region_to_resolve_same_type_entities():
     assert candidate["_behavior_target_track_id"] == "coin-right"
 
 
+def test_strategic_behavior_is_rejected_when_objective_is_stale_but_cpu_behavior_is_current():
+    explorer = AdaptiveExplorer(ExplorerConfig(max_actions=12))
+    explorer.viewport = (400, 200)
+    explorer._allowed_keys = {"ArrowLeft", "ArrowRight"}
+    now = time.monotonic()
+    player = {"track_id": "player", "entity_type": "player", "semantic_role": "player",
+        "centroid": (30.0, 100.0), "velocity": (0.0, 0.0), "confidence": .95,
+        "missed_observations": 0, "captured_at_monotonic_s": now}
+    target = {"track_id": "coin", "entity_type": "coin", "semantic_role": "resource",
+        "centroid": (300.0, 100.0), "velocity": (0.0, 0.0), "confidence": .9,
+        "missed_observations": 0, "captured_at_monotonic_s": now}
+    stale = {"behavior_type": "follow_target", "objective": "begin the run",
+        "objective_id": "begin", "target_entity_type": "coin",
+        "controls": {"right": "ArrowRight"}, "parameters": {"duration_s": .2},
+        "completion_condition": {}, "failure_condition": {}, "_target_track_id": "coin"}
+    explorer.update_visual_candidates([player, target], timestamp_s=now,
+        objective_id="collect", scene_id="scene", episode_id="episode",
+        gameplay_context={"objective": "collect the coin", "scene_id": "scene"},
+        reusable_behavior=stale)
+    assert not any(row.get("_behavior_source") == "strategic_proposal"
+        for row in explorer.candidates)
+    current = next(row for row in explorer.candidates
+        if row.get("_behavior_type") == "follow_target")
+    assert current["_behavior_objective_id"] == "collect"
+    assert current["_behavior_objective"] == "collect the coin"
+
+
 @pytest.mark.parametrize(("kind", "role", "target_velocity", "expected_key"), [
     ("follow_target", "resource", (0.0, 0.0), "ArrowRight"),
     ("avoid_threat", "threat", (0.0, 0.0), "ArrowLeft"),

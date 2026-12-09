@@ -1,0 +1,204 @@
+{
+  "benchmark": "20261208_1938",
+  "issues": [
+    {
+      "issue_id": "V887-01",
+      "title": "Objective rewards remain unattributed and do not update CPU learning",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run produced 51 objective reward events, 0 attributed rewards, and 0 objective-learning updates. The trace also records one reward with stop reason `reward_has_no_action_execution_or_trial_link`; V82-05 and V82-06 report insufficient evidence. The earlier V887-01 register entry remains unresolved.",
+      "source": "ABTI evidence in the supplied run: V82-05, V82-06; functional diagnostics G5; `docs/abti-issues.md` entry V887-01. Exact source function or line was not supplied.",
+      "root_cause": "Reward-to-action attribution failure is observed, but the evidence does not establish why rewards lack execution or trial links.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For the 51 reward events, which source observations, candidate trials, and physical executions can be linked, and where does that linkage fail?",
+      "functions": [
+        "F1",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run produced 51 objective reward events, 0 attributed rewards, and 0 objective-learning updates. The trace also records one reward with stop reason `reward_has_no_action_execution_or_trial_link`; V82-05 and V82-06 report insufficient evidence. The earlier V887-01 register entry remains unresolved.",
+      "classification_source": "ABTI evidence in the supplied run: V82-05, V82-06; functional diagnostics G5; `docs/abti-issues.md` entry V887-01. Exact source function or line was not supplied.",
+      "classification_root_cause": "Reward-to-action attribution failure is observed, but the evidence does not establish why rewards lack execution or trial links.",
+      "classification_history": [
+        {
+          "fingerprint": "5b8ef23da39c6c9cc7e02219b41585d5b8eb812d370bbc648f8f71a26f9e217e",
+          "evidence": "The enabled objective reward pipeline emitted 51 objective rewards, with 0 attributed rewards and 0 learning updates. One measurement stopped with `reward_has_no_action_execution_or_trial_link`; checks V82-05–07 report insufficient evidence because no reward could be attributed. This run confirms the issue remains open but does not establish why the other rewards lacked links. Relevant events include `23ac257e63e24a22`, `55b877a2a2e144c0a6b1d9f84c07331f`, `26fff2d7eaf34ac0aa7c38e7a6fdb474`, and `b824c462a55d4611bdf4115d6a012787`.",
+          "source": "Repository source location/function is not identified in the supplied evidence; G5 objective reward pipeline summary and V82-05–07 checks.",
+          "root_cause": "Reward changes are not linked to a confirmed action execution or trial, preventing attribution and learning. The supplied evidence does not isolate the cause of the missing links.",
+          "category": "DEFECT",
+          "severity": "high"
+        },
+        {
+          "fingerprint": "7e270181db6d5846436512e33b2536161a3053d0eaa7bdde64c74da258f0b8f1",
+          "evidence": "The run emitted 51 objective-reward records and 110 indicator measurements, but 0 rewards were attributed and 0 objective-learning updates occurred. The diagnostic reports one reward with no action-execution or trial link; E-03 also records 2 unattributed cues. Finding: blarglike:objective_reward_unattributed. Evaluator isolation passed.",
+          "source": "Run 20261208_1938, ABTI checks E-03, V82-05 through V82-08 and functional diagnostics G5. Finding evidence references include 23ac257e63e24a22, 55b877a2a2e144c0a6b1d9f84c07331f, 26fff2d7eaf34ac0aa7c38e7a6fdb474, d2ded22ecf0b4abfa69ffe9e319ca2d9, 42d5cb2603144b9e886fdbd1c0932376, 03951bcb006a43a8be24fd05c791c449, 19173106a244412ebfb79231f019bbfa, d4b3dc1cf82d4c59988b624236fca957.",
+          "root_cause": "Reward and measurement production are active, but the supplied trace summary does not establish why action/trial references are absent or whether all rewards were eligible for attribution.",
+          "category": "INVESTIGATION",
+          "severity": "high"
+        }
+      ],
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-IDENTITY-01",
+      "title": "Player identity and position remain unresolved in spatial state",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The G2 summary reports 297 spatial snapshots but null player position and identity confidence 0 in its summarized state. S-02 separately records four motion-based identity confirmations, while the finding `blarglike:player_identity_unresolved` reports unresolved identity at frequency 297. These signals do not establish whether reacquisition failed continuously or only in the summarized state.",
+      "source": "ABTI evidence in the supplied run: S-02; functional diagnostics G2; finding `blarglike:player_identity_unresolved`. `docs/roadmap.md` revision 2.31 identifies V10.2.31 identity matching work, but the supplied evidence has no source function or line references.",
+      "root_cause": "The evidence conflicts between intermittent motion-based confirmations and unresolved spatial position; the failure point is not established.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Do confirmed identity observations produce fresh positions consumed by spatial candidates, or are identity and position lost between tracking and spatial state?",
+      "functions": [
+        "F2",
+        "F3",
+        "F6"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The G2 summary reports 297 spatial snapshots but null player position and identity confidence 0 in its summarized state. S-02 separately records four motion-based identity confirmations, while the finding `blarglike:player_identity_unresolved` reports unresolved identity at frequency 297. These signals do not establish whether reacquisition failed continuously or only in the summarized state.",
+      "classification_source": "ABTI evidence in the supplied run: S-02; functional diagnostics G2; finding `blarglike:player_identity_unresolved`. `docs/roadmap.md` revision 2.31 identifies V10.2.31 identity matching work, but the supplied evidence has no source function or line references.",
+      "classification_root_cause": "The evidence conflicts between intermittent motion-based confirmations and unresolved spatial position; the failure point is not established.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-BEHAVIOR-01",
+      "title": "Enabled reusable behavior pipeline produced no behavior candidates",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Reusable behaviors were enabled, but the G3 diagnostics report zero dynamic candidates in all 298 evaluations, zero reusable-behavior candidate observations, and zero selected reusable behaviors. The 35 behavior transitions were generic discrete-control tests; supplied windows show no behavior candidate available for arbitration.",
+      "source": "ABTI evidence in the supplied run: functional diagnostics G3 and its candidate-pool reconciliations. The supplied evidence has no source function or line references.",
+      "root_cause": "The run establishes that no reusable behavior candidates were produced, but not whether the cause is eligibility, retrieval, or candidate generation.",
+      "roadmap_milestone": "V11",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Why did the enabled reusable behavior path produce no candidates across 298 CPU evaluations, and were eligible behaviors available to retrieval?",
+      "functions": [
+        "F4",
+        "F6",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Reusable behaviors were enabled, but the G3 diagnostics report zero dynamic candidates in all 298 evaluations, zero reusable-behavior candidate observations, and zero selected reusable behaviors. The 35 behavior transitions were generic discrete-control tests; supplied windows show no behavior candidate available for arbitration.",
+      "classification_source": "ABTI evidence in the supplied run: functional diagnostics G3 and its candidate-pool reconciliations. The supplied evidence has no source function or line references.",
+      "classification_root_cause": "The run establishes that no reusable behavior candidates were produced, but not whether the cause is eligibility, retrieval, or candidate generation.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V887-03",
+      "title": "Strategic guidance had no observed objective progress association",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "E-06 reports 80 applicable guidance events and zero followed by attributed objective progress within the 20-second horizon. Its interpretation explicitly states this is temporal association, not a causal claim. The earlier V887-03 register entry remains unresolved.",
+      "source": "ABTI evidence in the supplied run: E-06; `docs/abti-issues.md` entry V887-03. Exact source function or line was not supplied.",
+      "root_cause": "No guidance-to-progress association was observed, but the evidence does not establish whether guidance was ineffective, not followed, or progress was not attributable.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For applicable guidance events, which recommendations were followed by dispatched actions, and can subsequent progress be attributed to those executions?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.7"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 reports 80 applicable guidance events and zero followed by attributed objective progress within the 20-second horizon. Its interpretation explicitly states this is temporal association, not a causal claim. The earlier V887-03 register entry remains unresolved.",
+      "classification_source": "ABTI evidence in the supplied run: E-06; `docs/abti-issues.md` entry V887-03. Exact source function or line was not supplied.",
+      "classification_root_cause": "No guidance-to-progress association was observed, but the evidence does not establish whether guidance was ineffective, not followed, or progress was not attributable.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-TEMPORAL-01",
+      "title": "Indicator temporal consistency check failed once",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "V82-03 reports one invalid temporal-consistency record among 51 reward events, event `b824c462a55d4611bdf4115d6a012787` at observation time 54.4 seconds; duplicate IDs were zero. The supplied evidence does not include the record payload needed to determine which temporal invariant was violated.",
+      "source": "ABTI evidence in the supplied run: V82-03 event `b824c462a55d4611bdf4115d6a012787`; exact repository source function or line was not supplied.",
+      "root_cause": "A single temporal-consistency failure is confirmed, but the invalid ordering or reference is not included in the supplied evidence.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Which reward-change and source-observation ordering fields made event `b824c462a55d4611bdf4115d6a012787` invalid?",
+      "functions": [
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "low_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "V82-03 reports one invalid temporal-consistency record among 51 reward events, event `b824c462a55d4611bdf4115d6a012787` at observation time 54.4 seconds; duplicate IDs were zero. The supplied evidence does not include the record payload needed to determine which temporal invariant was violated.",
+      "classification_source": "ABTI evidence in the supplied run: V82-03 event `b824c462a55d4611bdf4115d6a012787`; exact repository source function or line was not supplied.",
+      "classification_root_cause": "A single temporal-consistency failure is confirmed, but the invalid ordering or reference is not included in the supplied evidence.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10-TACTICAL-01",
+      "title": "Tactical recommendations rarely changed CPU selection and lack outcome evidence",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "T-05 reports 293 recommendations, one selected, zero changed CPU decisions, two dispatches, and zero outcomes. The supplied tactical windows do not include the recommendation contents, so their state-specific appropriateness cannot be assessed.",
+      "source": "ABTI evidence in the supplied run: T-05 and tactical decision windows at observations `gga-1:blarglike:392`, `400`, `408`, `424`, `920`, `924`, `928`, and `932`. Exact source function or line was not supplied.",
+      "root_cause": "Low observed decision influence and absent outcome attribution are confirmed; recommendation quality and the reason influence remained low are not established.",
+      "roadmap_milestone": "V8.7",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "What recommendations were issued, which were eligible at arbitration, and what visual outcomes followed recommendations that were physically dispatched?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.7"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "T-05 reports 293 recommendations, one selected, zero changed CPU decisions, two dispatches, and zero outcomes. The supplied tactical windows do not include the recommendation contents, so their state-specific appropriateness cannot be assessed.",
+      "classification_source": "ABTI evidence in the supplied run: T-05 and tactical decision windows at observations `gga-1:blarglike:392`, `400`, `408`, `424`, `920`, `924`, `928`, and `932`. Exact source function or line was not supplied.",
+      "classification_root_cause": "Low observed decision influence and absent outcome attribution are confirmed; recommendation quality and the reason influence remained low are not established.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

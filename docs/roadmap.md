@@ -1,6 +1,6 @@
-# GCA Development Roadmap — Revision 2.31
+# GCA Development Roadmap — Revision 2.32
 
-**Revision date:** 2026-12-08
+**Revision date:** 2026-12-09
 **Status:** Authoritative development roadmap  
 **Supersedes:** Revision 2.0 and revision 1.0; prior revisions are preserved in `roadmap-revision-1.0.md` and Git history.
 
@@ -8,6 +8,7 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 2.32 | 2026-12-09 | Advances the current patch profile to V10.2.39. Corrects lifecycle-entry objective completion when the initial model arrives after gameplay is already active; retains grounded player position through brief same-scene visual occlusion; permits conservative reward attribution across repeated trials only for one stable candidate/context/target. Matched 60-second Blarglike diagnostics did not show a score gain for V10.2.38; V10.2.39 scored raw 3 / normalized 0.002220 in one exploratory episode, which is not sufficient evidence of improvement. |
 | 2.31 | 2026-12-08 | Advances the active patch profile to V10.2.31 after V10.2.30 matched the Blarglike baseline and retained no successful semantic player-template searches; bounds global player matching cost while preserving conservative identity validation. Two matched Blarglike diagnostics demonstrate repeatable player identity/position outputs; the second score matches the V10.2.29/V10.2.30 baseline. |
 | 2.30 | 2026-12-08 | Registers V10.2.30 for conservative source-grounded player reacquisition after a detector seed becomes stale, adds spatial identity evidence to traces and G2 summaries, and records matched Blarglike validation. |
 | 2.29 | 2026-12-08 | Registers V10.2.29 to ensure the official GGA adapter applies the compact, low-effort initial objective request while retaining medium effort for subsequent strategic requests. Records the focused validation and score limitation. |
@@ -510,7 +511,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. V9 and later milestones are explicit profiles with their own benchmark histories. The unversioned ABTI benchmark command follows the central default profile, currently V10.2.31; historical V10.2 and V10.2.0 artifacts and comparisons remain unchanged.
+Completed run labels and experiment identities remain immutable. V9 and later milestones are explicit profiles with their own benchmark histories. The unversioned ABTI benchmark command follows the central default profile, currently V10.2.39; historical V10.2 and V10.2.0 artifacts and comparisons remain unchanged.
 
 ## Roadmap-aware ABTI and progression
 

@@ -1,0 +1,127 @@
+{
+  "benchmark": "20261208_2037",
+  "issues": [
+    {
+      "issue_id": "V887-01",
+      "title": "Objective indicator measurements and reward learning remain unverified",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run recorded 4 measurement skips, 0 valid measurements, 0 objective rewards, 0 attributed rewards, and 0 learning updates. G5 finding blarglike:no_valid_objective_measurements cites events f92614f6981741308f9098a9fce62c70, faeefb48b1cb49d58eb9da77cd3a05ee, 8b5bc0ee961a46429bd352ce87e0aa85, 49a568eaefc143d99ace5beb165f366f, d1bb235e0b454414a762b32a75df9ef2, 408839d13a2f4d45a53ba868643bf467, 1104cf10d2e54957bb3a9e30297e6c41, de8ab0bd1485477984878a49c9bf5722. These establish missing measurements, but supplied evidence does not identify the failed extraction stage or source function.",
+      "source": "Run finding blarglike:no_valid_objective_measurements; repository source references were not supplied.",
+      "root_cause": "Unresolved whether supported indicator measurement was inapplicable, lacked a usable visual anchor, or failed during extraction.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For each skipped indicator, which source observation and visual anchor were available, and what specific extraction or applicability condition prevented a measurement?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run recorded 4 measurement skips, 0 valid measurements, 0 objective rewards, 0 attributed rewards, and 0 learning updates. G5 finding blarglike:no_valid_objective_measurements cites events f92614f6981741308f9098a9fce62c70, faeefb48b1cb49d58eb9da77cd3a05ee, 8b5bc0ee961a46429bd352ce87e0aa85, 49a568eaefc143d99ace5beb165f366f, d1bb235e0b454414a762b32a75df9ef2, 408839d13a2f4d45a53ba868643bf467, 1104cf10d2e54957bb3a9e30297e6c41, de8ab0bd1485477984878a49c9bf5722. These establish missing measurements, but supplied evidence does not identify the failed extraction stage or source function.",
+      "classification_source": "Run finding blarglike:no_valid_objective_measurements; repository source references were not supplied.",
+      "classification_root_cause": "Unresolved whether supported indicator measurement was inapplicable, lacked a usable visual anchor, or failed during extraction.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10232-01",
+      "title": "Player identity and position remain unresolved with spatial capabilities enabled",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "G2 reports identity_confidence 0.0, identity_provenance insufficient_input_motion_evidence, and no position across 297 spatial snapshots; finding blarglike:player_identity_unresolved cites events 4c74f3d6c16548bdaee31bd364f7e93e, d807804242384c9bb53e29ee73930a3b, 92d7b73785d24fa29e89f24249aa0bdc, 0dd528a70633410eb33e87edfee0d762. S-02 separately reports 13 motion identity observations but says accuracy requires annotated fixtures. The supplied evidence does not establish whether the current enabled implementation violated its contract or whether this scene lacks sufficient identity evidence.",
+      "source": "Run finding blarglike:player_identity_unresolved; repository source references were not supplied.",
+      "root_cause": "Unresolved identity grounding or evidence adequacy; trace does not identify a specific failing implementation stage.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Do retained visual/motion observations contain sufficient evidence to identify the player, and if so, where does the enabled spatial pipeline fail to produce a grounded position?",
+      "functions": [
+        "F2",
+        "F3",
+        "F6"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "G2 reports identity_confidence 0.0, identity_provenance insufficient_input_motion_evidence, and no position across 297 spatial snapshots; finding blarglike:player_identity_unresolved cites events 4c74f3d6c16548bdaee31bd364f7e93e, d807804242384c9bb53e29ee73930a3b, 92d7b73785d24fa29e89f24249aa0bdc, 0dd528a70633410eb33e87edfee0d762. S-02 separately reports 13 motion identity observations but says accuracy requires annotated fixtures. The supplied evidence does not establish whether the current enabled implementation violated its contract or whether this scene lacks sufficient identity evidence.",
+      "classification_source": "Run finding blarglike:player_identity_unresolved; repository source references were not supplied.",
+      "classification_root_cause": "Unresolved identity grounding or evidence adequacy; trace does not identify a specific failing implementation stage.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10232-02",
+      "title": "A 21.8-second action-starvation interval leaves valid proposals undispatched",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "R-09 and R-10 report one lifecycle-owned gap from 38.0s to 59.8s (21.8s), with first observation gga-1:blarglike:760, last observation gga-1:blarglike:1196, and preceding execution 84329c838221478c8116ac5259319ec0. G4 reports 172 confirmed physical actions and 3 inter-dispatch gaps over 1s. The evidence establishes the interval but does not identify which scheduler or lifecycle branch prevented dispatch.",
+      "source": "R-09/R-10 evidence and G4 diagnostics; repository source references were not supplied.",
+      "root_cause": "Unresolved lifecycle ownership or action scheduling behavior during the interval.",
+      "roadmap_milestone": "V7.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which recorded lifecycle, selection, arbitration, or executor state held ownership during observations 760–1196, and why were valid proposals not physically dispatched?",
+      "functions": [
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V7.1",
+        "V12"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "R-09 and R-10 report one lifecycle-owned gap from 38.0s to 59.8s (21.8s), with first observation gga-1:blarglike:760, last observation gga-1:blarglike:1196, and preceding execution 84329c838221478c8116ac5259319ec0. G4 reports 172 confirmed physical actions and 3 inter-dispatch gaps over 1s. The evidence establishes the interval but does not identify which scheduler or lifecycle branch prevented dispatch.",
+      "classification_source": "R-09/R-10 evidence and G4 diagnostics; repository source references were not supplied.",
+      "classification_root_cause": "Unresolved lifecycle ownership or action scheduling behavior during the interval.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V10232-03",
+      "title": "Reusable-behavior visual assessment lacks decision-linked execution evidence",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "G3 reports 35 behavior transitions but 0 reusable-behavior candidates and 0 CPU-selected observations; 20 sampled windows lacked confirmed execution linked to the decision, and 0 visual judgments were returned. For observation gga-1:blarglike:160, event 4c36424e80034a21b28678f3716155ed selected ArrowDown, but its pair links execution 750a81e033304bfb8aac2824fe9893d9 to screenshots rather than establishing a decision-linked dispatch. The supplied windows establish no reusable behavior candidate selection or arbitration rejection to assess.",
+      "source": "G3 visual_assessment_coverage and supplied component_decision_windows; repository source references were not supplied.",
+      "root_cause": "The sampled behavior windows do not establish a linked candidate-selection-to-dispatch chain; cause of missing linkage is unresolved.",
+      "roadmap_milestone": "V11",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Can the selected behavior candidates and their final arbitration/dispatch outcomes be linked to retained pre/post frames for the sampled transitions?",
+      "functions": [
+        "F3",
+        "F6",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "G3 reports 35 behavior transitions but 0 reusable-behavior candidates and 0 CPU-selected observations; 20 sampled windows lacked confirmed execution linked to the decision, and 0 visual judgments were returned. For observation gga-1:blarglike:160, event 4c36424e80034a21b28678f3716155ed selected ArrowDown, but its pair links execution 750a81e033304bfb8aac2824fe9893d9 to screenshots rather than establishing a decision-linked dispatch. The supplied windows establish no reusable behavior candidate selection or arbitration rejection to assess.",
+      "classification_source": "G3 visual_assessment_coverage and supplied component_decision_windows; repository source references were not supplied.",
+      "classification_root_cause": "The sampled behavior windows do not establish a linked candidate-selection-to-dispatch chain; cause of missing linkage is unresolved.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

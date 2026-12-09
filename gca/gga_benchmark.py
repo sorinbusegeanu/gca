@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.37"
+DEFAULT_CURRENT_VERSION = "V10.2.39"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -809,6 +809,14 @@ _VERSION_EXECUTION_PROFILES["V10.2.36"] = {
 _VERSION_EXECUTION_PROFILES["V10.2.37"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.36"],
     "profile_description": "V10.2.37 reassesses an unproductive primitive after its minimum observation window when a fresh, untried reusable behavior becomes applicable, allowing objective-directed behavior trials without interrupting confirmed productive actions",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.38"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.37"],
+    "profile_description": "V10.2.38 advances lifecycle-entry objectives after verified gameplay begins, refreshes objective-scoped guidance and behaviors, and safely attributes rewards to repeated actions from one stable behavior candidate",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.39"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.38"],
+    "profile_description": "V10.2.39 also advances lifecycle-entry objectives when the initial objective model arrives after active gameplay has already been confirmed",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

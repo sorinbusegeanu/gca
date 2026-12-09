@@ -381,3 +381,36 @@ def next_intermediate_objective(model: dict[str, Any], current_id: str, *,
                   if item["id"] != current_id and item["id"] not in unavailable]
     selected = min(candidates, key=lambda item: (item["priority"], item["id"]), default=None)
     return selected["id"] if selected else None
+
+
+_LIFECYCLE_ENTRY_OBJECTIVE = re.compile(
+    r"\b(?:begin|start|enter|resume|restart|launch|continue)\b.{0,32}\b"
+    r"(?:gameplay|game|run|level|round|mission)\b|\bbegin\s+(?:to\s+)?play\b",
+    re.IGNORECASE)
+
+
+def advance_lifecycle_entry_objective(model: dict[str, Any] | None, *,
+                                      previous_state: str,
+                                      current_state: str,
+                                      completed_ids: set[str] | None = None
+                                      ) -> tuple[dict[str, Any] | None, str | None]:
+    """Retire a lifecycle-only entry objective after a verified active transition.
+
+    This deliberately recognizes only objectives that describe entering or
+    resuming a gameplay phase. It does not infer completion of ordinary goals
+    from lifecycle state changes.
+    """
+    if not model or previous_state == "active" or current_state != "active":
+        return copy.deepcopy(model), None
+    result = validate_objective_model(model)
+    current_id = result.get("current_id")
+    current = next((item for item in result["intermediate"]
+        if item["id"] == current_id), None)
+    if current is None or not _LIFECYCLE_ENTRY_OBJECTIVE.search(
+            str(current["claim"].get("text", ""))):
+        return result, None
+    completed_id = str(current["id"])
+    next_id = next_intermediate_objective(result, completed_id,
+        unavailable_ids=set(completed_ids or ()) | {completed_id})
+    result["current_id"] = next_id or ""
+    return result, completed_id

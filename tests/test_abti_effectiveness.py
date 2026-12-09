@@ -490,6 +490,7 @@ def test_component_trace_windows_pair_actual_action_pre_and_post_observations(tm
             "path": "episodes/ep-1/screenshots/frame-000000100.jpg"},
         "post_action": {"observation_id": "obs-after", "frame_id": 112,
             "path": "episodes/ep-1/screenshots/frame-000000112.jpg"},
+        "execution_ids": ["exec-1"],
         "missing": [],
     }
 
