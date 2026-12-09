@@ -241,14 +241,35 @@ class ExecutionProgressTracker:
                 return None
             value, expected = values[ident], condition.get("value")
             operator = condition.get("operator", "eq")
+            if isinstance(value, bool) or isinstance(expected, bool):
+                return (value == expected if operator == "eq" else
+                    value != expected if operator == "ne" else None)
             try:
-                return {"eq": lambda: value == expected,
-                    "gte": lambda: float(value) >= float(expected),
-                    "lte": lambda: float(value) <= float(expected)}[operator]()
+                actual, expected = float(value), float(expected)
+                return {"eq": actual == expected, "ne": actual != expected,
+                    "gt": actual > expected, "gte": actual >= expected,
+                    "lt": actual < expected, "lte": actual <= expected}.get(operator)
             except (KeyError, TypeError, ValueError):
                 return None
         if kind == "lifecycle":
             return None if lifecycle_state is None else lifecycle_state == condition.get("state")
+        if kind == "spatial":
+            from .behaviors import spatial_condition_value
+            actual = spatial_condition_value(condition, list(entities or ()))
+            if actual is None:
+                return None
+            expected, operator = condition.get("value"), condition.get("operator", "eq")
+            if isinstance(actual, str):
+                return actual == expected if operator == "eq" else actual != expected
+            try:
+                expected = float(expected)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            import math
+            return {"eq": math.isclose(actual, expected, abs_tol=.01),
+                "ne": not math.isclose(actual, expected, abs_tol=.01),
+                "gt": actual > expected, "gte": actual >= expected,
+                "lt": actual < expected, "lte": actual <= expected}.get(operator)
         if kind in {"entity_present", "entity_absent"}:
             exists = any(row.get("entity_type") == condition.get("entity_type")
                          for row in (entities or ()))

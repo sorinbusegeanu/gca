@@ -60,6 +60,7 @@ from harnesses.cpu.programs import (ActionSequenceMemory, ExecutionProgressTrack
     MechanicsHypothesis, MechanicsMemory, validate_program_definition)
 from harnesses.cpu.behaviors import validate_reusable_behavior, validate_behavior_plan
 from harnesses.capabilities import CapabilityConfig
+from harnesses.learning import CorrectiveAdaptationRouter, GameKnowledgeStore
 from harnesses.tactical import TacticalConfig, TacticalWorker
 from harnesses.cpu.tracking import (AutonomousObjectTracker, ObjectTracker,
                                     VisualEntityDescription)
@@ -420,17 +421,37 @@ Continue a productive strategy while its objective and applicability remain vali
 
 Choose an intermediate objective that supports the primary objective. Do not repeat an unsuccessful approach under equivalent conditions unless new evidence or changed conditions make it relevant.
 
-Evaluate the six reusable behaviors before selecting an execution mechanism: `follow_target` approaches a fresh useful target, `avoid_threat` increases separation from a threat, `intercept_target` leads a moving target, `maintain_position` corrects drift or aligns to a tracked region/entity, `repeat_interaction` repeats a verified productive interaction, and `follow_path` follows a current navigation route. Require the corresponding fresh player/target, motion, region, learned interaction, or route evidence. Return a bounded `behavior_plan` containing ordered steps with conditions and priorities when composition helps. Each step uses one existing behavior and declares its objective, target, documented controls, parameters, and observable completion/failure conditions. Select CPU exploration or a typed macro for confirmed fixed sequences. Do not return executable source code. Treat small samples as uncertain. Continue a productive behavior while it remains applicable and progresses.
+Evaluate the six reusable behaviors before selecting an execution mechanism: `follow_target` approaches a fresh useful target, `avoid_threat` increases separation from a threat, `intercept_target` leads a moving target, `maintain_position` corrects drift or aligns to a tracked region/entity, `repeat_interaction` repeats a verified productive interaction, and `follow_path` follows a current navigation route. Require the corresponding fresh player/target, motion, region, learned interaction, or route evidence. Return a bounded `behavior_plan` containing ordered steps with conditions and priorities when composition helps. Each step uses one existing behavior and declares its objective, target, documented controls, parameters, and observable completion/failure conditions. Set `mode=sequence` when later steps depend on earlier completion; provide a completion or failure condition for every sequential step. Set `mode=priority` to select the highest-priority satisfied step. Higher-priority applicable steps may interrupt and then resume a sequence at its saved position. Conditions may use fresh spatial relations: distance_px, signed horizontal_offset_px/vertical_offset_px, relative_direction_x/y or relative_direction, alignment_x/y_px, relative_velocity_x/y_px_s, or relative_speed_px_s. Compare a target to the fresh player track by default, or set reference_entity_type for another track. Numeric relations support eq/ne/gt/gte/lt/lte; direction relations support eq/ne with threshold_px defining alignment. Use only fresh unambiguous tracked entities. Select CPU exploration or a typed macro for confirmed fixed sequences. Do not return executable source code. Treat small samples as uncertain. Continue a productive behavior while it remains applicable and progresses.
 
 When the objective changes, return its existing addressed_objective_id. A behavior definition must use current tracked entities, documented controls, and explicit completion/failure conditions. A macro must use the supplied command definitions. Return only the structured response."""
 
+_BEHAVIOR_PLAN_COMPOSITION_PROMPT = (
+    "Compose reusable behaviors with behavior_plan.mode='sequence' for ordered steps that "
+    "advance after completion, or mode='priority' for priority-based conditional selection. "
+    "Every sequential step needs a completion or failure condition. Higher-priority applicable "
+    "steps may interrupt, then resume the saved sequence position. Conditions may use fresh "
+    "tracked spatial relations: distance_px, horizontal_offset_px, vertical_offset_px, "
+    "relative_direction_x/y, relative_direction, alignment_x/y_px, "
+    "relative_velocity_x/y_px_s, and relative_speed_px_s. Compare against the player track "
+    "by default; set reference_entity_type for another source track. Numeric comparisons use "
+    "eq/ne/gt/gte/lt/lte; directions use eq/ne and threshold_px."
+)
+V81B_COACHING_PROMPT += "\n\n" + _BEHAVIOR_PLAN_COMPOSITION_PROMPT
+V85_STRATEGY_REASSESSMENT_PROMPT += "\n\n" + _BEHAVIOR_PLAN_COMPOSITION_PROMPT
+
 _OUTCOME_CONDITION_SCHEMA = {"type": "object", "additionalProperties": False,
-    "properties": {"kind": {"type": "string", "enum": ["indicator", "lifecycle", "entity_present", "entity_absent"]},
+    "properties": {"kind": {"type": "string", "enum": ["indicator", "lifecycle", "entity_present", "entity_absent", "spatial"]},
         "indicator_id": {"type": "string", "maxLength": 64},
-        "operator": {"type": "string", "enum": ["eq", "gte", "lte"]},
+        "operator": {"type": "string", "enum": ["eq", "ne", "gt", "gte", "lt", "lte"]},
         "value": {"type": ["number", "string", "boolean"]},
         "state": {"type": "string", "enum": ["active", "title", "loading", "overlay", "failure", "success", "recovery"]},
-        "entity_type": {"type": "string", "maxLength": 64}},
+        "entity_type": {"type": "string", "maxLength": 64},
+        "reference_entity_type": {"type": "string", "maxLength": 64},
+        "measure": {"type": "string", "enum": ["distance_px", "horizontal_offset_px",
+            "vertical_offset_px", "relative_direction_x", "relative_direction_y",
+            "relative_direction", "alignment_x_px", "alignment_y_px",
+            "relative_velocity_x_px_s", "relative_velocity_y_px_s", "relative_speed_px_s"]},
+        "threshold_px": {"type": "number", "minimum": 0, "maximum": 512}},
     "required": ["kind"]}
 _PROGRAM_DEFINITION_SCHEMA = {"type": "object", "additionalProperties": False,
     "properties": {"objective": {"type": "string", "minLength": 1, "maxLength": 160},
@@ -491,22 +512,29 @@ _REUSABLE_BEHAVIOR_SCHEMA = {"type": "object", "additionalProperties": False,
         "controls", "parameters", "completion_condition", "failure_condition"]}
 
 _BEHAVIOR_PLAN_SCHEMA = {"type": "object", "additionalProperties": False,
-    "properties": {"steps": {"type": "array", "minItems": 1, "maxItems": 6,
+    "properties": {"mode": {"type": "string", "enum": ["priority", "sequence"]},
+      "steps": {"type": "array", "minItems": 1, "maxItems": 6,
         "items": {"type": "object", "additionalProperties": False,
             "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 64},
                 "priority": {"type": "number", "minimum": -100, "maximum": 100},
                 "condition": {"type": "object", "additionalProperties": False,
                     "properties": {"kind": {"type": "string", "enum": [
-                            "always", "entity_present", "entity_absent", "lifecycle", "indicator"]},
+                            "always", "entity_present", "entity_absent", "lifecycle", "indicator", "spatial"]},
                         "entity_type": {"type": "string", "maxLength": 64},
                         "state": {"type": "string", "maxLength": 40},
                         "indicator_id": {"type": "string", "maxLength": 64},
-                        "operator": {"type": "string", "enum": ["eq", "gte", "lte"]},
+                        "reference_entity_type": {"type": "string", "maxLength": 64},
+                        "measure": {"type": "string", "enum": ["distance_px", "horizontal_offset_px",
+                            "vertical_offset_px", "relative_direction_x", "relative_direction_y",
+                            "relative_direction", "alignment_x_px", "alignment_y_px",
+                            "relative_velocity_x_px_s", "relative_velocity_y_px_s", "relative_speed_px_s"]},
+                        "operator": {"type": "string", "enum": ["eq", "ne", "gt", "gte", "lt", "lte"]},
+                        "threshold_px": {"type": "number", "minimum": 0, "maximum": 512},
                         "value": {"type": ["number", "string", "boolean"]}},
                     "required": ["kind"]},
                 "behavior": copy.deepcopy(_REUSABLE_BEHAVIOR_SCHEMA)},
             "required": ["id", "priority", "condition", "behavior"]}}},
-    "required": ["steps"]}
+    "required": ["mode", "steps"]}
 
 V81D_COACHING_PROMPT = """Maximize gameplay progress. Examine the current screen, game instructions and recent action outcomes. Identify the immediate goal and recommend effective actions or a short executable macro. Continue successful approaches and change ineffective ones. Prioritize entering or resuming gameplay when necessary."""
 
@@ -2063,6 +2091,10 @@ class HybridHarness:
             enabled=objective_reward_mode != "disabled", mode=objective_reward_mode)
         self.execution_progress_tracker = ExecutionProgressTracker()
         self.mechanics_memory = MechanicsMemory()
+        self.knowledge_store = GameKnowledgeStore()
+        self.corrective_adaptation = CorrectiveAdaptationRouter()
+        self._cross_episode_knowledge_candidates: list[dict[str, Any]] = []
+        self._active_corrective_adaptation_id: str | None = None
         self._mechanics_entity_seen: set[tuple[str, str]] = set()
         self._reward_discovery_last_request_s = 0.0
         self._reward_discovery_attempts = 0
@@ -2813,6 +2845,13 @@ class HybridHarness:
             if item.classification in {"beneficial", "detrimental"}]
         recent_progress = sum(1 if item.classification == "beneficial" else -1
                               for item in progress_rows)
+        active_correction = self.corrective_adaptation.records.get(
+            self._active_corrective_adaptation_id or "")
+        correction_due = bool(active_correction and
+            active_correction.status in {"pending", "revise"} and
+            active_correction.attempts < 3)
+        correction_priority = (10.5 if active_correction and
+            active_correction.request_type == "entity_discovery" else 5.8)
         unresolved_mechanics = sum(1 for item in self.mechanics_memory.hypotheses.values()
             if item.confirmations <= item.contradictions)
 
@@ -2820,6 +2859,9 @@ class HybridHarness:
         recent_outcomes = request_outcomes
         requests = (
             (candidates_due_objective, "objective_understanding", 9.0, "retry objective initialization after prior validation or inference failure"),
+            (correction_due, active_correction.request_type if active_correction else
+                "strategy_reassessment", correction_priority, "targeted corrective adaptation for " +
+                (active_correction.domain if active_correction else "runtime failure")),
             (indicator_due, "indicator_discovery",
                 20.0 if self._reward_discovery_attempts == 0 else 8.0,
                 "discover objective progress indicators before optional entity refinement"
@@ -3126,6 +3168,25 @@ class HybridHarness:
                     self._macro_runtime_constraints(), compact=True)))
         entries.append(ContextEntry(type="text", role="user", field="cpu_candidates",
             text="Current CPU candidate IDs and actions: " + json.dumps(candidates, ensure_ascii=False, separators=(",", ":"))))
+        if self._cross_episode_knowledge_candidates:
+            prior_rows = [{"knowledge_id": row["knowledge_id"],
+                "category": row["category"], "content": row["content"],
+                "confidence": row["confidence"], "evidence": row["evidence"],
+                "revalidation_status": row.get("revalidation_status", "pending")}
+                for row in self._cross_episode_knowledge_candidates[:12]]
+            entries.append(ContextEntry(type="text", role="user",
+                field="prior_episode_knowledge",
+                text="Prior-episode knowledge is a hypothesis: confirm it against the current screenshot, controls, "
+                    "or observed action effects before use; discard stale or conflicting records. " +
+                    json.dumps(prior_rows, ensure_ascii=False, default=str, separators=(",", ":"))))
+        if self._active_corrective_adaptation_id:
+            adaptation = self.corrective_adaptation.records.get(
+                self._active_corrective_adaptation_id)
+            if adaptation is not None:
+                entries.append(ContextEntry(type="text", role="user",
+                    field="targeted_corrective_adaptation",
+                    text="Detected failure and targeted correction: " + json.dumps(
+                        asdict(adaptation), ensure_ascii=False, separators=(",", ":"))))
         current_model = self.strategic_state.get("objective_model") or {}
         provisional = self.strategic_state.get("provisional_objective") or {}
         if provisional:
@@ -3424,6 +3485,48 @@ class HybridHarness:
         self._discrete_objective_next_action_s = None
         self._discrete_objective_pending_observation_id = None
         self.metrics = self._new_metrics()
+        self.corrective_adaptation = CorrectiveAdaptationRouter()
+        self._active_corrective_adaptation_id = None
+        try:
+            self._cross_episode_knowledge_candidates = self.knowledge_store.load_candidates(
+                str(context.game_id))
+            self.metrics["cross_episode_knowledge"] = {
+                "loaded_candidates": len(self._cross_episode_knowledge_candidates),
+                "validated_this_episode": 0, "rejected_this_episode": 0,
+                "categories": sorted({row["category"] for row in
+                    self._cross_episode_knowledge_candidates})}
+        except (OSError, ValueError) as exc:
+            self._cross_episode_knowledge_candidates = []
+            self.metrics["cross_episode_knowledge"] = {
+                "loaded_candidates": 0, "validated_this_episode": 0,
+                "rejected_this_episode": 0,
+                "load_error": f"{type(exc).__name__}: {exc}"}
+            logger.exception("Could not load cross-episode knowledge for game %s", context.game_id)
+        self.corrective_adaptation.load_prior(self._cross_episode_knowledge_candidates)
+        if self.capabilities.entity_discovery:
+            from harnesses.cpu.tracking import VisualEntityDescription
+            reusable = []
+            for row in self._cross_episode_knowledge_candidates:
+                if row.get("category") != "entity_definitions":
+                    continue
+                content = dict(row.get("content") or {})
+                if (content.get("recognition_method") == "color" and
+                        not content.get("color_ranges")):
+                    continue
+                if (content.get("recognition_method") == "template" and
+                        not Path(str(content.get("template_screenshot") or "")).is_file()):
+                    self.metrics["cross_episode_knowledge"]["rejected_this_episode"] += 1
+                    continue
+                if content.get("recognition_method") not in {"color", "edges", "template"}:
+                    continue
+                content["applicable_scenes"] = []
+                try:
+                    reusable.append(VisualEntityDescription(**content))
+                except (TypeError, ValueError) as exc:
+                    logger.warning("Ignoring invalid prior entity detector %s: %s",
+                        content.get("entity_type"), exc)
+            if reusable:
+                self.configure_visual_entities(reusable, merge=True)
         if self.spatial_worker is not None:
             self.spatial_worker.reset()
             self._spatial_latest_result = None
@@ -3814,9 +3917,12 @@ class HybridHarness:
                     self._tactical_behavior_context = {}
                 self.explorer.set_mechanics_preferences(confirmed_mechanics)
             self.explorer.set_sequence_preferences(
-                self.action_sequence_memory.action_preferences(
-                    context_key=sequence_context, objective_id=objective_id,
-                    scene_id=scene_id))
+                self._merge_action_preferences(
+                    self.action_sequence_memory.action_preferences(
+                        context_key=sequence_context, objective_id=objective_id,
+                        scene_id=scene_id),
+                    self._cross_episode_action_preferences(
+                        context_key=sequence_context, objective_id=objective_id)))
             self.explorer.set_effect_preferences(
                 self.temporal_memory.action_effect_relationships.preferences(scene_id))
             if self.objective_reward_mode != "disabled":
@@ -4654,6 +4760,23 @@ class HybridHarness:
             allowed_keys=controls, lifecycle_keys=lifecycle_keys, allow_mouse=allow_mouse,
             viewport=viewport, scene_id=current_scene_id,
             positive_gameplay_evidence=positive_gameplay)
+        if (lifecycle_state_before != "active" and lifecycle_decision.state == "active" and
+                self._active_corrective_adaptation_id):
+            adaptation = self.corrective_adaptation.records.get(
+                self._active_corrective_adaptation_id)
+            if adaptation is not None and adaptation.domain == "lifecycle_recognition" and \
+                    adaptation.status in {"pending", "inconclusive", "revise"}:
+                evaluated = self.corrective_adaptation.evaluate(adaptation.correction_id, {
+                    "productive": True, "evidence": list(lifecycle_decision.evidence) or
+                        ["active gameplay verified after lifecycle correction"]})
+                self.metrics.setdefault("corrective_adaptation_outcomes", []).append(
+                    asdict(evaluated))
+        if self.lifecycle_enabled and lifecycle_decision.state in {"uncertain", "recovery_exhausted"}:
+            self._record_corrective_adaptation(
+                "lifecycle_recovery_exhausted" if lifecycle_decision.state == "recovery_exhausted"
+                    else "lifecycle_recognition_uncertain",
+                observation, list(lifecycle_decision.evidence) or
+                    [f"lifecycle remains {lifecycle_decision.state}"])
         self._advance_lifecycle_entry_objective(
             observation, previous_state=lifecycle_state_before,
             current_state=lifecycle_decision.state,
@@ -5450,6 +5573,7 @@ class HybridHarness:
                 if self.capabilities.entity_tracking else None,
         }
         self._observe_strategic_events(observation, current_scene_id, new_effects)
+        self._revalidate_episode_knowledge_from_runtime(observation, new_effects)
         self._refresh_strategic_request_eligibility(observation)
         task_busy = self._task is not None and not self._task.done()
         detector_required = self.response_mode in V7_RESPONSE_MODES
@@ -6417,6 +6541,38 @@ class HybridHarness:
                 correlations={"observation_id": event.observation_id},
                 critical=event.priority >= 75)
 
+    def _record_corrective_adaptation(self, failure: str,
+                                      observation: HarnessObservation,
+                                      evidence: list[str]) -> None:
+        prior = self.corrective_adaptation.records.get(
+            self._active_corrective_adaptation_id or "")
+        if (prior is not None and prior.failure == str(failure).casefold().replace("-", "_") and
+                prior.status == "pending" and prior.attempts > 0 and
+                prior.last_attempt_observation_id != observation.observation_id and
+                (self._task is None or self._task.done())):
+            revised = self.corrective_adaptation.evaluate(prior.correction_id, {
+                "productive": False,
+                "evidence": ["same failure persisted in a later observation", *evidence]})
+            self.metrics.setdefault("corrective_adaptation_outcomes", []).append(asdict(revised))
+        adaptation = self.corrective_adaptation.route(failure, {
+            "observation_id": observation.observation_id,
+            "evidence": evidence})
+        self._active_corrective_adaptation_id = adaptation.correction_id
+        event = asdict(adaptation)
+        rows = self.metrics.setdefault("corrective_adaptations", [])
+        if not rows or rows[-1].get("correction_id") != adaptation.correction_id or \
+                rows[-1].get("observation_id") != observation.observation_id:
+            rows.append({**event, "observation_id": observation.observation_id})
+            del rows[:-64]
+        writer = getattr(self, "trace_writer", None)
+        if writer is not None:
+            writer.emit("strategy.corrective_adaptation", {
+                **event, "observation_id": observation.observation_id,
+                "episode_id": observation.episode_id}, elapsed_s=observation.t,
+                correlations={"observation_id": observation.observation_id,
+                    "episode_id": observation.episode_id,
+                    "correction_id": adaptation.correction_id}, critical=True)
+
     def _observe_strategic_events(self, observation: HarnessObservation,
                                   scene_id: str, effects: list[Any]) -> None:
         signal = self.explorer._last_signal
@@ -6442,10 +6598,28 @@ class HybridHarness:
         for event in emitted:
             counts = self.metrics["strategic_events"]
             counts[event.kind] = int(counts.get(event.kind, 0)) + 1
+            adaptation = None
+            if event.kind in {"action_loop", "stagnation", "strategy_failure",
+                    "strategy_regression", "lifecycle_recovery_failure",
+                    "objective_regression", "action_rejection", "action_effect_uncertain"}:
+                previous_adaptation = self.corrective_adaptation.records.get(
+                    self._active_corrective_adaptation_id or "")
+                if previous_adaptation is not None and previous_adaptation.status in {"pending", "inconclusive"}:
+                    revised = self.corrective_adaptation.evaluate(previous_adaptation.correction_id, {
+                        "productive": False,
+                        "evidence": [f"subsequent failure signal: {event.kind}", *event.evidence]})
+                    self.metrics.setdefault("corrective_adaptation_outcomes", []).append(
+                        asdict(revised))
+                self._record_corrective_adaptation(event.kind, observation,
+                    list(event.evidence))
+                adaptation = self.corrective_adaptation.records[
+                    self._active_corrective_adaptation_id]
             record = {"event_id": event.event_id, "kind": event.kind,
                       "priority": event.priority, "observation_id": event.observation_id,
                       "scene_id": event.scene_id, "monotonic_s": event.monotonic_s,
                       "evidence": list(event.evidence)}
+            if adaptation is not None:
+                record["corrective_adaptation"] = asdict(adaptation)
             self.metrics["strategic_event_log"].append(record)
             self.metrics["reflection_events"].append(record)
             writer = getattr(self, "trace_writer", None)
@@ -6477,6 +6651,16 @@ class HybridHarness:
                         writer.emit("learning.action_sequence", record,
                             correlations={"observation_id": observation_id,
                                 "strategic_event_id": loop_event.event_id}, critical=True)
+        if visible_progress and actual and self._active_corrective_adaptation_id:
+            current_adaptation = self.corrective_adaptation.records.get(
+                self._active_corrective_adaptation_id)
+            if current_adaptation is not None and current_adaptation.status in {
+                    "pending", "inconclusive", "revise"}:
+                evaluated = self.corrective_adaptation.evaluate(current_adaptation.correction_id, {
+                    "productive": True, "evidence": list(evidence) or
+                        ["visible progress followed the targeted correction"]})
+                self.metrics.setdefault("corrective_adaptation_outcomes", []).append(
+                    asdict(evaluated))
         if emitted:
             self._v7_trigger_events = tuple({
                 "event_id": event.event_id, "kind": event.kind,
@@ -6503,6 +6687,22 @@ class HybridHarness:
                 actual_input=bool(actual), objective_progress=visible_progress,
                 objective_reward=objective_reward, objective_completed=objective_completed,
                 applicability_valid=(not bool(getattr(signal, "scene_changed", False))))
+            if self._active_corrective_adaptation_id and status in {
+                    "productive", "completed", "failed", "stagnant", "regressing"}:
+                current_adaptation = self.corrective_adaptation.records.get(
+                    self._active_corrective_adaptation_id)
+                if current_adaptation is not None and current_adaptation.status in {
+                        "pending", "inconclusive", "revise"}:
+                    adaptation = self.corrective_adaptation.evaluate(
+                        self._active_corrective_adaptation_id, {
+                            "productive": status in {"productive", "completed"},
+                            "evidence": list(evidence) or [f"strategy trial outcome: {status}"],
+                        })
+                    self.metrics.setdefault("corrective_adaptation_outcomes", []).append(
+                        asdict(adaptation))
+                outcomes = self.metrics.get("corrective_adaptation_outcomes")
+                if outcomes is not None:
+                    del outcomes[:-64]
             self._strategy_last_outcome = status
             self.strategic_event_detector.adapt_review_frequency(
                 productive=status == "productive", uncertain=status == "uncertain")
@@ -7702,6 +7902,7 @@ class HybridHarness:
             record = {"state": terminal or "interrupted", "reason": failed_reason or
                 ("failure_condition" if failure is True else "completion_condition"),
                 "behavior_type": behavior.get("behavior_type"),
+                "behavior": copy.deepcopy(behavior),
                 "objective": behavior.get("objective"),
                 "observation_id": observation.observation_id,
                 "elapsed_s": max(0.0, time.monotonic() - (self._active_behavior_started_s or time.monotonic())),
@@ -9312,6 +9513,8 @@ class HybridHarness:
             if not update:
                 self.metrics["strategic_updates_rejected"] += 1
                 return
+        self._revalidate_cross_episode_knowledge(update,
+            str(proposal.request.observation_id or ""))
         previous_state = copy.deepcopy(self.strategic_state)
         strategy_choice = update.get("scene_state", {}).get("strategy")
         if isinstance(strategy_choice, dict):
@@ -9756,6 +9959,7 @@ class HybridHarness:
         self._learn_visual_findings(proposal)
         self.metrics["strategic_updates_accepted"] += 1
         self._committed_update_ids.add(proposal.proposal_id)
+
         for item in incoming.get("mechanic_updates", ()):
             self.strategic_event_detector.emit(
                 "mechanic_candidate", observation_id=source_observation,
@@ -9864,6 +10068,258 @@ class HybridHarness:
                     correlations={"request_id": proposal.request.request_id,
                         "observation_id": source_observation}, critical=True)
 
+
+    def _revalidate_cross_episode_knowledge(self, update: Mapping[str, Any],
+                                            observation_id: str) -> None:
+        """Promote only prior claims corroborated by a validated current response."""
+        if not observation_id or not self._cross_episode_knowledge_candidates:
+            return
+        entity_ids = {str(row.get("entity_type")) for row in
+            update.get("visual_entity_descriptions", ()) if isinstance(row, Mapping)}
+        mechanic_ids = {str(row.get("hypothesis_id")) for row in
+            (*update.get("mechanics_hypotheses", ()),
+             *update.get("initial_mechanics_hypotheses", ())) if isinstance(row, Mapping)}
+        scene_update = update.get("scene_state")
+        strategy = scene_update.get("strategy", {}) if isinstance(scene_update, Mapping) else {}
+        behavior = update.get("behavior_plan") or update.get("reusable_behavior") or {}
+        confirmed = []
+        for row in self._cross_episode_knowledge_candidates:
+            category, content = row.get("category"), row.get("content", {})
+            matches = ((category == "entity_definitions" and
+                        str(content.get("entity_type")) in entity_ids) or
+                       (category == "confirmed_mechanics" and
+                        str(content.get("hypothesis_id")) in mechanic_ids) or
+                       (category == "successful_strategies" and isinstance(strategy, Mapping) and
+                        str(content.get("approach") or "").casefold() ==
+                            str(strategy.get("approach") or "").casefold()) or
+                       (category == "behavior_parameters" and isinstance(behavior, Mapping) and
+                        str(content.get("behavior_type")) == str(behavior.get("behavior_type"))))
+            if not matches:
+                continue
+            evidence = [f"validated {category} response against current observation {observation_id}"]
+            try:
+                validated = self.knowledge_store.revalidate(str(self._harness_context.game_id),
+                    str(row["knowledge_id"]), {"observation_id": observation_id,
+                        "evidence": evidence})
+            except (OSError, ValueError, KeyError) as exc:
+                logger.exception("Could not revalidate prior %s knowledge", category)
+                self.metrics.setdefault("cross_episode_knowledge_errors", []).append(
+                    {"stage": "revalidation", "knowledge_id": row.get("knowledge_id"),
+                     "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            row["revalidation_status"] = "validated"
+            row["last_revalidated_observation_id"] = observation_id
+            confirmed.append(validated["knowledge_id"])
+        if confirmed:
+            self.metrics.setdefault("cross_episode_knowledge", {}).setdefault(
+                "validated_this_episode", 0)
+            self.metrics["cross_episode_knowledge"]["validated_this_episode"] += len(confirmed)
+            self.metrics["cross_episode_knowledge"].setdefault("validated_ids", []).extend(confirmed)
+
+    def _revalidate_episode_knowledge_from_runtime(self, observation: HarnessObservation,
+                                                  effects: list[Any]) -> None:
+        """Recheck prior knowledge only after current visual/action evidence appears."""
+        pending = [row for row in self._cross_episode_knowledge_candidates
+                   if row.get("revalidation_status") == "pending"]
+        if not pending or not observation.observation_id:
+            return
+        current_entities = {str(row.get("entity_type")) for row in
+            self._current_entity_evidence() if isinstance(row, Mapping)}
+        supported_effects = [row for row in effects
+            if getattr(row, "actual_input", False) and
+               getattr(row, "assessment", "") != "failed" and
+               getattr(row, "causal_status", "unknown") not in {"uncertain", "unknown"} and
+               (getattr(row, "entity_changes", ()) or getattr(row, "objective_progress", None))]
+        actual_candidates = {str(getattr(row, "candidate_id", "")) for row in supported_effects
+            if getattr(row, "candidate_id", None)}
+        active_behavior = self._active_reusable_behavior or {}
+        trial = self._active_strategy_trial
+        validated = []
+        for row in pending:
+            category, content = row.get("category"), row.get("content", {})
+            matched, evidence = False, ""
+            if category == "entity_definitions":
+                role = str(content.get("entity_type") or "")
+                matched = bool(role and role in current_entities)
+                evidence = f"fresh visual entity track {role} observed"
+            elif category == "action_effectiveness":
+                matched = bool({str(item) for item in content.get("actions", ())} & actual_candidates)
+                evidence = "a previously learned action was physically dispatched this episode"
+            elif category == "confirmed_mechanics":
+                hypothesis = self.mechanics_memory.hypotheses.get(
+                    str(content.get("hypothesis_id") or ""))
+                matched = bool(hypothesis and hypothesis.confirmations > hypothesis.contradictions)
+                evidence = "a current-episode mechanics experiment confirmed the prior hypothesis"
+            elif category == "behavior_parameters":
+                matched = bool(active_behavior and active_behavior.get("behavior_type") ==
+                    content.get("behavior_type") and self._active_behavior_progress.get("progress"))
+                evidence = "the behavior remained applicable and showed observed progress"
+            elif category == "successful_strategies":
+                matched = bool(trial and trial.objective_id == content.get("objective_id") and
+                    trial.progress_value > 0)
+                evidence = "the current strategy trial progressed toward the same objective"
+            elif category == "corrective_adaptations":
+                adaptation = self.corrective_adaptation.records.get(
+                    self._active_corrective_adaptation_id or "")
+                matched = bool(adaptation and adaptation.status == "effective" and
+                    adaptation.domain == content.get("domain"))
+                evidence = "current correction was followed by a productive strategy outcome"
+            if not matched:
+                continue
+            try:
+                current = self.knowledge_store.revalidate(str(self._harness_context.game_id),
+                    str(row["knowledge_id"]), {"observation_id": observation.observation_id,
+                        "evidence": [evidence]})
+            except (OSError, ValueError, KeyError) as exc:
+                logger.exception("Could not revalidate learned %s knowledge", category)
+                self.metrics.setdefault("cross_episode_knowledge_errors", []).append({
+                    "stage": "runtime_revalidation", "knowledge_id": row.get("knowledge_id"),
+                    "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            row["revalidation_status"] = "validated"
+            row["last_revalidated_observation_id"] = observation.observation_id
+            row["last_revalidation_evidence"] = current.get("last_revalidation_evidence", [])
+            validated.append(row["knowledge_id"])
+        if validated:
+            summary = self.metrics.setdefault("cross_episode_knowledge", {})
+            summary["validated_this_episode"] = int(summary.get("validated_this_episode", 0)) + len(validated)
+            summary.setdefault("validated_ids", []).extend(validated)
+
+    def _cross_episode_action_preferences(self, *, context_key: str,
+                                          objective_id: str) -> dict[str, float]:
+        """Apply modest, context-matched priors only after current dispatch confirms reuse."""
+        preferences: dict[str, float] = {}
+        for row in self._cross_episode_knowledge_candidates:
+            content = row.get("content", {})
+            if (row.get("category") != "action_effectiveness" or
+                    row.get("revalidation_status") != "validated" or
+                    content.get("context") != context_key or
+                    content.get("objective_id") != objective_id):
+                continue
+            actions = [str(item) for item in content.get("actions", ())]
+            if not actions:
+                continue
+            sign = 1.0 if content.get("outcome") == "productive" else -1.0
+            confidence = max(0.0, min(1.0, float(row.get("confidence", 0.0))))
+            preferences[actions[0]] = max(-.2, min(.2,
+                preferences.get(actions[0], 0.0) + sign * .2 * confidence))
+        return preferences
+
+    @staticmethod
+    def _merge_action_preferences(current: Mapping[str, float],
+                                  learned: Mapping[str, float]) -> dict[str, float]:
+        """Combine episode and validated cross-episode evidence without replacement."""
+        keys = current.keys() | learned.keys()
+        return {str(key): max(-.35, min(.35,
+            float(current.get(key, 0.0)) + float(learned.get(key, 0.0))))
+            for key in keys
+            if float(current.get(key, 0.0)) + float(learned.get(key, 0.0)) != 0}
+
+    def _persist_cross_episode_knowledge(self) -> None:
+        """Persist high-confidence agent-side knowledge, excluding episode IDs."""
+        game_id = str(getattr(getattr(self, "_harness_context", None), "game_id", "") or "")
+        if not game_id:
+            return
+        saved = 0
+
+        def remember(category: str, content: Mapping[str, Any], confidence: float,
+                     source: str, evidence: list[str]) -> None:
+            nonlocal saved
+            try:
+                self.knowledge_store.remember(game_id, category, content,
+                    confidence=confidence, provenance={"source": source}, evidence=evidence)
+                saved += 1
+            except ValueError as exc:
+                logger.warning("Skipping unvalidated cross-episode %s knowledge: %s", category, exc)
+
+        for description in self.visual_entity_descriptions:
+            if description.recognition_method == "color" and not description.color_ranges:
+                continue
+            payload = asdict(description)
+            payload["source_observation_id"] = None
+            payload["applicable_scenes"] = []
+            if description.recognition_method == "template":
+                source = Path(str(description.template_screenshot or ""))
+                region = description.template_region
+                if not source.is_file() or region is None:
+                    continue
+                try:
+                    with Image.open(source) as image:
+                        x, y, width, height = region
+                        crop = image.crop((round(x * image.width), round(y * image.height),
+                            round((x + width) * image.width), round((y + height) * image.height)))
+                        if crop.width < 1 or crop.height < 1:
+                            continue
+                        digest = hashlib.sha256(crop.convert("RGB").tobytes()).hexdigest()
+                        asset_dir = self.knowledge_store.root / "assets"
+                        asset_dir.mkdir(parents=True, exist_ok=True)
+                        asset_path = asset_dir / f"{digest}.png"
+                        if not asset_path.exists():
+                            temp_path = asset_path.with_suffix(".tmp.png")
+                            crop.save(temp_path, format="PNG")
+                            os.replace(temp_path, asset_path)
+                        payload["template_screenshot"] = str(asset_path)
+                        payload["template_region"] = [0.0, 0.0, 1.0, 1.0]
+                except (OSError, ValueError) as exc:
+                    logger.warning("Skipping non-portable template detector %s: %s",
+                        description.entity_type, exc)
+                    continue
+            else:
+                payload["template_screenshot"] = None
+                payload["template_region"] = None
+            remember("entity_definitions", payload, .8, "validated_visual_entity_definition",
+                [description.evidence or f"validated {description.entity_type} visual detector"])
+
+        for hypothesis in self.mechanics_memory.hypotheses.values():
+            if (hypothesis.confidence < .7 or hypothesis.confirmations < 2 or
+                    hypothesis.confirmations <= hypothesis.contradictions):
+                continue
+            remember("confirmed_mechanics", {"hypothesis_id": hypothesis.hypothesis_id,
+                "context": hypothesis.context.split("|", 1)[-1],
+                "action_sequence": list(hypothesis.action_sequence),
+                "expected_outcome": hypothesis.expected_outcome,
+                "expected_predicate": hypothesis.expected_predicate,
+                "confidence": hypothesis.confidence,
+                "confirmations": hypothesis.confirmations,
+                "contradictions": hypothesis.contradictions}, hypothesis.confidence,
+                "confirmed_mechanics_experiments", [hypothesis.expected_outcome])
+
+        for (scene, context, objective, sequence), stats in self.action_sequence_memory.outcomes.items():
+            positive, negative, count = stats
+            if count < 2 or positive == negative:
+                continue
+            score = (positive - negative) / max(1.0, positive + negative)
+            remember("action_effectiveness", {"context": context, "objective_id": objective,
+                "actions": list(sequence), "outcome": "productive" if score > 0 else "ineffective",
+                "evidence_strength": min(1.0, count / 4.0), "observations": int(count)},
+                min(.95, .65 + min(.3, count * .05)), "observed_action_sequence_outcomes",
+                [f"{int(count)} correlated outcomes; signed action-effect score {score:.2f}"])
+
+        for row in self._strategy_history:
+            if row.get("status") not in {"productive", "completed"}:
+                continue
+            remember("successful_strategies", {key: row.get(key) for key in (
+                "objective_id", "approach", "mechanism", "progress")},
+                .75, "completed_strategy_trial", [f"strategy outcome: {row['status']}"])
+
+        for row in self.metrics.get("reusable_behavior_events", ()):
+            if row.get("state") not in {"completed", "productive"} or not row.get("behavior_type"):
+                continue
+            behavior = row.get("behavior") if isinstance(row.get("behavior"), Mapping) else {}
+            remember("behavior_parameters", {"behavior_type": row.get("behavior_type"),
+                "objective_id": row.get("objective_id") or behavior.get("objective_id"),
+                "parameters": behavior},
+                .7, "productive_reusable_behavior", [str(row.get("reason") or row["state"])])
+
+        for adaptation in self.corrective_adaptation.records.values():
+            if adaptation.status not in {"effective", "revise"}:
+                continue
+            remember("corrective_adaptations", {"domain": adaptation.domain,
+                "failure": adaptation.failure, "instruction": adaptation.instruction,
+                "revision": adaptation.revision}, .75,
+                "runtime_correction_outcome_assessment",
+                list(adaptation.last_outcome_evidence or adaptation.evidence))
+        self.metrics.setdefault("cross_episode_knowledge", {})["persisted_records"] = saved
     def _applicability_matches(self, proposal: StrategicProposal,
                                observation: HarnessObservation, *,
                                during_execution: bool = False) -> bool:
@@ -9992,6 +10448,27 @@ class HybridHarness:
             self.metrics["inference_errors"].append("observation lacks episode, id, or screenshot provenance")
             return
         source_time = observation.captured_at_monotonic_s or time.monotonic()
+        missing_roles = self._missing_entity_discovery_roles()
+        if missing_roles and self.capabilities.entity_discovery:
+            self._record_corrective_adaptation("entity_discovery_failure", observation,
+                [f"current entity discovery lacks required roles: {', '.join(missing_roles)}"])
+        spatial_result = getattr(self, "_spatial_latest_result", None)
+        if (self.capabilities.spatial_world_model and self.lifecycle_manager.state == "active" and
+                spatial_result is not None and not spatial_result.snapshot.player_track_id and
+                self._spatial_input_history):
+            self._record_corrective_adaptation("player_track_lost", observation,
+                ["confirmed physical inputs exist but the current spatial snapshot has no player identity"])
+        elif (self.capabilities.spatial_world_model and spatial_result is not None and
+                spatial_result.snapshot.player_track_id and self._active_corrective_adaptation_id):
+            adaptation = self.corrective_adaptation.records.get(
+                self._active_corrective_adaptation_id)
+            if adaptation is not None and adaptation.domain == "tracking" and \
+                    adaptation.status in {"pending", "inconclusive", "revise"}:
+                evaluated = self.corrective_adaptation.evaluate(adaptation.correction_id, {
+                    "productive": True, "evidence": [
+                        f"current spatial model confirmed player track {spatial_result.snapshot.player_track_id}"]})
+                self.metrics.setdefault("corrective_adaptation_outcomes", []).append(
+                    asdict(evaluated))
         if self.temporal_memory_enabled:
             self.temporal_memory.mark_strategically_relevant(
             observation.observation_id or f"step:{observation.step_index}"
@@ -9999,6 +10476,18 @@ class HybridHarness:
         candidates = self.explorer.action_candidates()
         if self.response_mode in V81_MINIMAL_MODES:
             request_type = self._select_v81c_request_type(observation)
+            if (request_type and self._active_corrective_adaptation_id and
+                    request_type == self.corrective_adaptation.records[
+                        self._active_corrective_adaptation_id].request_type):
+                adaptation = self.corrective_adaptation.records[self._active_corrective_adaptation_id]
+                if adaptation.status in {"pending", "revise"} and adaptation.attempts < 3:
+                    adaptation.attempts += 1
+                    adaptation.last_attempt_observation_id = observation.observation_id
+                    self.metrics.setdefault("corrective_adaptation_requests", []).append({
+                        "correction_id": adaptation.correction_id,
+                        "domain": adaptation.domain, "request_type": request_type,
+                        "attempt": adaptation.attempts,
+                        "observation_id": observation.observation_id})
             self._emit_indicator_discovery_eligibility(observation, request_type)
             self._schedule_minimal(observation, candidates, request_type)
             return
@@ -10053,6 +10542,25 @@ class HybridHarness:
             facts.append(KnowledgeFact("confirmed_mechanics",
                 json.dumps(confirmed_mechanics, ensure_ascii=False), 1.0,
                 observation.observation_id))
+        if self._cross_episode_knowledge_candidates:
+            prior_rows = [{"knowledge_id": row["knowledge_id"],
+                "category": row["category"], "content": row["content"],
+                "confidence": row["confidence"], "evidence": row["evidence"],
+                "status": "prior_episode_unverified"}
+                for row in self._cross_episode_knowledge_candidates[:16]]
+            facts.append(KnowledgeFact("prior_episode_knowledge_candidates",
+                json.dumps({"instruction": (
+                    "These are reusable prior-episode hypotheses. Verify applicability against the current "
+                    "screenshot, controls and current action outcomes before relying on them; omit or revise "
+                    "claims that do not match current evidence."), "candidates": prior_rows},
+                    ensure_ascii=False, default=str), .7, observation.observation_id))
+        if self._active_corrective_adaptation_id:
+            adaptation = self.corrective_adaptation.records.get(
+                self._active_corrective_adaptation_id)
+            if adaptation is not None:
+                facts.append(KnowledgeFact("targeted_corrective_adaptation",
+                    json.dumps(asdict(adaptation), ensure_ascii=False), .9,
+                    observation.observation_id))
         if self.learned_rejections:
             facts.append(KnowledgeFact("confirmed_action_rejection_history",
                 json.dumps(self.learned_rejections[-8:], ensure_ascii=False), 1.0,
@@ -11592,6 +12100,12 @@ class HybridHarness:
                 state="rejected", macro_id=macro_id,
                 reason="episode ended without executor terminal event")
         self.metrics["telemetry_reconciliation"] = reconcile_lifecycle_metrics(self.metrics)
+        try:
+            self._persist_cross_episode_knowledge()
+        except (OSError, ValueError) as exc:
+            logger.exception("Could not persist cross-episode gameplay knowledge")
+            self.metrics.setdefault("cross_episode_knowledge_errors", []).append({
+                "stage": "episode_persistence", "error": f"{type(exc).__name__}: {exc}"})
 
     async def close(self) -> None:
         self._closed = True

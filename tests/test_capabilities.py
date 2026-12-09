@@ -35,7 +35,7 @@ def test_benchmark_cli_enables_capabilities_by_default_and_accepts_ablation():
 def test_v883_profile_enables_tactical_vlm_and_lean_artifacts_by_default():
     from gca.benchmark import parser
     from gca.gga_benchmark import DEFAULT_CURRENT_VERSION, _version_execution_profile
-    assert DEFAULT_CURRENT_VERSION == "V10.2.58"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.60"
     profile = _version_execution_profile("V8.8.4")
     assert profile["model"] == "gpt-6-luna"
     assert profile["reasoning_effort"] == "medium"
@@ -55,8 +55,11 @@ def test_default_version_is_v10239_with_behavior_capabilities_and_player_reacqui
         _resolve_version_execution_profile, _version_execution_profile)
     from tools.abti.cli import _parser as abti_parser
 
-    assert DEFAULT_CURRENT_VERSION == "V10.2.58"
-    assert abti_parser().parse_args(["benchmark"]).version == "V10.2.58"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.60"
+    assert abti_parser().parse_args(["benchmark"]).version == "V10.2.60"
+    assert _version_execution_profile("V10.2.60")["capabilities"] == \
+        _version_execution_profile("V10.2.59")["capabilities"]
+    assert _version_execution_profile("V10.2.60")["profile_description"]
     assert _version_execution_profile("V10.2.57")["capabilities"] == _version_execution_profile("V10.2.56")["capabilities"]
     assert _version_execution_profile("V10.2.45")["capabilities"] == _version_execution_profile("V10.2.43")["capabilities"]
     assert _version_execution_profile("V10.2.43")["capabilities"] == _version_execution_profile("V10.2.42")["capabilities"]
@@ -100,7 +103,7 @@ def test_default_version_is_v10239_with_behavior_capabilities_and_player_reacqui
                if name not in retired)
     assert not hasattr(args, "controller_replay_validation")
     assert not hasattr(args, "controller_effectiveness_monitoring")
-    active = _version_execution_profile("V10.2.58")
+    active = _version_execution_profile("V10.2.60")
     assert "controller_replay_validation" not in active["capabilities"]
     assert "controller_effectiveness_monitoring" not in active["capabilities"]
 
@@ -111,7 +114,7 @@ def test_removed_executable_controller_capabilities_are_not_configurable():
     from gca.gga_benchmark import _version_execution_profile
 
     names = {item.name for item in fields(CapabilityConfig)}
-    active = _version_execution_profile("V10.2.58")
+    active = _version_execution_profile("V10.2.60")
     assert set(active["capabilities"]) == names
     parsed = parser().parse_args(["--suite", "gga-practice"])
     assert "controller_replay_validation" not in vars(parsed)

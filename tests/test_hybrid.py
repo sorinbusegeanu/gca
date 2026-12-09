@@ -1009,6 +1009,30 @@ def test_current_visual_opportunity_schedules_behavior_development_before_episod
     assert "behavior plan" in harness._last_capability_route_reason
 
 
+@pytest.mark.parametrize(("failure", "expected_request"), [
+    ("lifecycle_recovery_exhausted", "lifecycle_recovery"),
+    ("entity_discovery_failure", "entity_discovery"),
+    ("player_track_lost", "entity_discovery"),
+    ("spatial_navigation_failure", "strategy_reassessment"),
+])
+def test_detected_failure_routes_next_strategic_request_to_its_correction(failure, expected_request):
+    from harnesses.learning import CorrectiveAdaptationRouter
+
+    harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")
+    correction = CorrectiveAdaptationRouter().route(failure, {
+        "observation_id": "episode:obs-2", "evidence": ["reproduced runtime failure"]})
+    harness.corrective_adaptation.records[correction.correction_id] = correction
+    harness._active_corrective_adaptation_id = correction.correction_id
+    harness._strategy_version = 0
+    harness.objective_reward_mode = "disabled"
+    harness._entity_discovery_attempts = 8
+    observation = HarnessObservation(2, 2.0, episode_id="episode",
+        observation_id="episode:obs-2", remaining_s=100)
+
+    assert harness._select_v81c_request_type(observation) == expected_request
+
+
 def test_behavior_development_is_not_started_when_inference_cannot_finish():
     from harnesses.base import HarnessObservation
     from harnesses.capabilities import CapabilityConfig
@@ -1037,8 +1061,15 @@ def test_strategy_reassessment_schema_accepts_native_behavior_plans():
             "failure_condition": {}}}]}
     schema = structured_response_schema(V81C_RESPONSE_SCHEMA_VERSION + ":strategy_reassessment", set())
     assert "behavior_plan" in schema["properties"]
+    behavior_plan_schema = schema["properties"]["behavior_plan"]
+    assert behavior_plan_schema["required"] == ["mode", "steps"]
+    assert "sequence" in behavior_plan_schema["properties"]["mode"]["enum"]
+    step_condition = behavior_plan_schema["properties"]["steps"]["items"]["properties"]["condition"]
+    assert "spatial" in step_condition["properties"]["kind"]["enum"]
+    assert "relative_velocity_x_px_s" in step_condition["properties"]["measure"]["enum"]
     assert "controller" not in schema["properties"]
     assert "follow_target" in V81C_PROMPTS["strategy_reassessment"]
+    assert "resume the saved sequence position" in V81C_PROMPTS["strategy_reassessment"]
     assert validate_behavior_plan(plan, allowed_keys={"ArrowRight"})[0]["behavior"]["behavior_type"] == "follow_target"
 
 
@@ -1570,6 +1601,40 @@ def test_entity_worker_track_reaches_dynamic_candidate_pool_and_cpu_selection():
         assert any(item["track_id"] == "entity:hash:crystal:stale" and
             "detector_revision_mismatch" in item["reason"]
             for item in telemetry["filter_rejections"])
+
+    asyncio.run(run())
+
+
+def test_episode_activation_loads_prior_entity_knowledge_as_a_detector_hypothesis(tmp_path):
+    from catalog.games._base import GameDefinition, PlayerRole, RoleContext, RoleControls
+    from harnesses.capabilities import CapabilityConfig
+    from harnesses.learning import GameKnowledgeStore
+
+    async def run():
+        store = GameKnowledgeStore(tmp_path)
+        store.remember("fixture-game", "entity_definitions", {
+            "entity_type": "avatar", "semantic_role": "player",
+            "color_ranges": [{"lower": [200, 20, 20], "upper": [255, 80, 80]}],
+            "color_space": "RGB", "min_area": 4, "applicable_scenes": [],
+            "source_observation_id": None, "region": None, "shape": "any",
+            "recognition_method": "color", "max_area": 500,
+            "template_screenshot": None, "template_region": None,
+            "template_threshold": .82, "evidence": "red controlled entity",
+            "applicable_lifecycle_states": ["active"], "min_width": 1,
+            "max_width": 80, "min_height": 1, "max_height": 80}, confidence=.9,
+            provenance={"source": "visual_discovery"}, evidence=["prior screenshot detector"])
+        harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+            response_mode="v8.1b-coaching", capabilities=CapabilityConfig(
+                entity_discovery=True, entity_tracking=True, continuous_capture=False,
+                spatial_world_model=False, tactical_vlm=False))
+        harness.knowledge_store = store
+        game = GameDefinition(game_name="fixture", game_rules="Move the avatar.",
+            game_roles=[PlayerRole("player", RoleControls(allowed_keys={"ArrowRight"}),
+                RoleContext())], width=320, height=240)
+        await harness.activate(HarnessContext("fixture-game", game, None, ActionContract()))
+        assert any(item.entity_type == "avatar" for item in harness.visual_entity_descriptions)
+        assert harness._cross_episode_knowledge_candidates[0]["revalidation_status"] == "pending"
+        await harness.close()
 
     asyncio.run(run())
 

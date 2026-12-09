@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import math
 from typing import Sequence
 from PIL import Image
@@ -242,6 +243,148 @@ def repeat_interaction(action: dict, *, allowed_keys=(), allow_mouse=True):
 BEHAVIOR_TYPES = {"follow_target", "avoid_threat", "intercept_target",
                   "maintain_position", "repeat_interaction", "follow_path"}
 
+SPATIAL_MEASURES = {
+    "distance_px", "horizontal_offset_px", "vertical_offset_px",
+    "relative_direction_x", "relative_direction_y", "relative_direction",
+    "alignment_x_px", "alignment_y_px", "relative_velocity_x_px_s",
+    "relative_velocity_y_px_s", "relative_speed_px_s",
+}
+
+
+def _validate_behavior_condition(condition: object, *, label: str) -> dict:
+    if not isinstance(condition, dict):
+        raise ValueError(f"{label} must be a predicate object")
+    if not condition:
+        return {}
+    kind = condition.get("kind")
+    allowed_fields = {
+        "indicator": {"kind", "indicator_id", "operator", "value"},
+        "lifecycle": {"kind", "state"},
+        "entity_present": {"kind", "entity_type"},
+        "entity_absent": {"kind", "entity_type"},
+        "spatial": {"kind", "entity_type", "reference_entity_type", "measure",
+                    "operator", "value", "threshold_px"},
+        "always": {"kind"},
+    }
+    if kind not in allowed_fields or set(condition) - allowed_fields[kind]:
+        raise ValueError(f"{label} has an unsupported predicate")
+    if kind in {"entity_present", "entity_absent"} and not (
+            isinstance(condition.get("entity_type"), str) and condition["entity_type"].strip()):
+        raise ValueError(f"{label} entity predicate requires entity_type")
+    if kind == "lifecycle" and not (
+            isinstance(condition.get("state"), str) and condition["state"].strip()):
+        raise ValueError(f"{label} lifecycle predicate requires state")
+    if kind == "indicator":
+        missing = {"indicator_id", "operator", "value"} - set(condition)
+        if missing:
+            raise ValueError(f"{label} indicator predicate requires {sorted(missing)[0]}")
+        if (not isinstance(condition.get("indicator_id"), str) or not condition["indicator_id"] or
+                condition.get("operator") not in {"eq", "ne", "gt", "gte", "lt", "lte"} or
+                not isinstance(condition.get("value"), (bool, str, int, float)) or
+                (isinstance(condition.get("value"), float) and
+                 not math.isfinite(condition["value"]))):
+            raise ValueError(f"{label} indicator predicate has invalid operator or scalar value")
+    if kind == "spatial":
+        if not isinstance(condition.get("entity_type"), str) or not condition["entity_type"].strip():
+            raise ValueError(f"{label} spatial predicate requires entity_type")
+        measure = condition.get("measure")
+        if measure not in SPATIAL_MEASURES:
+            raise ValueError(f"{label} spatial predicate has an unsupported measure")
+        categorical = measure in {"relative_direction_x", "relative_direction_y", "relative_direction"}
+        operators = {"eq", "ne"} if categorical else {"eq", "ne", "gt", "gte", "lt", "lte"}
+        expected = condition.get("value")
+        if condition.get("operator") not in operators:
+            raise ValueError(f"{label} spatial predicate has an invalid comparison operator")
+        if categorical:
+            values = ({"left", "right", "aligned"} if measure == "relative_direction_x" else
+                      {"above", "below", "aligned"} if measure == "relative_direction_y" else
+                      {"left", "right", "up", "down", "up-left", "up-right",
+                       "down-left", "down-right", "aligned-x", "aligned-y"})
+            if not isinstance(expected, str) or expected not in values:
+                raise ValueError(f"{label} spatial direction value is invalid")
+        elif isinstance(expected, bool) or not isinstance(expected, (int, float)) or not math.isfinite(expected):
+            raise ValueError(f"{label} spatial threshold must be finite numeric")
+        threshold = condition.get("threshold_px", 8)
+        if (isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or
+                not math.isfinite(threshold) or not 0 <= threshold <= 512):
+            raise ValueError(f"{label} direction threshold must be between 0 and 512 pixels")
+        reference = condition.get("reference_entity_type")
+        if reference is not None and (not isinstance(reference, str) or not reference.strip()):
+            raise ValueError(f"{label} reference_entity_type must be a nonempty string")
+    return dict(condition)
+
+
+def _fresh_spatial_entity(row: dict) -> bool:
+    try:
+        x, y = row.get("centroid", row.get("position"))
+        freshness = float(row["freshness_s"])
+        confidence = float(row.get("confidence", 0.0))
+        missed = int(row.get("missed_observations", 0))
+    except (TypeError, ValueError, KeyError):
+        return False
+    return (math.isfinite(float(x)) and math.isfinite(float(y)) and
+        math.isfinite(freshness) and 0 <= freshness <= .6 and
+        math.isfinite(confidence) and confidence >= .45 and missed == 0)
+
+
+def spatial_condition_value(condition: dict, entities: list[dict]) -> float | str | None:
+    """Read one fresh pairwise relation using the shared spatial relation model."""
+    targets = [row for row in entities if row.get("entity_type") == condition.get("entity_type")
+        and _fresh_spatial_entity(row)]
+    reference_type = condition.get("reference_entity_type")
+    if reference_type:
+        sources = [row for row in entities if row.get("entity_type") == reference_type
+            and _fresh_spatial_entity(row)]
+    else:
+        sources = [row for row in entities
+            if str(row.get("semantic_role", "")).casefold() in {"player", "avatar"}
+            and _fresh_spatial_entity(row)]
+    if not sources or not targets:
+        return None
+    from .spatial import spatial_relation
+    source = max(sources, key=lambda row: float(row.get("confidence", 0)))
+    relations = []
+    for target in targets:
+        try:
+            relations.append((spatial_relation(source, target,
+                horizontal_tolerance_px=float(condition.get("threshold_px", 8)),
+                vertical_tolerance_px=float(condition.get("threshold_px", 8))), target))
+        except (TypeError, ValueError):
+            continue
+    if not relations:
+        return None
+    relation, _target = min(relations, key=lambda pair: pair[0].distance_px)
+    dx, dy = relation.delta
+    vx, vy = relation.relative_velocity
+    return {
+        "distance_px": relation.distance_px,
+        "horizontal_offset_px": dx,
+        "vertical_offset_px": dy,
+        "relative_direction_x": ("left" if dx < -float(condition.get("threshold_px", 8)) else
+            "right" if dx > float(condition.get("threshold_px", 8)) else "aligned"),
+        "relative_direction_y": ("above" if dy < -float(condition.get("threshold_px", 8)) else
+            "below" if dy > float(condition.get("threshold_px", 8)) else "aligned"),
+        "relative_direction": relation.direction,
+        "alignment_x_px": abs(dx), "alignment_y_px": abs(dy),
+        "relative_velocity_x_px_s": vx, "relative_velocity_y_px_s": vy,
+        "relative_speed_px_s": math.hypot(vx, vy),
+    }[condition["measure"]]
+
+
+def spatial_condition_matches(condition: dict, entities: list[dict]) -> bool:
+    """Evaluate a validated spatial comparison; unavailable tracks never match."""
+    actual = spatial_condition_value(condition, entities)
+    if actual is None:
+        return False
+    expected, operator = condition["value"], condition["operator"]
+    if isinstance(actual, str):
+        return actual == expected if operator == "eq" else actual != expected
+    expected = float(expected)
+    return {"eq": math.isclose(actual, expected, abs_tol=.01),
+        "ne": not math.isclose(actual, expected, abs_tol=.01),
+        "gt": actual > expected, "gte": actual >= expected,
+        "lt": actual < expected, "lte": actual <= expected}[operator]
+
 
 def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=True) -> dict:
     """Validate the compact, model-produced behavior definition before activation."""
@@ -318,25 +461,11 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
             raise ValueError("path forward must be auto, increasing or decreasing")
     conditions = {}
     for name in ("completion_condition", "failure_condition"):
-        condition = value[name]
-        if not isinstance(condition, dict):
+        condition = {key: item for key, item in value[name].items() if item is not None} \
+            if isinstance(value[name], dict) else value[name]
+        if isinstance(condition, dict) and len(condition) > 7:
             raise ValueError(f"{name} must be a bounded predicate object")
-        condition = {key: item for key, item in condition.items() if item is not None}
-        if len(condition) > 4:
-            raise ValueError(f"{name} must be a bounded predicate object")
-        if condition and condition.get("kind") not in {"indicator", "lifecycle", "entity_present", "entity_absent"}:
-            raise ValueError(f"{name} has an unsupported predicate")
-        if condition:
-            predicate_fields = {
-                "indicator": {"indicator_id", "operator", "value"},
-                "lifecycle": {"state"},
-                "entity_present": {"entity_type"},
-                "entity_absent": {"entity_type"},
-            }
-            missing = predicate_fields[condition["kind"]] - set(condition)
-            if missing:
-                raise ValueError(f"{name} {condition['kind']} predicate requires {sorted(missing)[0]}")
-        conditions[name] = condition
+        conditions[name] = _validate_behavior_condition(condition, label=name)
     interaction = parameters.get("interaction")
     if interaction is not None and repeat_interaction(interaction,
             allowed_keys=allowed, allow_mouse=allow_mouse) is None:
@@ -350,8 +479,12 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
 def validate_behavior_plan(value: object, *, allowed_keys=(), allow_mouse=True,
                            max_steps: int = 6) -> list[dict]:
     """Validate a bounded declarative composition of existing behavior primitives."""
-    if not isinstance(value, dict) or set(value) != {"steps"}:
-        raise ValueError("behavior_plan must contain only steps")
+    if (not isinstance(value, dict) or set(value) - {"mode", "steps"} or
+            "steps" not in value):
+        raise ValueError("behavior_plan requires steps and optional mode")
+    mode = value.get("mode", "priority")
+    if mode not in {"priority", "sequence"}:
+        raise ValueError("behavior_plan mode must be priority or sequence")
     steps = value["steps"]
     if not isinstance(steps, list) or not 1 <= len(steps) <= max_steps:
         raise ValueError(f"behavior_plan must contain 1..{max_steps} steps")
@@ -368,43 +501,44 @@ def validate_behavior_plan(value: object, *, allowed_keys=(), allow_mouse=True,
         condition = row["condition"]
         if not isinstance(condition, dict) or not condition:
             raise ValueError("behavior_plan conditions must be nonempty predicates")
-        kind = condition.get("kind")
-        allowed_condition_fields = {
-            "always": {"kind"},
-            "entity_present": {"kind", "entity_type"},
-            "entity_absent": {"kind", "entity_type"},
-            "lifecycle": {"kind", "state"},
-            "indicator": {"kind", "indicator_id", "operator", "value"},
-        }
-        if kind not in allowed_condition_fields or set(condition) != allowed_condition_fields[kind]:
-            raise ValueError(f"behavior_plan step {step_id} has an unsupported condition")
-        if kind in {"entity_present", "entity_absent"} and (
-                not isinstance(condition.get("entity_type"), str) or not condition["entity_type"]):
-            raise ValueError("entity conditions require entity_type")
-        if kind == "lifecycle" and (not isinstance(condition.get("state"), str) or not condition["state"]):
-            raise ValueError("lifecycle condition requires state")
-        if kind == "indicator":
-            if (not isinstance(condition.get("indicator_id"), str) or not condition["indicator_id"] or
-                    condition.get("operator") not in {"eq", "gte", "lte"} or
-                    isinstance(condition.get("value"), bool) or
-                    not isinstance(condition.get("value"), (str, int, float))):
-                raise ValueError("indicator conditions require indicator_id, operator and scalar value")
+        condition = _validate_behavior_condition(condition,
+            label=f"behavior_plan step {step_id} condition")
         behavior = validate_reusable_behavior(row["behavior"],
             allowed_keys=allowed_keys, allow_mouse=allow_mouse)
+        if mode == "sequence" and not (behavior["completion_condition"] or
+                                        behavior["failure_condition"]):
+            raise ValueError(f"sequential step {step_id} requires completion or failure condition")
         seen.add(step_id)
         normalized.append({"id": step_id, "priority": float(priority),
-            "condition": dict(condition), "behavior": behavior, "sequence": index})
+            "condition": dict(condition), "behavior": behavior, "sequence": index,
+            "_plan_mode": mode})
     return normalized
 
 
 def select_behavior_plan_step(plan: list[dict], *, entities: list[dict],
                               lifecycle_state: str | None = None,
                               indicator_states: dict | None = None,
-                              completed_steps=()) -> dict | None:
-    """Choose the highest-priority satisfied step, preserving declared sequence order on ties."""
-    completed = set(completed_steps)
+                              completed_steps=(), plan_state: dict | None = None) -> dict | None:
+    """Select priority plans or advance a resumable sequential behavior plan."""
+    if not plan:
+        return None
+    mode = plan[0].get("_plan_mode", "priority")
     indicators = indicator_states or {}
+    state = plan_state if plan_state is not None else {}
+    signature = json.dumps([(step["id"], step["priority"], step["condition"],
+        step["behavior"]) for step in plan], sort_keys=True, default=str,
+        separators=(",", ":"))
+    if state.get("signature") != signature or state.get("mode") != mode:
+        state.clear()
+        state.update(signature=signature, mode=mode, cursor=0,
+            completed_steps=[], failed_steps=[], active_step_id=None,
+            sequence_failed=False)
+    completed = set(completed_steps) | set(state.get("completed_steps", ()))
+    failed = set(state.get("failed_steps", ()))
+
     def matches(condition: dict) -> bool:
+        if not condition:
+            return False
         kind = condition["kind"]
         if kind == "always":
             return True
@@ -415,6 +549,8 @@ def select_behavior_plan_step(plan: list[dict], *, entities: list[dict],
             return present if kind == "entity_present" else not present
         if kind == "lifecycle":
             return lifecycle_state == condition["state"]
+        if kind == "spatial":
+            return spatial_condition_matches(condition, entities)
         current = indicators.get(condition["indicator_id"])
         if current is None:
             return False
@@ -422,10 +558,64 @@ def select_behavior_plan_step(plan: list[dict], *, entities: list[dict],
         try:
             actual, expected = float(current), float(expected)
         except (TypeError, ValueError):
-            return operator == "eq" and current == expected
-        return actual == expected if operator == "eq" else actual >= expected if operator == "gte" else actual <= expected
-    eligible = [step for step in plan if step["id"] not in completed and matches(step["condition"])]
-    return max(eligible, key=lambda step: (step["priority"], -step["sequence"]), default=None)
+            return current == expected if operator == "eq" else current != expected if operator == "ne" else False
+        return {"eq": actual == expected, "ne": actual != expected,
+            "gt": actual > expected, "gte": actual >= expected,
+            "lt": actual < expected, "lte": actual <= expected}.get(operator, False)
+
+    by_id = {step["id"]: step for step in plan}
+    active_id = state.get("active_step_id")
+    if active_id in by_id and active_id not in completed and active_id not in failed:
+        active = by_id[active_id]
+        behavior = active["behavior"]
+        failed_now = matches(behavior["failure_condition"])
+        completed_now = matches(behavior["completion_condition"])
+        if failed_now:
+            failed.add(active_id)
+            state["failed_steps"] = [step["id"] for step in plan if step["id"] in failed]
+            if mode == "sequence" and active.get("sequence") == state.get("cursor"):
+                state["sequence_failed"] = True
+            state["active_step_id"] = None
+        elif completed_now:
+            completed.add(active_id)
+            state["completed_steps"] = [step["id"] for step in plan if step["id"] in completed]
+            state["active_step_id"] = None
+            if mode == "sequence" and active.get("sequence") == state.get("cursor"):
+                cursor = int(state.get("cursor", 0)) + 1
+                while cursor < len(plan) and plan[cursor]["id"] in completed | failed:
+                    cursor += 1
+                state["cursor"] = cursor
+        elif not matches(active["condition"]):
+            # Pause the step but keep the sequence cursor so it can resume.
+            state["active_step_id"] = None
+
+    if mode == "sequence" and state.get("sequence_failed"):
+        return None
+    eligible = [step for step in plan if step["id"] not in completed and
+        step["id"] not in failed and matches(step["condition"])]
+    if not eligible:
+        state["active_step_id"] = None
+        return None
+    if mode == "sequence":
+        cursor = int(state.get("cursor", 0))
+        while cursor < len(plan) and plan[cursor]["id"] in completed | failed:
+            cursor += 1
+        state["cursor"] = cursor
+        current = plan[cursor] if cursor < len(plan) else None
+        if current is None:
+            state["active_step_id"] = None
+            return None
+        interrupts = [step for step in eligible if step["id"] != current["id"] and
+            step["priority"] > current["priority"]]
+        selected = max(interrupts, key=lambda step: (step["priority"], -step["sequence"]),
+            default=current if current in eligible else None)
+    else:
+        selected = max(eligible, key=lambda step: (step["priority"], -step["sequence"]))
+    if selected is None:
+        state["active_step_id"] = None
+        return None
+    state["active_step_id"] = selected["id"]
+    return selected
 
 
 def reusable_behavior_step(definition: dict, *, entities: list[dict], player=None,

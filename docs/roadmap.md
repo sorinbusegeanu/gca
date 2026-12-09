@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.51
+# GCA Development Roadmap — Revision 2.53
 
 **Revision date:** 2026-12-09
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,8 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 2.53 | 2026-12-09 | Advances the active patch profile to V10.2.60. Native behavior plans now support priority selection and completion-driven sequential execution, including interruption/resumption by higher-priority applicable steps. Plan and behavior conditions can consume fresh spatial relations from tracked entities: distance, offsets, direction, alignment and relative velocity with bounded comparison operators/thresholds. Strategic schema, validation and prompts expose these forms; the CPU candidate selector carries sequence state and bounded plan priority. Regression tests cover progression, failure, interruption/resumption, stale spatial evidence, comparison measures and candidate integration. Gameplay performance is unvalidated. |
+| 2.52 | 2026-12-09 | Advances the active patch profile to V10.2.59. Failure signals now route to focused corrective reassessment, with correction outcomes tracked against subsequent evidence. A bounded, per-game store carries validated entity definitions, confirmed mechanics, contextual action effectiveness, productive behaviors/strategies and correction outcomes across episodes; loaded knowledge remains provisional until current observations or action effects corroborate it. Evaluator-derived data is excluded. Functional tests pass; gameplay performance is unvalidated. |
 | 2.51 | 2026-12-09 | Advances the active patch profile to V10.2.58 and removes model-generated executable Python controllers and Docker execution from the active runtime. Strategic plans now compose validated native behaviors; V10 spatial capabilities are retained as reusable declarative perception, spatial relations and behavior execution. Historical profiles and experiment records remain unchanged. Gameplay performance is unvalidated. |
 | 2.50 | 2026-12-09 | Advances the default patch profile to V10.2.57. ABTI now reports player-position availability across all spatial observations and active-gameplay observations, and classifies sparse localization as degraded even when the final snapshot has a valid position. Historical V10.2.39 evidence shows indicator discovery completed after the 60-second episode; V10.2.56 produced 410 valid measurements and 31 applied reward updates. V10.2.56 matched the V10.2.54 raw score while improving overall position availability from 26/296 to 50/296; sustained active-gameplay localization remains inadequate. |
 | 2.49 | 2026-12-09 | Advances the default patch profile to V10.2.56. Preserves a recent confirmed spatial player identity against weaker provisional candidates while withholding stale coordinates; records tactical recommendation influence from matching final arbitration; accepts ABTI `path:function` source references. Deterministic regressions reproduce the V10.2.54 identity loss and stale tactical metric. Gameplay validation pending. |
@@ -530,7 +532,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. V9 and later milestones are explicit profiles with their own benchmark histories. The unversioned ABTI benchmark command follows the central default profile, currently V10.2.58; historical V10.2 and V10.2.0 artifacts and comparisons remain unchanged.
+Completed run labels and experiment identities remain immutable. V9 and later milestones are explicit profiles with their own benchmark histories. The unversioned ABTI benchmark command follows the central default profile, currently V10.2.60; historical V10.2 and V10.2.0 artifacts and comparisons remain unchanged.
 
 ## Roadmap-aware ABTI and progression
 

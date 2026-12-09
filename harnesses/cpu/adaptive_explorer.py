@@ -176,6 +176,7 @@ class AdaptiveExplorer:
         self._behavior_candidate_id: str | None = None
         self._behavior_state: dict[str, Any] = {}
         self._behavior_states: dict[str, dict[str, Any]] = {}
+        self._behavior_plan_state: dict[str, Any] = {}
         self._behavior_candidate_ids: set[str] = set()
         self._strategic_behavior_candidate_id: str | None = None
         self._strategic_behavior_state: dict[str, Any] | None = None
@@ -316,6 +317,7 @@ class AdaptiveExplorer:
         self._behavior_candidate_id = None
         self._behavior_state.clear()
         self._behavior_states.clear()
+        self._behavior_plan_state.clear()
         self._behavior_candidate_ids.clear()
         self._strategic_behavior_candidate_id = None
         self._strategic_behavior_state = None
@@ -725,7 +727,8 @@ class AdaptiveExplorer:
                 behavior_plan, entities=entities,
                 lifecycle_state=supplied_context.get("lifecycle_state"),
                 indicator_states=indicator_states,
-                completed_steps=supplied_context.get("completed_behavior_steps", ()))
+                completed_steps=supplied_context.get("completed_behavior_steps", ()),
+                plan_state=self._behavior_plan_state)
             if selected_step is not None:
                 reusable_behavior = {**selected_step["behavior"],
                     "_plan_step_id": selected_step["id"],
@@ -887,7 +890,8 @@ class AdaptiveExplorer:
                     "_behavior_objective_id": objective_key,
                     "_behavior_expected_effect": ("complete " + str(definition.get("objective", "objective")))[:160],
                     "_behavior_source": definition.get("_source", "strategic_proposal"),
-                    "_behavior_plan_step_id": definition.get("_plan_step_id")}
+                    "_behavior_plan_step_id": definition.get("_plan_step_id"),
+                    "_behavior_plan_priority": definition.get("_plan_priority")}
                 self._behavior_candidate_ids.add(behavior_key)
                 if definition.get("_source") in {"strategic_proposal", "strategic_plan"}:
                     self._strategic_behavior_candidate_id = behavior_key
@@ -1957,6 +1961,9 @@ class AdaptiveExplorer:
         causal_effect = min(.25, max(-.25, self._effect_preferences.get(action_id, 0.0)))
         behavior = .25 if (action_id == self._behavior_candidate_id or
             str(action.get("_candidate_key", "")).startswith("behavior:")) else 0.0
+        plan_priority = (max(0.0, min(.2,
+            float(action.get("_behavior_plan_priority", 0.0)) * .002))
+            if action.get("_behavior_plan_step_id") is not None else 0.0)
         survival = self.last_survival_signal
         survival_component = (.35 if survival and (survival.health_loss or survival.threat_closing)
             and str(action.get("_candidate_key", "")).startswith("avoid:") else 0.0)
@@ -1968,7 +1975,7 @@ class AdaptiveExplorer:
         # Keep the overall score finite and cap all non-objective preferences.
         preference = max(-.10 if regression else -.25,
                          min(.10 if regression else .50,
-                             strategic + tactical + mechanics + behavior + survival_component + sequence + causal_effect))
+                             strategic + tactical + mechanics + behavior + plan_priority + survival_component + sequence + causal_effect))
         final = (objective_exploitation + exploration_bonus + exploration_component +
                  controllability_component + preference - rejection - switching_cost)
         return {"index": index, "candidate_id": action_id,
@@ -1979,6 +1986,7 @@ class AdaptiveExplorer:
             "exploration": exploration_component,
             "controllability": controllability_component,
             "strategic_preference": strategic, "tactical_preference": tactical,
+            "behavior_plan_priority": plan_priority,
             "mechanics_preference": mechanics, "causal_effect_preference": causal_effect,
             "rejection_penalty": rejection, "switching_cost": switching_cost,
             "final_score": final, "least_penalized_fallback": least_penalized_fallback,

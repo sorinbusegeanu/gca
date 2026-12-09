@@ -105,6 +105,34 @@ def test_minimal_context_contains_only_allowed_gameplay_categories(tmp_path):
                 "visual_knowledge", "strategy_reflection"} & set(fields)
 
 
+def test_minimal_context_marks_cross_episode_memory_and_correction_as_evidence_bound(tmp_path):
+    from PIL import Image
+    from harnesses.base import HarnessObservation
+    from harnesses.learning import CorrectiveAdaptationRouter
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching")
+    context = basic_harness_context()
+    harness._game = context.game
+    screenshot = tmp_path / "current.png"
+    Image.new("RGB", (32, 32), "black").save(screenshot)
+    observation = HarnessObservation(0, 0.0, screenshot_path=screenshot,
+        episode_id="episode-new", observation_id="episode-new:0")
+    harness._cross_episode_knowledge_candidates = [{
+        "knowledge_id": "prior-1", "category": "confirmed_mechanics",
+        "content": {"claim": "Space attacks"}, "confidence": .85,
+        "evidence": ["prior visible effect"], "revalidation_status": "pending"}]
+    correction = CorrectiveAdaptationRouter().route("player_track_lost", {
+        "observation_id": "episode-new:0", "evidence": ["inputs without a fresh player track"]})
+    harness.corrective_adaptation.records[correction.correction_id] = correction
+    harness._active_corrective_adaptation_id = correction.correction_id
+
+    entries = harness._minimal_context(observation, "minimal_coaching", ())
+    by_field = {entry.field: entry.text for entry in entries if entry.type == "text"}
+
+    assert "Prior-episode knowledge is a hypothesis" in by_field["prior_episode_knowledge"]
+    assert "Detected failure and targeted correction" in by_field["targeted_corrective_adaptation"]
+
+
 def test_v81d_includes_previous_screenshot_only_when_temporally_relevant(tmp_path):
     from PIL import Image
     from harnesses.base import HarnessObservation
@@ -1027,7 +1055,7 @@ def test_v10240_is_default_complete_profile_and_abti_matches():
     from gca.gga_benchmark import (DEFAULT_CURRENT_VERSION,
         _VERSION_EXECUTION_PROFILES, _resolve_version_execution_profile)
     from tools.abti.cli import _parser as abti_parser
-    assert DEFAULT_CURRENT_VERSION == "V10.2.58"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.60"
     assert abti_parser().parse_args(["benchmark"]).version == DEFAULT_CURRENT_VERSION
     assert abti_parser().parse_args(["benchmark"]).runs == 1
     args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.8"])
@@ -1040,7 +1068,7 @@ def test_v10240_is_default_complete_profile_and_abti_matches():
     assert args.hybrid_response_mode == "v8.1b-coaching"
     assert args.objective_reward_mode == "coach"
     assert all(getattr(args, name) for name in profile["capabilities"])
-    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.58",
+    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.60",
         "--no-continuous-capture", "--objective-reward-mode", "learn"])
     assert _resolve_version_execution_profile(ablated, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"

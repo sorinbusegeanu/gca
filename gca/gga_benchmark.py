@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.58"
+DEFAULT_CURRENT_VERSION = "V10.2.60"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -898,6 +898,14 @@ _VERSION_EXECUTION_PROFILES["V10.2.58"] = {
         _VERSION_EXECUTION_PROFILES["V10.2.57"]["capabilities"].items()
         if key not in {"controller_replay_validation", "controller_effectiveness_monitoring"}},
     "profile_description": "V10.2.58 removes executable Python controller generation and Docker execution; strategic behavior plans use validated native reusable behaviors",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.59"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.58"],
+    "profile_description": "V10.2.59 routes detected gameplay failures into evidence-linked corrective adaptations and persists bounded per-game learned knowledge for fresh-observation revalidation across episodes",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.60"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.59"],
+    "profile_description": "V10.2.60 adds priority and resumable sequential native behavior plans with fresh tracked spatial predicates and completion/failure-driven CPU candidate selection",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

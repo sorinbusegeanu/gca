@@ -209,9 +209,13 @@ artifacts and experiment documentation remain available for reference; V6 contro
 commands describe the retired runtime and are no longer executable.
 
 The active runtime uses declarative visual entity definitions and validated native
-behavior plans rather than model-generated executable code. See
-[`docs/experiments/V10.2.58.md`](docs/experiments/V10.2.58.md) for the migration and
-regression evidence.
+behavior plans rather than model-generated executable code. V10.2.59 adds targeted
+failure corrections and bounded per-game knowledge persistence with current-frame
+revalidation. V10.2.60 adds priority and resumable sequential behavior-plan execution
+with fresh spatial predicates. See [`docs/experiments/V10.2.60.md`](docs/experiments/V10.2.60.md)
+for behavior composition; adaptation and memory are documented in
+[`docs/experiments/V10.2.59.md`](docs/experiments/V10.2.59.md). The controller migration is documented in
+[`docs/experiments/V10.2.58.md`](docs/experiments/V10.2.58.md).
 
 For local Game2Player-4B compatibility checks, use `--hybrid-config V6.4-4B-Native`
 for upstream Qwen computer-use output, or `V6.4-4B-Structured` for the compact

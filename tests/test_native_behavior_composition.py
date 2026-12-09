@@ -97,6 +97,198 @@ def test_behavior_plan_validates_prioritized_conditional_sequence():
     assert plan[0]["priority"] == 8
 
 
+def test_sequential_behavior_plan_advances_when_spatial_completion_condition_is_met():
+    from harnesses.cpu.behaviors import validate_behavior_plan, select_behavior_plan_step
+
+    def step(step_id, behavior_type, target, condition, completion):
+        return {"id": step_id, "priority": 1, "condition": condition,
+            "behavior": {"behavior_type": behavior_type, "objective": step_id,
+                "target_entity_type": target, "target_region": None,
+                "controls": {"right": "ArrowRight"}, "parameters": {},
+                "completion_condition": completion, "failure_condition": {}}}
+
+    plan = validate_behavior_plan({"mode": "sequence", "steps": [
+        step("approach", "follow_target", "coin", {"kind": "always"},
+            {"kind": "spatial", "entity_type": "coin", "measure": "distance_px",
+             "operator": "lte", "value": 25}),
+        step("align", "maintain_position", "coin", {"kind": "always"},
+            {"kind": "entity_absent", "entity_type": "coin"}),
+    ]}, allowed_keys={"ArrowRight"})
+    state = {}
+    player = {"track_id": "p", "entity_type": "avatar", "semantic_role": "player",
+        "centroid": (0, 0), "velocity": (0, 0), "freshness_s": .1,
+        "confidence": .9, "missed_observations": 0}
+    coin = {"track_id": "c", "entity_type": "coin", "centroid": (60, 0),
+        "velocity": (0, 0), "freshness_s": .1, "confidence": .9,
+        "missed_observations": 0}
+
+    first = select_behavior_plan_step(plan, entities=[player, coin], plan_state=state)
+    assert first["id"] == "approach"
+    coin["centroid"] = (20, 0)
+    second = select_behavior_plan_step(plan, entities=[player, coin], plan_state=state)
+
+    assert second["id"] == "align"
+    assert state["completed_steps"] == ["approach"]
+
+
+def test_sequential_behavior_plan_interrupts_then_resumes_cursor_step():
+    from harnesses.cpu.behaviors import validate_behavior_plan, select_behavior_plan_step
+
+    def step(step_id, priority, condition, completion):
+        return {"id": step_id, "priority": priority, "condition": condition,
+            "behavior": {"behavior_type": "maintain_position", "objective": step_id,
+                "target_entity_type": None, "target_region": [.4, .4, .2, .2],
+                "controls": {"right": "ArrowRight"}, "parameters": {},
+                "completion_condition": completion, "failure_condition": {}}}
+
+    plan = validate_behavior_plan({"mode": "sequence", "steps": [
+        step("main", 1, {"kind": "always"},
+            {"kind": "indicator", "indicator_id": "done", "operator": "gte", "value": 1}),
+        step("urgent", 10, {"kind": "entity_present", "entity_type": "threat"},
+            {"kind": "lifecycle", "state": "active"}),
+    ]}, allowed_keys={"ArrowRight"})
+    state = {}
+    player = {"track_id": "p", "entity_type": "avatar", "semantic_role": "player",
+        "centroid": (0, 0), "freshness_s": .1, "confidence": .9,
+        "missed_observations": 0}
+    threat = {"track_id": "t", "entity_type": "threat", "semantic_role": "threat",
+        "centroid": (20, 0), "freshness_s": .1, "confidence": .9,
+        "missed_observations": 0}
+
+    assert select_behavior_plan_step(plan, entities=[player], plan_state=state)["id"] == "main"
+    assert select_behavior_plan_step(plan, entities=[player, threat],
+        lifecycle_state="loading", plan_state=state)["id"] == "urgent"
+    resumed = select_behavior_plan_step(plan, entities=[player, threat],
+        lifecycle_state="active", plan_state=state)
+
+    assert resumed["id"] == "main"
+    assert state["cursor"] == 0
+    assert "urgent" in state["completed_steps"]
+
+
+def test_failed_sequential_step_terminates_composition_and_yields_to_cpu():
+    from harnesses.cpu.behaviors import validate_behavior_plan, select_behavior_plan_step
+
+    plan = validate_behavior_plan({"mode": "sequence", "steps": [{
+        "id": "approach", "priority": 1, "condition": {"kind": "always"},
+        "behavior": {"behavior_type": "follow_target", "objective": "approach coin",
+            "target_entity_type": "coin", "target_region": None,
+            "controls": {"right": "ArrowRight"}, "parameters": {},
+            "completion_condition": {"kind": "entity_absent", "entity_type": "coin"},
+            "failure_condition": {"kind": "lifecycle", "state": "failure"}}}]},
+        allowed_keys={"ArrowRight"})
+    state = {}
+    coin = {"track_id": "c", "entity_type": "coin", "centroid": (20, 20),
+        "freshness_s": .1, "confidence": .9, "missed_observations": 0}
+
+    assert select_behavior_plan_step(plan, entities=[coin], plan_state=state)["id"] == "approach"
+    selected = select_behavior_plan_step(plan, entities=[coin],
+        lifecycle_state="failure", plan_state=state)
+
+    assert selected is None
+    assert state["sequence_failed"] is True
+    assert state["failed_steps"] == ["approach"]
+
+
+def test_sequence_does_not_skip_an_inapplicable_cursor_step():
+    from harnesses.cpu.behaviors import validate_behavior_plan, select_behavior_plan_step
+
+    def row(step_id, entity_type):
+        return {"id": step_id, "priority": 0, "condition": {"kind": "entity_present",
+                "entity_type": entity_type},
+            "behavior": {"behavior_type": "maintain_position", "objective": step_id,
+                "target_entity_type": None, "target_region": [.4, .4, .2, .2],
+                "controls": {"right": "ArrowRight"}, "parameters": {},
+                "completion_condition": {"kind": "lifecycle", "state": "active"},
+                "failure_condition": {}}}
+
+    plan = validate_behavior_plan({"mode": "sequence", "steps": [
+        row("first", "key"), row("second", "coin")]}, allowed_keys={"ArrowRight"})
+    selected = select_behavior_plan_step(plan, entities=[{
+        "track_id": "coin-1", "entity_type": "coin", "confidence": .9,
+        "missed_observations": 0}], plan_state={})
+
+    assert selected is None
+
+
+def test_plan_priority_reaches_cpu_action_scoring():
+    from harnesses.cpu.adaptive_explorer import AdaptiveExplorer
+
+    explorer = AdaptiveExplorer()
+    explorer.candidates = [
+        {"action": "press_key", "key": "Space"},
+        {"action": "press_key", "key": "ArrowRight",
+         "_candidate_key": "behavior:follow_target:coin:collect:coin-1",
+         "_behavior_plan_step_id": "approach-coin",
+         "_behavior_plan_priority": 100},
+    ]
+    chosen, _reason = explorer._select("unknown", force_explore=False)
+
+    assert chosen == 1
+
+
+@pytest.mark.parametrize(("measure", "operator", "value", "expected"), [
+    ("distance_px", "lte", 61, True),
+    ("horizontal_offset_px", "eq", 60, True),
+    ("vertical_offset_px", "eq", -10, True),
+    ("relative_direction_x", "eq", "right", True),
+    ("alignment_y_px", "lte", 11, True),
+    ("relative_velocity_x_px_s", "eq", -3, True),
+])
+def test_behavior_spatial_conditions_use_fresh_tracked_relation_outputs(
+        measure, operator, value, expected):
+    from harnesses.cpu.behaviors import spatial_condition_matches
+
+    entities = [
+        {"track_id": "p", "entity_type": "avatar", "semantic_role": "player",
+         "centroid": (10, 20), "velocity": (4, 2), "freshness_s": .1,
+         "confidence": .9, "missed_observations": 0},
+        {"track_id": "target", "entity_type": "coin", "centroid": (70, 10),
+         "velocity": (1, 2), "freshness_s": .1, "confidence": .8,
+         "missed_observations": 0},
+    ]
+    condition = {"kind": "spatial", "entity_type": "coin", "measure": measure,
+        "operator": operator, "value": value}
+
+    assert spatial_condition_matches(condition, entities) is expected
+    entities[1]["freshness_s"] = 1.0
+    assert spatial_condition_matches(condition, entities) is False
+
+
+def test_behavior_outcome_tracker_uses_spatial_predicates_and_keeps_stale_unknown():
+    from harnesses.cpu.programs import ExecutionProgressTracker
+
+    condition = {"kind": "spatial", "entity_type": "coin", "measure": "distance_px",
+        "operator": "lte", "value": 30}
+    entities = [
+        {"track_id": "p", "entity_type": "avatar", "semantic_role": "player",
+         "centroid": (10, 10), "velocity": (0, 0), "freshness_s": .1,
+         "confidence": .9, "missed_observations": 0},
+        {"track_id": "c", "entity_type": "coin", "centroid": (30, 10),
+         "velocity": (0, 0), "freshness_s": .1, "confidence": .8,
+         "missed_observations": 0},
+    ]
+
+    assert ExecutionProgressTracker.condition_met(condition, entities=entities) is True
+    entities[1]["freshness_s"] = .8
+    assert ExecutionProgressTracker.condition_met(condition, entities=entities) is None
+
+
+def test_priority_behavior_plan_selects_highest_priority_satisfied_step():
+    from harnesses.cpu.behaviors import validate_behavior_plan, select_behavior_plan_step
+
+    def step(step_id, priority):
+        return {"id": step_id, "priority": priority, "condition": {"kind": "always"},
+            "behavior": {"behavior_type": "maintain_position", "objective": step_id,
+                "target_entity_type": None, "target_region": [.4, .4, .2, .2],
+                "controls": {"right": "ArrowRight"}, "parameters": {},
+                "completion_condition": {}, "failure_condition": {}}}
+
+    plan = validate_behavior_plan({"mode": "priority", "steps": [step("low", 1), step("high", 5)]},
+        allowed_keys={"ArrowRight"})
+    assert select_behavior_plan_step(plan, entities=[])["id"] == "high"
+
+
 def test_maintain_position_can_align_to_a_tracked_axis_without_moving_other_axis():
     from harnesses.cpu.behaviors import reusable_behavior_step
 
@@ -139,7 +331,7 @@ def test_offline_controller_logic_enters_native_cpu_candidate_pool():
                    "freshness_s": 0.0} for track in (*line_tracks, *player_tracks)]
         line = next(row for row in tracks if row["entity_type"] == "green_course_line")
         player = next(row for row in tracks if row["entity_type"] == "blue_player")
-        plan = validate_behavior_plan({"steps": [{
+        plan = validate_behavior_plan({"mode": "sequence", "steps": [{
             "id": "center-player-on-course", "priority": 10,
             "condition": {"kind": "entity_present", "entity_type": "blue_player"},
             "behavior": {"behavior_type": "maintain_position",
@@ -148,7 +340,9 @@ def test_offline_controller_logic_enters_native_cpu_candidate_pool():
                 "controls": {"left": "a", "right": "d"},
                 "parameters": {"alignment": "x", "tolerance_px": 8,
                     "duration_s": .2},
-                "completion_condition": {}, "failure_condition": {}}}]},
+                "completion_condition": {"kind": "spatial", "entity_type": "green_course_line",
+                    "measure": "alignment_x_px", "operator": "lte", "value": 8},
+                "failure_condition": {"kind": "lifecycle", "state": "failure"}}}]},
             allowed_keys={"a", "d"})
         explorer = AdaptiveExplorer()
         try:
@@ -166,6 +360,8 @@ def test_offline_controller_logic_enters_native_cpu_candidate_pool():
             assert candidate["key"] == "d"
             assert candidate["_behavior_target_track_id"] == line["track_id"]
             assert candidate["_behavior_plan_step_id"] == "center-player-on-course"
+            assert candidate["_behavior_plan_priority"] == 10
+            assert explorer._behavior_plan_state["mode"] == "sequence"
         finally:
             await explorer.close()
 
