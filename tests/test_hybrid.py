@@ -233,13 +233,41 @@ def test_objective_initialization_uses_compact_actionable_contract_and_context(t
         "current_observation_provenance", "public_game_instructions"}
     assert all("unused-candidate" not in (entry.text or "") for entry in entries)
     assert "preferred_actions" not in schema["properties"]
-    assert "progress_indicators" not in schema["properties"]
+    assert "progress_indicators" in schema["properties"]
+    assert "progress_indicators" in schema["required"]
+    assert schema["properties"]["progress_indicators"]["maxItems"] == 4
     assert "initial_mechanics_hypotheses" not in schema["properties"]
     model_schema = schema["properties"]["objective_model"]
     assert model_schema["properties"]["intermediate"]["maxItems"] == 2
     assert "Response schema:" not in prompt
-    assert "indicators, mechanics and action recommendations use later requests" in prompt.lower()
+    assert "indicators" in prompt.lower()
+    assert "visible measurable hud" in prompt.lower()
     assert "immediate objective" in prompt.lower()
+
+
+def test_fast_objective_initialization_adapts_visible_progress_indicators():
+    from harnesses.hybrid import (
+        V81C_OBJECTIVE_INIT_V2_SCHEMA_VERSION,
+        adapt_v81_minimal_response,
+        structured_response_schema,
+    )
+
+    schema = structured_response_schema(V81C_OBJECTIVE_INIT_V2_SCHEMA_VERSION, set())
+    assert "progress_indicators" in schema["properties"]
+    indicator = {
+        "indicator_id": "battery", "label": "Battery", "category": "resource",
+        "value_type": "numeric", "region": [0.05, 0.01, 0.1, 0.03],
+        "extraction_method": "numeric_ocr", "reward_direction": "increase",
+        "importance": 0.9, "confidence": 0.95,
+        "evidence": "Battery value is visible in the current HUD.",
+    }
+    response = adapt_v81_minimal_response({
+        "objective_model": {"primary": {"text": "Reach the exit"},
+            "intermediate": [], "current_id": "", "refinement_reason": "visible goal"},
+        "progress_indicators": [indicator],
+    }, "objective_understanding", set())
+
+    assert response["progress_indicators"] == [indicator]
 
 
 def test_objective_initialization_reasoning_override_is_request_scoped():
@@ -1059,21 +1087,77 @@ def test_initial_objective_understanding_precedes_nonblocking_lifecycle_reasonin
     assert harness._last_capability_route_reason.startswith("initialize_objective_from_public_instructions")
 
 
-def test_active_lifecycle_transition_schedules_nonblocking_objective_refresh():
+def test_active_lifecycle_transition_advances_locally_without_redundant_objective_refresh():
     harness = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
         response_mode="v8.1b-coaching", objective_reward_mode="disabled")
     harness.lifecycle_enabled = False
-    harness.lifecycle_manager.state = "active"
-    harness._objective_init_attempts = 0
-    harness._objective_refresh_pending = True
+    harness.lifecycle_manager.state = "title"
+    harness._objective_init_attempts = 1
+    harness._objective_refresh_pending = False
     harness._strategic_requests_since_coaching = 0
-    harness.strategic_state["objective_model"] = {"current_id": "collect"}
+    public_claim = lambda text: {"text": text, "source": "documented",
+        "evidence": {"kind": "public_instruction", "reference": "game instructions"},
+        "confidence": .9}
+    harness.strategic_state["objective_model"] = {
+        "primary": public_claim("Collect items and reach the exit"),
+        "success_conditions": [], "failure_conditions": [], "constraints": [],
+        "progress_indicators": [], "unknowns": [], "resources": [],
+        "intermediate": [
+            {"id": "begin_run", "priority": 1,
+                    "claim": public_claim("Begin the game by pressing a key")},
+            {"id": "collect", "priority": 2,
+                "claim": public_claim("Collect items")},
+        ], "current_id": "begin_run", "refinement_reason": "Initial objective"}
+    harness._advance_lifecycle_entry_objective(
+        HarnessObservation(4, 4.0, remaining_s=50, episode_id="ep", observation_id="ep:4"),
+        previous_state="title", current_state="active", transition="title->active",
+        evidence=("confirmed gameplay",))
+    assert harness.strategic_state["objective_model"]["current_id"] == "collect"
+    assert harness._objective_refresh_pending is False
     observation = HarnessObservation(5, 5.0, remaining_s=50,
         episode_id="ep", observation_id="active-refresh")
 
     selected = harness._select_v81c_request_type(observation)
 
-    assert selected == "objective_understanding"
+    # The lifecycle transition already advances the entry objective locally;
+    # do not spend the next model slot repeating that transition.
+    assert selected != "objective_understanding"
+    assert harness._objective_refresh_pending is False
+
+
+def test_entity_discovery_contract_can_return_progress_indicators_with_player_template():
+    from harnesses.hybrid import V81C_RESPONSE_SCHEMA_VERSION, structured_response_schema
+
+    schema = structured_response_schema(
+        V81C_RESPONSE_SCHEMA_VERSION + ":entity_discovery", set())
+    assert "progress_indicators" in schema["properties"]
+    assert "progress_indicators" in schema["required"]
+    assert schema["properties"]["progress_indicators"]["maxItems"] == 4
+    prompt = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
+        response_mode="v8.1b-coaching")._minimal_system_prompt("entity_discovery")
+    assert "clearly visible numeric hud" in prompt.lower()
+
+
+def test_lifecycle_recovery_accepts_fresh_same_state_evidence_key_refinement():
+    from harnesses.hybrid import _lifecycle_recovery_evidence_matches
+
+    assert _lifecycle_recovery_evidence_matches(
+        requested_key=("success", "MISSION SUCCESS", "obs:1"),
+        current_key=("success", "MISSION SUCCESS Press R", "obs:2"),
+        requested_state="success", current_state="success",
+        current_evidence=("ocr:success:obs:2",), visual_matches=(),
+        current_observation_id="obs:2")
+    assert not _lifecycle_recovery_evidence_matches(
+        requested_key=("success", "MISSION SUCCESS", "obs:1"),
+        current_key=("active", "gameplay HUD", "obs:2"),
+        requested_state="success", current_state="active",
+        current_evidence=("ocr:active:obs:2",), visual_matches=(),
+        current_observation_id="obs:2")
+    assert not _lifecycle_recovery_evidence_matches(
+        requested_key=("success", "MISSION SUCCESS", "obs:1"),
+        current_key=("success", "MISSION SUCCESS", "obs:2"),
+        requested_state="success", current_state="success",
+        current_evidence=(), visual_matches=(), current_observation_id="obs:2")
 
 
 def test_spatial_semantic_player_claims_are_bound_to_fresh_validated_templates():

@@ -345,7 +345,7 @@ def test_unversioned_standard_gga_dry_run_resolves_v10232_and_spatial_capabiliti
         "--output", str(tmp_path / "default-v102")])
     assert asyncio.run(run_gga_benchmark(args)) == 0
     config = json.loads(capsys.readouterr().out)
-    assert config["benchmark_version"] == "V10.2.39"
+    assert config["benchmark_version"] == "V10.2.40"
     assert config["artifact_profile"] == "lean"
     assert config["games"] == list(OFFICIAL_GAME_ORDER)
     assert config["duration_s_per_game"] == 300

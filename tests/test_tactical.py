@@ -102,13 +102,13 @@ def test_tactical_worker_submit_records_separated_full_controls(tmp_path):
     assert captured["text"].splitlines()[0] == "Goal: Reach the exit."
 
 
-def test_tactical_profile_is_sglang_bf16_and_current_profile_is_v10229():
+def test_tactical_profile_is_sglang_bf16_and_current_profile_is_v10240():
     profile = load_model("qwen3.5-0.8b-tactical")
     assert profile.backend == "http_chat"
     assert profile.serve.engine == "sglang"
     assert "bfloat16" in profile.serve.args
     assert profile.model == "Qwen/Qwen3.5-0.8B"
-    assert DEFAULT_CURRENT_VERSION == "V10.2.39"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.40"
     profile_config = _version_execution_profile("V8.8.4")
     assert profile_config["artifact_profile"] == "lean"
     assert profile_config["capabilities"]["tactical_vlm"] is True

@@ -553,11 +553,20 @@ V81C_PROMPTS = {
     "controller_development": "Develop a short execution program for the current gameplay goal. Evaluate all six reusable behaviors: follow_target approaches a fresh useful target; avoid_threat increases distance from a fresh threat; intercept_target leads a moving target using measured velocity; maintain_position corrects deviation from a useful visible region; repeat_interaction repeats an interaction with confirmed positive outcomes; follow_path follows a current valid navigation path. Require fresh, source-grounded prerequisites and documented controls. When applicable, return execution_mode=behavior with a structured reusable_behavior (type, objective, target entity or region, controls, parameters, completion and failure conditions) and program_definition (expected visible progress and applicability). Otherwise choose CPU exploration, a supported macro, or a closed-loop controller based on evidence. Ground every proposal in current observations and observed action outcomes.",
     "strategy_reassessment": V85_STRATEGY_REASSESSMENT_PROMPT,
 }
+V81C_PROMPTS["entity_discovery"] += (
+    " Also return up to four compact progress_indicators for clearly visible numeric HUD or playfield values "
+    "that track the accepted primary objective. Use exact visible labels and normalized regions; return an empty "
+    "array when none is measurable. This lets one screenshot-grounded discovery request initialize player tracking "
+    "and objective measurement together. Do not infer evaluator scores or invent regions."
+)
 OBJECTIVE_INIT_V2_PROMPT = (
     "Identify the primary objective and the most useful immediate objective from the public game instructions "
     "and current screenshot. Preserve established objective identities. Ground each claim in supplied public or "
     "visual evidence, cite the current observation ID for visual claims, and state uncertainty honestly. "
-    "Return only the compact objective model; indicators, mechanics and action recommendations use later requests."
+    "Also return up to four compact progress_indicators for clearly visible measurable HUD or playfield values "
+    "that track the primary objective. Use exact visible labels and normalized regions. Return an empty array only "
+    "when this screenshot has no measurable progress indicator. Do not infer evaluator scores or invent regions. "
+    "Return only the compact objective model and progress_indicators; mechanics and action recommendations use later requests."
 )
 
 
@@ -961,10 +970,14 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
         entities = raw.get("visual_entities", [])
         if not isinstance(entities, list) or len(entities) > 6:
             raise ValueError("visual_entities must contain at most six descriptions")
+        indicators = raw.get("progress_indicators", [])
+        if not isinstance(indicators, list) or len(indicators) > 4:
+            raise ValueError("progress_indicators must contain at most four compact definitions")
         source = {"situation": "Discovering visible gameplay entities",
                   "goal": "Track useful targets and threats",
                   "preferred_actions": [], "ineffective_actions": [], "macro": [],
-                  "visual_entities": entities}
+                  "visual_entities": entities,
+                  "progress_indicators": indicators}
     elif request_type == "mechanics_discovery":
         hypotheses = raw.get("mechanics_hypotheses", [])
         if not isinstance(hypotheses, list) or len(hypotheses) > 1:
@@ -1135,6 +1148,26 @@ def adapt_v81_minimal_response(value: Any, request_type: str,
     return result
 
 
+def _lifecycle_recovery_evidence_matches(*, requested_key: Any, current_key: Any,
+        requested_state: str, current_state: str, current_evidence: tuple[str, ...],
+        visual_matches: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+        current_observation_id: str | None) -> bool:
+    """Allow fresh cue refinements while a lifecycle state remains confirmed."""
+    if requested_key == current_key:
+        return True
+    state = normalize_lifecycle_label(requested_state)
+    if state is None or state != normalize_lifecycle_label(current_state):
+        return False
+    source_marker = f"ocr:{state}:{current_observation_id}" if current_observation_id else None
+    if source_marker and any(source_marker in str(item) for item in current_evidence):
+        return True
+    return any(isinstance(match, dict) and
+        match.get("kind") == "lifecycle" and
+        normalize_lifecycle_label(match.get("label")) == state and
+        (match.get("source_observation_id") or match.get("observation_id")) == current_observation_id
+        for match in visual_matches)
+
+
 COMPACT_RESPONSE_INSTRUCTIONS = """Return only the compact JSON response required by the schema. `objective` is the immediate gameplay objective supported by the current screenshot and public game brief. `preferred_actions` and `ineffective_actions` must copy exact candidate IDs from the supplied list; use empty arrays when uncertain. `macro` is either null or a short action DSL program (maximum five seconds) using only listed controls. The complete DSL is: `tap KEY [COUNT [INTERVAL_MS]]`; `hold KEYS DURATION_MS`; `click X Y [BUTTON]`; `move X Y`; `drag X1 Y1 X2 Y2 DURATION_MS [BUTTON]`; `wait DURATION_MS`. Separate commands with semicolons. Valid examples: `tap Space`; `hold ArrowRight 800; tap Space`; `click 320 240`. Do not use CPU candidate action names such as `set_keys` in the macro. Prefer null when autonomous CPU exploration is more appropriate. Coordinate values use pixels from the current screenshot. No extra fields and no prose outside JSON."""
 
 
@@ -1187,7 +1220,12 @@ def _cached_structured_schema(
             }
             objective["required"] = ["primary", "intermediate", "current_id", "refinement_reason"]
             return {"type": "object", "additionalProperties": False,
-                "properties": {"objective_model": objective}, "required": ["objective_model"]}
+                "properties": {
+                    "objective_model": objective,
+                    "progress_indicators": {"type": "array", "maxItems": 4,
+                        "items": copy.deepcopy(INITIAL_PROGRESS_INDICATOR_SCHEMA)},
+                },
+                "required": ["objective_model", "progress_indicators"]}
         macro = {"type": "array", "maxItems": (macro_constraints or MacroRuntimeConstraints()).max_commands,
                  "items": macro_command_schema(macro_constraints or MacroRuntimeConstraints())}
         candidates = list(candidate_ids) or [""]
@@ -1251,8 +1289,10 @@ def _cached_structured_schema(
                             "color_space": {"type": "string", "enum": ["RGB", "HSV"]}, "shape": {"type": "string", "enum": ["any", "square", "horizontal", "vertical", "roundish"]},
                             "template_region": {"type": "array", "minItems": 4, "maxItems": 4, "description": "Normalized [x, y, width, height] relative to the full screenshot; width and height must be positive, and x+width <= 1 and y+height <= 1.", "items": {"type": "number", "minimum": 0, "maximum": 1}},
                             "template_threshold": {"type": "number", "minimum": 0.5, "maximum": 1}},
-                        "required": ["entity_type", "semantic_role", "source_observation_id", "visual_evidence", "search_region", "recognition_method", "min_area", "max_area", "applicability"]}}},
-                "required": ["visual_entities"]}
+                        "required": ["entity_type", "semantic_role", "source_observation_id", "visual_evidence", "search_region", "recognition_method", "min_area", "max_area", "applicability"]}},
+                    "progress_indicators": {"type": "array", "maxItems": 4,
+                        "items": copy.deepcopy(INITIAL_PROGRESS_INDICATOR_SCHEMA)}},
+                "required": ["visual_entities", "progress_indicators"]}
         if request_type == "mechanics_discovery":
             return {"type": "object", "additionalProperties": False,
                 "properties": {"mechanics_hypotheses": {"type": "array", "maxItems": 1,
@@ -5122,7 +5162,9 @@ class HybridHarness:
         lifecycle_rejection_completed = time.monotonic()
         arbitration_started = lifecycle_rejection_completed
 
+        recovery_gate_reason = "no_recovery_proposal"
         def recovery_applicable(proposal):
+            nonlocal recovery_gate_reason
             request = proposal.request
             state = self.lifecycle_manager.recovery_context_state
             if (not self.lifecycle_enabled or request.request_type != "lifecycle_recovery" or
@@ -5131,14 +5173,18 @@ class HybridHarness:
                     request.episode_id != observation.episode_id or
                     request.source_scene_id != current_scene_id or
                     request.lifecycle_state != state):
+                recovery_gate_reason = "episode_scene_or_semantic_state_mismatch"
                 return False
             key = self.lifecycle_manager._evidence_key
-            own_refinement = any(match.get("kind") == "lifecycle" and
-                normalize_lifecycle_label(match.get("label")) == state and
-                match.get("signature_id") == (key[0] if key else None) and
-                match.get("observation_id") == request.observation_id
-                for match in visual_matches)
-            if request.lifecycle_evidence_key != key and not own_refinement:
+            evidence_matches = _lifecycle_recovery_evidence_matches(
+                requested_key=request.lifecycle_evidence_key, current_key=key,
+                requested_state=request.lifecycle_state,
+                current_state=lifecycle_decision.state,
+                current_evidence=lifecycle_decision.evidence,
+                visual_matches=visual_matches,
+                current_observation_id=observation.observation_id)
+            if not evidence_matches:
+                recovery_gate_reason = "current_semantic_state_evidence_mismatch"
                 return False
             commands = getattr(proposal.action_program, "actions", ()) if proposal.action_program else ()
             transition_program = any((command.get("action") if isinstance(command, dict) else None)
@@ -5150,17 +5196,38 @@ class HybridHarness:
             immediate_transition = bool(proposal.immediate_action and
                 self.lifecycle_manager._pending_action is not None)
             if not (transition_program or transition_finding or immediate_transition):
+                recovery_gate_reason = "no_validated_transition_action"
                 return False
-            return self.lifecycle_manager._pending_action is not None or bool(
+            current_evidence = self.lifecycle_manager._pending_action is not None or bool(
                 self.lifecycle_manager._text or any(
                     match.get("kind") == "lifecycle" and match.get("label") == state
                     for match in visual_matches))
+            if not current_evidence:
+                recovery_gate_reason = "current_lifecycle_evidence_missing"
+                return False
+            recovery_gate_reason = "applicable"
+            return True
 
         strategic_recovery = bool(completed and recovery_applicable(completed))
         immediate_used = False
         selected_plan = cpu.decision.plan
         completed_is_recovery = bool(completed and
             (completed.staged_strategic_update or {}).get("lifecycle_recovery_intent"))
+        if completed_is_recovery:
+            writer = getattr(self, "trace_writer", None)
+            if writer is not None:
+                writer.emit("lifecycle.recovery_arbitration", {
+                    "request_id": completed.request.request_id,
+                    "source_observation_id": completed.request.observation_id,
+                    "current_observation_id": observation.observation_id,
+                    "requested_state": completed.request.lifecycle_state,
+                    "current_state": self.lifecycle_manager.recovery_context_state,
+                    "accepted": strategic_recovery,
+                    "reason": recovery_gate_reason,
+                }, elapsed_s=observation.t,
+                    correlations={"request_id": completed.request.request_id,
+                        "observation_id": observation.observation_id,
+                        "episode_id": observation.episode_id})
         recovery_context_valid = not completed_is_recovery or strategic_recovery
         immediate = completed if recovery_context_valid else None
         if completed is not None and completed.response_mode in {"macro", "cpu"} and not strategic_recovery:
@@ -7115,9 +7182,10 @@ class HybridHarness:
         scene_state["sub_objective"] = (selected["claim"]["text"] if selected else
             updated.get("primary", {}).get("text", ""))
         scene_state["objective"] = updated.get("primary", {}).get("text", "")
-        self._objective_refresh_pending = True
-        self._objective_init_attempts = 0
-        self._objective_init_last_request_s = 0.0
+        # The confirmed transition has already advanced this objective locally.
+        # A second objective request would repeat that work and delay current
+        # scene entity discovery, so keep the next request slot available.
+        self._objective_refresh_pending = False
         self._refresh_objective_dependents(completed_id, observation,
             reason="objective_completed_by_lifecycle_transition")
         change = {"reason": "verified_lifecycle_transition_completed_entry_objective",
@@ -7125,7 +7193,7 @@ class HybridHarness:
             "current_objective_id": scene_state["addressed_objective_id"],
             "current_objective": scene_state["sub_objective"],
             "evidence": list(evidence), "observation_id": observation.observation_id,
-            "refresh_pending": True}
+            "refresh_pending": False}
         self.metrics.setdefault("objective_changes", []).append(change)
         writer = getattr(self, "trace_writer", None)
         if writer is not None:
@@ -9026,8 +9094,20 @@ class HybridHarness:
                     role = str(item.semantic_role).lower()
                     return (0 if role == "player" else 1 if role in actionable_roles else 2, item.entity_type)
                 priority_order = sorted(descriptions, key=detector_priority)
-                detector_start = int(getattr(self, "_entity_detector_cursor", 0)) % len(descriptions)
-                rotated = list(priority_order[detector_start:] + priority_order[:detector_start])
+                player_description = next((item for item in priority_order
+                    if str(item.semantic_role).lower() == "player"), None)
+                ordinary_order = ([item for item in priority_order if item is not player_description]
+                    if player_description is not None else priority_order)
+                detector_start = (int(getattr(self, "_entity_detector_cursor", 0)) %
+                    max(1, len(ordinary_order)))
+                ordinary_rotated = (ordinary_order[detector_start:] + ordinary_order[:detector_start]
+                    if ordinary_order else [])
+                # A semantic player template is a prerequisite for spatial
+                # localization. Keep one bounded slot for it on every source
+                # frame; round-robin fairness applies to the remaining entity
+                # detectors, so a large inventory cannot rotate player search
+                # out past the position freshness window.
+                rotated = ([player_description] if player_description is not None else []) + ordinary_rotated
                 def tracker_has_pending(tracker: Any) -> bool:
                     if tracker is None:
                         return False
@@ -9038,9 +9118,15 @@ class HybridHarness:
                                 getattr(tracker, "_component_progress", {}))
                 pending = [item for item in priority_order
                     if tracker_has_pending(self.visual_entity_trackers.get(item.entity_type))]
-                pending_cursor = int(getattr(self, "_entity_pending_cursor", 0))
-                pending_start = pending_cursor % len(pending) if pending else 0
-                pending_rotated = pending[pending_start:] + pending[:pending_start]
+                pending_player = next((item for item in pending
+                    if str(item.semantic_role).lower() == "player"), None)
+                pending_ordinary = ([item for item in pending if item is not pending_player]
+                    if pending_player is not None else pending)
+                pending_start = (int(getattr(self, "_entity_pending_cursor", 0)) %
+                    max(1, len(pending_ordinary)))
+                pending_ordinary_rotated = (pending_ordinary[pending_start:] + pending_ordinary[:pending_start]
+                    if pending_ordinary else [])
+                pending_rotated = ([pending_player] if pending_player is not None else []) + pending_ordinary_rotated
                 pending_types = {item.entity_type for item in pending}
                 if len(descriptions) == 1:
                     scheduled = rotated[:1]
@@ -9082,15 +9168,19 @@ class HybridHarness:
                 # invoked. If the overall budget expires first, its scheduled
                 # position remains available on the next source frame.
                 if description.entity_type in round_robin_types:
-                    for position, rotated_item in enumerate(rotated):
-                        if rotated_item.entity_type == description.entity_type:
-                            self._entity_detector_cursor = (detector_start + position + 1) % len(descriptions)
-                            break
+                    if description is not player_description:
+                        for position, rotated_item in enumerate(ordinary_rotated):
+                            if rotated_item.entity_type == description.entity_type:
+                                self._entity_detector_cursor = (detector_start + position + 1) % max(
+                                    1, len(ordinary_order))
+                                break
                 if description.entity_type in pending_types and pending_rotated:
-                    for position, pending_item in enumerate(pending_rotated):
-                        if pending_item.entity_type == description.entity_type:
-                            self._entity_pending_cursor = (pending_start + position + 1) % len(pending)
-                            break
+                    if description is not pending_player:
+                        for position, pending_item in enumerate(pending_ordinary_rotated):
+                            if pending_item.entity_type == description.entity_type:
+                                self._entity_pending_cursor = (pending_start + position + 1) % max(
+                                    1, len(pending_ordinary))
+                                break
                 if detector_budget == 1 and len(descriptions) > 1:
                     self._entity_detector_schedule_tick = int(
                         getattr(self, "_entity_detector_schedule_tick", 0)) + 1
@@ -10206,8 +10296,6 @@ class HybridHarness:
                 "status": "validated", "source_request_id": proposal.request.request_id,
                 "source_observation_id": source_observation,
                 "validated_at_monotonic_s": time.monotonic()}
-            if late_entry_objective_completed_id:
-                self._objective_refresh_pending = True
         if update.get("progress_indicators") and self.objective_reward_mode != "disabled":
             parsed = []
             registration_errors = []
@@ -11398,7 +11486,8 @@ class HybridHarness:
                         effective_objective_model = self.strategic_state.get("objective_model")
                         if self.response_mode in {"v8.0-coaching", "v8.1-coaching", *V81_MINIMAL_MODES}:
                             raw_v7 = dict(raw_v7) if isinstance(raw_v7, dict) else {}
-                            if request.request_type in {"indicator_discovery", "objective_understanding"}:
+                            if request.request_type in {"indicator_discovery", "objective_understanding",
+                                                         "entity_discovery"}:
                                 raw_indicators = raw_v7.pop("progress_indicators", [])
                                 if not isinstance(raw_indicators, list):
                                     raw_indicators = []
@@ -11417,10 +11506,10 @@ class HybridHarness:
                                     objective_ids.update(str(item.get("id"))
                                         for item in model.get("intermediate", ())
                                         if isinstance(item, dict) and item.get("id"))
-                                for index, raw_indicator in enumerate(raw_indicators[:4 if
-                                        request.request_type == "objective_understanding" else 8]):
+                                for index, raw_indicator in enumerate(raw_indicators[:8 if
+                                        request.request_type == "indicator_discovery" else 4]):
                                     try:
-                                        if request.request_type == "objective_understanding":
+                                        if request.request_type in {"objective_understanding", "entity_discovery"}:
                                             raw_indicator = _expand_initial_progress_indicator(raw_indicator)
                                         indicator = ProgressIndicator.from_mapping(raw_indicator,
                                             observation_id=request.observation_id,

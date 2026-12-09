@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.39"
+DEFAULT_CURRENT_VERSION = "V10.2.40"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -817,6 +817,10 @@ _VERSION_EXECUTION_PROFILES["V10.2.38"] = {
 _VERSION_EXECUTION_PROFILES["V10.2.39"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.38"],
     "profile_description": "V10.2.39 also advances lifecycle-entry objectives when the initial objective model arrives after active gameplay has already been confirmed",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.40"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.39"],
+    "profile_description": "V10.2.40 includes screenshot-grounded progress indicators in fast objective initialization and reserves per-frame visual detector service for the player template",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

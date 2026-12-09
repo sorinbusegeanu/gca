@@ -1102,6 +1102,42 @@ def test_pending_template_searches_leave_round_robin_detector_slots():
     assert harness._entity_detector_cursor != 0
 
 
+def test_player_template_receives_a_bounded_detector_slot_even_when_round_robin_advances():
+    from io import BytesIO
+    from types import SimpleNamespace
+    import threading
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.hybrid import HybridHarness
+
+    image = Image.new("RGB", (32, 24), "black")
+    data = BytesIO(); image.save(data, format="PNG")
+    descriptions = [
+        VisualEntityDescription("player", "player", min_area=1,
+            recognition_method="template", template_region=(0, 0, .2, .2)),
+        VisualEntityDescription("enemy", "threat", min_area=1),
+        VisualEntityDescription("pickup", "resource", min_area=1),
+    ]
+    calls = []
+    class FakeTracker:
+        has_pending_search = False
+        def update(self, _image, description, **_kwargs):
+            calls.append(description.entity_type)
+            return []
+    harness = SimpleNamespace(visual_entity_descriptions=descriptions,
+        visual_entity_trackers={item.entity_type: FakeTracker() for item in descriptions},
+        _entity_detection_results={}, _entity_worker_lock=threading.RLock(), entity_worker=None,
+        scene_id="scene", lifecycle_manager=SimpleNamespace(state="active"),
+        explorer=SimpleNamespace(viewport=(32, 24)), entity_detector_budget=1,
+        entity_detector_budget_s=.05, _entity_detector_cursor=1,
+        _entity_detector_revisions={})
+    frame = preprocess_frame(CapturedFrame(1, "episode", 1.0, 1.0, data.getvalue(),
+        source_format="png", source_scene_id="scene", source_lifecycle_state="active"))
+
+    HybridHarness._process_visual_entity_frame(harness, frame)
+
+    assert calls == ["player"]
+
+
 def test_template_tracker_searches_beyond_first_256_positions(tmp_path):
     template = Image.new("RGB", (10, 10), "black")
     draw = ImageDraw.Draw(template)

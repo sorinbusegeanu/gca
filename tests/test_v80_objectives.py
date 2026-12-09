@@ -104,7 +104,7 @@ def test_verified_active_transition_retires_only_lifecycle_entry_objective():
     assert unchanged["current_id"] == "start"
 
 
-def test_lifecycle_objective_transition_refreshes_guidance_and_interrupts_stale_behavior():
+def test_lifecycle_objective_transition_refreshes_guidance_without_redundant_model_request():
     async def run():
         harness = HybridHarness(model_id="codex-player", response_mode="v8.0-coaching")
         harness._episode_id = "ep"
@@ -128,7 +128,7 @@ def test_lifecycle_objective_transition_refreshes_guidance_and_interrupts_stale_
         assert harness.strategic_state["tactical_guidance"]["immediate_objective"] == "move right"
         assert harness.strategic_state["tactical_guidance"]["preferred_actions"] == []
         assert harness._active_reusable_behavior is None
-        assert harness._objective_refresh_pending
+        assert not harness._objective_refresh_pending
         await harness.close()
     asyncio.run(run())
 
@@ -176,7 +176,7 @@ def test_objective_initialized_after_gameplay_is_active_advances_entry_objective
     assert harness.strategic_state["objective_model"]["current_id"] == "move"
     assert harness._completed_objective_ids == {"start"}
     assert harness.strategic_state["scene_state"]["addressed_objective_id"] == "move"
-    assert harness._objective_refresh_pending
+    assert not harness._objective_refresh_pending
     assert harness.strategic_state["tactical_guidance"]["objective_id"] == "move"
     assert harness.strategic_state["tactical_guidance"]["immediate_objective"] == "move right"
     assert harness.strategic_state["tactical_guidance"]["preferred_actions"] == []
