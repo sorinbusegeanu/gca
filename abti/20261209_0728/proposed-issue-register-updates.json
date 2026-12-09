@@ -1,0 +1,106 @@
+{
+  "benchmark": "20261209_0728",
+  "issues": [
+    {
+      "issue_id": "V10248-01",
+      "title": "Reusable behaviors retain the completed title-screen objective during active play",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "At observations gga-1:blarglike:624, :632, :700, :720, and :972, CPU-selected reusable behaviors still name the objective as “The game is at its title screen; press any key to begin before play,” while the supplied screenshots show active gameplay. The behavior pipeline reported 19 candidates, 7 CPU selections, 5 physical dispatches, and zero progress/completion outcomes. Examples: selection events 3605dd50c8e549728c25105f0e4982ac, 0528dbba41314bc1b3375d40fac45d91, 5eb71ee53a264a7581958f88ff5bb8b7, bbc5daa9d44541deb2e4de9b3b894dcb, and 348342b3e5e54698984ad13dcfd5535e. The paired frames show unchanged player position after the first selected ArrowDown, movement after later actions, and no demonstrated objective completion; those outcomes do not establish the behavior’s causal effect.",
+      "source": "Trace: `episodes/20261209_0728_r01_01_blarglike_blarglike/trace.jsonl`, lines 453–455 for initial objective commit, line 2737 for candidate pool, lines 2740–2741 for selection, and line 2761 for physical dispatch. Key observation IDs: gga-1:blarglike:8, :624, :632, :700, :720, :972. Screenshot inspected: `episodes/20261209_0728_r01_01_blarglike_blarglike/screenshots/frame-000000624.jpg`; other supplied screenshot references: `.../frame-000000632.jpg`, `.../frame-000000700.jpg`, `.../frame-000000720.jpg`. Source functions: `HybridHarness._advance_lifecycle_entry_objective` (`harnesses/hybrid.py`), its lifecycle decision caller in the observation path, the late-objective initialization branch in the strategic update commit path, `_refresh_objective_dependents`, and `AdaptiveExplorer.update_visual_candidates` (`harnesses/cpu/adaptive_explorer.py`). Objective helper: `advance_lifecycle_entry_objective` (`harnesses/objectives.py`).",
+      "root_cause": "The handoff is intended to occur in `HybridHarness._advance_lifecycle_entry_objective` after a confirmed transition to active play, with a late-initialization fallback in the strategic update commit path. Candidate construction in `AdaptiveExplorer.update_visual_candidates` reads `_current_objective_id` and `gameplay_context.objective` as supplied and does not independently retire a completed lifecycle entry objective. The trace shows no subsequent objective-state change in the targeted evidence and candidates still use `begin_run`; it does not identify whether lifecycle recognition missed the transition, the late-initialization condition did not run, or a later objective-model merge restored the entry objective. Outcome linkage beyond the cited selection/dispatch windows is also not proven by this targeted inspection.",
+      "roadmap_milestone": "V10",
+      "target_version": "V10.2.48",
+      "investigation_priority": "high",
+      "investigation_question": "Which objective-state handoff leaves reusable behavior generation using the completed begin_run objective, and do behavior outcomes remain unlinked beyond the sampled windows?",
+      "functions": [
+        "F1",
+        "F3",
+        "F6",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "At observations gga-1:blarglike:624, :632, :700, :720, and :972, CPU-selected reusable behaviors still name the objective as “The game is at its title screen; press any key to begin before play,” while the supplied screenshots show active gameplay. The behavior pipeline reported 19 candidates, 7 CPU selections, 5 physical dispatches, and zero progress/completion outcomes. Examples: selection events 3605dd50c8e549728c25105f0e4982ac, 0528dbba41314bc1b3375d40fac45d91, 5eb71ee53a264a7581958f88ff5bb8b7, bbc5daa9d44541deb2e4de9b3b894dcb, and 348342b3e5e54698984ad13dcfd5535e. The paired frames show unchanged player position after the first selected ArrowDown, movement after later actions, and no demonstrated objective completion; those outcomes do not establish the behavior’s causal effect.",
+      "classification_source": "data/experiments/V10.2.48/20261209_0728/episodes/20261209_0728_r01_01_blarglike_blarglike/trace.jsonl; supplied evidence-package path data/experiments/V10.2.48/20261209_0728/abti/staged-investigation/evidence-package.json. Relevant exact events: 3605dd50c8e549728c25105f0e4982ac, 0528dbba41314bc1b3375d40fac45d91, 5eb71ee53a264a7581958f88ff5bb8b7, bbc5daa9d44541deb2e4de9b3b894dcb, 348342b3e5e54698984ad13dcfd5535e. Source function/line references were not included in the supplied evidence.",
+      "classification_root_cause": "Reusable behavior candidates and selections use stale begin_run/title-screen objective text during active gameplay. The supplied evidence establishes the contract mismatch but does not identify the responsible implementation function.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In run 20261209_0728, the objective model was initialized from observation gga-1:blarglike:8 with current_id `begin_run` and title-screen text (trace event 54c920eaa4d344819bd8edb616e33a78; objective.initialized event 6b592d5a4e054cd8a331527ee25a1eb1). At observation gga-1:blarglike:624, candidate-pool event 8b43d082a33a4d7e8ef1e038b3ad5a74 reports both the candidate and current objective as `begin_run`; selection event 3605dd50c8e549728c25105f0e4982ac confirms that stale objective was attached to a selected follow_target behavior. The paired frame `episodes/20261209_0728_r01_01_blarglike_blarglike/screenshots/frame-000000624.jpg` visibly shows active dungeon play and HUD values. The supplied sampled events at observations 632, 700, 720, and 972 likewise report stale text. This confirms stale objective state reaching reusable behavior generation and selection, but the sampled evidence does not establish why the transition handoff failed.",
+      "confidence": "High that stale objective state reached candidate generation and selection; medium that missing/ineffective lifecycle-to-objective advancement is the handoff defect; low on the specific failing branch.",
+      "correction": "Make the objective handoff authoritative and monotonic: whenever a validated objective model is committed while the latest same-episode lifecycle state is active, retire a lifecycle-entry intermediate objective before storing or exposing that model. Ensure subsequent objective merges cannot restore a completed entry objective, and pass the resulting current objective ID and text together into candidate generation. Emit trace evidence containing prior/current objective IDs, transition source, and whether a later commit was rejected or normalized.",
+      "test": "Add focused regression coverage for both orderings: (1) active transition precedes objective-model initialization, and (2) model initialization precedes active transition. In each case assert the entry objective is completed exactly once, the current objective advances to the next intermediate or primary objective, a subsequent strategic merge cannot restore the entry objective, and generated reusable candidates carry the current ID/text. Also assert a non-lifecycle objective is not auto-completed. Do not run gameplay for this investigation.",
+      "acceptance": "For both initialization/transition orderings, a trace-backed unit test demonstrates that after confirmed active play no newly generated behavior candidate or CPU selection carries a completed lifecycle-entry objective ID or text; objective advancement is recorded once and later merges preserve it. Outcome tracking must emit a candidate-correlated progress/completed/failed/unknown terminal record or explicitly identify the candidate as still pending at episode end. Gameplay score impact remains unvalidated until a separately authorized benchmark runs.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F3",
+          "F6",
+          "F9"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "V10.2.48",
+        "blocks_progression": true,
+        "justification": "The trace and screenshot directly confirm a completed title-screen objective is attached to behavior candidates selected during active play. The exact failed handoff branch remains unresolved, so the correction should target lifecycle/objective commit ordering and merge preservation without claiming a narrower root cause."
+      },
+      "uncertainties": "The targeted trace inspection did not establish which transition/commit branch failed, nor did it inspect every candidate outcome through episode end. The listed later observations are retained as supplied evidence; their complete lifecycle chains were not independently retrieved. No causal gameplay effect is inferred from the action outcomes or score.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V10248-02",
+      "title": "Blarglike score regression remains unexplained",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "V10.2.48 scored 0.0011098779134295228 (raw 2), matching V10.2.47 but below the historical V10.2 score of 0.1120976692563818. This is a single-game, single-episode result and does not establish a cause. Active-play screenshots show battery declining while score remains 1 across several supplied windows.",
+      "source": "V10.2.48 trace: episodes/20261209_0728_r01_01_blarglike_blarglike/trace.jsonl, lines 2740–2741 and 2793; strategy influence event at line 467. Relevant functions: harnesses/cpu/behaviors.py::follow_target and behavior dispatch; harnesses/cpu/adaptive_explorer.py::_add_behavior_candidates (behavior candidate generation); harnesses/hybrid.py behavior candidate selection and ranking. These source functions generate/dispatch behaviors and rank candidates; the trace itself confirms the stale objective and selection.",
+      "root_cause": "Confirmed local defect: a reusable follow_target candidate retained the begin_run/title-screen objective during active gameplay and was selected at observation 624. Broader score-regression cause remains unresolved: the supplied evidence does not establish compatible protocol or trace-linked behavior differences against V10.2 and V10.2.47.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Which observed gameplay decisions or runtime behaviors account for the low score relative to the historical V10.2 result under a compatible protocol?",
+      "functions": [
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10",
+        "V12"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "V10.2.48 scored 0.0011098779134295228 (raw 2), matching V10.2.47 but below the historical V10.2 score of 0.1120976692563818. This is a single-game, single-episode result and does not establish a cause. Active-play screenshots show battery declining while score remains 1 across several supplied windows.",
+      "classification_source": "Supplied benchmark evidence; exact trace source functions/lines for score behavior were not provided.",
+      "classification_root_cause": "Unresolved. The supplied evidence identifies the regression but does not isolate a causal runtime component.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "At 31.2 s, observation gga-1:blarglike:624 shows active play: the player is in the maze, Battery is 33/50, and Score is 1. Yet cpu.action_selection event 3605dd50c8e549728c25105f0e4982ac selected ArrowDown as a follow_target behavior whose stated objective was to start from the title screen. The next referenced selected behavior, event 8458f2108b044749a021e563fd5a5ce7 at observation gga-1:blarglike:632, repeats that stale objective. Screenshots frame-000000624 and frame-000000632 show battery falling from 33 to 31 while score remains 1; frame-000000700 and frame-000000720 show battery at 14 and 9, still score 1. These observations establish an erroneous behavior proposal and lack of visible score progress in the supplied windows, but do not establish that these actions caused the gap from historical V10.2. Strategic guidance event 193dba70c52c49159bd741c540564b14 at observation gga-1:blarglike:112 was accepted but did not change the selected action. Its lack of action-selection influence is associated with this run, not demonstrated as a cause of the score gap.",
+      "confidence": "High for the stale objective and the screenshots' displayed state; low for attribution of the overall score regression.",
+      "correction": "Invalidate or suppress candidates whose objective/lifecycle prerequisites no longer match the current observation. In particular, a begin_run behavior must not remain eligible after active gameplay is visible. Log the prerequisite and rejection reason so stale candidates can be distinguished from valid target following. Compare current and historical runs under a verified compatible protocol before attributing the overall score gap.",
+      "test": "Add a regression test with an active-game observation and a stale begin_run follow_target candidate: assert it is rejected and cannot be selected. Add a positive case showing begin_run remains eligible at a verified title screen. Validate both against the candidate generation and CPU ranking path.",
+      "acceptance": "In the stale-candidate regression case, zero begin_run candidates are selectable once active-play evidence is present, and a specific rejection reason is emitted. In a controlled, protocol-matched blarglike benchmark, record per-run raw and normalized scores and trace-linked objective progress; claim score improvement only if the predeclared comparison shows improvement across repeated episodes without reduced scoring coverage.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F5",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "V10.2.48",
+        "blocks_progression": true,
+        "justification": "The trace directly confirms an active-play observation paired with selection of a candidate whose objective says the game is at its title screen. This is a concrete runtime behavior defect. The historical score-gap cause is still unresolved, so the broader investigation should remain open; the classification does not update the persistent register."
+      },
+      "uncertainties": "No supplied exact pre/post action screenshot pair establishes movement caused by the selected actions, and the screenshots do not show causal attribution for the score remaining at 1. The strategic guidance samples show no action-selection change. Historical V10.2 and V10.2.47 protocol compatibility and equivalent trace evidence were not established here; therefore no causal claim about the regression is supported.",
+      "investigation_status": "complete"
+    }
+  ]
+}

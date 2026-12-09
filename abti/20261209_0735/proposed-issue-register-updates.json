@@ -1,0 +1,60 @@
+{
+  "benchmark": "20261209_0735",
+  "issues": [
+    {
+      "issue_id": "V102-01",
+      "title": "Reusable behavior selections fail to produce observable objective progress",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "In the 60-second run, reusable behaviors were available in 132 candidate records, CPU-selected 23 times, finalized 22 times, and physically dispatched 22 times; zero progress or completion outcomes were recorded. Example: at observation gga-1:blarglike:1028, the follow_path behavior scored 0.615 but was not selected; CPU chose approach-target candidate action:semantic:approach:resource:pink_flower:entity:13e79da55d:pink_flower:2 instead (event 2d2f4d13495840af89ade7ae3c98283d). At observation gga-1:blarglike:640, CPU selected follow_path, dispatched it, and the paired frames show no clear progress (selection event 60d3e93a7de24bf492467d4732a944fc; observations gga-1:blarglike:640 and gga-1:blarglike:644). The episode ended with raw score 2 and normalized score 0.0011098779; the compatible V10.2.48 comparison was equal, while the historical V10.2 comparison is incompatible.",
+      "source": "Artifact trace: data/experiments/V10.2.49/20261209_0735/episodes/20261209_0735_r01_01_blarglike_blarglike/trace.jsonl. Runtime source functions: harnesses/hybrid.py::_trace_behavior_dispatches records matched physical inputs; the CPU selection and behavior lifecycle emission are in the CPU decision path around lines 4690–4740. agents/gga_adapter.py emits input.dispatched and action.execution_feedback around line 952. These functions establish selection and dispatch evidence, but the reviewed evidence does not tie the observed movement or lack of nutrient collection to a specific action outcome.",
+      "root_cause": "The evidence narrows the repeated zero-reward pattern for the 688 selection: CPU selection and final arbitration agreed, physical input was dispatched, and visible movement occurred, but no nutrient was collected in the inspected interval. That rules out arbitration suppression and missing dispatch for this sample. It does not establish why the movement failed to collect the flower or explain the whole run. For the 640 selection, dispatch is confirmed but the cited paired frame is unavailable here. The 1028 record shows CPU selecting another candidate, but does not establish that the rejected follow_path would have produced progress. No root cause spanning the reported zero-progress pattern is established; outcome attribution remains incomplete.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For the selected and rejected behavior candidates, what were the exact final-arbitration decisions, physical action sequences, and subsequent visual progress outcomes? Determine whether the repeated zero-progress pattern comes from CPU selection quality, arbitration, dispatch, or outcome attribution.",
+      "functions": [
+        "F3",
+        "F5",
+        "F6",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "In the 60-second run, reusable behaviors were available in 132 candidate records, CPU-selected 23 times, finalized 22 times, and physically dispatched 22 times; zero progress or completion outcomes were recorded. Example: at observation gga-1:blarglike:1028, the follow_path behavior scored 0.615 but was not selected; CPU chose approach-target candidate action:semantic:approach:resource:pink_flower:entity:13e79da55d:pink_flower:2 instead (event 2d2f4d13495840af89ade7ae3c98283d). At observation gga-1:blarglike:640, CPU selected follow_path, dispatched it, and the paired frames show no clear progress (selection event 60d3e93a7de24bf492467d4732a944fc; observations gga-1:blarglike:640 and gga-1:blarglike:644). The episode ended with raw score 2 and normalized score 0.0011098779; the compatible V10.2.48 comparison was equal, while the historical V10.2 comparison is incompatible.",
+      "classification_source": "episodes/gga-1:blarglike/trace.jsonl; data/experiments/V10.2.49/20261209_0735/abti/staged-investigation/evidence-package.json; roadmap/docs issue register supplied with the request. Trace event IDs: 60d3e93a7de24bf492467d4732a944fc, 2d2f4d13495840af89ade7ae3c98283d, 899e0c82c93044b8baf84ea8e4a038fd, 2d8fd388adac48588cb214c27640b74b, 731f854476fd4bd391274cc55dae173b, 92c84db1744045dbb9bca4a5cabe331e, 69920ea8f09d42dab939a4bd14fa5653.",
+      "classification_root_cause": "Not established. Evidence shows behaviors can be selected, rejected at final arbitration, or dispatched; zero recorded progress does not distinguish poor behavior choice, arbitration, execution outcome, or insufficient observation attribution. This run does not establish a functional defect or justify a future-roadmap classification.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode gga-1:blarglike, at observation gga-1:blarglike:640, CPU selected follow_path (event 60d3e93a7de24bf492467d4732a944fc; trial 0e6a50c116aa4dd5ae59e4f7928f46e4), and the final agent decision retained that candidate (event cf5ffa6f405b44e4b1838188a61aa606). Its ArrowLeft input was physically dispatched (event 87ceaa2e7eb94a09b034461f78e4d7ea; execution 3ecc64f739d843138527ed69c51f9bc5), with behavior dispatch recorded at observation 644 (event 75bd15fa16004649b17e0cf8ec725e5b). At observation 688, CPU selected follow_target toward pink_flower entity 13e79da55d (event 9b960bf2aa294d0b?); the cited lifecycle selection is fb877a3f209f44a5b9c88a2ecfc338e7, and the final agent decision retained it (event 2ff80c05c5b944e096173f27844c2fa6). ArrowLeft was physically dispatched for execution df6ba7a8f7e84bb0a6e6f072e8a0f4ea (behavior dispatch event d7a16dcb5b8c4902ad77b95802f18555). Comparing screenshots at observations 688 and 700 shows the player moved left toward the nearby flower; nutrients stayed at 1. At observation 1028, CPU chose approach-target candidate action:semantic:approach:resource:pink_flower:entity:13e79da55d:pink_flower:2 (event 2d2f4d13495840af89ade7ae3c98283d), while follow_path was not selected. The cited screenshot files are frame-000000640.jpg, frame-000000688.jpg, and frame-000000700.jpg under the episode screenshots directory. The supplied index also cites screenshots 696.jpg and 700.jpg. The 644 paired screenshot was not among the supplied screenshot references.",
+      "confidence": "Medium for the observed selection, dispatch, and movement at observation 688; low for any general explanation of zero progress across the episode.",
+      "correction": "For a future corrective change, trace an explicit per-observation final-arbitration record linking the CPU-selected candidate, final selected owner/candidate, execution ID, dispatch, and bounded post-action visual outcome. Preserve rejected candidate IDs and their rejection/suppression reasons. For objective-specific behaviors, record whether the target moved, was reached, disappeared, or yielded reward within a defined observation window. This would distinguish selection quality from execution and attribution without inferring counterfactual outcomes.",
+      "test": "Add focused trace-analysis regressions using synthetic sequences for: behavior candidate selected and dispatched with observed progress; candidate selected but superseded by arbitration; candidate dispatched with movement but no objective reward; and behavior candidate rejected in favor of another CPU candidate. Assert that each case retains candidate/trial/observation/execution correlations and classifies unknown outcomes as inconclusive. No test was run during this read-only investigation.",
+      "acceptance": "A retained trace regression must show, for each behavior candidate, the final selected candidate and owner, arbitration result/reason, dispatched action sequence and execution IDs, plus post-action observation IDs and outcome predicates. Cases with missing screenshots or reward attribution must remain inconclusive. At least 95% of selected behavior trials in a subsequent benchmark should have a trace-linked final arbitration and dispatch result; at least 90% should have a bounded post-action outcome or an explicit unavailable-evidence reason. Gameplay impact remains unvalidated until benchmarked.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F3",
+          "F5",
+          "F6",
+          "F7",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The investigation resolves part of the requested arbitration-versus-dispatch question for one selected behavior: arbitration preserved it, it was dispatched, and visible movement followed without recorded reward in the reviewed interval. Evidence is insufficient to assign a general functional defect or to justify a V11 association. This is a proposal only and does not change the persistent register."
+      },
+      "uncertainties": "The evidence package identifies additional trace event IDs, including 899e0c82c93044b8baf84ea8e4a038fd, 2d8fd388adac48588cb214c27640b74b, and 69920ea8f09d42dab939a4bd14fa5653, but their exact contents were not independently retrieved in this investigation. The supplied index references a 0.615 score for follow_path at observation 1028, whereas the inspected 640 CPU event records follow_path at 0.65; these are distinct observations and scores. The 640-to-644 screenshot pair is unavailable in the supplied screenshot references. The rationale/targeting quality of the dispatched behaviors, causal relation between movement and input, and reward attribution remain unproven.",
+      "investigation_status": "complete"
+    }
+  ]
+}

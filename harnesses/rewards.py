@@ -1543,7 +1543,8 @@ class ObjectiveRewardEngine:
         action = row.get("action")
         if not isinstance(action, dict):
             return str(action or "") in expected_kinds
-        observed = {str(action.get("action") or "")}
+        action_type = str(action.get("action") or "")
+        observed = {action_type}
         for key in ("key", "button"):
             if action.get(key) is not None:
                 observed.add(str(action[key]))
@@ -1555,9 +1556,27 @@ class ObjectiveRewardEngine:
                 observed.update(str(value) for value in values)
         if observed.intersection(expected_kinds):
             return True
+        # Discovery prompts may return a precise canonical input kind such as
+        # ``press_key:ArrowDown``. Match that identity as a pair so it neither
+        # loses causal credit nor broadens to every press_key action.
+        observed_values = {
+            str(action.get("key")) if action.get("key") is not None else "",
+            str(action.get("button")) if action.get("button") is not None else "",
+        }
+        for name in ("keys", "buttons"):
+            values = action.get(name, ())
+            if isinstance(values, str):
+                values = (values,)
+            if isinstance(values, (list, tuple, set)):
+                observed_values.update(str(value) for value in values)
+        if any(":" in expected and
+                expected.partition(":")[0].casefold() == action_type.casefold() and
+                expected.partition(":")[2].casefold() in {value.casefold() for value in observed_values}
+                for expected in expected_kinds):
+            return True
         expected_semantics = {re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
             for value in expected_kinds}
-        action_type = str(action.get("action") or "").casefold()
+        action_type = action_type.casefold()
         action_keys = [action.get("key")]
         listed_keys = action.get("keys", ())
         if isinstance(listed_keys, (list, tuple, set)):

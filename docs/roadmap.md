@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.41
+# GCA Development Roadmap — Revision 2.42
 
 **Revision date:** 2026-12-09
 **Status:** Authoritative development roadmap  
@@ -8,7 +8,8 @@
 
 | Revision | Date | Change |
 |---|---|---|
-| 2.41 | 2026-12-09 | Advances the default patch profile to V10.2.48. Retains conservative player localization and unambiguous reward attribution; aligns the V8.1b response/parser situation limits; and applies cardinal input adaptation to follow-target, intercept-target, follow-path and maintain-position with discrete controls. V10.2.47 Blarglike validation preserved, matched V10.2.48 validation pending. |
+| 2.42 | 2026-12-09 | Advances the default patch profile to V10.2.49. Recognizes the observed 'Press Any Key to Begin!' title objective and retires it when the validated initial objective arrives after active gameplay is already confirmed. V10.2.48 Blarglike evidence showed stale start-objective behavior despite active gameplay; matched V10.2.49 validation pending. |
+| 2.41 | 2026-12-09 | Advances the default patch profile to V10.2.48. Retains conservative player localization and unambiguous reward attribution; aligns the V8.1b response/parser situation limits; and applies cardinal input adaptation to follow-target, intercept-target, follow-path and maintain-position with discrete controls. V10.2.47 scored raw 2 / normalized 0.001110 on Blarglike (seed 67, 60 seconds); objective reads and strategic response parse were valid, but selected behavior and score benefit remain unverified. |
 | 2.40 | 2026-12-09 | Advances the default patch profile to V10.2.47. Retains conservative current player localization and unambiguous objective-reward grouping, limits follow-target movement to one documented discrete key per action, and aligns minimal coaching's downstream situation parser with its 50-word schema contract. V10.2.47 scored raw 2 / normalized 0.001110 on Blarglike (seed 67, 60 seconds); objective reads and strategic response parse were valid, but selected behavior and score benefit remain unverified. |
 | 2.39 | 2026-12-09 | Advances the default patch profile to V10.2.46. Groups reward evidence across changing context keys only when episode/scene, stable candidate, and exact dispatched action remain unambiguous; stores the learning context from the latest dispatch and preserves all contributing contexts. V10.2.44 exposed repeated battery changes with no learning attribution; matched validation pending. |
 | 2.38 | 2026-12-09 | Registers V10.2.45 to prevent historical identity scores for absent tracks from being reported as current localization. Current player identity is selected only from a present fresh track or the existing bounded occlusion prediction; stale identity remains available only for reassociation. Deterministic regression coverage added; matched gameplay validation pending. |
@@ -520,7 +521,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. V9 and later milestones are explicit profiles with their own benchmark histories. The unversioned ABTI benchmark command follows the central default profile, currently V10.2.48; historical V10.2 and V10.2.0 artifacts and comparisons remain unchanged.
+Completed run labels and experiment identities remain immutable. V9 and later milestones are explicit profiles with their own benchmark histories. The unversioned ABTI benchmark command follows the central default profile, currently V10.2.49; historical V10.2 and V10.2.0 artifacts and comparisons remain unchanged.
 
 ## Roadmap-aware ABTI and progression
 

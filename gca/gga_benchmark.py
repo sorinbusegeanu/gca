@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.48"
+DEFAULT_CURRENT_VERSION = "V10.2.51"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -853,6 +853,18 @@ _VERSION_EXECUTION_PROFILES["V10.2.47"] = {
 _VERSION_EXECUTION_PROFILES["V10.2.48"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.47"],
     "profile_description": "V10.2.48 also applies one-cardinal-input steering to intercept-target, follow-path, and maintain-position behaviors when their documented controls are discrete",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.49"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.48"],
+    "profile_description": "V10.2.49 recognizes title prompts such as 'Press Any Key to Begin!' as lifecycle-entry objectives, so an initial objective response arriving after verified active play advances immediately to the current gameplay objective",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.50"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.49"],
+    "profile_description": "V10.2.50 maps compact objective-discovery attribution metadata into the runtime indicator extraction contract, allowing discovered progress indicators to register and be measured",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.51"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.50"],
+    "profile_description": "V10.2.51 additionally matches discovered canonical action-kind constraints such as press_key:ArrowDown to the exact physical action, enabling causal objective reward attribution without broadening action eligibility",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

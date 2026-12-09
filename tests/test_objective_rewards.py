@@ -12,6 +12,7 @@ from harnesses.base import ActionOutcome, HarnessObservation
 from harnesses.cpu import AdaptiveExplorer, ExplorerConfig
 from harnesses.rewards import (ObjectiveRewardEngine, ProgressIndicator,
     assess_change, extract_indicator)
+from harnesses.hybrid import _expand_initial_progress_indicator
 
 
 def indicator(**updates):
@@ -49,6 +50,24 @@ def test_indicator_definition_validates_identity_semantics_and_regions(tmp_path)
     with pytest.raises(ValueError, match="category"):
         ProgressIndicator.from_mapping(indicator(category="evaluator_score"),
                                        observation_id="obs-1", screenshot_path=str(path))
+
+
+def test_compact_discovery_indicator_adapts_attribution_fields_to_runtime_contract(tmp_path):
+    """Model-facing attribution fields belong in extraction parameters, not the runtime dataclass."""
+    compact = {
+        "indicator_id": "battery", "label": "Battery", "category": "resource",
+        "value_type": "numeric", "region": [.05, .005, .11, .035],
+        "extraction_method": "numeric_ocr", "reward_direction": "decrease",
+        "importance": .8, "confidence": .95, "evidence": "Visible battery counter",
+        "attribution_mode": "action_dependent",
+        "expected_action_kinds": ["ArrowRight", "ArrowUp"],
+    }
+    expanded = _expand_initial_progress_indicator(compact)
+    parsed = ProgressIndicator.from_mapping(expanded, observation_id="obs-160",
+                                             screenshot_path=str(tmp_path / "frame.png"))
+    assert parsed.indicator_id == "battery"
+    assert parsed.extraction_parameters["attribution_mode"] == "action_dependent"
+    assert parsed.extraction_parameters["expected_action_kinds"] == ["ArrowRight", "ArrowUp"]
 
 
 def test_cpu_color_extractor_returns_value_confidence_timestamp_region(tmp_path):
@@ -360,6 +379,14 @@ def test_objective_reward_generic_move_semantics_match_directional_inputs_only()
         "action": "press_key", "key": "Space"}}, set(), {"move"})
     assert not ObjectiveRewardEngine._action_matches_expected({"action": {
         "action": "click", "x": 0.5, "y": 0.5}}, set(), {"move"})
+
+
+def test_objective_reward_matches_discovered_canonical_action_kind():
+    from harnesses.rewards import ObjectiveRewardEngine
+
+    assert ObjectiveRewardEngine._action_matches_expected({"action": {
+        "action": "press_key", "key": "ArrowDown"}}, set(),
+        {"press_key:ArrowDown"})
 
 
 def test_reward_remains_unattributed_when_two_physical_actions_are_eligible(tmp_path):

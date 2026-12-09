@@ -554,6 +554,11 @@ def _expand_initial_progress_indicator(value: Any) -> dict[str, Any]:
         "applicability_conditions": {"lifecycle_states": ["active"],
                                      "objective_ids": ["primary"]},
     })
+    # These fields belong to the compact model contract. The runtime
+    # ProgressIndicator stores them in extraction_parameters; retaining them
+    # at top level makes the strict runtime validator reject the definition.
+    indicator.pop("attribution_mode", None)
+    indicator.pop("expected_action_kinds", None)
     return indicator
 
 
