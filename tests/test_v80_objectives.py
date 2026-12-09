@@ -118,6 +118,31 @@ def test_active_transition_retires_objective_with_press_instruction():
     assert advanced["current_id"] == "move"
 
 
+def test_active_transition_retires_press_key_begin_before_play_objective():
+    source = model()
+    source["current_id"] = "start"
+    source["intermediate"][1]["claim"] = claim(
+        "The game is at its title screen; press any key to begin before play.")
+
+    advanced, completed_id = advance_lifecycle_entry_objective(
+        source, previous_state="title", current_state="active")
+
+    assert completed_id == "start"
+    assert advanced["current_id"] == "move"
+
+
+def test_active_transition_retires_title_prompt_press_any_key_to_begin():
+    source = model()
+    source["current_id"] = "start"
+    source["intermediate"][1]["claim"] = claim("Press Any Key to Begin!")
+
+    advanced, completed_id = advance_lifecycle_entry_objective(
+        source, previous_state="uncertain", current_state="active")
+
+    assert completed_id == "start"
+    assert advanced["current_id"] == "move"
+
+
 def test_lifecycle_objective_transition_refreshes_guidance_without_redundant_model_request():
     async def run():
         harness = HybridHarness(model_id="codex-player", response_mode="v8.0-coaching")

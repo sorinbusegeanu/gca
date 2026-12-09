@@ -387,7 +387,10 @@ _LIFECYCLE_ENTRY_OBJECTIVE = re.compile(
     r"\b(?:begin|start|enter|resume|restart|launch|continue)\b.{0,32}\b"
     r"(?:gameplay|game|run|level|round|mission)\b|\bbegin\s+(?:to\s+)?play\b|"
     r"\b(?:begin|start|enter|resume|restart|launch|continue)\b.{0,48}\b"
-    r"(?:press(?:ing)?|tap(?:ping)?|click(?:ing)?)\b",
+    r"(?:press(?:ing)?|tap(?:ping)?|click(?:ing)?)\b|"
+    r"\bpress\b.{0,32}\bany\s+key\b.{0,32}\b(?:begin|start|resume)\b|"
+    r"\bpress\b.{0,32}\b(?:any\s+key|[a-z0-9_-]+)\b.{0,32}\b"
+    r"(?:begin|start|resume)\b.{0,48}\b(?:play|gameplay|game|run|level|round|mission)\b",
     re.IGNORECASE)
 
 
