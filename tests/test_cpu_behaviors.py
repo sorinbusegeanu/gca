@@ -101,6 +101,20 @@ def test_reusable_target_behavior_resolves_fresh_track_each_step():
     assert moved == {"action": "press_key", "key": "ArrowLeft", "duration": .2}
 
 
+def test_follow_target_uses_one_cardinal_input_for_explicitly_discrete_controls():
+    definition = {"behavior_type": "follow_target", "objective": "reach the resource",
+        "target_entity_type": "resource", "controls": {},
+        "parameters": {"duration_s": .2}}
+    action = reusable_behavior_step(definition, player=(60, 80), entities=[{
+        "entity_type": "resource", "track_id": "resource-1", "centroid": (25, 20),
+        "confidence": .9, "missed_observations": 0, "freshness_s": .1}],
+        controls={"left": "ArrowLeft", "right": "ArrowRight",
+            "up": "ArrowUp", "down": "ArrowDown"},
+        allowed_keys={"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"},
+        discrete_keys={"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"})
+    assert action == {"action": "press_key", "key": "ArrowUp", "duration": .2}
+
+
 def test_reusable_behavior_ignores_stale_or_missing_tracks():
     definition = {"behavior_type": "avoid_threat", "objective": "survive",
         "target_entity_type": "threat", "target_region": None,
@@ -124,6 +138,41 @@ def test_intercept_target_steers_toward_predicted_position():
         "freshness_s": .1}], controls={"right": "ArrowRight", "down": "ArrowDown"},
         allowed_keys={"ArrowRight", "ArrowDown"})
     assert action == {"action": "press_keys", "keys": ["ArrowRight", "ArrowDown"], "duration": .2}
+
+
+def test_intercept_target_uses_one_discrete_key_per_turn():
+    definition = {"behavior_type": "intercept_target", "objective": "meet moving target",
+        "target_entity_type": "target", "target_region": None, "controls": {},
+        "parameters": {"lookahead_s": .35, "duration_s": .2}}
+    action = reusable_behavior_step(definition, player=(0, 0), entities=[{
+        "entity_type": "target", "track_id": "moving-1", "centroid": (80, 60),
+        "velocity": (0, 0), "confidence": .9, "missed_observations": 0,
+        "freshness_s": .1}], controls={"right": "ArrowRight", "down": "ArrowDown"},
+        allowed_keys={"ArrowRight", "ArrowDown"},
+        discrete_keys={"ArrowRight", "ArrowDown"})
+    assert action == {"action": "press_key", "key": "ArrowRight", "duration": .2}
+
+
+def test_follow_path_uses_one_discrete_key_per_turn():
+    definition = {"behavior_type": "follow_path", "objective": "reach exit",
+        "target_entity_type": None, "target_region": [0, 0, 1, 1], "controls": {},
+        "parameters": {"_path_points": [(0, 0), (80, 60)], "duration_s": .2}}
+    action = reusable_behavior_step(definition, player=(0, 0), entities=[],
+        controls={"right": "ArrowRight", "down": "ArrowDown"},
+        allowed_keys={"ArrowRight", "ArrowDown"},
+        discrete_keys={"ArrowRight", "ArrowDown"}, viewport=(100, 100))
+    assert action == {"action": "press_key", "key": "ArrowRight", "duration": .2}
+
+
+def test_maintain_position_uses_one_discrete_key_per_turn():
+    definition = {"behavior_type": "maintain_position", "objective": "hold position",
+        "target_entity_type": None, "target_region": [.7, .7, .2, .2], "controls": {},
+        "parameters": {"duration_s": .2}}
+    action = reusable_behavior_step(definition, player=(0, 0), entities=[],
+        controls={"right": "ArrowRight", "down": "ArrowDown"},
+        allowed_keys={"ArrowRight", "ArrowDown"},
+        discrete_keys={"ArrowRight", "ArrowDown"}, viewport=(100, 100))
+    assert action == {"action": "press_key", "key": "ArrowRight", "duration": .2}
 
 
 def test_maintain_position_corrects_deviation_and_holds_inside_region():

@@ -520,9 +520,14 @@ INITIAL_PROGRESS_INDICATOR_SCHEMA: dict[str, Any] = {
         "importance": {"type": "number", "minimum": 0, "maximum": 1},
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "evidence": {"type": "string", "minLength": 1, "maxLength": 240},
+        "attribution_mode": {"type": "string", "enum": [
+            "action_dependent", "passive", "mixed", "delayed_action", "held_input"]},
+        "expected_action_kinds": {"type": "array", "maxItems": 8,
+            "items": {"type": "string", "minLength": 1, "maxLength": 64}},
     },
     "required": ["indicator_id", "label", "category", "value_type", "region",
-        "extraction_method", "reward_direction", "importance", "confidence", "evidence"],
+        "extraction_method", "reward_direction", "importance", "confidence", "evidence",
+        "attribution_mode", "expected_action_kinds"],
 }
 
 
@@ -531,23 +536,48 @@ def _expand_initial_progress_indicator(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) != set(INITIAL_PROGRESS_INDICATOR_SCHEMA["properties"]):
         raise ValueError("initial progress indicator fields do not match the compact contract")
     indicator = dict(value)
+    attribution_mode = indicator["attribution_mode"]
+    expected_action_kinds = indicator["expected_action_kinds"]
+    if (attribution_mode in {"action_dependent", "mixed", "delayed_action"} and
+            not expected_action_kinds):
+        raise ValueError(
+            f"{attribution_mode} progress indicator requires expected_action_kinds for reward attribution")
     indicator.update({
         "objective_id": "primary",
         "applicability": "active gameplay; current episode screenshot region",
         "max_effect_delay_s": 2.0,
-        "extraction_parameters": ({"numeric_format": "auto", "attribution_mode": "action_dependent"}
-            if indicator.get("extraction_method") == "numeric_ocr" else
-            {"attribution_mode": "action_dependent"}),
+        "extraction_parameters": {
+            **({"numeric_format": "auto"} if indicator.get("extraction_method") == "numeric_ocr" else {}),
+            "attribution_mode": indicator["attribution_mode"],
+            "expected_action_kinds": list(indicator["expected_action_kinds"]),
+        },
         "applicability_conditions": {"lifecycle_states": ["active"],
                                      "objective_ids": ["primary"]},
     })
     return indicator
 
+
+def _coaching_sub_objective(coaching_goal: Any,
+                            objective_model: Mapping[str, Any] | None) -> str:
+    """Prefer fresh per-request coaching over a potentially stale stored claim."""
+    if isinstance(coaching_goal, str) and coaching_goal.strip():
+        return coaching_goal.strip()
+    if not isinstance(objective_model, Mapping):
+        return ""
+    current_id = objective_model.get("current_id")
+    current = next((item for item in objective_model.get("intermediate", ())
+                    if isinstance(item, Mapping) and item.get("id") == current_id), None)
+    claim = current.get("claim", {}) if isinstance(current, Mapping) else {}
+    if isinstance(claim, Mapping) and isinstance(claim.get("text"), str):
+        return claim["text"]
+    primary = objective_model.get("primary", {})
+    return primary.get("text", "") if isinstance(primary, Mapping) else ""
+
 V81C_PROMPTS = {
     "lifecycle_recovery": "Examine the current screenshot and recent recovery attempts. Identify the current game state and determine the action required to enter or resume active gameplay. If a previous recovery action failed, recommend an alternative supported by the visible screen and available controls. Return the lifecycle state, concise visible evidence and the recommended recovery macro.",
     "rejection_investigation": "Inspect the current screenshot and recent physically executed actions with their observed effects. Identify only explicit visible indicators that an action was rejected. For each indicator, report its localized screen region, meaning, and the associated action only when evidence supports attribution. Do not infer rejection from lack of progress alone. Return visual findings; do not recommend or execute actions.",
     "objective_understanding": "Use the public instructions and first informative screenshot to initialize gameplay immediately. Return a compact objective_model with the primary objective, the most useful immediate intermediate objective, visible progress-indicator claims, resources and constraints. Also return up to four typed progress_indicators using the compact supplied schema for visible, measurable HUD or playfield indicators. The runtime binds each definition to this screenshot and primary objective. Return [] only when no indicator can be measured reliably. Also return initial_guidance with one actionable sub-objective, a concise approach and only supplied candidate IDs. List up to three essential mechanics hypotheses as unconfirmed hypotheses, never as facts. Cite screenshot claims with the exact current observation ID and public-instruction claims with public_instruction. Preserve established identities. Never use evaluator scores.",
-    "indicator_discovery": "Use the accepted objectives, public instructions and current screenshot. Find visible HUD or playfield indicators whose changes show objective progress, setbacks, or terminal outcomes. Return progress_indicators using the supplied schema. Each region is [x,y,width,height] normalized to 0..1. objective_id must be 'primary' or an ID present in the accepted objective model. Use numeric_ocr for numeric/proportional/count values, color_fill for numeric/proportional bars, connected_components for counts, spatial_measurement for spatial values, visual_template for boolean/categorical/event states, and region_change only for explicitly objective-related transitions. Use a supported reward_direction for the value_type. Give concise visual evidence and current observation provenance where the schema requests it. Never use evaluator scores. Return an empty list only when no visible, measurable indicator can be identified; do not invent values or controls.",
+    "indicator_discovery": "Use the accepted objectives, public instructions and current screenshot. Find visible HUD or playfield indicators whose changes show objective progress, setbacks, or terminal outcomes. Return progress_indicators using the supplied schema. Each region is [x,y,width,height] normalized to 0..1. objective_id must be 'primary' or an ID present in the accepted objective model. Use numeric_ocr for numeric/proportional/count values, color_fill for numeric/proportional bars, connected_components for counts, spatial_measurement for spatial values, visual_template for boolean/categorical/event states, and region_change only for explicitly objective-related transitions. Choose attribution_mode explicitly. For action-dependent, mixed or delayed_action modes, provide expected_action_kinds using exact allowed controls or canonical action semantics supported by the public instructions; do not leave them empty. Use passive only when changes occur independently of physical input; use held_input only when the effect requires sustained input. Use a supported reward_direction for the value_type. Give concise visual evidence and current observation provenance where the schema requests it. Never use evaluator scores. Return an empty list only when no visible, measurable indicator can be identified; do not invent values or controls.",
     "entity_discovery": "Inspect the current screenshot and public game controls. When CPU-discovered track boxes are supplied, enrich those tracks using their stable track IDs when they match visible entities. Describe at most six visually distinctive entities useful for objective progress, survival, or interaction. Include a player only when the controlled entity is clearly visible in this exact screenshot; instructions alone do not establish its visible location. Assign semantic_role=player when the screenshot and public controls together identify the controlled physical entity. The structured semantic_role is the classification; visual_evidence describes visible pixels and need not repeat words such as player, controlled, avatar, or character. Do not omit a source-grounded player only because those words are absent. Distinguish the entity from cursor or reticle graphics using the actual screenshot and pointer position. Player definitions must use recognition_method=template and a tight template_region around the complete visible entity, separate from cursor/reticle graphics. Broad color or edge segmentation alone is not specific enough to preserve player identity. If the controlled entity cannot be isolated, omit the player and return grounded definitions so discovery can retry with a later frame. Never describe a cursor, crosshair, reticle, hover highlight, selection marker, HUD text, or background texture as a player. An actionable role must be a specific visible object or object class the instructions say can be acted on; do not label terrain/background as a target without explaining actionability. Prioritize whichever required role is listed as missing. When visible, include moving entities, threats, and newly actionable objects even when player and target roles are already known. Preserve accurate accepted definitions and correct supplied validation feedback. Use semantic_role from player, target, resource, threat, interactable, objective, obstacle, environment. Give a stable lowercase entity_type, exact source_observation_id, visible distinguishing characteristics, normalized search_region, recognition_method (color, edges, or template), component min_area/max_area, applicability, and recognition parameters. Both search_region and template_region use normalized [x, y, width, height] coordinates relative to the full screenshot. x and y are in [0,1); width and height must be positive; x + width and y + height must each be <= 1. Express min_area/max_area in original screenshot pixels. For template matching, ensure these bounds contain the full template_region crop area because that crop defines the matched bounding box. In applicability, use exact current scene IDs and lifecycle_states only from unknown, uncertain, title, overlay, loading, active, failure, success, recovery, recovery_exhausted; use the lifecycle state supported by the current screenshot; if uncertain, use uncertain rather than assuming active. For color use color_ranges in Pillow RGB/HSV 0..255 channel bounds; for template give a valid template_region in this screenshot. Do not invent entities or use evaluator state.",
     "mechanics_discovery": "Use public observations to form at most one testable mechanics hypothesis. Name a supplied action candidate and applicable context, then define an observable predicate: indicator_change (increase/decrease/change), target_state, entity_appearance, entity_disappearance, entity_movement (minimum distance), rejection, or lifecycle_transition. State the expected outcome and bounded observation window. Proposed actions are not evidence until the candidate's physical dispatch is observed; unavailable evidence must remain uncertain.",
     "controller_development": "Develop a short execution program for the current gameplay goal. Evaluate all six reusable behaviors: follow_target approaches a fresh useful target; avoid_threat increases distance from a fresh threat; intercept_target leads a moving target using measured velocity; maintain_position corrects deviation from a useful visible region; repeat_interaction repeats an interaction with confirmed positive outcomes; follow_path follows a current valid navigation path. Require fresh, source-grounded prerequisites and documented controls. When applicable, return execution_mode=behavior with a structured reusable_behavior (type, objective, target entity or region, controls, parameters, completion and failure conditions) and program_definition (expected visible progress and applicability). Otherwise choose CPU exploration, a supported macro, or a closed-loop controller based on evidence. Ground every proposal in current observations and observed action outcomes.",
@@ -556,8 +586,10 @@ V81C_PROMPTS = {
 V81C_PROMPTS["entity_discovery"] += (
     " Also return up to four compact progress_indicators for clearly visible numeric HUD or playfield values "
     "that track the accepted primary objective. Use exact visible labels and normalized regions; return an empty "
-    "array when none is measurable. This lets one screenshot-grounded discovery request initialize player tracking "
-    "and objective measurement together. Do not infer evaluator scores or invent regions."
+    "array when none is measurable. For each, choose an attribution_mode; action-dependent, mixed and delayed_action "
+    "indicators must name expected_action_kinds grounded in the public controls, while passive is only for progress "
+    "independent of input. This lets one screenshot-grounded discovery request initialize player tracking and "
+    "objective measurement together. Do not infer evaluator scores or invent regions."
 )
 OBJECTIVE_INIT_V2_PROMPT = (
     "Identify the primary objective and the most useful immediate objective from the public game instructions "
@@ -565,7 +597,9 @@ OBJECTIVE_INIT_V2_PROMPT = (
     "visual evidence, cite the current observation ID for visual claims, and state uncertainty honestly. "
     "Also return up to four compact progress_indicators for clearly visible measurable HUD or playfield values "
     "that track the primary objective. Use exact visible labels and normalized regions. Return an empty array only "
-    "when this screenshot has no measurable progress indicator. Do not infer evaluator scores or invent regions. "
+    "when this screenshot has no measurable progress indicator. Choose attribution_mode explicitly and name grounded "
+    "expected_action_kinds for action-dependent, mixed or delayed_action indicators. Do not infer evaluator scores "
+    "or invent regions. "
     "Return only the compact objective model and progress_indicators; mechanics and action recommendations use later requests."
 )
 
@@ -681,7 +715,8 @@ command. Missing, changed, displaced or replaced targets must reject or interrup
 
 
 def validate_v7_response(value: Any, *, candidate_ids: set[str],
-                         contract_name: str = "V7") -> dict[str, Any]:
+                         contract_name: str = "V7",
+                         situation_max_chars: int = 180) -> dict[str, Any]:
     """Validate a V7 coach response against the originating action vocabulary."""
     required = set(V7_RESPONSE_SCHEMA["required"])
     if (not isinstance(value, dict) or not required <= set(value) or
@@ -726,7 +761,8 @@ def validate_v7_response(value: Any, *, candidate_ids: set[str],
     if value["execution_mode"] not in {"cpu", "macro", "controller"}:
         raise ValueError("invalid execution mode")
     for name in ("situation", "objective"):
-        if not isinstance(value[name], str) or len(value[name]) > (180 if name == "situation" else 160):
+        limit = situation_max_chars if name == "situation" else 160
+        if not isinstance(value[name], str) or len(value[name]) > limit:
             raise ValueError(f"invalid {name}")
     for name in ("preferred_actions", "ineffective_actions"):
         items = value[name]
@@ -812,7 +848,8 @@ def validate_v7_response(value: Any, *, candidate_ids: set[str],
 
 def validate_v71_response(value: Any, *, candidate_ids: set[str],
                           macro_constraints: MacroRuntimeConstraints,
-                          contract_name: str = "V7.1") -> dict[str, Any]:
+                          contract_name: str = "V7.1",
+                          situation_max_chars: int = 180) -> dict[str, Any]:
     """Validate strategic fields while keeping typed macro failures independent."""
     if not isinstance(value, dict):
         raise ValueError(f"{contract_name} response must be an object")
@@ -835,7 +872,7 @@ def validate_v71_response(value: Any, *, candidate_ids: set[str],
             macro_error = "macro must be an empty array outside macro execution mode"
         raw["macro"] = None
     response = validate_v7_response(raw, candidate_ids=candidate_ids,
-                                     contract_name=contract_name)
+        contract_name=contract_name, situation_max_chars=situation_max_chars)
     response["macro"] = checked_macro if mode == "macro" and macro_error is None else []
     response["_macro_validation_error"] = macro_error
     return response
@@ -4217,7 +4254,8 @@ class HybridHarness:
                             objective_relevance=event.objective_relevance,
                             attribution_confidence=event.attribution_confidence,
                             trial_ids=event.attributed_trial_ids,
-                            physical_dispatch_ids=event.attributed_dispatch_ids)
+                            physical_dispatch_ids=event.attributed_dispatch_ids,
+                            context_keys=event.attributed_context_keys)
                     if applied:
                         event = replace(event, applied_to_learning=True)
                         self.objective_reward_engine.events = type(self.objective_reward_engine.events)(
@@ -5208,6 +5246,31 @@ class HybridHarness:
             recovery_gate_reason = "applicable"
             return True
 
+        def recovery_program_continuation_applicable(proposal):
+            """Keep an already-authorized recovery macro owned through execution.
+
+            Dispatching a recovery program changes the lifecycle manager's state to
+            ``recovery`` while the proposal still names the state in which it was
+            authorized (for example, ``title``). Requiring fresh title evidence on
+            every decision therefore releases the macro immediately after its first
+            dispatch. Activation is evidence-gated by ``recovery_applicable``; while
+            the executor owns the program, retain that ownership until its terminal
+            event, scene/episode change, confirmed gameplay, or normal applicability
+            checks terminate it.
+            """
+            request = proposal.request
+            return bool(
+                self.lifecycle_manager.recovery_program_running
+                and self.lifecycle_manager.recovery_context_state in {
+                    "recovery", request.lifecycle_state
+                }
+                and request.request_type == "lifecycle_recovery"
+                and (proposal.staged_strategic_update or {}).get("lifecycle_recovery_intent")
+                and request.episode_id == observation.episode_id
+                and request.source_scene_id == current_scene_id
+                and lifecycle_decision.state != "active"
+            )
+
         strategic_recovery = bool(completed and recovery_applicable(completed))
         immediate_used = False
         selected_plan = cpu.decision.plan
@@ -5656,7 +5719,7 @@ class HybridHarness:
                 self._active_generated_spec.source)
         active_recovery_macro = self._lifecycle_macro_proposal
         continuing_macro = bool(active_recovery_macro is not None and
-            self.lifecycle_manager.recovery_program_running and recovery_applicable(active_recovery_macro)
+            recovery_program_continuation_applicable(active_recovery_macro)
             and not self._applicability_failures(active_recovery_macro, observation, during_execution=True, phase="ongoing"))
         if active_recovery_macro is not None and not continuing_macro:
             self.lifecycle_manager.finish_recovery_program(observation)
@@ -9156,14 +9219,25 @@ class HybridHarness:
             processed_detectors = 0
             detector_deadline_s = detector_budget_s
             detector_slice_s = detector_deadline_s / max(1, len(scheduled))
+            detector_slices = [detector_slice_s] * len(scheduled)
+            if (scheduled and player_description is not None and
+                    scheduled[0].entity_type == player_description.entity_type and
+                    len(scheduled) > 1):
+                # Global player template searches were repeatedly abandoned
+                # after tiny equal-share slices and restarted on newer frames.
+                # Give the current player search most of this bounded worker
+                # budget, leaving the remainder for other detectors.
+                player_slice = min(detector_deadline_s * .75, .009)
+                remainder_slice = (detector_deadline_s - player_slice) / (len(scheduled) - 1)
+                detector_slices = [player_slice] + [remainder_slice] * (len(scheduled) - 1)
             scale_x = self.explorer.viewport[0] / max(1, image.width)
             scale_y = self.explorer.viewport[1] / max(1, image.height)
-            for description in scheduled:
+            for detector_index, description in enumerate(scheduled):
                 if time.perf_counter() >= processing_deadline:
                     break
                 attempt_start = time.perf_counter()
                 detector_deadline = min(processing_deadline,
-                    attempt_start + detector_slice_s)
+                    attempt_start + detector_slices[detector_index])
                 # Advance only for a detector whose update will actually be
                 # invoked. If the overall budget expires first, its scheduled
                 # position remains available on the next source frame.
@@ -9419,13 +9493,16 @@ class HybridHarness:
                 source_tracks = [track for track in (tracks or ())
                     if getattr(track, "entity_type", None) == entity_type
                     and getattr(track, "missed_observations", 1) == 0]
+                fresh_source_tracks = [track for track in source_tracks
+                    if 0 <= frame.captured_at_monotonic_s - float(
+                        getattr(track, "last_timestamp_s", float("inf"))) <= .6]
                 if image_size and viewport_size and image_size[0] > 0 and image_size[1] > 0:
                     scale_x = viewport_size[0] / image_size[0]
                     scale_y = viewport_size[1] / image_size[1]
                 else:
                     scale_x = scale_y = 1.0
                 fresh_track_details = []
-                for track in sorted(source_tracks,
+                for track in sorted(fresh_source_tracks,
                         key=lambda item: float(getattr(item, "confidence", 0.0)), reverse=True)[:8]:
                     try:
                         source_timestamp = float(track.last_timestamp_s)
@@ -9480,8 +9557,9 @@ class HybridHarness:
                     "pending": pending,
                     "outcome": health.get("last_outcome"),
                     "fresh_track_source_frames": [getattr(track, "last_frame_id", None)
-                        for track in source_tracks],
-                    "fresh_track_count": len(source_tracks),
+                        for track in fresh_source_tracks],
+                    "fresh_track_count": len(fresh_source_tracks),
+                    "stale_track_count": len(source_tracks) - len(fresh_source_tracks),
                     "fresh_tracks": fresh_track_details,
                     "search_diagnostics": dict(getattr(tracker,
                         "last_search_diagnostics", {}) or {}),
@@ -9954,7 +10032,7 @@ class HybridHarness:
                 "mechanics_hypotheses", "visual_findings", "minimal_coaching",
                 "initial_mechanics_hypotheses", "initial_approach"},
             "indicator_discovery": {"progress_indicators"},
-            "entity_discovery": {"visual_entity_descriptions"},
+            "entity_discovery": {"visual_entity_descriptions", "progress_indicators"},
             "mechanics_discovery": {"mechanics_hypotheses", "persistent_knowledge"},
             "rejection_investigation": {"visual_findings"},
             "lifecycle_recovery": {"visual_findings", "lifecycle_recovery_intent"},
@@ -11666,7 +11744,8 @@ class HybridHarness:
                             macro_constraints=self._macro_runtime_constraints(),
                             contract_name=(request.request_type if self.response_mode in V81_MINIMAL_MODES else "V8.1" if self.response_mode == "v8.1-coaching"
                                            else "V8.0" if self.response_mode == "v8.0-coaching"
-                                           else "V7.1"))
+                                           else "V7.1"),
+                            situation_max_chars=(500 if self.response_mode in V81_MINIMAL_MODES else 180))
                         macro_contract_error = v7_coaching.get("_macro_validation_error")
                         if (v7_coaching["execution_mode"] == "macro" or
                                 macro_contract_error is not None):
@@ -11705,7 +11784,11 @@ class HybridHarness:
                         "objective": (effective_objective_model["primary"]["text"]
                                       if self.response_mode in {"v8.0-coaching", "v8.1-coaching", *V81_MINIMAL_MODES} and effective_objective_model
                                       else v7_coaching["objective"]),
-                        "sub_objective": v7_coaching["objective"],
+                        "sub_objective": _coaching_sub_objective(
+                            (v7_coaching["objective"] if self.response_mode in {
+                                "v8.1-coaching", *V81_MINIMAL_MODES} else ""),
+                            effective_objective_model if self.response_mode in {
+                                "v8.0-coaching", "v8.1-coaching", *V81_MINIMAL_MODES} else None),
                         "progress_evidence": "", "mechanics": claims, "landmarks": [],
                         "action_assessment": v7_coaching["decision"],
                         "confidence": v7_coaching["confidence"],
@@ -11724,11 +11807,6 @@ class HybridHarness:
                         "controller": v7_coaching["controller"],
                         "controller_decision": v7_coaching["controller_decision"],
                     }
-                    if self.response_mode in {"v8.0-coaching", "v8.1-coaching", *V81_MINIMAL_MODES} and effective_objective_model:
-                        current = next((item for item in effective_objective_model["intermediate"]
-                                        if item["id"] == effective_objective_model["current_id"]), None)
-                        response["sub_objective"] = (current["claim"]["text"] if current else
-                                                     effective_objective_model["primary"]["text"])
                 else:
                     response = None
                 response = response or (validate_compact_response(

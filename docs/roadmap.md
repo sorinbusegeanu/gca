@@ -1,4 +1,4 @@
-# GCA Development Roadmap — Revision 2.32
+# GCA Development Roadmap — Revision 2.41
 
 **Revision date:** 2026-12-09
 **Status:** Authoritative development roadmap  
@@ -8,6 +8,15 @@
 
 | Revision | Date | Change |
 |---|---|---|
+| 2.41 | 2026-12-09 | Advances the default patch profile to V10.2.48. Retains conservative player localization and unambiguous reward attribution; aligns the V8.1b response/parser situation limits; and applies cardinal input adaptation to follow-target, intercept-target, follow-path and maintain-position with discrete controls. V10.2.47 Blarglike validation preserved, matched V10.2.48 validation pending. |
+| 2.40 | 2026-12-09 | Advances the default patch profile to V10.2.47. Retains conservative current player localization and unambiguous objective-reward grouping, limits follow-target movement to one documented discrete key per action, and aligns minimal coaching's downstream situation parser with its 50-word schema contract. V10.2.47 scored raw 2 / normalized 0.001110 on Blarglike (seed 67, 60 seconds); objective reads and strategic response parse were valid, but selected behavior and score benefit remain unverified. |
+| 2.39 | 2026-12-09 | Advances the default patch profile to V10.2.46. Groups reward evidence across changing context keys only when episode/scene, stable candidate, and exact dispatched action remain unambiguous; stores the learning context from the latest dispatch and preserves all contributing contexts. V10.2.44 exposed repeated battery changes with no learning attribution; matched validation pending. |
+| 2.38 | 2026-12-09 | Registers V10.2.45 to prevent historical identity scores for absent tracks from being reported as current localization. Current player identity is selected only from a present fresh track or the existing bounded occlusion prediction; stale identity remains available only for reassociation. Deterministic regression coverage added; matched gameplay validation pending. |
+| 2.37 | 2026-12-09 | Advances the default patch profile to V10.2.44 after V10.2.43 recorded 103 valid objective indicator measurements but zero action-attributed events. Matches the discovered `arrow_key_step` semantic to confirmed directional key dispatches; matched validation pending. |
+| 2.36 | 2026-12-09 | Advances the default patch profile to V10.2.43. Applies OCR-independent regional indicator measurements after confirmed active-state recognition, matches generic movement indicator semantics to directional physical actions, and preserves player identity across input-motion-verified track reassociation. Matched Blarglike validation pending. |
+| 2.35 | 2026-12-09 | Advances the default patch profile to V10.2.42. Prioritizes bounded fresh player-template work, corrects lifecycle-entry objective wording and stale coaching-goal replacement, and requires action semantics for compact action-attributed objective indicators. Matched Blarglike validation pending. |
+| 2.34 | 2026-12-09 | Advances the current patch profile to V10.2.41. Preserves valid progress-indicator definitions from entity discovery through commit, and keeps lifecycle recovery-macro ownership alive through bounded execution and its terminal outcome. V10.2.40 diagnostic run 20261209_0550 exposed both defects; matched V10.2.41 validation is pending. |
+| 2.33 | 2026-12-09 | Advances the current patch profile to V10.2.40. Adds screenshot-grounded progress indicators to compact objective/entity discovery, prioritizes player-template work within the bounded detector schedule, avoids a redundant objective-model request after locally verified lifecycle-entry completion, and accepts fresh same-state lifecycle evidence for recovery arbitration. Matched Blarglike validation is pending. |
 | 2.32 | 2026-12-09 | Advances the current patch profile to V10.2.39. Corrects lifecycle-entry objective completion when the initial model arrives after gameplay is already active; retains grounded player position through brief same-scene visual occlusion; permits conservative reward attribution across repeated trials only for one stable candidate/context/target. Matched 60-second Blarglike diagnostics did not show a score gain for V10.2.38; V10.2.39 scored raw 3 / normalized 0.002220 in one exploratory episode, which is not sufficient evidence of improvement. |
 | 2.31 | 2026-12-08 | Advances the active patch profile to V10.2.31 after V10.2.30 matched the Blarglike baseline and retained no successful semantic player-template searches; bounds global player matching cost while preserving conservative identity validation. Two matched Blarglike diagnostics demonstrate repeatable player identity/position outputs; the second score matches the V10.2.29/V10.2.30 baseline. |
 | 2.30 | 2026-12-08 | Registers V10.2.30 for conservative source-grounded player reacquisition after a detector seed becomes stale, adds spatial identity evidence to traces and G2 summaries, and records matched Blarglike validation. |
@@ -511,7 +520,7 @@ Version labels in completed runs, experiment directories, benchmark rows and iss
 | V10 reusable mechanics/controller library | Reframed as persistent skills and cross-game reuse; scope remains V10. |
 | V11 controller optimization and cross-game transfer | Renamed performance and policy optimization; skill transfer remains included. |
 
-Completed run labels and experiment identities remain immutable. V9 and later milestones are explicit profiles with their own benchmark histories. The unversioned ABTI benchmark command follows the central default profile, currently V10.2.39; historical V10.2 and V10.2.0 artifacts and comparisons remain unchanged.
+Completed run labels and experiment identities remain immutable. V9 and later milestones are explicit profiles with their own benchmark histories. The unversioned ABTI benchmark command follows the central default profile, currently V10.2.48; historical V10.2 and V10.2.0 artifacts and comparisons remain unchanged.
 
 ## Roadmap-aware ABTI and progression
 

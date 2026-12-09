@@ -581,6 +581,60 @@ class SpatialWorldModel:
                 distance = math.dist(predicted, (x - self._camera_offset[0], y - self._camera_offset[1]))
                 if distance <= min(80.0, max(12.0, speed * dt + 16.0)):
                     candidates.append((distance, old_id, new_id))
+        # Similar-looking objects can make appearance-and-distance matching
+        # ambiguous. When the prior player identity is already confirmed,
+        # use a fresh directional input response to disambiguate its one-to-many
+        # reassociation without relaxing the appearance or motion gates.
+        player_id = self._player_track_id
+        if player_id in old_ids:
+            semantic_confidence = self._semantic_identity_confidence.get(player_id, 0.0)
+            score = self._identity_scores.get(player_id, 0.0)
+            other_score = max((value for track_id, value in self._identity_scores.items()
+                               if track_id != player_id), default=0.0)
+            motion_confidence = (max(0.0, min(1.0,
+                (.5 + .5 * (score - other_score) / max(abs(score), 1.0)) *
+                min(1.0, self._identity_observations.get(player_id, 0) /
+                    float(self.minimum_identity_observations)))) if score > 0 else 0.0)
+            identity_confidence = semantic_confidence + (1.0 - semantic_confidence) * motion_confidence
+            player_edges = [edge for edge in candidates if edge[1] == player_id]
+            if identity_confidence >= .6 and len(player_edges) > 1:
+                prior = self._previous_positions[player_id]
+                directional = []
+                for distance, old_id, new_id in player_edges:
+                    row = next(item for item in new_rows if str(item.get("track_id")) == new_id)
+                    try:
+                        x, y = map(float, row.get("centroid", row.get("position")))
+                    except (TypeError, ValueError):
+                        continue
+                    displacement = (x - self._camera_offset[0] - prior[0][0],
+                                    y - self._camera_offset[1] - prior[0][1])
+                    magnitude = math.hypot(*displacement)
+                    if magnitude < 1.0:
+                        continue
+                    alignments = []
+                    for event in self._input_history:
+                        dispatched = event.get("input_dispatch_monotonic_s")
+                        if dispatched is None or not timestamp - self.max_input_response_delay_s <= float(dispatched) <= timestamp:
+                            continue
+                        command = _key_vector(_event_action(event))
+                        if command is None:
+                            continue
+                        alignment = (displacement[0] * command[0] +
+                                     displacement[1] * command[1]) / magnitude
+                        delay = max(0.0, timestamp - float(dispatched))
+                        weight = math.exp(-delay / max(.05,
+                            self.max_input_response_delay_s * .35))
+                        alignments.append((alignment, weight))
+                    if alignments:
+                        support = sum(value * weight for value, weight in alignments) / max(
+                            sum(weight for _, weight in alignments), 1e-9)
+                        directional.append((support, distance, old_id, new_id))
+                directional.sort(key=lambda row: (-row[0], row[1], row[3]))
+                if (len(directional) > 1 and directional[0][0] >= .75 and
+                        directional[0][0] - directional[1][0] >= .2):
+                    selected_id = directional[0][3]
+                    candidates = [edge for edge in candidates
+                        if edge[1] != player_id or edge[2] == selected_id]
         old_degree: dict[str, int] = {}
         new_degree: dict[str, int] = {}
         for _, old_id, new_id in candidates:
@@ -952,6 +1006,7 @@ class SpatialWorldModel:
                 {"unknown", "player", "avatar"}):
             self._player_track_id = None
             self._player_last_seen_s = None
+        previous_snapshot = self._latest_snapshot
         identity_confidences: dict[str, float] = {}
         identity_ids = set(self._identity_scores) | set(self._semantic_identity_confidence)
         for track_id in identity_ids:
@@ -965,12 +1020,37 @@ class SpatialWorldModel:
             semantic_confidence = self._semantic_identity_confidence.get(track_id, 0.0)
             identity_confidences[track_id] = min(1.0,
                 semantic_confidence + (1.0 - semantic_confidence) * motion_confidence)
-        winner = max(identity_confidences, key=identity_confidences.get, default=None)
+        # Historical identity scores are useful for reassociation, but they do
+        # not prove that a track still has a current position. Only consider
+        # tracks present in this frame, plus the already identified player's
+        # explicitly bounded occlusion prediction, when publishing a current
+        # identity. This keeps the longer identity-retention window from
+        # masquerading as fresh localization evidence.
+        eligible_identity_ids = {
+            track_id for track_id in identity_confidences
+            if track_id in entity_rows and
+            entity_rows[track_id].freshness_s <= .6 and
+            entity_rows[track_id].semantic_role.casefold() in {"unknown", "player", "avatar"}
+        }
+        if (self._player_track_id and self._player_track_id not in entity_rows and
+                not changed and previous_snapshot is not None and
+                previous_snapshot.episode_id == episode_id and
+                previous_snapshot.scene_id == scene_id and
+                previous_snapshot.player_track_id == self._player_track_id):
+            previous_player = previous_snapshot.entities.get(self._player_track_id)
+            age = (timestamp - previous_player.source_timestamp_s
+                   if previous_player is not None else float("inf"))
+            if (previous_player is not None and age <= .6 and age >= 0 and
+                    previous_player.semantic_role.casefold() in {"unknown", "player", "avatar"}):
+                eligible_identity_ids.add(self._player_track_id)
+        winner = max(eligible_identity_ids,
+            key=identity_confidences.__getitem__, default=None)
         identity_confidence = identity_confidences.get(winner, 0.0) if winner else 0.0
         if identity_confidences:
-            best_confidence = max(identity_confidences.values())
-            tied = {track_id for track_id, confidence in identity_confidences.items()
-                    if best_confidence - confidence <= .05}
+            best_confidence = max((identity_confidences[track_id]
+                for track_id in eligible_identity_ids), default=0.0)
+            tied = {track_id for track_id in eligible_identity_ids
+                    if best_confidence - identity_confidences[track_id] <= .05}
             if len(tied) > 1:
                 if self._player_track_id in tied:
                     winner = self._player_track_id
@@ -999,12 +1079,13 @@ class SpatialWorldModel:
                     self._identity_observations.get(track_id, 0) < self.minimum_identity_observations and
                     self._semantic_identity_confidence.get(track_id, 0.0) < .6 else
                 "semantic_or_motion_evidence_below_threshold")
-        if self._player_track_id and identity_confidences.get(self._player_track_id, 0.0) >= .6:
+        if winner and identity_confidences.get(winner, 0.0) >= .6:
             confirmation_reason = (
                 "validated_semantic_evidence" if
-                self._semantic_identity_confidence.get(self._player_track_id, 0.0) >= .6 else
+                self._semantic_identity_confidence.get(winner, 0.0) >= .6 else
                 "confirmed_input_motion_correlation")
-        elif len({key for key, value in identity_confidences.items() if value >= .6}) > 1:
+        elif len({key for key in eligible_identity_ids
+                  if identity_confidences.get(key, 0.0) >= .6}) > 1:
             confirmation_reason = "conflicting_identity_candidates"
         elif any(sample.get("input_motion_correlation") is not None
                  for sample in candidate_samples):
@@ -1014,8 +1095,8 @@ class SpatialWorldModel:
         else:
             confirmation_reason = "no_validated_semantic_or_motion_evidence"
         identity_diagnostics = {
-            "confirmed_track_id": (self._player_track_id if
-                identity_confidences.get(self._player_track_id, 0.0) >= .6 else None),
+            "confirmed_track_id": (winner if winner and
+                identity_confidences.get(winner, 0.0) >= .6 else None),
             "confirmation_reason": confirmation_reason,
             "semantic_claims": semantic_claim_diagnostics,
             "reassociation": {"accepted": reassociations},
@@ -1033,7 +1114,6 @@ class SpatialWorldModel:
         # short visual miss. The position remains tied to its original frame,
         # is explicitly marked as a bounded prediction, and expires before it
         # can become stale navigation evidence.
-        previous_snapshot = self._latest_snapshot
         player_id = self._player_track_id
         if (player_id and player_id not in entity_rows and not changed and
                 previous_snapshot is not None and
@@ -1065,16 +1145,22 @@ class SpatialWorldModel:
                     previous_player.viewport_position,
                     speed, previous_player.estimated_acceleration_px_s2,
                     previous_player.estimated_inertia_s)
+        reported_player_id = (self._player_track_id
+            if self._player_track_id in entity_rows else None)
+        reported_identity_confidence = (identity_confidence if reported_player_id else 0.0)
+        player_provenance = (
+            "semantic_visual+confirmed_input_motion_correlation"
+            if reported_player_id and
+                self._identity_scores.get(reported_player_id, 0.0) > 0 and
+                self._semantic_identity_confidence.get(reported_player_id, 0.0) > 0 else
+            "validated_semantic_player_identification"
+            if reported_player_id and
+                self._semantic_identity_confidence.get(reported_player_id, 0.0) > 0 else
+            "confirmed_input_motion_correlation" if reported_player_id else
+            "insufficient_input_motion_evidence")
         snapshot = SpatialSnapshot(episode_id, scene_id, observation_id, timestamp,
-            camera.displacement, camera.confidence, entity_rows, self._player_track_id,
-            identity_confidence if self._player_track_id else 0.0,
-            (("semantic_visual+confirmed_input_motion_correlation"
-                if self._identity_scores.get(self._player_track_id, 0.0) > 0 else
-              "validated_semantic_player_identification")
-             if self._player_track_id and
-                self._semantic_identity_confidence.get(self._player_track_id, 0.0) > 0 else
-             "confirmed_input_motion_correlation" if self._player_track_id else
-             "insufficient_input_motion_evidence"),
+            camera.displacement, camera.confidence, entity_rows, reported_player_id,
+            reported_identity_confidence, player_provenance,
             changed, (perf_counter() - started) * 1000.0,
             self.camera_following, self.camera_follow_confidence,
             identity_diagnostics)

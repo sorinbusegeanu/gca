@@ -34,7 +34,8 @@ def follow_path_step(player: tuple[float, float] | None,
                      path: Sequence[tuple[float, float]],
                      config: FollowPathConfig, *,
                      previous_progress_px: float = 0.0,
-                     forward: str = "increasing") -> FollowPathResult:
+                     forward: str = "increasing",
+                     discrete_keys=()) -> FollowPathResult:
     """Steer toward a point ahead on the nearest forward path segment."""
     points = [(float(x), float(y)) for x, y in path[:config.max_waypoints]
               if math.isfinite(float(x)) and math.isfinite(float(y))]
@@ -89,6 +90,8 @@ def follow_path_step(player: tuple[float, float] | None,
     if abs(dy) >= 4:
         directions.append(config.controls.get("down" if dy > 0 else "up"))
     keys = [key for key in directions if key]
+    if len(keys) > 1 and set(keys).issubset(set(discrete_keys or ())):
+        keys = [keys[0 if abs(dx) >= abs(dy) else 1]]
     if not keys:
         return FollowPathResult(None, target, False, "no applicable movement control")
     action = ({"action": "press_keys", "keys": keys, "duration": .2} if len(keys) > 1 else
@@ -97,7 +100,8 @@ def follow_path_step(player: tuple[float, float] | None,
                             progress, lateral)
 
 
-def _movement_toward(player, target, controls, *, away=False, duration=.2):
+def _movement_toward(player, target, controls, *, away=False, duration=.2,
+                     discrete_keys=()):
     if player is None or target is None:
         return None
     dx, dy = target[0]-player[0], target[1]-player[1]
@@ -106,14 +110,21 @@ def _movement_toward(player, target, controls, *, away=False, duration=.2):
     if abs(dx) > 4: keys.append(controls.get("right" if dx > 0 else "left"))
     if abs(dy) > 4: keys.append(controls.get("down" if dy > 0 else "up"))
     keys = [key for key in keys if isinstance(key, str) and key]
+    discrete = set(discrete_keys or ())
+    if len(keys) > 1 and set(keys).issubset(discrete):
+        # A simultaneous keydown is not a valid single step when both controls
+        # are explicitly discrete. Choose the axis with more remaining
+        # displacement and reevaluate against the next observation.
+        keys = [keys[0 if abs(dx) >= abs(dy) else 1]]
     if len(keys) > 1: return {"action": "press_keys", "keys": keys, "duration": duration}
     if keys: return {"action": "press_key", "key": keys[0], "duration": duration}
     return {"action": "wait", "duration": duration}
 
 
-def follow_target(player, target, *, controls, duration=.2):
+def follow_target(player, target, *, controls, duration=.2, discrete_keys=()):
     """Parameterized action for approaching a fresh recognized target."""
-    return _movement_toward(player, target, controls, duration=duration)
+    return _movement_toward(player, target, controls, duration=duration,
+                            discrete_keys=discrete_keys)
 
 
 def avoid_threat(player, threat, *, controls, duration=.2, obstacles=(),
@@ -139,13 +150,15 @@ def avoid_threat(player, threat, *, controls, duration=.2, obstacles=(),
     return _movement_toward(player, threat, controls, away=True, duration=duration)
 
 
-def intercept_target(player, target, velocity, *, controls, lookahead_s=.35, duration=.2):
+def intercept_target(player, target, velocity, *, controls, lookahead_s=.35, duration=.2,
+                     discrete_keys=()):
     """Predict a bounded target position and approach it."""
     if player is None or target is None or velocity is None:
         return None
     horizon = max(0.0, min(1.5, float(lookahead_s)))
     predicted = (target[0]+velocity[0]*horizon, target[1]+velocity[1]*horizon)
-    return _movement_toward(player, predicted, controls, duration=duration)
+    return _movement_toward(player, predicted, controls, duration=duration,
+                            discrete_keys=discrete_keys)
 
 
 def rotational_steering(position, heading, target, *, accelerate, reverse,
@@ -182,13 +195,15 @@ def plan_spatial_action(position, velocity, target, threats, *, controls,
     return result
 
 
-def maintain_position(player, desired, *, controls, tolerance_px=12.0, duration=.2):
+def maintain_position(player, desired, *, controls, tolerance_px=12.0, duration=.2,
+                      discrete_keys=()):
     """Correct drift from a desired point and otherwise hold position."""
     if player is None or desired is None:
         return None
     if math.dist(player, desired) <= max(0.0, float(tolerance_px)):
         return {"action": "wait", "duration": duration}
-    return _movement_toward(player, desired, controls, duration=duration)
+    return _movement_toward(player, desired, controls, duration=duration,
+                            discrete_keys=discrete_keys)
 
 
 def repeat_interaction(action: dict, *, allowed_keys=(), allow_mouse=True):
@@ -336,7 +351,8 @@ def validate_reusable_behavior(value: object, *, allowed_keys=(), allow_mouse=Tr
 def reusable_behavior_step(definition: dict, *, entities: list[dict], player=None,
                            player_velocity=(0.0, 0.0),
                            controls: dict[str, str], allowed_keys=(), allow_mouse=True,
-                           viewport=(1280, 720), state: dict | None = None) -> dict | None:
+                           viewport=(1280, 720), state: dict | None = None,
+                           discrete_keys=()) -> dict | None:
     """Execute one observation-scoped step of a validated reusable behavior."""
     state = state if state is not None else {}
     kind = definition["behavior_type"]
@@ -369,9 +385,11 @@ def reusable_behavior_step(definition: dict, *, entities: list[dict], player=Non
         if kind == "intercept_target":
             return intercept_target(player, target["centroid"], target.get("velocity", (0, 0)),
                 controls=controls, lookahead_s=float(params.get("lookahead_s", .35)),
-                duration=float(params.get("duration_s", .2)))
+                duration=float(params.get("duration_s", .2)),
+                discrete_keys=discrete_keys)
         return follow_target(player, target["centroid"], controls=controls,
-                             duration=float(params.get("duration_s", .2)))
+                             duration=float(params.get("duration_s", .2)),
+                             discrete_keys=discrete_keys)
     if kind == "maintain_position":
         region = definition.get("target_region")
         if player is None or region is None:
@@ -380,7 +398,8 @@ def reusable_behavior_step(definition: dict, *, entities: list[dict], player=Non
                    (region[1] + region[3] / 2) * viewport[1])
         return maintain_position(player, desired, controls=controls,
             tolerance_px=float(params.get("tolerance_px", 12)),
-            duration=float(params.get("duration_s", .2)))
+            duration=float(params.get("duration_s", .2)),
+            discrete_keys=discrete_keys)
     if kind == "repeat_interaction":
         return repeat_interaction(params.get("interaction", {}),
                                   allowed_keys=allowed_keys, allow_mouse=allow_mouse)
@@ -395,7 +414,8 @@ def reusable_behavior_step(definition: dict, *, entities: list[dict], player=Non
             step = follow_path_step(player, points,
                 FollowPathConfig(controls, lookahead_px=float(params.get("lookahead_px", 48))),
                 previous_progress_px=float(state.get("path_progress_px", 0.0)),
-                forward=str(params.get("forward", "increasing")))
+                forward=str(params.get("forward", "increasing")),
+                discrete_keys=discrete_keys)
             if step.progress_px > 0:
                 state["path_progress_px"] = step.progress_px
             state["complete"] = step.complete
@@ -428,7 +448,7 @@ def reusable_behavior_step(definition: dict, *, entities: list[dict], player=Non
         step = follow_path_step(image_player, points,
             FollowPathConfig(controls, lookahead_px=float(params.get("lookahead_px", 48))),
             previous_progress_px=float(state.get("path_progress_px", 0.0)),
-            forward=forward)
+            forward=forward, discrete_keys=discrete_keys)
         state["path_progress_px"] = max(float(state.get("path_progress_px", 0.0)), step.progress_px)
         if step.complete:
             state["complete"] = True

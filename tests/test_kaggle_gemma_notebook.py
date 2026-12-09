@@ -97,7 +97,7 @@ def test_gemma_stays_strategic_and_qwen_08b_is_the_only_tactical_model():
     serving = cells[9]
     smoke = cells[13]
 
-    assert "EXPECTED_GCA_SOURCE_REVISION = '3b92a91479df26700916b6002a52ca20a9406653'" in source_bundle
+    assert "EXPECTED_GCA_SOURCE_REVISION = '0ef993d858b4e0b37843ac0c4559aa1bc38242f7'" in source_bundle
     assert "'model': GCA_MODEL_ALIAS" in cells[9]
     assert "'model': QWEN_MODEL_ALIAS" in tactical
     assert "'endpoint': QWEN_TACTICAL_ENDPOINT" in tactical
@@ -330,3 +330,14 @@ def test_submission_smoke_initializes_only_the_gca_hybrid_agent():
     assert "from harnesses.hybrid import HybridHarness" in code
     assert "isinstance(agent_probe.adapter.harness, HybridHarness)" in code
     assert "gga_starter_specialists" not in code
+
+
+def test_v14_comparison_notebook_changes_only_the_gca_source_revision_gate():
+    path = ROOT / "docs" / "gca-v9-kaggle-submission-gemma4-v14-latest-gca.ipynb"
+    notebook = json.loads(path.read_text(encoding="utf-8"))
+    inputs = notebook["metadata"]["kaggle"]["dataSources"]
+    assert {row["sourceId"] for row in inputs if row["sourceType"] == "modelInstanceVersion"} == {897258}
+    code = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
+    assert "EXPECTED_GCA_SOURCE_REVISION = '0ef993d858b4e0b37843ac0c4559aa1bc38242f7'" in code
+    assert "QWEN_MODEL" not in code and "Qwen3.5" not in code
+    assert "GCA V9 generalist agent initialized with Gemma strategic inference" in code

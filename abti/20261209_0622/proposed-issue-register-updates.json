@@ -1,0 +1,154 @@
+{
+  "benchmark": "20261209_0622",
+  "issues": [
+    {
+      "issue_id": "V887-01",
+      "title": "Objective indicator measurement and reward learning remain inactive",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The objective pipeline registered five indicator definitions but recorded zero measurements, objective rewards, attributed rewards, or learning updates. Ten measurement skips were attributed to lifecycle state; 96 additional skips reported a missing alternative visual anchor. The run’s score was 1 (normalized 0.0), but this single episode does not establish that measurement failure caused the score. Trace evidence includes the objective-pipeline events listed under functional diagnostic G5 and event IDs 222e3ecbd375463ab3a69157ac8fc7e8, b54b688d18f445389e9644dffd331284, 91098c6267bf4877b59c2221826275f8, and dc90cfda067447e88551376a8bcccd96.",
+      "source": "`harnesses/rewards.py::ObjectiveRewardEngine._applicability_reason` (alternative-anchor gate) and `ObjectiveRewardEngine._anchor_matches`; `harnesses/hybrid.py` objective observation path that builds `anchors` from fresh OCR text and visual matches before calling `observe`. Trace event IDs: `222e3ecbd375463ab3a69157ac8fc7e8` (initial eligibility), `b54b688d18f445389e9644dffd331284` (empty discovery at observation 8), `91098c6267bf4877b59c2221826275f8` (eligibility at observation 164), and `dc90cfda067447e88551376a8bcccd96` (four rejected proposals at observation 164). Skip records are trace lines 5266–5270 and 5296–5300. Available screenshots: `episodes/20261209_0622_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg` and `episodes/20261209_0622_r01_01_blarglike_blarglike/screenshots/frame-000000164.jpg`.",
+      "root_cause": "The active-state anchor gate is inconsistent with the measurement contract: `_applicability_reason` documents that confirmed active state is sufficient and required anchors do not gate active measurements, but it still rejects every state when `any_anchors` are absent. The four numeric HUD indicators had `required_anchors: []`, region-based `numeric_ocr` extraction, and `any_anchors` set to their HUD labels. At observation 1108, the hybrid caller supplied no visible anchors, so extraction was blocked before it could inspect the defined regions. The five skips at observation 1100 have a separate lifecycle cause: state was uncertain, so active-only indicators were rejected. The terminal indicator was correctly rejected at observation 1108 because its applicability is termination-only.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For the skipped measurements, which supported indicator and source observation were evaluated, and why was its required visual anchor unavailable or rejected?",
+      "functions": [
+        "F1",
+        "F2",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The objective pipeline registered five indicator definitions but recorded zero measurements, objective rewards, attributed rewards, or learning updates. Ten measurement skips were attributed to lifecycle state; 96 additional skips reported a missing alternative visual anchor. The run’s score was 1 (normalized 0.0), but this single episode does not establish that measurement failure caused the score. Trace evidence includes the objective-pipeline events listed under functional diagnostic G5 and event IDs 222e3ecbd375463ab3a69157ac8fc7e8, b54b688d18f445389e9644dffd331284, 91098c6267bf4877b59c2221826275f8, and dc90cfda067447e88551376a8bcccd96.",
+      "classification_source": "docs/roadmap.md, V10.2.42 revision entry; docs/abti-issues.md, V887-01 and V889-03. Supplied evidence does not identify the extraction function or line responsible for the missing anchors.",
+      "classification_root_cause": "Not established. The trace shows both lifecycle-based skips and missing alternative visual anchors, but does not establish whether indicator applicability, anchor extraction, or measurement logic is the dominant cause.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode `20261209_0622_r01_01_blarglike_blarglike`, five skips at observation `gga-1:blarglike:1100` were for `battery`, `nutrients`, `floor`, `score`, and `mission_success`; all reported lifecycle `uncertain` (`alternative_anchors` were present, but `visible_anchors` were empty). At `gga-1:blarglike:1108`, `battery`, `nutrients`, `floor`, and `score` were skipped with `alternative_visual_anchor_missing` despite lifecycle `active`; `mission_success` was inapplicable during active play. Discovery at `gga-1:blarglike:596` registered five definitions. The cited discovery at `gga-1:blarglike:164` proposed four definitions but rejected all four because their fields did not match the supported contract. Screenshot `frame-000000164.jpg` visibly contains the Battery, Nutrients, Floor, and Score HUD labels, but it is not the retained image for skip observation 1108.",
+      "confidence": "High that the active-state anchor gate caused the four skips at observation 1108; unresolved why the OCR/signature inputs produced no anchors for that exact observation.",
+      "correction": "For confirmed active lifecycle state, allow a supported indicator with a screenshot and applicable objective/scene to proceed to its configured region extractor without requiring `any_anchors`. Keep anchor evidence as a gate when lifecycle is uncertain and preserve lifecycle-state restrictions, including terminal-only indicators. This addresses the confirmed extraction block; it does not establish why no OCR or visual-match anchors were supplied at observation 1108.",
+      "test": "Add a focused regression for an active `numeric_ocr` indicator with a configured region, `any_anchors` set, and empty `visible_anchors`: applicability should pass and extraction should be scheduled. Retain tests that uncertain active-only state requires qualifying anchors and that terminal-only indicators are rejected during active play. Use a deterministic screenshot fixture or replay input; no live gameplay is needed.",
+      "acceptance": "In a deterministic replay using the registered Blarglike HUD indicators, all four active numeric indicators reach extraction when their screenshot and region are available, even if anchor detection returns empty; no active numeric indicator is skipped with `alternative_visual_anchor_missing` solely because its anchor string is absent. Uncertain-state indicators remain gated, and the terminal indicator remains inapplicable during active play. Record valid measurement count and skip reasons; do not claim score improvement without a benchmark.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F2",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "V10.2.42",
+        "blocks_progression": true,
+        "justification": "A confirmed inconsistency in the objective measurement applicability gate blocks extraction of supported active indicators. V8.2 is the authoritative objective-aligned reward milestone; V10.2.42 is the current patch target for a corrective defect. This is a proposed classification only and does not update the persistent register."
+      },
+      "uncertainties": "Previously established: The retained screenshots do not include observations 1100 or 1108, so their exact visual contents cannot be confirmed. The trace establishes empty anchor input at 1108, but does not distinguish whether OCR text was absent, stale, or rejected, or whether visual matching returned no match. No exact pre/post action screenshot pair supports a semantic decision assessment, so none is made. The single episode does not establish that measurement failure caused the score.\n\nValidation gap: Completion validation: completed investigation lacks an exact trace event or observation reference",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V10-PLAYER-IDENTITY",
+      "title": "Player identity and position grounding remain inconsistent",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The spatial diagnostic reports no player position, no relative resource coordinates, and 295 spatial snapshots; its player identity status is unresolved. The separate S-02 check reports 24 motion-confirmed identity observations and 24 confirmed identity observations, but says accuracy requires annotated fixtures. No candidate behavior was generated in 296 CPU decisions. These records conflict on whether identity is grounded well enough for downstream use. The run scored normalized 0.0, which alone does not establish causality.",
+      "source": "Trace: `episodes/20261209_0622_r01_01_blarglike_blarglike/trace.jsonl`, events and observations listed above. Available screenshot references: `episodes/20261209_0622_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg`, `frame-000000012.jpg`, `frame-000000032.jpg`, and `frame-000000040.jpg`; inspected frame 40, which shows small sprites against a mostly black scene and cannot establish player identity. No exact pre/post screenshot pair was supplied for observations 336, 340, 580 or 584. Relevant source functions: `SpatialWorldModel.update_frame` and `capability_evidence` in `harnesses/cpu/spatial.py`; `_merge_confirmed_spatial_player` and `_update_visual_entity_candidates` in `harnesses/hybrid.py`; S-02 counting logic in `tools/abti/checks.py`.",
+      "root_cause": "Motion identity confirmation does not ensure a usable fresh position on every snapshot: only 4 of 24 qualifying observations had one. Identity is attached to provisional CPU tracks and position availability is separately gated on a matching entity with confidence at least 0.6 and freshness at most 0.6 seconds. Even when the candidate path consumed a position, all entities lacked an actionable semantic role, so it emitted no candidates. The 24-observation S-02 count establishes identity confidence/provenance, not consistent position grounding or successful candidate generation.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Do the 24 motion-confirmed identity observations produce a fresh player position consumed by spatial candidate generation, and why does the G2 diagnostic report no position?",
+      "functions": [
+        "F2",
+        "F3",
+        "F6"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The spatial diagnostic reports no player position, no relative resource coordinates, and 295 spatial snapshots; its player identity status is unresolved. The separate S-02 check reports 24 motion-confirmed identity observations and 24 confirmed identity observations, but says accuracy requires annotated fixtures. No candidate behavior was generated in 296 CPU decisions. These records conflict on whether identity is grounded well enough for downstream use. The run scored normalized 0.0, which alone does not establish causality.",
+      "classification_source": "docs/roadmap.md, V10 and V10.2.42 revision entry. Supplied evidence does not identify the spatial grounding function or line responsible for the discrepancy.",
+      "classification_root_cause": "Unresolved discrepancy between motion-based identity confirmation and the spatial diagnostic’s absent player position; visual accuracy and downstream consumption are not established.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In trace `20261209_0622_r01_01_blarglike_blarglike`, 24 of 295 `spatial.world_state` events meet the motion-identity confidence threshold, but only 4 report an available player position. Those four events are `1ede66155a94498bbc7e2d873c92ad9d` (observation `gga-1:blarglike:336`), `d586cd777b6a453e8036a5e2275673b9` (`:340`), `3267dc7be44b41f68391950b9751aef9` (`:580`), and `2fc05cdb163c4d97bc080cc50edff219` (`:584`). Their source frames are `frame:gga-1:blarglike:332` and `frame:gga-1:blarglike:576`; reported position freshness reaches 0.546 seconds. Candidate evaluations `4cde792dc302476b9775d3773f2ff3db` (`:340`) and `281eb727dc16405ebfeec43bb6abb169` (`:584`) received a player position, but both generated zero candidates with `no_actionable_semantic_roles`; their entities were unknown/player, with no actionable target role. Evaluations `87a21a05e3044a33b834149410a949f0` (`:336`) and `8864a58fd38b45c399c214ea29bca63e` (`:580`) had no player position. The diagnostic’s no-position summary therefore describes the predominant state, not every confirmed identity observation.",
+      "confidence": "High for the trace counts, position consumption and empty-candidate reasons. Moderate for the track-fragmentation explanation; the recorded provisional track IDs differ between the two position-bearing intervals, but this alone does not establish the full cause of missing positions.",
+      "correction": "Keep identity confidence and usable-position evidence distinct. Make the S-02 result explicitly report confirmed identity events, fresh-position events, and position-bearing events consumed by candidate generation, joined by observation ID. Preserve the existing confidence/freshness gates. To improve the capability gap, investigate reusable ways to retain or reacquire player identity and position across provisional-track changes, and improve general semantic-role grounding so actionable entities can be identified; do not admit stale or low-confidence positions.",
+      "test": "Regression test proposal: extend `tests/test_spatial_world_model.py` and `tests/test_hybrid.py` with trace-backed cases for a confidence-confirmed identity whose track has no fresh entity, a fresh confirmed position consumed by `_update_visual_entity_candidates`, and a position-bearing observation with no actionable semantic roles. Assert that S-02 does not imply position availability, that position consumption is correlated to the same observation and reports source/freshness, and that zero candidates are attributed to the missing actionable roles. Existing related tests include `test_confirmed_spatial_player_identity_reaches_semantic_candidate_generation` and `test_player_identity_health_requires_fresh_usable_position_for_any_validated_basis`.",
+      "acceptance": "On a retained artifact and synthetic fixtures, the assessment must separately count identity-confirmed, position-available, and candidate-consumed observations; every position-available record must have a finite 2D position, confidence at least 0.6, freshness at most 0.6 seconds, and an explicit source observation. Candidate telemetry must agree with the same-observation position evidence, and zero-candidate cases must expose their actionable-role reason. Visual accuracy remains unvalidated until independently annotated screenshots are assessed.",
+      "updated_classification": {
+        "category": "CAPABILITY_GAP",
+        "severity": "medium",
+        "functions": [
+          "F2",
+          "F3",
+          "F6"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The investigation resolves the evidence discrepancy: identity confidence is intermittent as usable position, and position-bearing observations still yield no candidates because actionable roles are absent. Evidence supports a V10 spatial grounding and downstream-use capability gap, but does not isolate a single defective implementation or validate visual identity accuracy."
+      },
+      "uncertainties": "The provided exact screenshots do not correspond to the position-bearing observations, and the ABTI evidence has no annotated fixtures. The trace cannot establish whether the briefly identified provisional track is visually the player, why semantic roles remain unknown, or whether changing this capability would improve gameplay score. The normalized score is not treated as causal evidence.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V10-VISUAL-ASSESSMENT",
+      "title": "Sampled behavior windows lack returned visual judgments",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The run sampled 13 behavior windows, all with pre-action and post-action screenshots, but returned zero visual judgments. Across 296 CPU decisions, dynamic candidate evaluation consistently reported zero candidates; reusable-behavior candidate observations and CPU-selected behavior observations were also zero. This evidence does not establish a reusable behavior rejected at arbitration or an implemented behavior that failed execution.",
+      "source": "Artifact source references are empty, so no source function or line can be confirmed. Relevant trace: `episodes/20261209_0622_r01_01_blarglike_blarglike/trace.jsonl`, lines 4965–4969 (events `f80e6bbf1af04f41906adb134c77dc2c`, `8b6cddfb8cda484fb2d062ff96c093e1`, `ff86086493a247428c6e1264207986e4`, `096e7811504a40b4a8fcc93a17e5fc9a`). Screenshots inspected: `episodes/20261209_0622_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg`, `frame-000000012.jpg`, and `frame-000000032.jpg`. No source functions are attributable from this artifact index.",
+      "root_cause": "Unresolved. The evidence establishes that paired screenshot references existed for sampled windows but visual judgments were not returned. It does not establish whether an assessor was never invoked, its results were dropped, or the analysis output omitted them. Candidate availability is a separate limitation: the cited dynamic evaluation found no actionable semantic roles, so that window cannot demonstrate selection, arbitration, dispatch, or progress.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "Why were no visual judgments returned for the 13 sampled windows, and can future evidence distinguish candidate availability, CPU selection, arbitration, dispatch, and observed progress?",
+      "functions": [
+        "F2",
+        "F3",
+        "F6",
+        "F8"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The run sampled 13 behavior windows, all with pre-action and post-action screenshots, but returned zero visual judgments. Across 296 CPU decisions, dynamic candidate evaluation consistently reported zero candidates; reusable-behavior candidate observations and CPU-selected behavior observations were also zero. This evidence does not establish a reusable behavior rejected at arbitration or an implemented behavior that failed execution.",
+      "classification_source": "docs/roadmap.md, V10 and V11 descriptions; supplied functional diagnostic G3. No assessment function or line reference was provided.",
+      "classification_root_cause": "Cause of the missing visual judgments is not established. The supplied evidence also shows no reusable-behavior candidates to assess.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The retained artifact reports 13 sampled windows with pre/post screenshots and zero returned visual judgments. For observation `gga-1:blarglike:1040`, trace event `f80e6bbf1af04f41906adb134c77dc2c` pairs the post-action observation with pre-action observation `gga-1:blarglike:1036` and execution `0637677c063f4519a863d02ac75468e6`; event `8b6cddfb8cda484fb2d062ff96c093e1` records a tactical abstention with no candidate and empty visual findings; event `096e7811504a40b4a8fcc93a17e5fc9a` records no added or removed dynamic candidates and `empty_reason=no_actionable_semantic_roles`. The supplied screenshots `frame-000000008.jpg` and `frame-000000012.jpg` show the title screen before the game starts; `frame-000000032.jpg` shows a changed scene, but these are not an exact pre/post pair for the 1040 window. This supports a lack of assessment output and an empty candidate result in the cited case, not a reusable behavior rejected at arbitration or a failed behavior execution.",
+      "confidence": "High that the recorded window had a paired pre/post reference, an abstaining tactical result, no visual findings, and no dynamic candidates. Low on the cause of zero judgments across all 13 windows.",
+      "correction": "Instrument the sampled-window assessment path so each window records whether a valid pre/post pair was available, whether assessment was invoked, and either a returned judgment with its observation IDs or an explicit unavailable/error reason. Emit bounded trace events for candidate generation, CPU selection, arbitration, dispatch, and post-action observation, each linked by candidate ID and execution ID. Keep candidate absence distinct from assessor absence; do not infer success or failure from score or from temporal proximity alone.",
+      "test": "Add a deterministic replay test with (1) a paired window and a candidate that is selected, arbitrated, dispatched, and followed by an observable state change; (2) a paired window with no candidates; and (3) a missing or invalid screenshot pair. Assert that only the first produces a visual judgment, that all three report the correct assessment and candidate-stage status, and that candidate/execution/observation IDs link each stage without conflating decision quality and causal outcome.",
+      "acceptance": "On a retained replay containing 13 eligible paired windows, return exactly 13 judgments or explicit per-window assessment failure reasons, with zero silent omissions. For every window, expose candidate availability, CPU selection, arbitration result, dispatch status, and paired post-action observation as trace-linked fields; test all three fixture paths above with no mismatched or fabricated IDs. This is a proposed criterion, not a result validated in this investigation.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F2",
+          "F3",
+          "F6",
+          "F8"
+        ],
+        "roadmap_milestone": "V10",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The artifact demonstrates missing visual judgments but does not identify the responsible source function or distinguish assessor non-invocation from result loss or omission. Candidate absence is separately evidenced for the cited window. Keep this as an investigation proposal; it does not update the persistent register."
+      },
+      "uncertainties": "The 13 sampled windows are summarized in the supplied evidence, but the artifact provides no assessor source references and the supplied screenshots are not exact pre/post pairs for the sampled observation 1040. No semantic decision assessment is warranted from the available visual evidence. Whether assessment was skipped, failed, or omitted downstream remains unknown.",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

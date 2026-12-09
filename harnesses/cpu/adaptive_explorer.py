@@ -127,6 +127,7 @@ class AdaptiveExplorer:
         self._scene_candidate_count = 0
         self._allowed_keys: set[str] = set()
         self._continuous_keys: set[str] = set()
+        self._discrete_keys: set[str] = set()
         self._allow_mouse = False
         self.survival_assessor = SurvivalAssessor()
         self.last_survival_signal = None
@@ -342,8 +343,11 @@ class AdaptiveExplorer:
                          int(getattr(definition, "height", 720)))
         self.objective_categories = self.parse_objectives(self.public_brief)
         self._allowed_keys = {normalize_key(key) for key in (getattr(controls, "allowed_keys", ()) or ())}
-        self._continuous_keys = {normalize_key(key) for key, kind in
-            (getattr(controls, "input_semantics", {}) or {}).items() if kind == "continuous"}
+        semantics = getattr(controls, "input_semantics", {}) or {}
+        self._continuous_keys = {normalize_key(key) for key, kind in semantics.items()
+            if kind == "continuous" and normalize_key(key)}
+        self._discrete_keys = {normalize_key(key) for key, kind in semantics.items()
+            if kind == "discrete" and normalize_key(key)}
         self._allow_mouse = bool(getattr(controls, "allow_clicks", True))
         self._base_candidates = self.build_action_space(controls, " ".join((definition.game_rules, notes)),
                                                   max_actions=self.config.max_actions,
@@ -828,7 +832,8 @@ class AdaptiveExplorer:
                 action = reusable_behavior_step(behavior_for_step, entities=entities,
                     player=player_position, player_velocity=player_velocity or (0.0, 0.0),
                     controls=controls, allowed_keys=self._allowed_keys,
-                    allow_mouse=self._allow_mouse, viewport=self.viewport, state=state)
+                    allow_mouse=self._allow_mouse, viewport=self.viewport, state=state,
+                    discrete_keys=self._discrete_keys)
                 if action is None:
                     continue
                 action = {**action, "_candidate_key": behavior_key,
@@ -1227,7 +1232,8 @@ class AdaptiveExplorer:
                                objective_relevance: float | None = None,
                                attribution_confidence: float | None = None,
                                trial_ids: tuple[str, ...] = (),
-                               physical_dispatch_ids: tuple[str, ...] = ()) -> bool:
+                               physical_dispatch_ids: tuple[str, ...] = (),
+                               context_keys: tuple[str, ...] = ()) -> bool:
         """Add objective evidence independently of actual UCB action trials."""
         dimensions = (
             self.config.min_measurement_confidence if measurement_confidence is None else measurement_confidence,
@@ -1237,7 +1243,10 @@ class AdaptiveExplorer:
         )
         minimums = (self.config.min_measurement_confidence, self.config.min_indicator_confidence,
                     self.config.min_objective_relevance, self.config.min_attribution_confidence)
-        if (not self.config.objective_reward_enabled or not candidate_id or not context_key or
+        contexts = tuple(dict.fromkeys(str(value) for value in context_keys if str(value)))
+        if not contexts and context_key:
+            contexts = (context_key,)
+        if (not self.config.objective_reward_enabled or not candidate_id or not contexts or
                 not trial_ids or not physical_dispatch_ids or
                 any(not math.isfinite(value) or value < minimum
                     for value, minimum in zip(dimensions, minimums)) or
@@ -1246,20 +1255,26 @@ class AdaptiveExplorer:
             return False
         # The candidate may have disappeared after dispatch; provenance, not the
         # current candidate list, determines whether delayed evidence is eligible.
-        context = context_key
+        context = context_key or contexts[-1]
         previous_mean, previous_count = self._objective_stat(context, candidate_id)
         weight = math.prod(max(0.0, min(1.0, value)) for value in dimensions)
-        for stat_context in self._context_chain(context):
+        per_context_weight = weight / len(contexts)
+        context_updates: dict[str, float] = {}
+        for source_context in contexts:
+            for stat_context in self._context_chain(source_context):
+                context_updates[stat_context] = context_updates.get(stat_context, 0.0) + per_context_weight
+        for stat_context, context_weight in context_updates.items():
             key = (stat_context, candidate_id)
             values = self.objective_reward_stats.setdefault(key, [0.0, 0.0, 0.0])
-            values[0] += weight * max(-1.0, min(1.0, reward))
-            values[1] += weight
-            values[2] += 1.0
+            values[0] += context_weight * max(-1.0, min(1.0, reward))
+            values[1] += context_weight
+            values[2] += context_weight / max(weight, 1e-12)
         self._objective_reward_event_ids.add(event_id)
         if len(self._objective_reward_event_ids) > 4096:
             self._objective_reward_event_ids = set(list(self._objective_reward_event_ids)[-2048:])
         record = {"event_id": event_id, "candidate_id": candidate_id,
             "context_key": context, "reward": reward,
+            "context_keys": list(contexts),
             "weighted_component": self.config.objective_reward_weight * weight * reward,
             "confidence": confidence, "source_observation_id": source_observation_id,
             "measurement_confidence": dimensions[0], "indicator_confidence": dimensions[1],

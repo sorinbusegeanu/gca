@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -104,6 +105,19 @@ def test_verified_active_transition_retires_only_lifecycle_entry_objective():
     assert unchanged["current_id"] == "start"
 
 
+def test_active_transition_retires_objective_with_press_instruction():
+    source = model()
+    source["current_id"] = "start"
+    source["intermediate"][1]["claim"] = claim(
+        "The game is at its start screen; begin by pressing any key.")
+
+    advanced, completed_id = advance_lifecycle_entry_objective(
+        source, previous_state="title", current_state="active")
+
+    assert completed_id == "start"
+    assert advanced["current_id"] == "move"
+
+
 def test_lifecycle_objective_transition_refreshes_guidance_without_redundant_model_request():
     async def run():
         harness = HybridHarness(model_id="codex-player", response_mode="v8.0-coaching")
@@ -180,6 +194,31 @@ def test_objective_initialized_after_gameplay_is_active_advances_entry_objective
     assert harness.strategic_state["tactical_guidance"]["objective_id"] == "move"
     assert harness.strategic_state["tactical_guidance"]["immediate_objective"] == "move right"
     assert harness.strategic_state["tactical_guidance"]["preferred_actions"] == []
+
+
+def test_entity_discovery_commit_registers_its_valid_progress_indicators():
+    from harnesses.rewards import ProgressIndicator
+
+    harness = HybridHarness(model_id="codex-player", response_mode="v8.1b-coaching",
+        objective_reward_mode="observe")
+    harness._episode_id = "ep"
+    now = time.monotonic()
+    indicator = ProgressIndicator.from_mapping({
+        "indicator_id": "battery", "objective_id": "primary", "label": "Battery",
+        "category": "resource", "value_type": "numeric", "region": [0.8, 0.02, 0.1, 0.04],
+        "extraction_method": "numeric_ocr", "reward_direction": "decrease",
+        "importance": .8, "confidence": .9, "applicability": "visible HUD",
+        "evidence": "A numeric battery value is visible in the screenshot.",
+    }, observation_id="ep:1", screenshot_path="retained-frame.png")
+    request = StrategicRequest("entity-request", "ep", "ep:1", now, now + 30,
+        "discover visible entities and HUD indicators", request_type="entity_discovery")
+    proposal = StrategicProposal(request, ActionContract().normalize([]), now,
+        staged_strategic_update={"visual_entity_descriptions": [],
+            "progress_indicators": [asdict(indicator)]})
+
+    harness._commit_strategic_update(proposal)
+
+    assert "battery" in harness.objective_reward_engine.indicators
 
 
 def test_primary_persistence_and_evidence_based_refinement():

@@ -113,6 +113,31 @@ def test_confirmed_player_position_survives_brief_visual_occlusion_with_provenan
         for row in explorer.candidates)
 
 
+def test_stale_identity_does_not_report_an_absent_players_position_as_current():
+    from harnesses.cpu.spatial import capability_evidence
+    model = SpatialWorldModel()
+    scene = shifted_scene(0)
+    confirmed = model.update_frame(scene, observation_id="player-seen", episode_id="ep",
+        scene_id="scene", timestamp_s=10.0, entities=[{
+            "track_id": "old-player", "semantic_role": "player",
+            "centroid": (40.0, 24.0), "confidence": .95,
+            "source_observation_id": "player-seen", "captured_at_monotonic_s": 10.0}])
+    assert confirmed.player_identity_confidence >= .6
+
+    # The historical identity score remains in the three-second identity
+    # reassociation window, but its last position is outside the 600 ms
+    # localization/prediction window.
+    stale = model.update_frame(scene, observation_id="player-stale", episode_id="ep",
+        scene_id="scene", timestamp_s=11.0, entities=[])
+
+    evidence = capability_evidence(stale)
+    assert stale.player_track_id is None
+    assert stale.player_identity_confidence == 0
+    assert stale.identity_diagnostics["confirmed_track_id"] is None
+    assert stale.player_identity_provenance == "insufficient_input_motion_evidence"
+    assert not evidence["player_position_available"]
+
+
 def test_input_motion_correlation_never_promotes_a_known_non_player_track():
     model = SpatialWorldModel(minimum_identity_observations=1)
     screen = Image.new("RGB", (96, 64), "black")
@@ -349,6 +374,43 @@ def test_semantic_identity_evidence_survives_unambiguous_track_id_reassociation(
     assert snapshot.entities["cpu:new"].velocity[0] > 0
     assert snapshot.identity_diagnostics["reassociation"]["accepted"] == [
         {"from_track_id": "cpu:old", "to_track_id": "cpu:new"}]
+
+
+def test_confirmed_motion_identity_reassociates_ambiguous_tracks_using_input_response():
+    model = SpatialWorldModel(minimum_identity_observations=3)
+    screen = Image.new("RGB", (96, 64), "black")
+    dispatches = []
+    for index, x in enumerate((20, 26, 32, 38)):
+        timestamp = 1.0 + index * .2
+        if index:
+            dispatches = [{"event_id": f"right-{index}",
+                "input_dispatch_monotonic_s": timestamp - .15,
+                "action": {"keys": ["ArrowRight"]}}]
+        snapshot = model.update_frame(screen, observation_id=f"o{index}", episode_id="ep",
+            scene_id="scene", timestamp_s=timestamp,
+            entities=[{"track_id": "player-old", "semantic_role": "unknown",
+                "centroid": (x, 24), "confidence": .9,
+                "appearance_signature": "consistent-avatar"}], input_events=dispatches)
+    assert snapshot.player_track_id == "player-old"
+    assert snapshot.player_identity_confidence >= .6
+
+    reassociated = model.update_frame(screen, observation_id="o4", episode_id="ep",
+        scene_id="scene", timestamp_s=1.8, entities=[
+            {"track_id": "player-new", "semantic_role": "unknown",
+                "centroid": (44, 24), "confidence": .9,
+                "appearance_signature": "consistent-avatar"},
+            {"track_id": "lookalike", "semantic_role": "unknown",
+                "centroid": (40, 30), "confidence": .9,
+                "appearance_signature": "consistent-avatar"},
+        ], input_events=[{"event_id": "right-reacquire",
+            "input_dispatch_monotonic_s": 1.65,
+            "action": {"keys": ["ArrowRight"]}}])
+
+    assert reassociated.player_track_id == "player-new"
+    assert reassociated.player_identity_confidence >= .6
+    assert reassociated.entities["player-new"].previous_position == (38.0, 24.0)
+    assert reassociated.identity_diagnostics["reassociation"]["accepted"] == [
+        {"from_track_id": "player-old", "to_track_id": "player-new"}]
 
 
 def test_identity_diagnostics_explain_motion_candidate_without_false_confirmation():

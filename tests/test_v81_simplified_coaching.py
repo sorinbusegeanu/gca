@@ -40,6 +40,25 @@ def test_v81b_and_v81c_minimal_prompts_and_schemas_are_identical():
     assert b_schema == c_schema
     assert b_schema["required"] == [
         "situation", "goal", "preferred_actions", "ineffective_actions", "macro"]
+    assert b_schema["properties"]["situation"]["maxLength"] >= 204
+
+
+def test_v81b_accepts_situation_within_word_limit_through_shared_validator():
+    from harnesses.hybrid import validate_v71_response
+    from harnesses.macros import MacroRuntimeConstraints
+
+    situation = "The player is moving through a crowded area while collecting visible items. " * 3
+    assert len(situation) == 228
+    assert len(situation.split()) == 36
+    adapted = adapt_v81_minimal_response({
+        "situation": situation,
+        "goal": "Collect visible items while avoiding hazards",
+        "preferred_actions": [], "ineffective_actions": [], "macro": [],
+    }, "minimal_coaching", set())
+    validated = validate_v71_response(adapted, candidate_ids=set(),
+        macro_constraints=MacroRuntimeConstraints(), contract_name="minimal_coaching",
+        situation_max_chars=500)
+    assert validated["situation"] == situation
 
 
 def test_v81d_prompt_and_contract_are_ultra_minimal_and_schema_is_not_in_prompt():
@@ -1014,7 +1033,7 @@ def test_v10240_is_default_complete_profile_and_abti_matches():
     from gca.gga_benchmark import (DEFAULT_CURRENT_VERSION,
         _VERSION_EXECUTION_PROFILES, _resolve_version_execution_profile)
     from tools.abti.cli import _parser as abti_parser
-    assert DEFAULT_CURRENT_VERSION == "V10.2.40"
+    assert DEFAULT_CURRENT_VERSION == "V10.2.48"
     assert abti_parser().parse_args(["benchmark"]).version == DEFAULT_CURRENT_VERSION
     assert abti_parser().parse_args(["benchmark"]).runs == 1
     args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.8"])
@@ -1027,7 +1046,7 @@ def test_v10240_is_default_complete_profile_and_abti_matches():
     assert args.hybrid_response_mode == "v8.1b-coaching"
     assert args.objective_reward_mode == "coach"
     assert all(getattr(args, name) for name in profile["capabilities"])
-    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.40",
+    ablated = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V10.2.48",
         "--no-continuous-capture", "--objective-reward-mode", "learn"])
     assert _resolve_version_execution_profile(ablated, selected_ids=OFFICIAL_GAME_ORDER,
         duration_s=300, run_count=1, base_seed=67) == "V8.1"

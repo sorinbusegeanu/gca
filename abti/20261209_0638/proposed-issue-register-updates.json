@@ -1,0 +1,214 @@
+{
+  "benchmark": "20261209_0638",
+  "issues": [
+    {
+      "issue_id": "V10243-01",
+      "title": "CPU-selected reusable behaviors can be displaced during final arbitration",
+      "category": "DEFECT",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The retained ABTI finding reports two cases where a CPU-selected reusable behavior was not retained by final arbitration. The candidate pipeline recorded 33 CPU selections, 31 final arbitrations, 23 physical dispatches, and no progress/completion outcomes. Trace references include 8e688d78129e4b198873a148e69bac90 and 8ba6c720d092410bcf7508b27f1d3a01 (finding references; event details are not included in the supplied material).",
+      "source": "Read-only trace: `episodes/20261209_0638_r01_01_blarglike_blarglike/trace.jsonl`, sequences 2400–2411, 2431–2444. Relevant source: `harnesses.hybrid._tactical_selection_event` (around line 146) defines final tactical selection by final owner/candidate; arbitration and `tactical.recommendation_selection` emission occur in the hybrid decision path around lines 5928–5964. CPU selection and behavior lifecycle events are emitted in `harnesses/hybrid.py` around lines 4693–4720. No arbitration event replacing either cited candidate was found.",
+      "root_cause": "The supplied references do not show a final-arbitration replacement or an owner/eligibility condition that caused one. They show candidate retention and CPU dispatch at observation 536, followed by same-candidate selection while that execution remained active at observation 540. The finding appears to confuse an ongoing action / skipped decision with candidate displacement. The terminal banner visible in both screenshots raises a separate eligibility question, but does not establish arbitration replacement.",
+      "roadmap_milestone": "V10",
+      "target_version": "V10.2.43",
+      "investigation_priority": "high",
+      "investigation_question": "For the referenced decisions, which arbitration event replaced the selected candidate, and what owner or eligibility condition caused the replacement?",
+      "functions": [
+        "F6",
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The retained ABTI finding reports two cases where a CPU-selected reusable behavior was not retained by final arbitration. The candidate pipeline recorded 33 CPU selections, 31 final arbitrations, 23 physical dispatches, and no progress/completion outcomes. Trace references include 8e688d78129e4b198873a148e69bac90 and 8ba6c720d092410bcf7508b27f1d3a01 (finding references; event details are not included in the supplied material).",
+      "classification_source": "harnesses/hybrid.py (arbitration function not identifiable from supplied evidence); trace events 8e688d78129e4b198873a148e69bac90, 8ba6c720d092410bcf7508b27f1d3a01",
+      "classification_root_cause": "The enabled arbitration path can replace a CPU-selected reusable behavior with another owner or candidate. The supplied evidence does not identify the specific arbitration branch.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode `20261209_0638_r01_01_blarglike_blarglike`, event `8e688d78129e4b198873a148e69bac90` records CPU selection of `follow_target:orange_battery:2` at observation `gga-1:blarglike:536`, trial `931dba3b008e45d5b048fabf5a8584bc`. The same candidate appears in `agent.decision` event `f450c4aa91554a608475d106e44212e7`, then `action.execution` event `20dfc764c826462e94cb023cd898e0f1` starts with owner `cpu:0ac87f14e79b4600a0a08dbc176f1373`; completion is recorded in event `88143c2009534c7f8b0ce80de2e4228d`. At observation `gga-1:blarglike:540`, event `8ba6c720d092410b909b502cea54993a` selects the same candidate and trial; `agent.decision` event `18f7edfdc76840e6ae00d94677b02950` retains that candidate. Its `skip` action reflects the still-running execution, not a replacement. Screenshots `episodes/20261209_0638_r01_01_blarglike_blarglike/screenshots/frame-000000536.jpg` and `.../frame-000000540.jpg` both show the mission-success terminal banner.",
+      "confidence": "High that the two cited references do not demonstrate displacement; no conclusion about the other reported case(s) without their event references.",
+      "correction": "Correct the finding evidence matcher so it reports displacement only when the same observation and trial have a CPU-selected candidate and a distinct final candidate or non-CPU final owner, with the arbitration outcome recorded. Do not count a same-candidate `skip` decision while an execution is active as displacement. Separately investigate terminal-state action eligibility only if that issue is requested.",
+      "test": "Add a trace-fixture regression test using the cited event pattern: selected candidate equals final decision candidate, CPU dispatch starts, and a later same-trial observation emits `skip`; expected result is no displacement finding. Add a positive fixture where the same-observation final candidate differs and the final owner/reason is present; expected result is displacement with that owner/reason. Use retained trace lines only; no gameplay run required for the matcher test.",
+      "acceptance": "The two supplied references are not classified as displaced. A displacement finding must include matching observation/trial IDs, distinct selected and final candidate identities or a non-CPU final owner, and the recorded arbitration owner or eligibility reason. Missing arbitration evidence must produce an inconclusive finding rather than inferred displacement.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "low",
+        "functions": [
+          "F6",
+          "F7",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The cited events contradict the reported displacement, so a corrective DEFECT classification and V10 patch target are unsupported. The remaining reported instances lack event references needed to resolve the issue across all cases."
+      },
+      "uncertainties": "Previously established: The evidence index reports additional cases but does not provide their exact event IDs or observation/trial correlations. This investigation resolves only the two supplied references. No visual appropriateness or action-quality judgment is made; the screenshots establish terminal state, not arbitration causality.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V887-01",
+      "title": "Objective changes remain unattributed to action executions",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "The run recorded 15 objective rewards, 103 valid indicator measurements, zero attributed rewards, and zero objective-learning updates. Check V82-05 found no attribution records; the pipeline reports a reward stop reason of reward_has_no_action_execution_or_trial_link. The run also reports 15 reward events and one temporal-consistency failure at event 7631c78c04774a21880747226ffd231e.",
+      "source": "Trace: `episodes/20261209_0638_r01_01_blarglike_blarglike/trace.jsonl`, including objective event `7631c78c04774a21880747226ffd231e` at line 5889, sample battery event `b6e225ee613841d38319e82317ea452a` at line 5590, trial evidence `b836a08dc7164504b8ee18cd1bb8060e` at line 5114, and dispatch evidence `3f632609f5064505a94eb6c47f489b5c` at line 5576. Source functions: `ObjectiveRewardEngine.record_executions` and `ObjectiveRewardEngine.observe` in `harnesses/rewards.py`; observation integration and attribution/learning gating in `Hybrid`’s objective-reward processing in `harnesses/hybrid.py`. Screenshot paths supplied by the evidence index: `episodes/20261209_0638_r01_01_blarglike_blarglike/screenshots/frame-000000008.jpg` and `frame-000000164.jpg`; neither is the exact frame for the cited reward transitions, so no semantic visual judgment is made.",
+      "root_cause": "Unresolved. The reward records stop at the attribution stage: their candidate, trial, and dispatch links are absent even though the trace contains candidate/trial and confirmed-dispatch evidence elsewhere. `ObjectiveRewardEngine.observe` only attributes executions within its temporal window after scene, timing, and declared-action checks; the available evidence does not prove which check rejected the candidate executions for each of the 15 changes. The mission-success first-appearance event has no measured previous observation, adding uncertainty to its temporal correlation.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "For each of the 15 objective changes, is a uniquely supported candidate, trial, and confirmed physical execution available, and where does its correlation chain stop?",
+      "functions": [
+        "F1",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The run recorded 15 objective rewards, 103 valid indicator measurements, zero attributed rewards, and zero objective-learning updates. Check V82-05 found no attribution records; the pipeline reports a reward stop reason of reward_has_no_action_execution_or_trial_link. The run also reports 15 reward events and one temporal-consistency failure at event 7631c78c04774a21880747226ffd231e.",
+      "classification_source": "Trace evidence: event 7631c78c04774a21880747226ffd231e; repository source/function mapping is not present in the supplied evidence.",
+      "classification_root_cause": "Unresolved. The evidence establishes missing action/trial links for the rewards but does not establish whether the cause is missing source evidence, lost correlation, or an attribution-path defect.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "All 15 `reward.objective_event` records have empty `candidate_id`, `attributed_trial_ids`, `attributed_execution_ids`, and `attributed_dispatch_ids`; confidence is 0 and `applied_to_learning` is false. The mission-success event `7631c78c04774a21880747226ffd231e` (observation `gga-1:blarglike:1120`, line 5889) is explicitly marked beneficial, but has no prior observation link or execution links. At least some neighboring observations do have candidate/trial and physical-execution evidence: for example, trial `cfac2f65d269467d8765f29277d475a4` at observation `...:1024`, and physical dispatch `62b5cf8af1cd4cc1a820bcfdacd64991:0:1` at `...:1080`. This establishes that execution evidence exists in the episode, but does not establish a unique valid match for each reward. The supplied event subset does not show the per-reward temporal eligibility decisions, and the exact source of the reported temporal-consistency failure is not established.",
+      "confidence": "High that the 15 emitted reward records are unlinked; low on why the attribution chain stopped for each one.",
+      "correction": "Instrument the attribution boundary to retain a bounded per-reward eligibility result: candidate dispatch IDs considered, temporal window and clock basis, scene/action-kind/timestamp rejection reasons, selected trial/candidate, and whether source timing is uncertain. Then correct the specific failed link once the rejected stage is identified. Preserve rewards as unattributed unless one uniquely supported candidate, trial, and confirmed physical dispatch passes those checks.",
+      "test": "Add a deterministic regression fixture from the retained trace records that exercises reward-to-execution correlation for a uniquely eligible dispatch, and companion cases for ambiguous multiple trials, scene mismatch, unmatched expected action, and uncertain timing. Assert exact candidate/trial/dispatch IDs for the eligible case and assert no attribution or learning update for each unsupported case. Include the mission-success first-appearance condition with no compatible observed baseline.",
+      "acceptance": "For each objective change in a retained replay, emit a trace-backed attribution outcome identifying the correlation stage and reason. Attribute a reward only when exactly one supported candidate/trial and confirmed physical dispatch pass scene, timing, action-semantics, and confidence gates; otherwise preserve it as unattributed. Regression fixture must show correct links for uniquely supported evidence, zero links for ambiguous/uncertain evidence, and no duplicate or unsupported learning updates. Validate against all 15 retained events; gameplay-score impact remains unvalidated without a benchmark run.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "V8.2",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The trace confirms a high-priority attribution gap but does not localize a confirmed implementation defect or justify assigning a corrective patch version. V8.2 is the supplied authoritative association; retain investigation status until per-event rejection evidence resolves the correlation failure."
+      },
+      "uncertainties": "The compact evidence does not provide every objective event ID or its full considered-execution window, nor the temporal-consistency failure’s detailed diagnostics. Exact per-event unique-match availability therefore remains unresolved. Semantic appropriateness and causal outcome are not assessed from score movement or nonmatching screenshots.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V10243-02",
+      "title": "Objective reward temporal consistency check failed",
+      "category": "DEFECT",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Check V82-03 reports 1 invalid event among 15 reward events; the cited event is 7631c78c04774a21880747226ffd231e at observation time 56.2 seconds. The check covers reward change IDs and source-observation order.",
+      "source": "Trace event 7631c78c04774a21880747226ffd231e; source file and function are not identified in the supplied evidence.",
+      "root_cause": "The recorded reward event violates the temporal-consistency check. The supplied evidence does not identify which field or ordering relation is invalid.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "V10.2.43",
+      "investigation_priority": "medium",
+      "investigation_question": "Which reward source-observation or change-ID relationship is inconsistent in event 7631c78c04774a21880747226ffd231e, and does it invalidate only that reward or later attribution?",
+      "functions": [
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "low_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Check V82-03 reports 1 invalid event among 15 reward events; the cited event is 7631c78c04774a21880747226ffd231e at observation time 56.2 seconds. The check covers reward change IDs and source-observation order.",
+      "classification_source": "Trace event 7631c78c04774a21880747226ffd231e; source file and function are not identified in the supplied evidence.",
+      "classification_root_cause": "The recorded reward event violates the temporal-consistency check. The supplied evidence does not identify which field or ordering relation is invalid.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V889-05",
+      "title": "Tactical recommendations have little demonstrated decision influence or outcome evidence",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "Check T-05 reports 264 recommendations, CPU agreement of 1, two selected recommendations, one changed CPU decision, three dispatches, and zero attributed outcomes. Check T-04 reports 293 successful requests and a 0.569-second p95 capture-to-arbitration time. No paired tactical decision windows were supplied for visual review.",
+      "source": "Trace `episodes/20261209_0638_r01_01_blarglike_blarglike/trace.jsonl`: dispatches at sequences 1547, 4626 and 4653; changed selection at sequence 4617; correlated physical dispatch and completed execution feedback at the following sequences. Source functions: `harnesses/hybrid.py:6774` `record_tactical_dispatch`, `harnesses/hybrid.py:6824` `_record_tactical_reward`, `harnesses/rewards.py:1347` reward execution attribution, and module helper `_tactical_selection_event` at `harnesses/hybrid.py:146`.",
+      "root_cause": "Confirmed: recommendations reached physical execution, including the changed decision, but no outcome was attributed to those executions in the retained trace. In `harnesses/hybrid.py`, `_record_tactical_reward` only matches reward events against `attributed_execution_ids`; the observed objective events carry none, so no tactical outcome record is emitted. Why reward attribution omitted these execution IDs is unresolved. This establishes an outcome-evidence gap, not a recommendation-quality or causal-effect finding.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "For the changed CPU decision and three dispatches, which recommendations reached physical execution, and what retained observation or outcome evidence followed each?",
+      "functions": [
+        "F5",
+        "F7",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.8.9"
+      ],
+      "expected_normalized_score_impact": "medium_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Check T-05 reports 264 recommendations, CPU agreement of 1, two selected recommendations, one changed CPU decision, three dispatches, and zero attributed outcomes. Check T-04 reports 293 successful requests and a 0.569-second p95 capture-to-arbitration time. No paired tactical decision windows were supplied for visual review.",
+      "classification_source": "ABTI checks T-04 and T-05; exact tactical decision event IDs and source function references are not included in the supplied evidence.",
+      "classification_root_cause": "Unresolved. Recommendation latency and low measured influence are observed, but the supplied evidence does not establish whether the cause is recommendation quality, arbitration, or missing outcome attribution.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In episode `20261209_0638_r01_01_blarglike_blarglike`, tactical dispatch events were: `1dabb2a9b6bc4026a4e7a63e930d7c1d` (request `86f0e8e562194dccbf1e125eb46f46d2`, execution `481b277417ad4abfb45a30ff3f21f5e5`, trial `0eb4c9bc47f94f3daab949d04f345fcb`, unchanged CPU decision); `7f3bc65eca524a33a4c95507cb4d5e1b` (request `6a13392c65e04fc8b82e9cac26ccd2be`, execution `7a64cca9df4144078adb37269beb811e`, trial `8f8c85e5f78e4502a801ecb19d6f05d8`, changed CPU decision); and `f916d4b1c0c840efab2da3733aa3b225` (same request and trial, execution `2e78bf6da60e4c0eba1678530d13d953`, changed decision). Each dispatch is followed immediately by `input.dispatched` and `action.execution_feedback`; the latter reports completed execution with actual input. The changed selection is event `d5c648c938e94f418f4ba67225172008`, observation `gga-1:blarglike:944`: it selected the tactical candidate, changed the preferred CPU candidate, and retained `final_owner=cpu`. The corresponding dispatches used `ArrowDown`. There are no `tactical.outcome` events. Subsequent `reward.objective_event` records show empty `attributed_execution_ids` (for example, event `218f3cc5d4ac49208d90fb09e90a0f57`, observation `gga-1:blarglike:1024`). Relevant screenshot paths are `episodes/20261209_0638_r01_01_blarglike_blarglike/screenshots/frame-000000944.jpg` and `frame-000000948.jpg`; semantic appropriateness was not assessed.",
+      "confidence": "High for dispatch and missing attribution evidence; low for why attribution failed.",
+      "correction": "Trace the missing attribution upstream: for a reward observation following a tactical dispatch, retain candidate execution/trial provenance when the reward detector confirms a change; emit an explicit unmatched/ambiguous reason when provenance cannot be established. Keep reward-to-execution attribution conservative; do not infer it from temporal proximity alone.",
+      "test": "Add a focused regression test covering a changed tactical selection, its physical dispatch, and a subsequent reward event. Assert that a reward with an explicit matching execution ID emits exactly one `tactical.outcome`; a reward with no attributable execution emits no outcome and retains an explicit unmatched/ambiguous attribution reason. Include duplicate-event coverage to ensure one outcome per reward event.",
+      "acceptance": "In a retained trace, each tactical recommendation dispatch is linkable to its execution and physical input. Each subsequent confirmed reward either emits exactly one outcome linked by execution ID, or records why attribution is unresolved. For the three dispatches in this artifact, preserve the two changed-decision dispatches separately; do not count the unchanged dispatch as changed-decision influence. Do not claim causal benefit from linkage alone.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F7",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "Dispatch and decision-change evidence is present, but the root cause of missing reward execution attribution is not established. The trace supports an outcome-evidence gap, not a specific corrective defect or roadmap milestone."
+      },
+      "uncertainties": "No exact pre/post screenshot review was used to judge the tactical choice. The trace does not establish whether an objective change followed each dispatched action because reward events lacked execution attribution; timing alone cannot establish that connection. No persistent register was changed.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V10243-03",
+      "title": "Blarglike score remains at zero in the current and compatible reference runs",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "The current V10.2.43 episode scored raw 1 and normalized 0.0. The compatible V10.2.42 reference also scored normalized 0.0; the historical, incompatible V10.2 reference scored 0.1120976693. The current objective was to gather nutrients and batteries and descend before battery depletion. This single episode does not establish a cause for the score result.",
+      "source": "Benchmark evidence for run 20261209_0638 and reference V10.2.42; decision traces include events 19869de634534261be507ae67ee7fafd, c7e534cd251a4c2c88965d5af87c796c, 693163a2e1874f58a2671dd2282780b1, and dfef775c306c4c619b7c6b570450a634.",
+      "root_cause": "Unresolved. The run provides evidence of zero normalized score and several decisions in terminal or active states, but not enough matched episodes to attribute the score to a particular component.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Across matched episodes, which confirmed dispatched decisions prevent gathering resources or reaching the stairs, and does that behavior explain the zero normalized score?",
+      "functions": [
+        "F5",
+        "F6",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The current V10.2.43 episode scored raw 1 and normalized 0.0. The compatible V10.2.42 reference also scored normalized 0.0; the historical, incompatible V10.2 reference scored 0.1120976693. The current objective was to gather nutrients and batteries and descend before battery depletion. This single episode does not establish a cause for the score result.",
+      "classification_source": "Benchmark evidence for run 20261209_0638 and reference V10.2.42; decision traces include events 19869de634534261be507ae67ee7fafd, c7e534cd251a4c2c88965d5af87c796c, 693163a2e1874f58a2671dd2282780b1, and dfef775c306c4c619b7c6b570450a634.",
+      "classification_root_cause": "Unresolved. The run provides evidence of zero normalized score and several decisions in terminal or active states, but not enough matched episodes to attribute the score to a particular component.",
+      "registered_issue_evidence": "",
+      "investigation_status": "timed_out"
+    }
+  ]
+}

@@ -78,7 +78,7 @@ from .gga import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CURRENT_VERSION = "V10.2.40"
+DEFAULT_CURRENT_VERSION = "V10.2.48"
 _TRACE_WRITERS: dict[Path, TraceWriter] = {}
 
 
@@ -821,6 +821,38 @@ _VERSION_EXECUTION_PROFILES["V10.2.39"] = {
 _VERSION_EXECUTION_PROFILES["V10.2.40"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.39"],
     "profile_description": "V10.2.40 includes screenshot-grounded progress indicators in fast objective initialization and reserves per-frame visual detector service for the player template",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.41"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.40"],
+    "profile_description": "V10.2.41 preserves validated progress indicators returned by entity discovery and retains lifecycle recovery macro ownership through execution and terminal verification",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.42"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.41"],
+    "profile_description": "V10.2.42 prioritizes bounded fresh player-template work, preserves fresh coaching goals across objective-model adaptation, advances lifecycle objectives phrased as input instructions, and requires causal action semantics for compact objective indicators",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.43"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.42"],
+    "profile_description": "V10.2.43 allows OCR-independent regional objective measurement after confirmed active-state evidence, matches generic movement indicator semantics to directional dispatches, and preserves player identity across motion-verified track reassociation",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.44"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.43"],
+    "profile_description": "V10.2.44 additionally recognizes the discovered arrow_key_step action semantic for causal attribution to confirmed directional input dispatches",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.45"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.44"],
+    "profile_description": "V10.2.45 reports a player as currently localized only when identity evidence refers to a present fresh track or an explicit bounded occlusion prediction",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.46"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.45"],
+    "profile_description": "V10.2.46 additionally attributes repeated confirmed same-candidate same-action trials across refined context keys to the latest applicable learning context, retaining ambiguity safeguards",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.47"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.46"],
+    "profile_description": "V10.2.47 retains the V10.2.45 fresh-track localization and V10.2.46 objective reward attribution corrections, steers follow-target with one cardinal input for discrete controls, and aligns the minimal coaching situation parser limit with its 50-word response contract",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.48"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.47"],
+    "profile_description": "V10.2.48 also applies one-cardinal-input steering to intercept-target, follow-path, and maintain-position behaviors when their documented controls are discrete",
 }
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],

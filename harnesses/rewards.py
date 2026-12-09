@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 import re
 import shutil
@@ -214,6 +215,10 @@ class ProgressIndicator:
             values = parameters.get(key, [])
             if not isinstance(values, list) or any(not isinstance(value, str) or not value for value in values):
                 raise ValueError(f"{key} must be a list of nonempty strings")
+        if (attribution_mode in {"action_dependent", "delayed_action"} and
+                not (parameters.get("expected_action_ids") or parameters.get("expected_action_kinds"))):
+            raise ValueError(
+                f"{attribution_mode} attribution requires expected_action_ids or expected_action_kinds")
         if method == "numeric_ocr" and parameters.get("numeric_format", "auto") not in {
                 "auto", "integer", "decimal", "percentage", "ratio"}:
             raise ValueError("numeric_ocr numeric_format must be auto, integer, decimal, percentage, or ratio")
@@ -431,6 +436,7 @@ class RewardEvent:
     attributed_components: tuple[str, ...] = ()
     pre_action_observation_ids: tuple[str, ...] = ()
     intended_effects: tuple[str, ...] = ()
+    attributed_context_keys: tuple[str, ...] = ()
 
 
 def _influencing_components(execution: dict[str, Any]) -> set[str]:
@@ -1309,20 +1315,18 @@ class ObjectiveRewardEngine:
             winner_rows = next(iter(trials.values())) if len(trials) == 1 else []
             if len(trials) > 1:
                 # Repeated physical actions can be separate short CPU trials
-                # while still implementing one stable behavior candidate. They
-                # are attributable as a sequence only when candidate, context,
-                # target and scene are unambiguous across the entire window.
+                # for one stable candidate while harmless state changes refine
+                # its context key. Group only when the candidate, action
+                # signature, target and already-filtered scene are unambiguous.
                 candidate_ids_in_window = {str(row.get("candidate_id"))
                     for row in eligible if row.get("candidate_id")}
-                context_keys_in_window = {str(row.get("context_key"))
-                    for row in eligible if row.get("context_key")}
+                action_signatures = {json.dumps(row.get("action"), sort_keys=True,
+                    separators=(",", ":"), default=str) for row in eligible}
                 target_ids_in_window = {str(row.get("target_id"))
                     for row in eligible if row.get("target_id")}
-                all_rows_identified = all(row.get("candidate_id") and row.get("context_key")
-                    for row in eligible)
+                all_rows_identified = all(row.get("candidate_id") for row in eligible)
                 if (eligible and all_rows_identified and len(candidate_ids_in_window) == 1
-                        and len(context_keys_in_window) == 1
-                        and len(target_ids_in_window) <= 1):
+                        and len(action_signatures) == 1 and len(target_ids_in_window) <= 1):
                     winner_rows = eligible
                     grouped_behavior_sequence = True
             winner = winner_rows[0] if winner_rows else None
@@ -1347,7 +1351,11 @@ class ObjectiveRewardEngine:
             candidate_ids = {str(row.get("candidate_id")) for row in winner_rows if row.get("candidate_id")}
             candidate_id = next(iter(candidate_ids)) if len(candidate_ids) == 1 else None
             context_keys = {str(row.get("context_key")) for row in winner_rows if row.get("context_key")}
+            # For a verified same-candidate, same-action sequence spanning
+            # context refinements, update the context from the most recent
+            # dispatch. Preserve every contributing context for diagnostics.
             original_context = next(iter(context_keys)) if len(context_keys) == 1 else None
+            attributed_context_keys = tuple(sorted(context_keys))
             influenced_components: set[str] = set()
             pre_action_observation_ids: set[str] = set()
             intended_effects: set[str] = set()
@@ -1367,14 +1375,19 @@ class ObjectiveRewardEngine:
                 measurement.screenshot_path, measurement.scene_id,
                 original_context, attributed_execution_ids, candidate_id,
                 parts, (f"{indicator.label} changed {old_value!r} -> {measurement.value!r}; {classification}" +
-                    ("; attributed to a single-candidate multi-trial action sequence"
-                     if grouped_behavior_sequence else "")),
+                    ("; attributed to a single-candidate, same-action multi-trial sequence"
+                     if grouped_behavior_sequence else "") +
+                    ("; reward distributed across the contributing contexts"
+                     if grouped_behavior_sequence and len(context_keys) > 1 else "")),
                 attributed_dispatch_ids=attributed_dispatch_ids,
                 attributed_components=attributed_components,
                 pre_action_observation_ids=tuple(sorted(pre_action_observation_ids)),
                 intended_effects=tuple(sorted(intended_effects)),
+                attributed_context_keys=attributed_context_keys,
                 semantic_confidence=indicator.confidence, objective_relevance=relevance,
-                learning_eligible=(not uncertain_transition_time and original_context is not None and bool(attributed_dispatch_ids) and
+                learning_eligible=(not uncertain_transition_time and
+                    (original_context is not None or bool(attributed_context_keys)) and
+                    bool(attributed_dispatch_ids) and
                     measurement.confidence >= self.min_extraction_confidence and
                     indicator.confidence >= self.min_semantic_confidence and
                     relevance >= self.min_objective_relevance and
@@ -1550,9 +1563,13 @@ class ObjectiveRewardEngine:
         if isinstance(listed_keys, (list, tuple, set)):
             action_keys.extend(listed_keys)
         directional_keys = {str(value).casefold() for value in action_keys if value is not None}
+        directional_move_semantics = {
+            "move", "movement", "directional move", "directional movement",
+            "arrow key move", "arrow key movement", "arrow key step",
+        }
         if (action_type in {"press_key", "keydown", "key_down", "hold_key", "hold", "set_keys"} and
                 directional_keys.intersection({"arrowup", "arrowdown", "arrowleft", "arrowright"}) and
-                expected_semantics.intersection({"arrow key move", "arrow key movement"})):
+                expected_semantics.intersection(directional_move_semantics)):
             return True
         return False
 
@@ -1592,8 +1609,9 @@ class ObjectiveRewardEngine:
                 not self._anchor_matches(required, visible_anchors)):
             return "required_visual_anchor_missing"
         alternatives = set(conditions.get("any_anchors", []))
-        if alternatives and not any(self._anchor_matches({anchor}, visible_anchors)
-                                    for anchor in alternatives):
+        if (alternatives and current_state == "uncertain" and
+                not any(self._anchor_matches({anchor}, visible_anchors)
+                        for anchor in alternatives)):
             return "alternative_visual_anchor_missing"
         objective_conditions = set(conditions.get("objective_ids", []))
         if objective_conditions and not objective_conditions.intersection(objective_ids or set()):

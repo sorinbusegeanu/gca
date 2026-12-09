@@ -1,0 +1,147 @@
+{
+  "benchmark": "20261209_0716",
+  "issues": [
+    {
+      "issue_id": "V102-47-01",
+      "title": "CPU-selected reusable behaviors repeatedly fail to show useful progress",
+      "category": "OPTIMIZATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "Benchmark finding blarglike:reusable_behavior_not_arbitrated reports 16 CPU-selected reusable behaviors, 15 final-arbitrated, and 68 dispatched candidates overall, but zero behavior progress/completion outcomes. In the supplied windows, CPU-selected follow_path at observation gga-1:blarglike:648 is arbitrated and dispatched (event 2ddd6d7e1ad04cab9d1e6bc082d81292; execution 5226c2f7e52b4f838f9fc60524b08c7c). The paired frames show no clear movement toward an objective. At observation gga-1:blarglike:656, follow_target is CPU-selected and dispatched (event e48d30d1f4664d52bddc2cd38485bdd8; execution 4d8f15aad50c426babb479fb6a1c54e3); frames show no player movement. At observation gga-1:blarglike:688, follow_target is selected and dispatched (event d6e42281c59e458eaf4d37c1a806c1bf; execution 30ecaeab723247de9e82def69562faa1); paired frames show the robot unchanged. At observation gga-1:blarglike:696, follow_target is selected and dispatched (event 6cc20c64790e4956bed72ab1fcccb0e0; execution dbe81c3b59ce47248673a23bb5b7a8c2); frames again show no movement. At observation gga-1:blarglike:716, the selected intercept_target is physically dispatched from observation 712 (event 49901f4a142e4d39a5c85c7603054571; execution 89ad94404ab648af83ab0d3a3e22a7d6); the paired frames show movement from near the lower flower toward the right, but not clear target approach. At observations gga-1:blarglike:776 and :804, follow_path is selected and dispatched (events 7b64f60cf45c474db14e1c8567c68287 and 15275bc3f6a5430985f6038680e94ff6; executions b809226737df49198dd7624256ffde2d and 10b46cb135514d1d9d47e65e556c9178); frames show no robot movement, while battery falls to zero by the latter post-action frame. At observation gga-1:blarglike:976, follow_target is selected and dispatched (event 4afd315683cd474ab7b9cc5bf2da17c1; execution 277a7437aca14dc2bcf68948f38e9887); paired frames show no movement. Visual evidence is associated with observed decisions and does not establish why the avatar failed to move or that the selected behavior caused the broader score outcome.",
+      "source": "`harnesses/cpu/behaviors.py::reusable_behavior_step` (target-following and path action generation); `harnesses/cpu/adaptive_explorer.py::update_visual_candidates` (behavior candidate generation); `harnesses/hybrid.py::_trace_behavior_dispatches` (physical dispatch lifecycle tracing); `harnesses/hybrid.py::_evaluate_active_reusable_behavior` (progress/completion evaluation limited to active reusable behavior state); `tools/abti/analysis.py` behavior pipeline aggregation (counts lifecycle `progress`/`completed` outcomes).",
+      "root_cause": "The evidence supports a progress-attribution gap as the confirmed explanation for the zero recorded behavior outcomes. CPU opportunity behaviors are generated and dispatched as observation-scoped actions, while `HybridHarness._evaluate_active_reusable_behavior` evaluates the separate active reusable-behavior state and emits terminal lifecycle outcomes only for that state. `_trace_behavior_dispatches` records physical inputs but does not evaluate or emit progress for each dispatched CPU behavior trial. Thus the deterministic behavior-outcome count cannot establish that these one-step trials made no progress. The evidence does not establish generally inappropriate target/path direction, and the recorded dispatches do not support input-delivery failure as the common cause.",
+      "roadmap_milestone": "V10",
+      "target_version": "Unresolved",
+      "investigation_priority": "high",
+      "investigation_question": "Across repeated matched traces, do dispatched reusable behaviors fail because target/path direction is inappropriate, because input does not produce movement, or because progress evidence is not attributed to the behavior trial?",
+      "functions": [
+        "F3",
+        "F6",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V11"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "Benchmark finding blarglike:reusable_behavior_not_arbitrated reports 16 CPU-selected reusable behaviors, 15 final-arbitrated, and 68 dispatched candidates overall, but zero behavior progress/completion outcomes. In the supplied windows, CPU-selected follow_path at observation gga-1:blarglike:648 is arbitrated and dispatched (event 2ddd6d7e1ad04cab9d1e6bc082d81292; execution 5226c2f7e52b4f838f9fc60524b08c7c). The paired frames show no clear movement toward an objective. At observation gga-1:blarglike:656, follow_target is CPU-selected and dispatched (event e48d30d1f4664d52bddc2cd38485bdd8; execution 4d8f15aad50c426babb479fb6a1c54e3); frames show no player movement. At observation gga-1:blarglike:688, follow_target is selected and dispatched (event d6e42281c59e458eaf4d37c1a806c1bf; execution 30ecaeab723247de9e82def69562faa1); paired frames show the robot unchanged. At observation gga-1:blarglike:696, follow_target is selected and dispatched (event 6cc20c64790e4956bed72ab1fcccb0e0; execution dbe81c3b59ce47248673a23bb5b7a8c2); frames again show no movement. At observation gga-1:blarglike:716, the selected intercept_target is physically dispatched from observation 712 (event 49901f4a142e4d39a5c85c7603054571; execution 89ad94404ab648af83ab0d3a3e22a7d6); the paired frames show movement from near the lower flower toward the right, but not clear target approach. At observations gga-1:blarglike:776 and :804, follow_path is selected and dispatched (events 7b64f60cf45c474db14e1c8567c68287 and 15275bc3f6a5430985f6038680e94ff6; executions b809226737df49198dd7624256ffde2d and 10b46cb135514d1d9d47e65e556c9178); frames show no robot movement, while battery falls to zero by the latter post-action frame. At observation gga-1:blarglike:976, follow_target is selected and dispatched (event 4afd315683cd474ab7b9cc5bf2da17c1; execution 277a7437aca14dc2bcf68948f38e9887); paired frames show no movement. Visual evidence is associated with observed decisions and does not establish why the avatar failed to move or that the selected behavior caused the broader score outcome.",
+      "classification_source": "harnesses/cpu/behaviors.py (behavior candidate generation); harnesses/cpu/adaptive_explorer.py (candidate scoring and selection); harnesses/hybrid.py (arbitration and dispatch). Exact line references were not included in supplied evidence.",
+      "classification_root_cause": "Enabled reusable behavior candidates are produced and often selected, arbitrated, and physically dispatched, but the supplied windows show little or no progress and the deterministic finding reports no progress/completion outcomes. The cause of ineffective progress is not established by these artifacts.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In trace `episodes/20261209_0716_r01_01_blarglike_blarglike/trace.jsonl`, CPU selections such as `2ddd6d7e1ad04cab9d1e6bc082d81292` (observation `gga-1:blarglike:648`) and the listed selections at `:656`, `:688`, `:696`, `:712`, `:776`, and `:976` proceed to physical input dispatches, with execution feedback recorded. For example, execution `5226c2f7e52b4f838f9fc60524b08c7c` dispatched ArrowLeft and ArrowUp; execution `277a7437aca14dc2bcf68948f38e9887` dispatched ArrowUp. The dispatches demonstrate input delivery, but not that each action moved the avatar or advanced its objective. The supplied screenshots include `frame-000000648.jpg`, `frame-000000652.jpg`, `frame-000000656.jpg`, and `frame-000000688.jpg`; they do not provide complete pre/post pairs for every cited decision. The deterministic finding records zero behavior progress/completion outcomes.",
+      "confidence": "High that behavior progress is not attributed consistently for these one-step CPU opportunity trials; low on whether their targeting or movement was ineffective across the cited decisions.",
+      "correction": "For each dispatched CPU behavior trial, compare fresh pre-action and post-action spatial state and relevant objective indicator measurements, using the trial, candidate, source observation, execution, and episode IDs for correlation. Emit `progress`, `completed`, `failed`, or an explicitly inconclusive outcome for that trial. Keep physical dispatch separate from evidence that movement or objective progress occurred; do not infer progress from input dispatch alone.",
+      "test": "Add synthetic trace regression cases for a dispatched behavior with (1) confirmed player movement toward its target, (2) unchanged player position, (3) objective-indicator increase without a position change, and (4) missing or stale post-action evidence. Verify each produces the appropriate attributed outcome, that dispatch alone never counts as progress, and that missing evidence is inconclusive. Exercise the ABTI aggregation against a retained artifact without rerunning gameplay.",
+      "acceptance": "In repeated matched Blarglike traces, report per-trial dispatch and outcome coverage. At least 95% of dispatched behavior trials with fresh usable before/after evidence must receive an attributed outcome; trials lacking usable evidence must remain explicitly inconclusive. Require zero false progress labels in synthetic cases where position and objective indicators are unchanged. Report objective-indicator changes and player-to-target distance changes per trial; do not claim gameplay improvement until a comparable benchmark demonstrates it.",
+      "updated_classification": {
+        "category": "DEFECT",
+        "severity": "medium",
+        "functions": [
+          "F3",
+          "F5",
+          "F6"
+        ],
+        "roadmap_milestone": "V10 — Spatial understanding and world modelling",
+        "target_version": "V10.2.47",
+        "blocks_progression": false,
+        "justification": "The confirmed issue is missing outcome attribution for dispatched, observation-scoped CPU behaviors, which prevents the implemented spatial behavior pipeline from being assessed reliably. The evidence does not establish a general targeting or input-delivery defect, so those remain unresolved."
+      },
+      "uncertainties": "The supplied windows do not establish whether target/path direction was inappropriate across repeated trials. Some execution feedback reports successful completion, but that is not proof of movement. Complete paired screenshots and trial-linked pre/post spatial and objective evidence are needed to judge behavior quality and its gameplay effect.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V102-47-02",
+      "title": "Strategic guidance has no attributed objective progress in this episode",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "blarglike",
+      "evidence": "E-06 reports 121 applicable guidance events and zero guidance-followed-by-attributed-progress associations within its 20-second horizon. It reports 32 temporal associations with no objective progress events. The episode scored raw 2 and normalized 0.0011098779134295228. Those aggregate results do not establish whether guidance was inappropriate, execution ineffective, or reward attribution incomplete. E-06 cites events 677a91d1601b40338d47f87004ea648b and 51a69b451c2b449caa8d9e5e22f72a82 among its samples; the supplied evidence does not include paired strategic-decision screenshots or exact objective-progress observation IDs.",
+      "source": "`harnesses/hybrid.py`: guidance influence is recorded around the `strategy.guidance_influence` emission (near line 5871); the record includes whether scores, selection, or duration changed. `harnesses/rewards.py`: `RewardEvent` construction carries attributed execution IDs, dispatch IDs, and attribution confidence (around lines 1347–1385).",
+      "root_cause": "Unresolved as to the issue’s broader lack of attributed progress. The sampled applicable guidance was a no-op continuation, so counting it as followed guidance conflates applicability with influence. A separate CPU action was demonstrably ineffective against a wall. Missing attributed reward events do not distinguish absent objective progress from incomplete measurement or attribution.",
+      "roadmap_milestone": "V8.2",
+      "target_version": "Unresolved",
+      "investigation_priority": "medium",
+      "investigation_question": "Do retained visual pairs and correlated dispatch/reward events show that strategic recommendations were inappropriate, that followed actions were ineffective, or that objective progress was not captured or attributed?",
+      "functions": [
+        "F1",
+        "F5",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "E-06 reports 121 applicable guidance events and zero guidance-followed-by-attributed-progress associations within its 20-second horizon. It reports 32 temporal associations with no objective progress events. The episode scored raw 2 and normalized 0.0011098779134295228. Those aggregate results do not establish whether guidance was inappropriate, execution ineffective, or reward attribution incomplete. E-06 cites events 677a91d1601b40338d47f87004ea648b and 51a69b451c2b449caa8d9e5e22f72a82 among its samples; the supplied evidence does not include paired strategic-decision screenshots or exact objective-progress observation IDs.",
+      "classification_source": "harnesses/hybrid.py (strategic guidance and arbitration); harnesses/rewards.py (objective reward attribution). Exact line references were not included in supplied evidence.",
+      "classification_root_cause": "Unresolved: the trace shows no attributed progress after applicable guidance, but does not distinguish decision quality, action execution, or missing progress attribution.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "In trace `episodes/20261209_0716_r01_01_blarglike_blarglike/trace.jsonl`, guidance events `677a91d1601b40338d47f87004ea648b` (observation `gga-1:blarglike:128`) and `51a69b451c2b449caa8d9e5e22f72a82` (`gga-1:blarglike:132`) were accepted as applicable with response `continue`, but both report `candidate_scores_modified=false` and `action_selection_changed=false`; selected and counterfactual candidate IDs match. For observation 132, CPU decision `923d587097b2452d8e228aacb72512e2` dispatched `ArrowUp` (`04f778bb7fa745f1a4ba03c50a7fbc65`), completed with actual input (`cc9e6b33401e4a13a1e33cc0cc0df76f`), and paired with observation 136. Screenshots `frame-00000132.jpg` and `frame-00000136.jpg` show no player displacement, a wall collision message, and battery decreasing from 27 to 26 while nutrients and floor remain unchanged. Thus this CPU action was ineffective; it is not evidence that strategic guidance caused the action. Later indicator measurements exist, but no attributed objective reward event is shown. The trace does not establish whether attribution missed progress elsewhere in the episode.",
+      "confidence": "High for the sampled guidance being non-influential and the sampled CPU action being ineffective; low for episode-wide attribution completeness or strategic quality.",
+      "correction": "Keep the issue as an investigation. Refine the effectiveness check so applicable guidance is considered followed only when it changes candidate scoring, selected action, or trial duration; report no-op `continue` guidance separately. To resolve attribution uncertainty, correlate registered indicator changes and skipped measurements with exact dispatches and emit evidence distinguishing no visible progress from progress that could not be attributed.",
+      "test": "Add a synthetic trace regression where applicable `continue` guidance leaves candidate/action/duration unchanged and must not count as followed guidance; verify changed-action guidance still qualifies. Include paired dispatch and indicator-change fixtures for attributed, unmatched, and skipped measurements. Re-run the checks on a retained artifact without gameplay.",
+      "acceptance": "Synthetic tests show no-op guidance is excluded from the followed-guidance denominator and changed guidance is included. For retained traces, each measured progress event is either linked to an unambiguous dispatched execution or explicitly classified as unmatched/skipped; no claim of strategic effectiveness is made from temporal proximity alone.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F5",
+          "F8"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "Evidence resolves the sampled guidance as non-influential and demonstrates a separate ineffective CPU action, but does not resolve whether episode-wide objective progress was absent or missed by extraction/attribution. A roadmap association and corrective defect target are therefore unsupported."
+      },
+      "uncertainties": "Only the cited guidance samples and one paired CPU action were visually reviewed. The objective model initialized without progress indicators; later measurements and lifecycle-state skips exist, but the supplied evidence does not establish complete indicator coverage across the episode. No causal effect of strategic guidance on reward or score is demonstrated.",
+      "investigation_status": "complete"
+    },
+    {
+      "issue_id": "V102-47-03",
+      "title": "A strategic model request failed during the run",
+      "category": "INVESTIGATION",
+      "severity": "low",
+      "affected_games": "blarglike",
+      "evidence": "R-06 records one failed request among five submitted, four completed requests, no parse failures, and event 0b43ea01b3f54891ae24d9fbecd18641 at elapsed gameplay time 80.47 seconds. This is after the configured 60-second episode duration, so the supplied summary does not establish an in-episode gameplay impact.",
+      "source": "`harnesses/hybrid.py`: `propose()` records submission and awaits the strategic inference; `finish_episode()` cancels unfinished reasoning; `_mark_inference_cancelled()` emits the terminal cancellation event and capability outcome. The trace's event IDs and observations are cited above.",
+      "root_cause": "This was lifecycle cancellation of a pending request, not a model inference failure. `finish_episode()` cancels unfinished reasoning; `_mark_inference_cancelled()` records the cancellation and its expected-episode-end reason. The request was relevant when routed during the episode, with 7.4 seconds remaining, but evidence does not show it would have completed in time or affected an arbitrated decision. The cancellation itself occurred after the configured 60-second episode duration.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "low",
+      "investigation_question": "What request stage failed, and was the request still relevant to an in-episode decision or expected episode-end cancellation?",
+      "functions": [
+        "F5",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "low_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "R-06 records one failed request among five submitted, four completed requests, no parse failures, and event 0b43ea01b3f54891ae24d9fbecd18641 at elapsed gameplay time 80.47 seconds. This is after the configured 60-second episode duration, so the supplied summary does not establish an in-episode gameplay impact.",
+      "classification_source": "harnesses/hybrid.py (strategic inference request lifecycle). Exact line references were not included in supplied evidence.",
+      "classification_root_cause": "Failure details and whether the request was episode-end cleanup or consequential inference are not provided; the cited event is timestamped after the episode duration.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Trace `episodes/20261209_0716_r01_01_blarglike_blarglike/trace.jsonl`: request `0ff30c6d57e74b0fb69b8801cc50f890` was routed at elapsed 52.6s for `entity_discovery` because actionable entities were missing or unreliable (event `1139d2c0d4ef4002bf6441ac98491ed1`, observation `gga-1:blarglike:1052`). Its expected deliverable was a validated entity description producing fresh tracks. The request was still pending when event `0b43ea01b3f54891ae24d9fbecd18641` recorded it as `cancelled` at 80.47s, explicitly because of `expected episode end: official GGA agent process exit`; matching outcome event `b28125a538054cf6aaf2baac2d19ecf0` records the same cancellation. No backend error or parse failure is recorded for this request.",
+      "confidence": "high for the cancellation stage and reason; inconclusive whether the request could have affected an in-episode decision.",
+      "correction": "No runtime correction is supported by this evidence. Correct the issue interpretation and ensure ABTI distinguishes expected post-episode cancellations from inference failures. Keep the request as an expected cancellation, while noting that entity discovery was requested during the episode and its potential timely usefulness is unproven.",
+      "test": "Proposed regression: create a pending strategic `entity_discovery` request, finish the episode after its duration, and assert exactly one terminal outcome with state `cancelled` and the expected episode-end reason; assert it is not counted as a backend or parsing failure. Also cover a genuine in-episode backend failure to ensure it remains classified as a failure.",
+      "acceptance": "For a pending request cancelled by episode cleanup, emit exactly one terminal cancellation with an explicit episode-end reason; report it separately from inference failures and parse failures. For this artifact, the request must be counted as a post-episode expected cancellation, with zero associated parse failures and no claim that it affected gameplay. Validate these conditions in a regression test and a retained-artifact analysis.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "low",
+        "functions": [
+          "F5",
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The requested lifecycle question is resolved as expected post-episode cancellation. The evidence does not establish a runtime defect or support assigning an authoritative roadmap milestone. This is a proposed classification only; it does not alter the persistent register."
+      },
+      "uncertainties": "Previously established: Although routed with 7.4 seconds remaining for a capability intended to address missing actionable entities, no evidence establishes that the request could have completed or influenced an in-episode decision. No screenshot review was needed to resolve the request lifecycle.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    }
+  ]
+}

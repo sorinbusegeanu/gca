@@ -2172,7 +2172,7 @@ class VisualLifecycleManager:
             else:
                 self._awaiting_transition = False
                 self._gameplay_activity_streak = 0
-        if state != "active" and not self._awaiting_transition and (
+        if state != "active" and not self._awaiting_transition and not self.recovery_program_running and (
                 self._attempts >= self.MAX_ATTEMPTS or self._failed_attempts >= self.MAX_ATTEMPTS):
             self._unresolved_state = state
             state = "recovery_exhausted"

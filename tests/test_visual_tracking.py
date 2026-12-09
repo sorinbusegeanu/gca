@@ -393,6 +393,48 @@ def test_detector_slices_share_one_absolute_processing_deadline(monkeypatch):
     assert max(seen_deadlines) <= 100.012
 
 
+def test_player_template_gets_majority_of_bounded_detector_budget(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    import threading
+    import harnesses.hybrid as hybrid_module
+    from harnesses.cpu.frames import CapturedFrame, preprocess_frame
+    from harnesses.hybrid import HybridHarness
+
+    clock = [200.0]
+    monkeypatch.setattr(hybrid_module.time, "perf_counter", lambda: clock[0])
+    image = Image.new("RGB", (16, 16), "black")
+    data = BytesIO(); image.save(data, format="PNG")
+    player = VisualEntityDescription("avatar", "player", recognition_method="template",
+        template_region=(.25, .25, .25, .25), min_area=4)
+    target = VisualEntityDescription("coin", "resource",
+        ({"lower": [240, 0, 0], "upper": [255, 10, 10]},), min_area=1)
+    deadlines = {}
+
+    class Tracker:
+        has_pending_search = False
+        def __init__(self, kind): self.kind = kind
+        def update(self, *_args, deadline_s, **_kwargs):
+            deadlines[self.kind] = deadline_s - 200.0
+            clock[0] = deadline_s
+            return []
+
+    harness = SimpleNamespace(visual_entity_descriptions=[target, player],
+        visual_entity_trackers={"avatar": Tracker("player"), "coin": Tracker("target")},
+        _entity_detection_results={}, _entity_worker_lock=threading.RLock(), entity_worker=None,
+        scene_id="scene", lifecycle_manager=SimpleNamespace(state="active"),
+        explorer=SimpleNamespace(viewport=(16, 16)), entity_detector_budget=2,
+        entity_detector_budget_s=.012, _entity_detector_cursor=0, _entity_detector_revisions={})
+    frame = preprocess_frame(CapturedFrame(1, "ep", 1.0, 1.0, data.getvalue(),
+        source_format="png", source_scene_id="scene"))
+
+    HybridHarness._process_visual_entity_frame(harness, frame)
+
+    assert deadlines["player"] == pytest.approx(.009)
+    assert deadlines["target"] == pytest.approx(.012)
+
+
+
 def test_detector_skipped_at_overall_deadline_gets_next_round_robin_opportunity(monkeypatch):
     from io import BytesIO
     from types import SimpleNamespace

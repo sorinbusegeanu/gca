@@ -62,6 +62,18 @@ def test_tactical_behavior_metadata_survives_cpu_arbitration_context():
         "expected_effect": "player moves closer to exit"}
 
 
+def test_fresh_coaching_goal_is_not_replaced_by_stale_objective_claim():
+    from harnesses.hybrid import _coaching_sub_objective
+
+    objective_model = {"primary": {"text": "Complete the maze"},
+        "intermediate": [{"id": "start", "claim": {"text": "Begin the run"}}],
+        "current_id": "start"}
+
+    assert _coaching_sub_objective("Gather the visible nutrient", objective_model) == (
+        "Gather the visible nutrient")
+    assert _coaching_sub_objective("", objective_model) == "Begin the run"
+
+
 def test_tactical_submission_separates_public_goal_from_full_controls(tmp_path):
     from dataclasses import replace
 
@@ -236,6 +248,8 @@ def test_objective_initialization_uses_compact_actionable_contract_and_context(t
     assert "progress_indicators" in schema["properties"]
     assert "progress_indicators" in schema["required"]
     assert schema["properties"]["progress_indicators"]["maxItems"] == 4
+    indicator_schema = schema["properties"]["progress_indicators"]["items"]
+    assert {"attribution_mode", "expected_action_kinds"} <= set(indicator_schema["required"])
     assert "initial_mechanics_hypotheses" not in schema["properties"]
     model_schema = schema["properties"]["objective_model"]
     assert model_schema["properties"]["intermediate"]["maxItems"] == 2
@@ -260,6 +274,8 @@ def test_fast_objective_initialization_adapts_visible_progress_indicators():
         "extraction_method": "numeric_ocr", "reward_direction": "increase",
         "importance": 0.9, "confidence": 0.95,
         "evidence": "Battery value is visible in the current HUD.",
+        "attribution_mode": "action_dependent",
+        "expected_action_kinds": ["ArrowUp", "ArrowDown"],
     }
     response = adapt_v81_minimal_response({
         "objective_model": {"primary": {"text": "Reach the exit"},
@@ -1126,7 +1142,8 @@ def test_active_lifecycle_transition_advances_locally_without_redundant_objectiv
 
 
 def test_entity_discovery_contract_can_return_progress_indicators_with_player_template():
-    from harnesses.hybrid import V81C_RESPONSE_SCHEMA_VERSION, structured_response_schema
+    from harnesses.hybrid import (V81C_RESPONSE_SCHEMA_VERSION,
+        adapt_v81_minimal_response, structured_response_schema)
 
     schema = structured_response_schema(
         V81C_RESPONSE_SCHEMA_VERSION + ":entity_discovery", set())
@@ -1136,6 +1153,23 @@ def test_entity_discovery_contract_can_return_progress_indicators_with_player_te
     prompt = HybridHarness(model_id="catalog/models/game2player-4b.yaml",
         response_mode="v8.1b-coaching")._minimal_system_prompt("entity_discovery")
     assert "clearly visible numeric hud" in prompt.lower()
+    indicator = {
+        "indicator_id": "score", "label": "Score", "category": "score",
+        "value_type": "numeric", "region": [0.3, 0.01, 0.08, 0.03],
+        "extraction_method": "numeric_ocr", "reward_direction": "increase",
+        "importance": 1.0, "confidence": .9,
+        "evidence": "A labeled score value is visible in the current screenshot.",
+        "attribution_mode": "action_dependent",
+        "expected_action_kinds": ["ArrowUp", "ArrowDown"],
+    }
+    adapted = adapt_v81_minimal_response({"visual_entities": [],
+        "progress_indicators": [indicator]}, "entity_discovery", set())
+    assert adapted["progress_indicators"] == [indicator]
+
+    from harnesses.hybrid import _expand_initial_progress_indicator
+    expanded = _expand_initial_progress_indicator(indicator)
+    assert expanded["extraction_parameters"]["attribution_mode"] == "action_dependent"
+    assert expanded["extraction_parameters"]["expected_action_kinds"] == ["ArrowUp", "ArrowDown"]
 
 
 def test_lifecycle_recovery_accepts_fresh_same_state_evidence_key_refinement():
@@ -2248,6 +2282,35 @@ def test_detector_health_trace_includes_bounded_viewport_track_provenance():
     assert len(row["velocity_viewport_px_s"]) == 2
 
 
+def test_detector_health_does_not_label_expired_tracks_as_fresh():
+    from types import SimpleNamespace
+    from harnesses.hybrid import HybridHarness
+
+    class Writer:
+        def __init__(self): self.events = []
+        def emit(self, kind, payload, **_kwargs): self.events.append((kind, payload))
+
+    writer = Writer()
+    old_track = SimpleNamespace(entity_type="avatar", track_id="player-1",
+        missed_observations=0, last_timestamp_s=10.0, confidence=.95,
+        bbox=(1.0, 2.0, 9.0, 10.0), centroid=(5.0, 6.0), velocity=(0.0, 0.0),
+        last_frame_id=5, last_observation_id="obs:5")
+    tracker = SimpleNamespace(has_pending_search=False, last_search_diagnostics={})
+    harness = SimpleNamespace(_entity_detector_health={}, _entity_detector_revisions={"avatar": "rev"},
+        trace_writer=writer, _visual_entity_scene_id="scene")
+
+    HybridHarness._record_entity_detector_health(harness, "avatar",
+        frame=SimpleNamespace(episode_id="ep", frame_id=20,
+            captured_at_monotonic_s=11.0, elapsed_gameplay_s=1.0),
+        tracker=tracker, tracks=[old_track], image_size=(20, 20), viewport_size=(20, 20),
+        scene_id="scene")
+
+    payload = next(data for kind, data in writer.events if kind == "visual.detector_search")
+    assert payload["fresh_track_count"] == 0
+    assert payload["fresh_tracks"] == []
+    assert payload["stale_track_count"] == 1
+
+
 class _NativeQwenVLM:
     async def step(self, _observation):
         return Decision(
@@ -2789,6 +2852,8 @@ def test_initial_objective_response_carries_typed_progress_indicators():
         "extraction_method": "numeric_ocr", "reward_direction": "decrease",
         "importance": 1.0, "confidence": 0.9,
         "evidence": "Battery value in the current screenshot",
+        "attribution_mode": "action_dependent",
+        "expected_action_kinds": ["ArrowUp", "ArrowDown"],
     }
     response = adapt_v81_minimal_response({
         "objective_model": {"primary": {"text": "Reach the exit"}},
@@ -2806,6 +2871,23 @@ def test_initial_objective_response_carries_typed_progress_indicators():
     assert expanded["objective_id"] == "primary"
     assert expanded["max_effect_delay_s"] == 2.0
     assert expanded["extraction_parameters"]["numeric_format"] == "auto"
+    assert expanded["extraction_parameters"]["expected_action_kinds"] == ["ArrowUp", "ArrowDown"]
+    assert expanded["extraction_parameters"]["expected_action_kinds"] == ["ArrowUp", "ArrowDown"]
+
+
+def test_action_dependent_compact_indicator_without_action_semantics_is_rejected():
+    from harnesses.hybrid import _expand_initial_progress_indicator
+
+    indicator = {
+        "indicator_id": "battery", "label": "Battery", "category": "resource",
+        "value_type": "numeric", "region": [.05, .01, .1, .03],
+        "extraction_method": "numeric_ocr", "reward_direction": "decrease",
+        "importance": .9, "confidence": .95, "evidence": "Battery shown in HUD",
+        "attribution_mode": "action_dependent", "expected_action_kinds": [],
+    }
+
+    with pytest.raises(ValueError, match="requires expected_action_kinds"):
+        _expand_initial_progress_indicator(indicator)
 
 
 def test_indicator_discovery_eligibility_emits_specific_blocking_gate_once():

@@ -385,7 +385,9 @@ def next_intermediate_objective(model: dict[str, Any], current_id: str, *,
 
 _LIFECYCLE_ENTRY_OBJECTIVE = re.compile(
     r"\b(?:begin|start|enter|resume|restart|launch|continue)\b.{0,32}\b"
-    r"(?:gameplay|game|run|level|round|mission)\b|\bbegin\s+(?:to\s+)?play\b",
+    r"(?:gameplay|game|run|level|round|mission)\b|\bbegin\s+(?:to\s+)?play\b|"
+    r"\b(?:begin|start|enter|resume|restart|launch|continue)\b.{0,48}\b"
+    r"(?:press(?:ing)?|tap(?:ping)?|click(?:ing)?)\b",
     re.IGNORECASE)
 
 

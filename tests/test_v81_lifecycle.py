@@ -2561,6 +2561,11 @@ def test_production_strategic_recovery_dispatch_and_visual_confirmation(tmp_path
             [{"action": "press_key", "key": "Enter"}] if mode == "key" else [])
         recovery_frame = observation(2, 2.2)
         recovery = await harness.decide(recovery_frame)
+        if mode == "macro":
+            assert harness.lifecycle_manager.recovery_program_running, (
+                harness.lifecycle_manager.state, harness.last_trace,
+                harness.lifecycle_manager._awaiting_transition,
+            )
         if mode == "key":
             assert recovery.decision.plan.actions[0]["key"] == "Enter"
             assert harness.last_trace["immediate_proposal_used"]
@@ -2585,7 +2590,12 @@ def test_production_strategic_recovery_dispatch_and_visual_confirmation(tmp_path
                 frame = replace(observation(step + 2, 2.2 + step * .2, events=tuple(events) if step == 1 else ()),
                                 captured_at_monotonic_s=start + step * .2)
                 holding = await harness.decide(frame)
-                assert not holding.release_inputs and not holding.decision.plan.actions
+                assert not holding.release_inputs and not holding.decision.plan.actions, (
+                    harness.lifecycle_manager.state,
+                    harness.lifecycle_manager.recovery_context_state,
+                    harness.lifecycle_manager.recovery_program_running,
+                    harness.last_trace,
+                )
             final = replace(observation(30, 2.2 + duration), captured_at_monotonic_s=start + duration,
                 action_outcome=ActionOutcome(execution_events=({"execution_id": macro.macro_id,
                     "state": terminal, "completed_at_monotonic_s": start + duration - .01},)))

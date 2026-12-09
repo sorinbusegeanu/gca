@@ -166,6 +166,18 @@ def test_invalid_semantic_contract_and_region_change_without_objective_meaning()
     assert assess_change(definition, .1, .8, extraction_confidence=.9)[0] == "neutral"
 
 
+def test_action_dependent_indicator_requires_causal_action_semantics():
+    with pytest.raises(ValueError, match="requires expected_action_ids or expected_action_kinds"):
+        ProgressIndicator.from_mapping(indicator(extraction_parameters={
+            "attribution_mode": "action_dependent"}),
+            observation_id="discover", screenshot_path="screen.png")
+    definition = ProgressIndicator.from_mapping(indicator(extraction_parameters={
+        "attribution_mode": "action_dependent",
+        "expected_action_kinds": ["ArrowUp", "ArrowDown"]}),
+        observation_id="discover", screenshot_path="screen.png")
+    assert definition.extraction_parameters["expected_action_kinds"] == ["ArrowUp", "ArrowDown"]
+
+
 def test_first_applicable_event_appearance_is_attributed_and_learned(tmp_path):
     async def run():
         source, current = tmp_path / "event-template.png", tmp_path / "event-current.png"
@@ -332,6 +344,22 @@ def test_objective_reward_semantic_kind_matches_held_directional_keys():
 
     assert ObjectiveRewardEngine._action_matches_expected({"action": {
         "action": "set_keys", "keys": ["ArrowRight"]}}, set(), {"arrow-key move"})
+
+
+def test_objective_reward_generic_move_semantics_match_directional_inputs_only():
+    from harnesses.rewards import ObjectiveRewardEngine
+
+    assert ObjectiveRewardEngine._action_matches_expected({"action": {
+        "action": "press_key", "key": "ArrowRight"}}, set(), {"move"})
+    assert ObjectiveRewardEngine._action_matches_expected({"action": {
+        "action": "press_key", "key": "ArrowRight"}}, set(), {"arrow_key_step"})
+    assert ObjectiveRewardEngine._action_matches_expected({"action": {
+        "action": "set_keys", "keys": ["ArrowUp", "ArrowLeft"]}}, set(),
+        {"directional movement"})
+    assert not ObjectiveRewardEngine._action_matches_expected({"action": {
+        "action": "press_key", "key": "Space"}}, set(), {"move"})
+    assert not ObjectiveRewardEngine._action_matches_expected({"action": {
+        "action": "click", "x": 0.5, "y": 0.5}}, set(), {"move"})
 
 
 def test_reward_remains_unattributed_when_two_physical_actions_are_eligible(tmp_path):
@@ -561,9 +589,15 @@ def test_multiple_trial_reward_attribution_requires_one_stable_candidate(
                     actions=({"action": "press_key", "key": "ArrowRight"},),
                     execution_events=({"execution_id": f"exec-{suffix}",
                         "candidate_id": candidate_id, "trial_id": f"trial-{suffix}",
-                        "context_key": "scene|objective=collect", "state": "completed"},),
+                        # A stable behavior can span a legitimate context
+                        # refinement (for example, target movement or resource
+                        # level changes) between short physical trials.
+                        "context_key": f"scene|objective={'collect' if step == 2 else 'resource-low'}",
+                        "state": "completed"},),
                     input_events=({"execution_id": f"exec-{suffix}", "action_index": 0,
                         "candidate_id": candidate_id, "trial_id": f"trial-{suffix}",
+                        "context_key": f"scene|objective={'collect' if step == 2 else 'resource-low'}",
+                        "action": {"action": "press_key", "key": "ArrowRight"},
                         "input_dispatch_monotonic_s": origin + (step - 1) * .2 + .11,
                         "input_dispatch_game_time_s": (step - 1) * .2 + .11,
                         "input_dispatch_timestamp_uncertain": False},))
@@ -583,6 +617,23 @@ def test_multiple_trial_reward_attribution_requires_one_stable_candidate(
             assert len(event.attributed_dispatch_ids) == 2
             assert event.attribution_confidence > 0
             assert event.learning_eligible
+            assert event.context_key is None
+            assert set(event.attributed_context_keys) == {
+                "scene|objective=collect", "scene|objective=resource-low"}
+            explorer = AdaptiveExplorer(ExplorerConfig(objective_reward_enabled=True))
+            assert explorer.apply_objective_reward(event_id=event.reward_event_id,
+                candidate_id=event.candidate_id, context_key=event.context_key,
+                reward=event.reward, confidence=event.confidence,
+                source_observation_id=event.source_observation_id,
+                measurement_confidence=event.extraction_confidence,
+                indicator_confidence=event.semantic_confidence,
+                objective_relevance=event.objective_relevance,
+                attribution_confidence=event.attribution_confidence,
+                trial_ids=event.attributed_trial_ids,
+                physical_dispatch_ids=event.attributed_dispatch_ids,
+                context_keys=event.attributed_context_keys)
+            assert all(explorer.objective_reward_stats[(context,
+                "follow-target")][1] > 0 for context in event.attributed_context_keys)
         else:
             assert event.candidate_id is None
             assert event.attributed_execution_ids == ()
@@ -816,7 +867,11 @@ def test_required_anchors_gate_uncertain_states_and_alternatives_use_token_match
     assert engine._applicability_reason(definition, **uncertain_kwargs,
         visible_anchors={"gameplay indicator", "battery icon"}) == "required_visual_anchor_missing"
     assert engine._applicability_reason(definition, **kwargs,
-        visible_anchors={"health bar", "score counter", "batteries backup"}) == "alternative_visual_anchor_missing"
+        visible_anchors={"health bar", "score counter", "batteries backup"}) is None
+    assert engine._applicability_reason(definition,
+        **{**kwargs, "lifecycle_state": "uncertain"},
+        visible_anchors={"gameplay indicator", "health bar", "score counter"}) == (
+            "alternative_visual_anchor_missing")
     assert not engine._anchor_matches({"score"}, {"scoreboard"})
 
 
