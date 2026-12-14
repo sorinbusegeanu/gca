@@ -5012,15 +5012,27 @@ async def run_gga_benchmark(args) -> int:
             _version_execution_profile(benchmark_version).get("repeat_same_seed") else
             "increment base seed per repetition"),
         "agent": agent_kind,
-        "model": args.model if agent_kind in {"vlm", "hybrid"} else None,
+        "model": (args.model if agent_kind in {"vlm", "hybrid"} else
+                   getattr(args, "lumine2_model", "Lumine2") if agent_kind == "lumine2" else None),
         "backend": (resolved_profile.backend if resolved_profile else
-                    "authenticated Codex CLI" if agent_kind == "vlm" else "CPU-only"),
+                    "authenticated Codex CLI" if agent_kind == "vlm" else
+                    "official Lumine 2 HTTP API" if agent_kind == "lumine2" else "CPU-only"),
         "model_server_engine": (resolved_profile.serve.engine
                                  if resolved_profile and resolved_profile.serve else None),
         "hybrid_config": hybrid_config,
         "model_profile_path": str(model_profile_path) if agent_kind == "hybrid" else None,
         "model_endpoint": ((resolved_profile.endpoint or resolved_profile.base_url)
-                           if resolved_profile else getattr(args, "model_endpoint", None)),
+                           if resolved_profile and agent_kind != "lumine2" else
+                           getattr(args, "model_endpoint", None)),
+        "lumine2": ({
+            "model": getattr(args, "lumine2_model", "Lumine2"),
+            "endpoint": getattr(args, "model_endpoint", None) or
+                        "MODEL_API_URL/MODEL_BASE_URL (default http://localhost:8000)",
+            "max_tokens": getattr(args, "lumine2_max_tokens", 512),
+            "timeout_s": getattr(args, "lumine2_timeout_s", 60.0),
+            "session_reset": "episode start and episode transition",
+            "action_cadence": "six 33 ms slices per 200 ms observation",
+        } if agent_kind == "lumine2" else None),
         "tactical_vlm": tactical_config_record,
         "model_max_tokens": resolved_profile.max_tokens if resolved_profile else None,
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,
@@ -5184,6 +5196,12 @@ async def run_gga_benchmark(args) -> int:
             "history_images": args.history_images,
             "response_mode": config["hybrid_response_mode"],
             "capabilities": config["capabilities"],
+            "lumine2_model": getattr(args, "lumine2_model", "Lumine2"),
+            "lumine2_api_url": getattr(args, "model_endpoint", None),
+            "lumine2_max_tokens": getattr(args, "lumine2_max_tokens", 512),
+            "lumine2_timeout_s": getattr(args, "lumine2_timeout_s", 60.0),
+            "lumine2_instruction": getattr(args, "lumine2_instruction",
+                "Play the game and maximize progress and score."),
             "tactical_config": {
                 "enabled": tactical_enabled,
                 "model": tactical_profile.model,
