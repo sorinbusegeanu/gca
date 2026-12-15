@@ -1,16 +1,17 @@
 # Lumine 2 standalone GGA profile
 
-This is an opt-in gameplay profile. It uses the official Lumine 2 OpenAI-compatible
-request/session protocol as the sole gameplay decision policy behind the pinned
-official GGA runtime. The existing hybrid profile and Kaggle specialist routing are
-unchanged.
+This is an opt-in gameplay profile. `lumine2` uses the official Lumine 2
+OpenAI-compatible request/session protocol as the sole gameplay decision policy
+behind the pinned official GGA runtime. `lumine2-cpu` retains Lumine as the gameplay
+policy and adds the existing CPU lifecycle, visual monitoring and recovery
+capabilities. The existing hybrid profile and Kaggle specialist routing are unchanged.
 
 Run the focused profile with:
 
 ```bash
 .venv/bin/python -m gca.benchmark \
-  --suite gga-practice --agent lumine2 --games blarglike \
-  --benchmark-version V10.2.67-lumine2 --lumine2-model Lumine2-EN \
+  --suite gga-practice --agent lumine2-cpu --games blarglike \
+  --benchmark-version V10.2.70-lumine2-cpu --lumine2-model Lumine2-EN \
   --seed 67 \
   --duration-s 60 --workers 1 --artifact-profile diagnostic --abti-debug
 ```
@@ -18,14 +19,22 @@ Run the focused profile with:
 The endpoint comes from `MODEL_API_URL` or `MODEL_BASE_URL`; the default is
 `http://localhost:8000`. The profile calls `/health`, resets the server session at
 episode start and transition, and holds one official game/mode system prompt constant
-for all requests in an episode. Each request carries the current screenshot only;
-the server retains reasoning history. Screenshots follow the official client policy:
-preserve aspect ratio, cap at 1280×720, never upscale, and JPEG encode.
-Game IDs select static prompts from `agents/prompts/lumine2/games/<game_id>_en.txt`.
-Each prompt uses the shared English instructions from the official Cyberpunk 2077
-prompt and its public game-specific controls/mechanics. The official English
+for all requests in an episode. Prompt construction uses public metadata from the
+first observation (`game_id`, title, genre, description, and controls); no matching
+game prompt file or extra model call is required. Missing fields use visible-screen
+inference guidance. Each request carries the current screenshot only; the server
+retains reasoning history. Screenshots follow the official client policy: preserve
+aspect ratio, cap at 1280×720, never upscale, and JPEG encode.
+One shared English prompt body from the official Cyberpunk 2077 prompt is composed
+with the game's public controls, description and objective. The official English
 `instant.en.txt` or `reasoning.en.txt` mode template is appended unchanged, then its
-objective and server-reported reasoning-history placeholders are filled.
+objective and server-reported reasoning-history placeholders are filled. The four
+curated game prompt files remain reference material outside the default runtime
+path. Prompt composition traces store metadata availability and a prompt fingerprint,
+not the full prompt or game description.
+This change is registered as V10.2.68-lumine2 and documented in
+[V10.2.68-lumine2](V10.2.68-lumine2.md); it does not replace the overall GCA
+default agent or benchmark profile.
 Benchmark summaries use the adapter's persisted inference-call and HTTP-latency
 metrics when generic model trace events are absent. Token usage is reported as N/A
 when the Lumine endpoint does not provide it.
@@ -49,8 +58,17 @@ tool and rejects a chunk that combines wheel and keyboard/button input, since th
 GGA interface cannot represent both atomically.
 
 Each native slice becomes one validated official GGA sequence step with a 33 ms
-duration. The final held state is retained until the next Lumine action replaces it;
-no CPU, hybrid, tactical or lifecycle policy creates gameplay actions for this profile.
+duration. The final held state is retained until the next action replaces it. In
+`lumine2-cpu`, CPU lifecycle and recovery actions use public game controls and visual
+evidence; a zero-duration neutral sequence step releases the previous owner's input
+before a handoff. The CPU monitor runs against the latest screenshot while a Lumine
+request is pending. If CPU takes control, the pending Lumine response is discarded
+and inference resumes from the latest observation without resetting the Lumine
+session. Episode boundaries continue to reset the session as before.
+
+The `lumine2-cpu` working mode is registered as V10.2.70 and documented in
+[V10.2.70-lumine2-cpu](V10.2.70-lumine2-cpu.md). Its score is unvalidated until a
+separate gameplay benchmark is run.
 
 The 60-second Blarglike run `20261215T113255Z` completed with raw score 1 and
 normalized score 0.0. It recorded 133 Lumine inference calls (mean HTTP latency 202 ms,
@@ -74,3 +92,12 @@ record for per-game scores and ABTI findings.
 The subsequent 180-second run with server `force_thinking_steps=15` scored 0.089871
 aggregate. The server also had VIT FP8 optimizations enabled in that run, so its
 score change cannot be attributed to the thinking-step setting alone.
+V10.2.68's dynamic prompt smoke scored 0.053713 aggregate and ABTI confirmed prompt
+composition in all four episodes; the server settings differed from the earlier
+runs, so gameplay improvement remains unvalidated. See its experiment record.
+V10.2.71 adds image-coordinate mouse guidance, explicit public click-to-start
+handling, and a null-safe first action dispatch. Its 30-second Asteroid smoke
+entered gameplay at 25.8 seconds. The standard four-game 300-second seed-67 run
+scored 0.143648 aggregate (Asteroid 100, Blarglike 1, Cavebots 299, Off Line 46);
+the live server used 20 thinking steps, so this is not a matched comparison with
+earlier prompt runs. See [V10.2.71-lumine2](V10.2.71-lumine2.md).

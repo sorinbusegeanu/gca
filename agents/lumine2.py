@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from agents.lumine2_prompt import build_lumine_prompt
+from agents.lumine2_prompt import build_lumine_prompt, compose_lumine_prompt
 
 
 OBS_FPS = 5
@@ -288,7 +288,8 @@ class Lumine2Policy:
         self.instruction = instruction
         self.last_trace = {}
         self.metrics = {"model_calls": 0, "inference_attempts": 0,
-                        "tokens": None, "inference_events": []}
+                        "tokens": None, "inference_events": [],
+                        "prompt_compositions": []}
         self._episode_prompt: str | None = None
         self._observation_index = 0
 
@@ -305,16 +306,38 @@ class Lumine2Policy:
     async def close(self) -> None:
         self.client.close()
 
-    async def decide(self, observation):
-        public = observation.public_info or {}
-        if self._episode_prompt is None:
-            game_id = str(public.get("game_id") or "")
-            self._episode_prompt = build_lumine_prompt(
+    def _build_episode_prompt(self, observation, public: dict) -> None:
+        game_id = str(public.get("game_id") or "unknown-game")
+        try:
+            prompt, evidence = compose_lumine_prompt(
                 game_id=game_id,
+                public_info=public,
                 instruction=self.instruction,
                 reasoning=getattr(self.client, "server_reasoning", False) is True,
                 history_rounds=getattr(self.client, "reasoning_history_rounds", None),
             )
+            event = evidence
+            self._episode_prompt = prompt
+        except Exception as exc:
+            event = {"game_id": game_id, "state": "failed",
+                     "error_type": type(exc).__name__, "error": str(exc)[:500]}
+            self._record_prompt_composition(event, observation)
+            raise
+        self._record_prompt_composition(event, observation)
+
+    def _record_prompt_composition(self, event: dict, observation) -> None:
+        self.metrics["prompt_compositions"].append(dict(event))
+        writer = getattr(self, "trace_writer", None)
+        if writer is not None:
+            observation_id = getattr(observation, "observation_id", None)
+            writer.emit("lumine.prompt_composition", dict(event),
+                correlations={"observation_id": observation_id} if observation_id else {},
+                critical=True)
+
+    async def decide(self, observation):
+        public = observation.public_info or {}
+        if self._episode_prompt is None:
+            self._build_episode_prompt(observation, public)
         started = time.perf_counter()
         attempt = {"observation_id": observation.observation_id, "state": "started",
                    "stage": "screenshot_preparation", "raw_output": None,

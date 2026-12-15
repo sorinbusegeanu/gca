@@ -482,7 +482,7 @@ def parser() -> argparse.ArgumentParser:
     harness = baseline.get("harness", {})
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--suite", choices=("v0", "gga-practice", "browser-dataset", "cpu-smoke"), default="v0", help="benchmark suite; V0 remains the default")
-    result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid", "lumine2"), default=None,
+    result.add_argument("--agent", choices=("vlm", "cpu-explorer", "hybrid", "lumine2", "lumine2-cpu"), default=None,
                         help="GGA agent implementation (only applies to --suite gga-practice)")
     result.add_argument("--runtime", choices=("official", "legacy"), default="official",
                         help="GGA execution runtime; official Kaggle runtime is the default")
@@ -498,7 +498,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--model-max-tokens", type=int,
                         help="run-specific maximum model output tokens for hybrid profiles")
     result.add_argument("--lumine2-model", default="Lumine2",
-                        help="Lumine 2 model name for --agent lumine2")
+                        help="Lumine 2 model name for --agent lumine2 or lumine2-cpu")
     result.add_argument("--lumine2-max-tokens", type=int, default=512,
                         help="Lumine 2 maximum output tokens")
     result.add_argument("--lumine2-timeout-s", type=float, default=60.0,
@@ -612,10 +612,10 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--agent hybrid is supported only with --suite gga-practice")
     if args.agent == "cpu-explorer" and args.suite not in {"gga-practice", "cpu-smoke"}:
         raise SystemExit("--agent cpu-explorer is supported with --suite gga-practice or cpu-smoke")
-    if args.agent == "lumine2" and args.suite != "gga-practice":
-        raise SystemExit("--agent lumine2 is supported only with --suite gga-practice")
-    if args.agent == "lumine2" and args.runtime != "official":
-        raise SystemExit("--agent lumine2 requires the official GGA runtime")
+    if args.agent in {"lumine2", "lumine2-cpu"} and args.suite != "gga-practice":
+        raise SystemExit(f"--agent {args.agent} is supported only with --suite gga-practice")
+    if args.agent in {"lumine2", "lumine2-cpu"} and args.runtime != "official":
+        raise SystemExit(f"--agent {args.agent} requires the official GGA runtime")
     if args.lumine2_max_tokens <= 0 or args.lumine2_timeout_s <= 0:
         raise SystemExit("Lumine 2 token and timeout settings must be positive")
     if args.hybrid_config and args.agent != "hybrid":

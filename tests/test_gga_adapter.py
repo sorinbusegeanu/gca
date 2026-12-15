@@ -147,6 +147,24 @@ def test_confirmed_tactical_selection_is_linked_to_physical_execution():
     adapter.close()
 
 
+def test_action_dispatch_handles_absent_previous_execution():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime,
+        harness=SimpleNamespace(controller_id="lumine2", metrics={}))
+    observation = SimpleNamespace(public_info={"width": 320, "height": 200},
+        observation_id="ep:4", scene_id="ep:scene-1")
+    proposal = SimpleNamespace(controller_id="lumine2", decision=SimpleNamespace())
+
+    action, execution = adapter._tool_action(
+        [{"action": "press_key", "key": "ArrowLeft", "duration": 0.2}],
+        observation=observation, proposal=proposal, mode="lumine2",
+        macro_proposal=None, tools=runtime.protocol.tools(320, 200))
+
+    assert action.tool in {"press_key", "sequence"}
+    assert execution["canonical_actions"][0]["key"] == "ArrowLeft"
+    adapter.close()
+
+
 def test_confirmed_normalized_click_records_browser_pixel_coordinates():
     from agents.gga_adapter import _action_outcome
 

@@ -102,7 +102,7 @@ def _parser() -> argparse.ArgumentParser:
                            help="add chronological G1-G6 diagnostics and retain targeted transition screenshots")
     benchmark.add_argument("--runtime", choices=("official", "legacy"), default="official",
                            help="game execution runtime (official Kaggle runtime is the default)")
-    benchmark.add_argument("--agent", choices=("hybrid", "lumine2"), default="hybrid",
+    benchmark.add_argument("--agent", choices=("hybrid", "lumine2", "lumine2-cpu"), default="hybrid",
                            help="gameplay agent used for the benchmark (default: hybrid)")
     benchmark.add_argument("--lumine2-model", default="Lumine2",
                            help="Lumine 2 model name")
@@ -298,10 +298,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("--games cannot be combined with --extended")
         if args.runs <= 0:
             raise ValueError("--runs must be positive")
-        if args.agent == "lumine2" and args.extended:
-            raise SystemExit("--agent lumine2 supports only the official GGA practice games")
-        if args.agent == "lumine2" and args.runtime != "official":
-            raise SystemExit("--agent lumine2 requires the official GGA runtime")
+        if args.agent in {"lumine2", "lumine2-cpu"} and args.extended:
+            raise SystemExit(f"--agent {args.agent} supports only the official GGA practice games")
+        if args.agent in {"lumine2", "lumine2-cpu"} and args.runtime != "official":
+            raise SystemExit(f"--agent {args.agent} requires the official GGA runtime")
         if args.lumine2_max_tokens <= 0 or args.lumine2_timeout_s <= 0:
             raise SystemExit("--lumine2-max-tokens and --lumine2-timeout-s must be positive")
         run_id = args.run_id or _default_run_id()
@@ -313,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
             "--duration-s", str(args.duration), "--benchmark-version", args.version, "--output", str(official_output),
             "--run-id", run_id, "--artifact-profile", args.artifact_profile,
             "--runtime", args.runtime]
-        if args.agent == "lumine2":
+        if args.agent in {"lumine2", "lumine2-cpu"}:
             command.extend(["--lumine2-model", args.lumine2_model,
                 "--lumine2-max-tokens", str(args.lumine2_max_tokens),
                 "--lumine2-timeout-s", str(args.lumine2_timeout_s)])

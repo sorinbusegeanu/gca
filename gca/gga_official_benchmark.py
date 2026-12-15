@@ -332,7 +332,7 @@ def run_official_gga_benchmark(
     output.mkdir(parents=True, exist_ok=True)
     official_root = output / "official_runtime"
     official_root.mkdir(parents=True, exist_ok=True)
-    image_only_observations = agent_config.get("agent_kind") == "lumine2"
+    image_only_observations = agent_config.get("agent_kind") in {"lumine2", "lumine2-cpu"}
     overlay = (_runtime_overlay(runtime, official_root)
                if image_only_observations or any(game in ds_games or game == "cavebots" for game in selected_ids)
                else runtime.root)

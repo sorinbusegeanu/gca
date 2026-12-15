@@ -265,6 +265,15 @@ def test_lumine_standalone_profile_uses_configured_model_duration_and_runtime():
         "capabilities": profile["capabilities"]}
     assert _profile_mismatches(config) == []
 
+    cpu_profile = _version_execution_profile("V10.2.70-lumine2-cpu")
+    cpu_config = config | {
+        "benchmark_version": "V10.2.70-lumine2-cpu",
+        "agent": "lumine2-cpu",
+        "duration_s_per_game": 60.0,
+        "capabilities": cpu_profile["capabilities"],
+    }
+    assert _profile_mismatches(cpu_config) == []
+
 
 def test_trace_summary_uses_current_score_not_final_retained_best():
     from tools.abti.analysis import _summarize_trace
@@ -1795,6 +1804,32 @@ def test_abti_lumine2_benchmark_omits_unset_instruction_override(tmp_path, monke
     assert abti_cli.main(["benchmark", "--agent", "lumine2", "--version", "V10.2.67-lumine2",
         "--games", "blarglike", "--run-id", "lumine-default-objective-smoke"]) == 0
     assert "--lumine2-instruction" not in commands[0]
+
+
+def test_abti_lumine2_cpu_mode_forwards_agent_and_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
+    commands = []
+
+    class FakeProcess:
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            output = Path(command[command.index("--output") + 1])
+            output.mkdir(parents=True)
+            (output / "config.json").write_text("{}")
+            self.stdout = iter(("[1/1] blarglike: completed score=0.1\n",))
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(abti_cli, "analyse_artifacts", lambda *args, **kwargs: {
+        "artifact_directory": str(args[0]), "configuration_validity": "valid",
+        "checks": [], "investigation": {"status": "complete"}})
+    assert abti_cli.main(["benchmark", "--agent", "lumine2-cpu",
+        "--version", "V10.2.70-lumine2-cpu", "--games", "blarglike",
+        "--run-id", "cpu-smoke"]) == 0
+    command = commands[0]
+    assert command[command.index("--agent") + 1] == "lumine2-cpu"
+    assert command[command.index("--benchmark-version") + 1] == "V10.2.70-lumine2-cpu"
 
 
 @pytest.mark.parametrize("artifact_profile", ["lean", "diagnostic"])

@@ -22,6 +22,29 @@ from tools.gga_runtime import discover_official_gga_runtime
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
 
+_PROMPT_GAME_INFO = {
+    "asteroid_capitalist": {
+        "title": "Asteroid Capitalist", "genre": "Action",
+        "description": "Destroy rival ships and maximize dollars earned from kills.",
+        "controls": "Move with WASD or arrows; aim with the mouse; hold LB to fire.",
+    },
+    "blarglike": {
+        "title": "Blarglike: Ascend. Detonate. Bloom.", "genre": "Adventure",
+        "description": "Gather nutrients and batteries, descend before battery runs out.",
+        "controls": "Move one grid step with the arrow keys.",
+    },
+    "cavebots": {
+        "title": "Cavebots", "genre": "Strategy",
+        "description": "Dig out from the Core and defend it from mutant attacks.",
+        "controls": "Click to dig; right-click to move the Core; press Q, W, E, or R to build.",
+    },
+    "off_line": {
+        "title": "Off Line", "genre": "Racing",
+        "description": "Stay on the green line, collect blue healing squares, and avoid orange squares.",
+        "controls": "Press Space to start; steer with the arrow keys.",
+    },
+}
+
 
 def _jpeg(color: str = "black", size: tuple[int, int] = (320, 200)) -> bytes:
     buffer = io.BytesIO()
@@ -108,16 +131,11 @@ def _canonical_reference_key(name):
     "asteroid_capitalist", "blarglike", "cavebots", "off_line",
 ])
 @pytest.mark.parametrize("reasoning", [False, True])
-def test_lumine_game_prompt_uses_static_game_file_and_official_mode(game_id, reasoning):
-    prompt = build_lumine_prompt(game_id=game_id, reasoning=reasoning, history_rounds=5)
+def test_lumine_game_prompt_uses_public_metadata_and_official_mode(game_id, reasoning):
+    prompt = build_lumine_prompt(game_id=game_id, reasoning=reasoning,
+        public_info=_PROMPT_GAME_INFO[game_id], history_rounds=5)
 
-    titles = {
-        "asteroid_capitalist": "Asteroid Capitalist",
-        "blarglike": "Blarglike: Ascend. Detonate. Bloom.",
-        "cavebots": "Cavebots",
-        "off_line": "Off Line",
-    }
-    assert f"**Current game**\n{titles[game_id]}" in prompt
+    assert f"**Current game**\n{_PROMPT_GAME_INFO[game_id]['title']}" in prompt
     assert "<instruction>" not in prompt
     assert "<history_rounds>" not in prompt
     assert "6 time slices spaced 33 ms apart" in prompt
@@ -129,10 +147,7 @@ def test_lumine_game_prompt_uses_static_game_file_and_official_mode(game_id, rea
         assert "Up to " not in prompt
 
 
-def test_lumine_prompt_is_composed_from_public_metadata_for_unseen_games(tmp_path, monkeypatch):
-    import agents.lumine2_prompt as prompt_module
-
-    monkeypatch.setattr(prompt_module, "GAME_PROMPT_ROOT", tmp_path)
+def test_lumine_prompt_is_composed_from_public_metadata_for_unseen_games():
     prompt = build_lumine_prompt(
         game_id="new-game-17", reasoning=False,
         public_info={
@@ -148,6 +163,29 @@ def test_lumine_prompt_is_composed_from_public_metadata_for_unseen_games(tmp_pat
     assert "Match symbols and reach the exit." in prompt
     assert "**Current objective**\nMatch symbols and reach the exit." in prompt
     assert "<instruction>" not in prompt
+
+
+def test_lumine_dynamic_prompt_maps_public_click_controls_to_action_slices():
+    info = {
+        "title": "Asteroid Capitalist",
+        "description": "Destroy rivals and maximize dollars earned from kills.",
+        "controls": "Click Play to start. Move the mouse to aim and hold the left mouse button to fire.",
+    }
+    prompt = build_lumine_prompt(game_id="asteroid_capitalist", reasoning=True,
+        public_info=info, history_rounds=5)
+
+    assert "left mouse button maps to LB" in prompt
+    assert "move the pointer toward the visible target using relative dx/dy" in prompt
+    assert "include LB in the action slice that performs the click" in prompt
+    assert "include LB in each consecutive slice where it must stay held" in prompt
+    assert "center of that button's visible rectangle" in prompt
+    assert "Check the next image to confirm the screen changed" in prompt
+    assert "track each relative dx/dy movement from that position" in prompt
+    assert "do not repeat clicks at the same position" in prompt
+    assert "Measure dx/dy in pixels of the image you see" in prompt
+    assert "Do not calculate movement in native viewport pixels" in prompt
+    assert prompt.count(info["description"]) == 1
+    assert "Click Play to start." in prompt
 
 
 def test_lumine_prompt_falls_back_to_visual_inference_with_partial_metadata():
@@ -177,43 +215,44 @@ def test_lumine_prompt_uses_shared_base_and_official_modes_without_game_files():
 
 def test_lumine_game_prompts_copy_the_official_cyberpunk_shared_body():
     import hashlib
-    from agents.lumine2_prompt import GAME_PROMPT_ROOT
+    from agents.lumine2_prompt import BASE_PROMPT_PATH
 
-    for game_id in ("asteroid_capitalist", "blarglike", "cavebots", "off_line"):
-        body = (GAME_PROMPT_ROOT / f"{game_id}_en.txt").read_text(encoding="utf-8").rstrip()
-        shared_body = body.split("\n\n**Current game**", 1)[0]
-        assert hashlib.sha256(shared_body.encode()).hexdigest() == (
-            "d3075f020e000590510229155b9238fb4ac541046450e0322e24c9cbcb3052e1"
-        )
+    body = BASE_PROMPT_PATH.read_text(encoding="utf-8").rstrip()
+    assert hashlib.sha256(body.encode()).hexdigest() == (
+        "d3075f020e000590510229155b9238fb4ac541046450e0322e24c9cbcb3052e1"
+    )
 
 
 def test_lumine_game_prompts_cover_public_controls_and_game_mechanics():
     prompts = {
-        game_id: (build_lumine_prompt(game_id=game_id, reasoning=False))
-        for game_id in ("asteroid_capitalist", "blarglike", "cavebots", "off_line")
+        game_id: build_lumine_prompt(game_id=game_id, reasoning=False,
+                                      public_info=info)
+        for game_id, info in _PROMPT_GAME_INFO.items()
     }
-    assert "Move up: W or Up" in prompts["asteroid_capitalist"]
-    assert "Fire continuously: hold LB" in prompts["asteroid_capitalist"]
-    assert "Move up one grid step: Up" in prompts["blarglike"]
-    assert "Every move costs battery" in prompts["blarglike"]
-    assert "left-click (LB) a block next to open ground" in prompts["cavebots"]
-    assert "press Q, W, E, or R to choose a build option" in prompts["cavebots"]
-    assert "Steer up: Up" in prompts["off_line"]
+    assert "Move with WASD or arrows" in prompts["asteroid_capitalist"]
+    assert "hold LB to fire" in prompts["asteroid_capitalist"]
+    assert "Move one grid step with the arrow keys" in prompts["blarglike"]
+    assert "battery runs out" in prompts["blarglike"]
+    assert "Click to dig" in prompts["cavebots"]
+    assert "press Q, W, E, or R to build" in prompts["cavebots"]
+    assert "steer with the arrow keys" in prompts["off_line"]
     assert "avoid orange squares" in prompts["off_line"]
 
 
 def test_lumine_game_prompt_uses_concrete_game_objective_and_placeholder_values():
     prompt = build_lumine_prompt(
         game_id="blarglike", reasoning=True, history_rounds=15,
+        public_info=_PROMPT_GAME_INFO["blarglike"],
     )
-    assert "Press any key to begin" in prompt
-    assert "before the battery runs out" in prompt
+    assert "Blarglike: Ascend. Detonate. Bloom." in prompt
+    assert "before battery runs out" in prompt
     assert "Up to 15 previous reasoning rounds" in prompt
 
 
 def test_lumine_prompt_allows_explicit_objective_override():
     prompt = build_lumine_prompt(
         game_id="off_line", instruction="Follow the green line.", reasoning=False,
+        public_info=_PROMPT_GAME_INFO["off_line"],
     )
     assert "**Current objective**\nFollow the green line." in prompt
 
@@ -223,21 +262,26 @@ def test_lumine_prompt_allows_explicit_objective_override():
     ("off_line", "Press Space to start or restart"),
 ])
 def test_lumine_game_objective_names_its_start_control(game_id, objective_start):
-    prompt = build_lumine_prompt(game_id=game_id, reasoning=False)
+    prompt = build_lumine_prompt(game_id=game_id, reasoning=False,
+        public_info={"title": game_id.replace("_", " "), "description": objective_start,
+                     "controls": objective_start})
     assert objective_start in prompt
 
 
-def test_lumine_prompt_rejects_unknown_game_ids():
-    with pytest.raises(ValueError, match="No English Lumine prompt"):
-        build_lumine_prompt(game_id="not_a_practice_game", reasoning=False)
+def test_lumine_prompt_accepts_unknown_game_id_without_game_prompt_file():
+    prompt = build_lumine_prompt(
+        game_id="not-a-practice-game", reasoning=False,
+        public_info={"title": "Unseen Game", "description": "Find the exit."},
+    )
+    assert "**Current game**\nUnseen Game" in prompt
+    assert "Find the exit." in prompt
 
 
-def test_lumine_prompt_rejects_empty_game_prompt_file(tmp_path, monkeypatch):
+def test_lumine_prompt_rejects_missing_shared_base(tmp_path, monkeypatch):
     import agents.lumine2_prompt as prompt_module
 
-    (tmp_path / "blarglike_en.txt").write_text("  \n", encoding="utf-8")
-    monkeypatch.setattr(prompt_module, "GAME_PROMPT_ROOT", tmp_path)
-    with pytest.raises(ValueError, match="Empty Lumine game prompt"):
+    monkeypatch.setattr(prompt_module, "BASE_PROMPT_PATH", tmp_path / "missing.txt")
+    with pytest.raises(ValueError, match="Missing shared Lumine prompt body"):
         prompt_module.build_lumine_prompt(game_id="blarglike", reasoning=False)
 
 
@@ -548,13 +592,23 @@ def test_lumine_system_prompt_is_cached_for_episode_and_rebuilt_after_reset(tmp_
     client = Client()
     from agents.lumine2 import Lumine2Policy
     policy = Lumine2Policy(client=client)
+    class TraceWriter:
+        def __init__(self):
+            self.events = []
+
+        def emit(self, event_type, payload, **kwargs):
+            self.events.append((event_type, payload, kwargs))
+
+    trace_writer = TraceWriter()
+    policy.trace_writer = trace_writer
     public = {"game_id": "blarglike", "title": "Test", "description": "Move.",
               "width": 32, "height": 24}
 
     async def decide(game_id):
         return await policy.decide(SimpleNamespace(
             screenshot_path=image,
-            public_info={**public, "game_id": game_id},
+            public_info={**public, "game_id": game_id,
+                         "title": "Blarglike" if game_id == "blarglike" else "Off Line"},
             observation_id=f"ep:{len(client.calls)}", frame_number=len(client.calls), held_state={},
         ))
 
@@ -569,6 +623,12 @@ def test_lumine_system_prompt_is_cached_for_episode_and_rebuilt_after_reset(tmp_
     assert client.resets == 1
     assert client.calls[2][0]["content"] != first_prompt
     assert "Off Line" in client.calls[2][0]["content"]
+    prompt_events = [event for event in trace_writer.events
+                     if event[0] == "lumine.prompt_composition"]
+    assert len(prompt_events) == 2
+    assert all(event[1]["state"] == "completed" for event in prompt_events)
+    assert prompt_events[0][1]["metadata_fields_present"] == ["title", "description"]
+    assert prompt_events[1][1]["prompt_sha256"]
 
 
 def test_lumine_image_uses_official_resolution_handling(tmp_path):
@@ -621,6 +681,14 @@ def test_lumine2_is_an_opt_in_official_benchmark_agent():
     assert args.lumine2_model == "Lumine2"
     assert args.lumine2_instruction is None
 
+    cpu_args = benchmark_parser().parse_args([
+        "--suite", "gga-practice", "--agent", "lumine2-cpu", "--games", "blarglike",
+        "--duration-s", "60",
+    ])
+    assert cpu_args.agent == "lumine2-cpu"
+    from tools.abti.cli import _parser
+    assert _parser().parse_args(["benchmark", "--agent", "lumine2-cpu"]).agent == "lumine2-cpu"
+
 
 def test_abti_cli_preserves_game_specific_lumine_objectives_by_default():
     from tools.abti.cli import _parser
@@ -650,6 +718,35 @@ def test_lumine_game_prompt_refactor_has_registered_isolated_profile():
     assert "game-specific English prompts" in profile["profile_description"]
     assert profile["artifact_profile"] == "lean"
     assert not any(profile["capabilities"].values())
+
+
+def test_lumine_dynamic_metadata_prompts_have_registered_patch_profile():
+    profile = _version_execution_profile("V10.2.68-lumine2")
+    assert profile["agent"] == "lumine2"
+    assert profile["duration_s_per_game"] == 60
+    assert "public metadata" in profile["profile_description"]
+    assert profile["artifact_profile"] == "lean"
+    assert not any(profile["capabilities"].values())
+
+
+def test_lumine_dynamic_prompt_click_mapping_fix_has_registered_profile():
+    profile = _version_execution_profile("V10.2.71-lumine2")
+    assert profile["agent"] == "lumine2"
+    assert profile["duration_s_per_game"] == 60
+    assert "click controls" in profile["profile_description"]
+    assert profile["artifact_profile"] == "lean"
+    assert not any(profile["capabilities"].values())
+
+
+def test_lumine_cpu_assisted_profile_is_registered_and_isolated():
+    profile = _version_execution_profile("V10.2.70-lumine2-cpu")
+    assert profile["agent"] == "lumine2-cpu"
+    assert profile["duration_s_per_game"] == 60
+    assert "CPU" in profile["profile_description"]
+    args = SimpleNamespace(benchmark_version="V10.2.70-lumine2-cpu",
+                           agent="lumine2-cpu", hybrid_config=None)
+    assert _resolve_version_execution_profile(args, selected_ids=("blarglike",),
+        duration_s=60, run_count=1, base_seed=67) is None
 
 
 def test_lumine_server_readiness_fails_with_actionable_pre_episode_error(monkeypatch):

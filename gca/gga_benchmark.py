@@ -938,6 +938,19 @@ _VERSION_EXECUTION_PROFILES["V10.2.67-lumine2"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2.66-lumine2"],
     "profile_description": "Lumine game-specific English prompts with ABTI correctly omitting an unset objective override",
 }
+_VERSION_EXECUTION_PROFILES["V10.2.68-lumine2"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.67-lumine2"],
+    "profile_description": "Lumine composes stable episode prompts from public metadata for known and unseen games",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.70-lumine2-cpu"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.68-lumine2"],
+    "agent": "lumine2-cpu", "duration_s_per_game": 60.0,
+    "profile_description": "Lumine2 gameplay with exclusive generic CPU lifecycle, visual monitoring, and recovery assistance",
+}
+_VERSION_EXECUTION_PROFILES["V10.2.71-lumine2"] = {
+    **_VERSION_EXECUTION_PROFILES["V10.2.68-lumine2"],
+    "profile_description": "Lumine dynamic prompts map resized-image mouse deltas, visible click controls, and title-screen initialization",
+}
 _VERSION_EXECUTION_PROFILES["V10.3"] = {
     **_VERSION_EXECUTION_PROFILES["V10.2"],
     "capabilities": {**_VERSION_EXECUTION_PROFILES["V10.2"]["capabilities"],
@@ -1044,9 +1057,9 @@ def _resolve_version_execution_profile(args, *, selected_ids: tuple[str, ...],
         _capability_mapping(args)
         return getattr(args, "hybrid_config", None)
     actual_agent = getattr(args, "agent", None) or "hybrid"
-    if profile.get("agent") == "lumine2":
-        if actual_agent != "lumine2":
-            raise SystemExit(f"{version} requires agent=lumine2; got {actual_agent!r}")
+    if profile.get("agent") in {"lumine2", "lumine2-cpu"}:
+        if actual_agent != profile["agent"]:
+            raise SystemExit(f"{version} requires agent={profile['agent']}; got {actual_agent!r}")
         args.agent = actual_agent
         return getattr(args, "hybrid_config", None)
     if actual_agent != profile["agent"]:
@@ -4806,7 +4819,7 @@ async def run_gga_benchmark(args) -> int:
     run_count = int(args.runs or 1)
     base_seed = int(args.seed)
     agent_kind = getattr(args, "agent", None) or "hybrid"
-    if agent_kind == "lumine2":
+    if agent_kind in {"lumine2", "lumine2-cpu"}:
         args._lumine2_server_health = _check_lumine_server_readiness(args)
     if getattr(args, "objective_reward_mode", None) is None and execution_profile.get("objective_reward_mode"):
         args.objective_reward_mode = execution_profile["objective_reward_mode"]
@@ -4917,7 +4930,7 @@ async def run_gga_benchmark(args) -> int:
                 _version_execution_profile(benchmark_version).get("repeat_same_seed") else
                 "increment base seed per repetition"),
             "model": (getattr(args, "lumine2_model", "Lumine2")
-                      if agent_kind == "lumine2" else args.model),
+                      if agent_kind in {"lumine2", "lumine2-cpu"} else args.model),
             "reasoning_effort": args.reasoning_effort,
             "model_thinking": (getattr(args, "model_thinking", None) or
                                ("medium" if agent_kind == "hybrid" and args.model.startswith("gpt-")
@@ -5072,16 +5085,18 @@ async def run_gga_benchmark(args) -> int:
             "increment base seed per repetition"),
         "agent": agent_kind,
         "model": (args.model if agent_kind in {"vlm", "hybrid"} else
-                   getattr(args, "lumine2_model", "Lumine2") if agent_kind == "lumine2" else None),
+                   getattr(args, "lumine2_model", "Lumine2") if agent_kind in
+                   {"lumine2", "lumine2-cpu"} else None),
         "backend": (resolved_profile.backend if resolved_profile else
                     "authenticated Codex CLI" if agent_kind == "vlm" else
-                    "official Lumine 2 HTTP API" if agent_kind == "lumine2" else "CPU-only"),
+                    "official Lumine 2 HTTP API" if agent_kind in
+                    {"lumine2", "lumine2-cpu"} else "CPU-only"),
         "model_server_engine": (resolved_profile.serve.engine
                                  if resolved_profile and resolved_profile.serve else None),
         "hybrid_config": hybrid_config,
         "model_profile_path": str(model_profile_path) if agent_kind == "hybrid" else None,
         "model_endpoint": ((resolved_profile.endpoint or resolved_profile.base_url)
-                           if resolved_profile and agent_kind != "lumine2" else
+                           if resolved_profile and agent_kind not in {"lumine2", "lumine2-cpu"} else
                            getattr(args, "model_endpoint", None)),
         "lumine2": ({
             "model": getattr(args, "lumine2_model", "Lumine2"),
@@ -5095,7 +5110,8 @@ async def run_gga_benchmark(args) -> int:
             "image_max_resolution": [1280, 720],
             "action_cadence": "six 33 ms slices per 200 ms observation",
             "server_health": getattr(args, "_lumine2_server_health", None),
-        } if agent_kind == "lumine2" else None),
+            "mode": agent_kind,
+        } if agent_kind in {"lumine2", "lumine2-cpu"} else None),
         "tactical_vlm": tactical_config_record,
         "model_max_tokens": resolved_profile.max_tokens if resolved_profile else None,
         "hybrid_guidance_max_age_s": args.hybrid_guidance_max_age_s,

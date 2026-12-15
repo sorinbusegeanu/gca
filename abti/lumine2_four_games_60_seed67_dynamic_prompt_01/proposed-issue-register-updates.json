@@ -1,0 +1,269 @@
+{
+  "benchmark": "lumine2_four_games_60_seed67_dynamic_prompt_01",
+  "issues": [
+    {
+      "issue_id": "NEW-BLARGLIKE-STARVATION",
+      "title": "Blarglike has two prolonged action-starvation windows",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "blarglike",
+      "evidence": "R-09 records gaps of 12.0 s and 8.4 s: observations gga-1:blarglike:16–252 and gga-1:blarglike:264–424; event IDs fd902dbfe7d6498aa23e8ef9d3d4da67 and d578e96782ab437b87b1e95b5302c9bd. The first has no preceding execution; the second references execution 813fef3fa32948a98f46259392abe556. Both are marked lifecycle_owned=false. The evidence does not identify why valid proposals did not result in dispatch.",
+      "source": "Trace: episodes/lumine2_four_games_60_seed67_dynamic_prompt_01_r01_02_blarglike_blarglike/trace.jsonl; relevant events fd902dbfe7d6498aa23e8ef9d3d4da67, 2c5cc41de65647d1b1b660fd08f3f578, c714fa37ebe14ea497d0c191f3bedce3, d578e96782ab437b87b1e95b5302c9bd, 217d35f8274b4879910fde94ec9a2467 and 45b381d3e1fd42d2b56b4d6293d6210d. Observations: gga-1:blarglike:16, :252, :264 and :424. Screenshots: episodes/lumine2_four_games_60_seed67_dynamic_prompt_01_r01_02_blarglike_blarglike/screenshots/frame-000000016.jpg, frame-000000252.jpg, frame-000000264.jpg and frame-000000424.jpg. Relevant source functions: agents/gga_adapter.py::_physical_input_events and agents/gga_adapter.py::canonical_actions_to_gga.",
+      "root_cause": "The immediate shared cause is that the decision stream repeatedly supplied sequences containing no key or button input, so there was nothing to dispatch. The adapter’s canonical_actions_to_gga translates sequences, while _physical_input_events records physical dispatches for actual keys, buttons, movement or scroll. The underlying reason the decision policy chose neutral actions despite the visible start prompt remains unestablished.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "1",
+      "investigation_question": "What prevented dispatch during each starvation window, and does the associated decision trace identify a shared cause?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [
+        "V10"
+      ],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "R-09 records gaps of 12.0 s and 8.4 s: observations gga-1:blarglike:16–252 and gga-1:blarglike:264–424; event IDs fd902dbfe7d6498aa23e8ef9d3d4da67 and d578e96782ab437b87b1e95b5302c9bd. The first has no preceding execution; the second references execution 813fef3fa32948a98f46259392abe556. Both are marked lifecycle_owned=false. The evidence does not identify why valid proposals did not result in dispatch.",
+      "classification_source": "episodes/gga-1:blarglike/trace.jsonl (event IDs above); supplied ABTI R-09 evidence. No implementation source or function reference was supplied.",
+      "classification_root_cause": "Unresolved: the gaps are confirmed, but the decision or dispatch cause is not established.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "Both gaps contain repeated neutral proposals, not valid executable inputs. Window 1 (0.8–12.8 s): 28 of 29 decisions proposed six-step sequences with no keys or buttons; the remaining proposal, event 2c5cc41de65647d1b1b660fd08f3f578 at observation gga-1:blarglike:252, proposed Enter, followed by dispatch event c714fa37ebe14ea497d0c191f3bedce3. Window 2 (13.2–21.6 s): 17 of 19 decisions were neutral; the other two proposed S at observations gga-1:blarglike:424 and :432. The cited decisions are fd902dbfe7d6498aa23e8ef9d3d4da67 and d578e96782ab437b87b1e95b5302c9bd. Retained frames show “Press Any Key to Begin!” at observations :16, :252 and :264; frame :424 shows active gameplay. The gaps therefore reflect delayed non-neutral proposals, not evidence that executable proposals were suppressed by dispatch.",
+      "confidence": "High for the neutral-proposal mechanism; unresolved for why the decision policy delayed actionable input.",
+      "correction": "Investigate the decision-policy path that emits repeated empty sequences while the observed screen displays a start prompt. If confirmed as a runtime defect, ensure a visible actionable prompt does not repeatedly yield neutral proposals; retain dispatch-side checks that only count actual input as dispatched.",
+      "test": "Add a trace-backed regression using the two retained pre-action screenshots and deterministic decision fixtures: verify that a start-prompt state does not produce repeated neutral sequences, and that every reported dispatch has a corresponding non-neutral action and input.dispatched event. Include a neutral-action control case to confirm it is not falsely counted as dispatched.",
+      "acceptance": "On both reproduced decision fixtures, the start prompt produces an executable key action within the next decision; no more than one consecutive neutral proposal occurs while that prompt remains visible. Every executable proposal has a matching dispatch record, and neutral proposals produce none. Measure the proposal-to-first-dispatch interval and require it to be at most one decision interval.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F7"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace establishes delayed actionability in the decision output, but does not establish the policy-level cause or an implementation defect to patch. The authoritative roadmap milestone cannot be supported from the supplied evidence."
+      },
+      "uncertainties": "Previously established: No exact post-action screenshot was supplied for the Enter and S dispatches, so semantic decision quality and gameplay effect are not assessed. The evidence does not explain why the model produced neutral actions or establish whether this is a policy defect versus inconclusive model behavior.\n\nValidation gap: Completion validation: completed investigation lacks a repository source reference with a function or line",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-02",
+      "title": "Decision-boundary misses and timeouts remain unexplained",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "All four games; this run records 148 decision timeouts, including 43 in asteroid_capitalist, 22 in blarglike, 56 in cavebots, and 27 in off_line.",
+      "evidence": "R-05 reports 148 decision timeouts and zero execution errors; R-04 reports zero missed boundaries. Decision timeouts are therefore observed, but this evidence does not attribute them to a phase or establish their effect on gameplay. The register identifies V81-02 as the existing investigation for decision-boundary overruns.",
+      "source": "Read-only inspection of `episodes/*/trace.jsonl` and `agents/gga_adapter.py`. Representative trace evidence: asteroid_capitalist event `ec9e9e7e2a1747cca48dbfe2e79a107d` / observation `gga-1:asteroid_capitalist:8` with inference attempt `cc12e9afbe804aef8f47cd6fb7e06b47`; asteroid_capitalist timeout `36f368f88d404897afbf38bb337987ab` / observation `gga-1:asteroid_capitalist:44` with late-result discard `1d903aa741d849ceadebcb582f2d2f4c`; blarglike timeout `43ca47771df1434585345b2932a8af31` / observation `gga-1:blarglike:8`; cavebots timeout `9eb9c372813a42feb6c27dcd1e72c1b0` / observation `gga-1:cavebots:8`; off_line timeout `c46d029cf69e44249f24958daff1bb78` / observation `gga-1:off_line:40`. Source functions: `GGAAgentAdapter.step`, `_decide`, `_emit_decision_timing`, `_pending_lumine_fallback` in `agents/gga_adapter.py`.",
+      "root_cause": "Attribution is to the asynchronous GCA decision call as a whole, not a narrower model phase: `GGAAgentAdapter.step` waits on `future.result(timeout=decision_timeout_s)` while `_decide` awaits the harness decision, and Lumine inference attempts are recorded for 147 timeouts. The trace does not split the 200 ms budget into prompt composition, inference, and other harness work, so the exact subphase remains unresolved. On timeout, the adapter may return a Lumine fallback or skip; the trace contains no same-observation dispatch for the timed-out decisions. Late results may be discarded when too slow or when state changes.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "2",
+      "investigation_question": "Which decision phase accounts for the timeouts in this run, and do they correspond to lost gameplay actions?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "R-05 reports 148 decision timeouts and zero execution errors; R-04 reports zero missed boundaries. Decision timeouts are therefore observed, but this evidence does not attribute them to a phase or establish their effect on gameplay. The register identifies V81-02 as the existing investigation for decision-boundary overruns.",
+      "classification_source": "Supplied ABTI R-04/R-05 results; docs/abti-issues.md, V81-02 entry. No current trace event IDs or implementation function references for the timeouts were supplied.",
+      "classification_root_cause": "Unresolved: timeout counts alone do not establish the responsible decision phase or a corrective implementation defect.",
+      "registered_issue_evidence": "## V81-02 · Decision boundary overruns\n\nThe Cavebots event `22ce91f4f6b24054804ac1df53825c72` records five missed\nboundaries after the initial 1.099712 s capture. Cavebots missed 64 boundaries\nand Asteroid Capitalist missed one. V81-04 is an alias for the startup evidence.\nAcceptance requires a timing record or an explicit unresolved attribution for\neach skipped boundary and a demonstrated reduction before claiming a speedup.",
+      "confirmed_evidence": "The four episode traces contain 148 `runtime.decision_timeout` events: asteroid_capitalist 43, blarglike 22, cavebots 56, off_line 27. Each records `decision_budget_s: 0.2`. A matching `lumine.inference_attempt` exists for 147/148 timeouts; the exception is asteroid_capitalist observation `gga-1:asteroid_capitalist:8`. Matching `runtime.lumine_late_result_discarded` events occur for 61 timeouts (12, 13, 15, and 21 by game). No timed-out observation has a matching `agent.decision` or `input.dispatched` event in the traces. This confirms the timed-out observation produced no recorded action dispatch; it does not establish the resulting gameplay effect, since an earlier held action may have continued.",
+      "confidence": "High for the 200 ms GCA decision-boundary attribution and absence of same-observation dispatch; medium for inference being the dominant phase; gameplay loss and exact subphase remain unproven.",
+      "correction": "Instrument decision subphases with bounded start/end timings tied to the observation ID, including prompt composition, inference, harness post-processing, and timeout status. Make the timeout path explicitly record whether it returned a fallback or skip and correlate any resulting action dispatch to the timed-out observation. Preserve the existing deadline unless measured phase evidence justifies changing it.",
+      "test": "Add deterministic adapter tests with controlled delayed harness/inference futures: one completes within budget, one times out with no prior action, one times out with a valid prior Lumine action, and one completes late after a state change. Assert phase timings and terminal status correlate to the correct observation; fallback/skip outcome is explicit; no stale result dispatches after timeout or state change. This investigation did not run tests.",
+      "acceptance": "In a controlled trace, every timeout has a correlated phase timing or an explicit `unattributed` duration, a recorded fallback/skip outcome, and an explicit dispatch/no-dispatch terminal record. In the four-game fixed-seed benchmark, report timeout count and per-phase attribution; claim reduced lost actions only when timed-out observations with no action dispatch decrease and held-action continuity is accounted for. Do not infer gameplay-score causality from timeout count or score change alone.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F7"
+        ],
+        "roadmap_milestone": "V8.1",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The responsible decision call is identified and timed-out observations have no matching action dispatch, but the trace lacks subphase timing and cannot establish whether prior held inputs preserved gameplay action. Further phase instrumentation and action continuity evidence are needed before classifying this as a defect."
+      },
+      "uncertainties": "Previously established: The screenshot supplied is for a different Blarglike frame and does not provide exact pre/post evidence for any timed-out decision, so semantic decision quality and causal gameplay effect are not assessed. No decision assessments are included. The 200 ms timeout may be caused by inference or other work inside `_decide`; trace evidence does not distinguish those subphases. The trace shows no dispatch correlated to the timed-out observation, but does not prove that gameplay input ceased if a prior action remained held. No files were changed and no gameplay was run.\n\nValidation gap: Completion validation: completed investigation lacks an exact trace event or observation reference",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V81-05",
+      "title": "Lifecycle confirmation and recovery effectiveness remain open",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "The current run reports missing lifecycle telemetry for every game under R-11; no positive or negative lifecycle conclusion can be drawn. The supplied issue register records V81-05 as unresolved pending live confirmation and bounded recovery evidence.",
+      "source": "Supplied ABTI R-11 results and artifact index for /home/zodrak/gca/data/experiments/V10.2.68-lumine2/lumine2_four_games_60_seed67_dynamic_prompt_01. Source references are empty; no source function was identified or inspected. Memory context used: MEMORY.md:300-319.",
+      "root_cause": "Unresolved. Lifecycle telemetry is absent, so the implementation’s behavior cannot be assessed from this run. The screenshot does not substitute for lifecycle trace evidence.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "3",
+      "investigation_question": "Does a run with lifecycle telemetry show positive active-state confirmation, bounded recovery, and CPU fallback under uncertainty?",
+      "functions": [
+        "F2",
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The current run reports missing lifecycle telemetry for every game under R-11; no positive or negative lifecycle conclusion can be drawn. The supplied issue register records V81-05 as unresolved pending live confirmation and bounded recovery evidence.",
+      "classification_source": "Supplied ABTI R-11 results; docs/abti-issues.md, V81-05 entry. No current lifecycle event IDs or implementation function references were supplied.",
+      "classification_root_cause": "Unresolved: lifecycle evidence is absent in this run, so the enabled implementation’s behavior cannot be judged.",
+      "registered_issue_evidence": "## V81-05 · Lifecycle confirmation and exhaustion\n\nRun 2155 recorded zero confirmed active gameplay time. Off Line spent 97.46%\nof sampled time in recovery exhaustion despite learned title signatures.\nAsteroid Capitalist learned no signatures. Eight active findings across Asteroid\nCapitalist and Cavebots used an active-gameplay alias and omitted the action.\nThe parser now accepts these patterns. Acceptance requires positive\nactive evidence to yield active state, visible applicable recovery instructions\nto yield bounded recovery, and uncertainty to allow ordinary CPU decisions.\n\n\nImplementation and regression coverage were added in `harnesses/hybrid.py` and\n`harnesses/lifecycle.py`; focused tests cover saved Off Line startup/restart\nscreenshots, the Asteroid Capitalist active response, canonical lifecycle labels,\nrecovery arbitration and post-dispatch verification. The complete suite passed\n(439 passed, 1 existing Starlette deprecation warning). The authorized V8.1b run\n`20261203_0704` is not valid acceptance evidence: each episode stopped after\n0.631–1.932 seconds with an execution error and zero active-gameplay seconds.\nThe common `TypeError` was reproduced from saved decision inputs, traced to the\nnew rejection-attribution dictionary being initialized as a list, corrected,\nand replayed offline successfully. No gameplay rerun was made. ABTI's artifact\nanalysis was limited (about 284 seconds of investigation); exact usage is\nrecorded in the run's staged-investigation artifacts. This issue remains open\nuntil a successful benchmark demonstrates positive active evidence, bounded\nrecovery, and CPU fallback under uncertainty.",
+      "confirmed_evidence": "The supplied deterministic evidence reports R-11 lifecycle_samples=0 for all four episodes: asteroid_capitalist (115 decisions), blarglike (124), cavebots (98), and off_line (212). Thus this run does not demonstrate active-state confirmation, bounded recovery, or CPU fallback under uncertainty. Referenced trace IDs: gga-1:asteroid_capitalist, gga-1:blarglike, gga-1:cavebots, gga-1:off_line. R-11 provides no lifecycle event IDs or lifecycle observation IDs. The referenced Blarglike screenshot, episodes/lumine2_four_games_60_seed67_dynamic_prompt_01_r01_02_blarglike_blarglike/screenshots/frame-000000432.jpg, shows an active-looking game scene, but alone cannot establish lifecycle classification, recovery bounds, or fallback behavior.",
+      "confidence": "High that this run contains no lifecycle samples, based on the supplied deterministic R-11 summary. No conclusion about the enabled implementation’s actual lifecycle behavior is supported.",
+      "correction": "Add bounded authoritative lifecycle events at the runtime state-transition boundary, correlated to episode and observation IDs. Record the evidence and chosen state for positive active confirmation, recovery instruction applicability and attempt count/bound, uncertainty, and CPU fallback selection. Preserve ordinary CPU decisions when lifecycle state remains uncertain.",
+      "test": "Regression coverage should use synthetic traces for: positive active evidence producing active state; visible applicable recovery instructions producing recovery with a finite bound; recovery exhaustion followed by CPU fallback under uncertainty; and absent/ambiguous lifecycle evidence preserving ordinary CPU decisions. Verify event correlation and bounded event volume in each case.",
+      "acceptance": "A successful benchmark trace must show, with event and observation IDs, (1) positive active evidence followed by active-state confirmation, (2) applicable visible recovery instructions followed by recovery whose attempts do not exceed the configured bound, and (3) an uncertain lifecycle state followed by an ordinary CPU decision. R-11 must report lifecycle samples for each episode where lifecycle opportunities occur. This issue remains unresolved until such trace evidence exists.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F2",
+          "F7"
+        ],
+        "roadmap_milestone": "V8.1",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The supplied evidence confirms missing lifecycle telemetry but cannot determine whether lifecycle confirmation, bounded recovery, or CPU fallback works. Retain the investigation classification pending a successful benchmark with correlated trace evidence."
+      },
+      "uncertainties": "Previously established: No lifecycle event IDs, lifecycle observation IDs, or source-file references were supplied. The four trace files were identified by episode ID in the evidence index; only indexed evidence and the referenced screenshot were considered. The screenshot is visual context only and does not support a semantic decision assessment. No decision assessments are included because exact pre/post screenshots and linked lifecycle decision traces are unavailable.\n\nValidation gap: Completion validation: completed investigation lacks an exact trace event or observation reference",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V883-04",
+      "title": "Decision timing attribution remains unverified for this run",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "cavebots",
+      "evidence": "The supplied current-run R-04 result reports zero missed boundaries, while R-05 reports 56 decision timeouts for cavebots. The evidence does not provide phase timings or event IDs for those timeouts. The register’s V883-04 concerns timing attribution and remains open pending trace evidence identifying the dominant cause.",
+      "source": "Supplied ABTI R-04/R-05 results; docs/abti-issues.md, V883-04 entry. No timeout event IDs or implementation function references were supplied.",
+      "root_cause": "Unresolved: the available metrics do not attribute cavebots timeouts to a specific phase.",
+      "roadmap_milestone": "V8.8.3",
+      "target_version": "Unresolved",
+      "investigation_priority": "4",
+      "investigation_question": "Do cavebots timeout records contain phase spans that identify a dominant decision cost?",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied current-run R-04 result reports zero missed boundaries, while R-05 reports 56 decision timeouts for cavebots. The evidence does not provide phase timings or event IDs for those timeouts. The register’s V883-04 concerns timing attribution and remains open pending trace evidence identifying the dominant cause.",
+      "classification_source": "Supplied ABTI R-04/R-05 results; docs/abti-issues.md, V883-04 entry. No timeout event IDs or implementation function references were supplied.",
+      "classification_root_cause": "Unresolved: the available metrics do not attribute cavebots timeouts to a specific phase.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V81-06",
+      "title": "Rejection penalty attribution has no fresh runtime confirmation",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "cavebots",
+      "evidence": "The current evidence does not report a rejection cue, attributed dispatch, or penalty outcome. The supplied issue register says V81-06 remains open until a fresh runtime onset verifies target-specific penalty behavior and its effect on the next CPU choice.",
+      "source": "Supplied docs/abti-issues.md, V81-06 entry. No current rejection event or implementation function reference was supplied.",
+      "root_cause": "Unresolved: this run provides no eligible rejection-onset evidence to assess the implementation.",
+      "roadmap_milestone": "V8.1",
+      "target_version": "Unresolved",
+      "investigation_priority": "5",
+      "investigation_question": "Does a fresh rejection onset produce one correctly attributed target penalty and alter the next eligible CPU selection without penalizing unrelated actions?",
+      "functions": [
+        "F2",
+        "F4",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The current evidence does not report a rejection cue, attributed dispatch, or penalty outcome. The supplied issue register says V81-06 remains open until a fresh runtime onset verifies target-specific penalty behavior and its effect on the next CPU choice.",
+      "classification_source": "Supplied docs/abti-issues.md, V81-06 entry. No current rejection event or implementation function reference was supplied.",
+      "classification_root_cause": "Unresolved: this run provides no eligible rejection-onset evidence to assess the implementation.",
+      "registered_issue_evidence": "## V81-06 · Rejection attribution\n\nCavebots learned three invalid-dig signatures (including event\n`2fb153f41f2f4f55b5e818dff2ede419`), and 538 decision-level rejection matches\nwere logged. No penalties were recorded. Recorded action hints used `click`\nwhile the runtime adapts Cavebots clicks to `click_hold`. Those actions\nnow share an identity for attribution and penalties. Acceptance requires\nreplay of a fresh cue onset with a uniquely supported dispatch and suppression\nof that target without penalizing unrelated actions. The historical absence of\npenalties has additional possible causes and remains under investigation.\n\n\nThe implementation now collects all eligible preceding physical dispatches\nacross applicable hints and only attributes a cue when their union is unique.\nTrace records carry cue observation, physical dispatch, execution, action/target\nand penalty references. Focused regressions cover Cavebots observations\n1035–1037 and the competing-hints case (one ambiguous hint plus one singleton\nhint must remain unattributed); the full suite passed as recorded under V81-05.\nIn the partial V8.1b run `20261203_0704`, no rejection onset occurred, so the\nnormal runtime chain from cue through penalty to the next CPU selection was not\nobserved. The historical replay is offline evidence only. V81-06 remains open\nuntil a fresh runtime onset confirms one target-specific 0.8 penalty, no penalty\nfor unrelated candidates, no duplicate on a persistent cue, and changed next\neligible CPU selection.",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "V883-01",
+      "title": "Objective and indicator discovery effectiveness remains unverified",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "All four games",
+      "evidence": "Objective reward mode is disabled and the objective pipeline is not observed in this run. The supplied issue register leaves V883-01 open pending evidence of valid objective commit, indicator tracking, reward attribution, and learning.",
+      "source": "Artifact: data/experiments/V10.2.68-lumine2/lumine2_four_games_60_seed67_dynamic_prompt_01/abti/deterministic-evidence.json, objective_reward_pipeline entries for all four games. No objective trace event IDs, observation IDs, or screenshot paths were recorded. Relevant production functions: HybridController.__init__ in harnesses/hybrid.py (mode configuration); HybridController’s observation path around objective_reward_engine.observe and reward.indicator_measurement emission (around lines 3928–4014); reward and learning event handling (around lines 4066–4189); AdaptiveExplorer.apply_objective_reward in harnesses/cpu/adaptive_explorer.py (eligibility checks and statistic update).",
+      "root_cause": "For these runs, the objective and reward path was disabled, so objective commit, indicator tracking, attribution, and learning were not exercised. This establishes an evidence gap, not a defect in the enabled production path. Whether that path works remains unresolved.",
+      "roadmap_milestone": "V8.8.3",
+      "target_version": "Unresolved",
+      "investigation_priority": "6",
+      "investigation_question": "In an applicable enabled run, does the production path commit objectives, register and measure indicators, attribute rewards, and update learning?",
+      "functions": [
+        "F1",
+        "F8",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [
+        "V8.2"
+      ],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "Objective reward mode is disabled and the objective pipeline is not observed in this run. The supplied issue register leaves V883-01 open pending evidence of valid objective commit, indicator tracking, reward attribution, and learning.",
+      "classification_source": "Supplied ABTI configuration and G5 diagnostics; docs/abti-issues.md, V883-01 entry. No current objective event IDs or implementation function references were supplied.",
+      "classification_root_cause": "Not assessable in this run because the objective reward capability is disabled; this does not establish a defect in the enabled gameplay path.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "The run’s deterministic evidence reports objective_reward_mode=disabled and objective_learning_enabled=false for all four games. Each has zero objective discovery attempts, accepted definitions, registered indicators, measurements, attributed rewards, and learning updates; objective_pipeline_observed is false. The supplied index contains no objective event IDs or screenshots. The referenced V10.2.67 run also reports disabled mode for all four games. No applicable enabled run was found in the referenced artifacts, so the investigation question cannot be resolved from run evidence.",
+      "confidence": "High that the supplied run did not exercise the pipeline; low on whether the enabled pipeline works.",
+      "correction": "Run a read-only investigation against an applicable artifact produced with objective_reward_mode=observe, learn, or coach. If none exists, a future explicitly authorized enabled run should emit bounded trace evidence linking objective proposal, validation and commit; indicator registration and valid measurement; reward attribution to candidate, trial and physical dispatch; and the resulting learning update or rejection reason. Keep this investigation open until that evidence exists.",
+      "test": "Regression test the enabled path with synthetic observations and a valid indicator: assert objective commit and indicator registration, a valid measurement, reward attribution with required provenance, and exactly one learning update. Also assert that missing provenance, below-threshold confidence, duplicate events, and disabled mode do not update learning. Verify emitted trace events correlate to the source observation and dispatch. No tests were run.",
+      "acceptance": "On an enabled applicable run, trace evidence must show at least one committed objective, one registered indicator with a valid measurement, one reward attributed to eligible executed provenance, and one corresponding learning update; each stage must share resolvable event/observation/dispatch identifiers. The regression test must pass the positive case and rejection cases, with duplicate delivery producing no additional update. No gameplay score claim is supported by this investigation.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "high",
+        "functions": [
+          "F1",
+          "F8",
+          "F9"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": true,
+        "justification": "The only examined applicable development runs have objective reward mode disabled. No enabled-run evidence establishes a defect or demonstrates the full production path. Keep the issue open; do not classify it as a defect or assign a roadmap milestone based on absent evidence."
+      },
+      "uncertainties": "No enabled run, objective trace IDs, or screenshots were provided or found in the referenced artifacts. Exact runtime configuration provenance for the disabled mode and behavior under an enabled mode remain unverified.",
+      "investigation_status": "incomplete"
+    },
+    {
+      "issue_id": "V889-01",
+      "title": "Historical CPU-action cancellation issue lacks current recurrence evidence",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "All four games",
+      "evidence": "The supplied register records V889-01 as a prior issue corrected in code but awaiting live confirmation. In this run R-13 passes with a cancelled fraction of 0.0; terminal execution records are too sparse to confirm the correction’s gameplay behavior or establish recurrence.",
+      "source": "Supplied ABTI R-13 result; docs/abti-issues.md, V889-01 entry. No current cancellation event IDs or implementation function references were supplied.",
+      "root_cause": "No recurrence is demonstrated. The available run also does not provide enough terminal execution evidence to close the prior validation question.",
+      "roadmap_milestone": "V8.8.9",
+      "target_version": "Unresolved",
+      "investigation_priority": "7",
+      "investigation_question": "Does a representative live run show that stagnation no longer ends CPU trials and cancels their execution?",
+      "functions": [
+        "F7",
+        "F9"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": true,
+      "needs_investigation": true,
+      "classification_evidence": "The supplied register records V889-01 as a prior issue corrected in code but awaiting live confirmation. In this run R-13 passes with a cancelled fraction of 0.0; terminal execution records are too sparse to confirm the correction’s gameplay behavior or establish recurrence.",
+      "classification_source": "Supplied ABTI R-13 result; docs/abti-issues.md, V889-01 entry. No current cancellation event IDs or implementation function references were supplied.",
+      "classification_root_cause": "No recurrence is demonstrated. The available run also does not provide enough terminal execution evidence to close the prior validation question.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

@@ -149,6 +149,7 @@ def observation_to_harness(
     scene_id: str = "episode:0",
     last_execution: Mapping[str, Any] | None = None,
     standalone_lumine: bool = False,
+    cpu_visual_monitoring: bool = False,
 ) -> HarnessObservation:
     """Convert an actual GGA API 1.3 Observation without evaluator-side fields."""
     conversion_started = time.perf_counter()
@@ -176,9 +177,10 @@ def observation_to_harness(
     if not isinstance(frame_number, int):
         frame_number = round(elapsed_s * float(info.get("fps") or 20))
     received_at = time.monotonic()
-    frame_path = None if standalone_lumine else _write_frame(
-        screenshot_root, episode_id, frame_number, image)
-    visual_frame = None if standalone_lumine else preprocess_frame(CapturedFrame(
+    retain_cpu_frame = not standalone_lumine or cpu_visual_monitoring
+    frame_path = _write_frame(screenshot_root, episode_id, frame_number, image) \
+        if retain_cpu_frame else None
+    visual_frame = preprocess_frame(CapturedFrame(
             frame_id=frame_number,
             episode_id=episode_id,
             captured_at_monotonic_s=received_at,
@@ -186,7 +188,7 @@ def observation_to_harness(
             compressed_rgb=image,
             source_format="jpeg",
             source="official_gga_observation",
-        ), timestamp_uncertain=True)
+        ), timestamp_uncertain=True) if retain_cpu_frame else None
 
     raw_frames = (() if standalone_lumine else
                   list(getattr(observation, "history", ()) or ()) +
@@ -200,7 +202,7 @@ def observation_to_harness(
     # authoritative if a rounded history timestamp collides with its frame.
     distinct[frame_number] = (elapsed_s, image)
     frames: list[ObservationFrame] = []
-    if not standalone_lumine:
+    if retain_cpu_frame:
         for number, (frame_t, frame_bytes) in sorted(distinct.items())[-8:]:
             path = frame_path if number == frame_number else _write_frame(
                 screenshot_root, episode_id, number, frame_bytes)
@@ -502,7 +504,7 @@ def _agent_metric_snapshot(harness: Any) -> dict[str, Any]:
     raw = getattr(harness, "metrics", {})
     if not isinstance(raw, MappingABC):
         raw = {}
-    prefixes = ("lifecycle", "objective_reward", "spatial", "tactical", "entity_",
+    prefixes = ("lifecycle", "cpu_", "owner_transitions", "objective_reward", "spatial", "tactical", "entity_",
         "inference_", "action_effect", "controller", "macro", "response_",
         "capability_request", "visual_signatures", "rejection", "effective_actions",
         "model_calls", "tokens", "decision_", "context_")
@@ -808,6 +810,9 @@ def _default_harness_factory(config: Mapping[str, Any]) -> Any:
     if kind == "lumine2":
         from agents.lumine2 import make_lumine2_policy
         return make_lumine2_policy(dict(config))
+    if kind == "lumine2-cpu":
+        from agents.lumine2_cpu import make_lumine2_cpu_policy
+        return make_lumine2_cpu_policy(dict(config))
     if kind == "cpu-explorer":
         return AdaptiveExplorer(ExplorerConfig(seed=seed))
     if kind == "vlm":
@@ -1030,7 +1035,8 @@ class GGAAgentAdapter:
             self._selected_screenshot_elapsed = elapsed_s
         target = self._trace_root / "episodes" / f"{self._run_id}_{self.current_game_id}" / "screenshots" / (
             f"frame-{observation.frame_number:09d}.jpg")
-        if self._is_lumine2_controller() and observation.image_bytes is not None:
+        image_bytes = getattr(observation, "image_bytes", None)
+        if self._is_lumine2_controller() and image_bytes is not None:
             relative = str(target.relative_to(self._trace_root))
             if target.is_file() or relative in self._screenshot_persist_jobs:
                 return relative
@@ -1039,7 +1045,7 @@ class GGAAgentAdapter:
                     max_workers=1, thread_name_prefix="gca-lumine-screenshot")
             queued_at = time.perf_counter()
             future = self._screenshot_persist_executor.submit(
-                _persist_screenshot, target, observation.image_bytes, queued_at)
+                _persist_screenshot, target, image_bytes, queued_at)
             self._screenshot_persist_jobs[relative] = {
                 "future": future, "queued_at": queued_at,
                 "observation_id": observation.observation_id,
@@ -1048,7 +1054,7 @@ class GGAAgentAdapter:
             return relative
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            data = (observation.image_bytes if observation.image_bytes is not None else
+            data = (image_bytes if image_bytes is not None else
                     Path(observation.screenshot_path).read_bytes())
             target.write_bytes(data)
             return str(target.relative_to(self._trace_root))
@@ -1096,9 +1102,9 @@ class GGAAgentAdapter:
             "frame_id": observation.frame_number,
             "elapsed_s": observation.t,
             "screenshot": screenshot_ref,
-            "capture_timestamp_uncertain": observation.capture_timestamp_uncertain,
+            "capture_timestamp_uncertain": getattr(observation, "capture_timestamp_uncertain", False),
             "capture_timestamp_source": "official_gga_frame_delivery",
-            **dict(observation.runtime_timings or {}),
+            **dict(getattr(observation, "runtime_timings", None) or {}),
         }
         if (screenshot_ref and paired_execution and observation.action_outcome and
                 observation.action_outcome.input_events):
@@ -1313,7 +1319,7 @@ class GGAAgentAdapter:
             "lumine_total_latency_s": last_trace.get("lumine_total_latency_s"),
         }, correlations={"observation_id": observation_id} if observation_id else {},
            critical=False)
-        if getattr(self.harness, "controller_id", None) == "lumine2":
+        if getattr(self.harness, "controller_id", None) in {"lumine2", "lumine2-cpu"}:
             metrics = getattr(self.harness, "metrics", {})
             attempts = metrics.get("inference_events", ()) if isinstance(metrics, Mapping) else ()
             attempt = next((item for item in reversed(attempts)
@@ -1386,8 +1392,15 @@ class GGAAgentAdapter:
         return not bool(last.get("dropped") or last.get("notice") or last.get("error"))
 
     def _is_lumine2_controller(self) -> bool:
-        return (getattr(getattr(self, "harness", None), "controller_id", None) == "lumine2" or
-                str(getattr(self, "config", {}).get("agent_kind", "")) == "lumine2")
+        return (getattr(getattr(self, "harness", None), "controller_id", None) in
+                {"lumine2", "lumine2-cpu"} or
+                str(getattr(self, "config", {}).get("agent_kind", "")) in
+                {"lumine2", "lumine2-cpu"})
+
+    def _is_lumine2_cpu_controller(self) -> bool:
+        return (getattr(getattr(self, "harness", None), "controller_id", None) ==
+                "lumine2-cpu" or str(getattr(self, "config", {}).get("agent_kind", "")) ==
+                "lumine2-cpu")
 
     def _pending_lumine_fallback(self, obs: Any, tools: Any) -> Any | None:
         """Hold the last validated Lumine state for one native 200 ms chunk."""
@@ -1506,7 +1519,35 @@ class GGAAgentAdapter:
             meta["proposal_id"] = str(getattr(macro_proposal, "proposal_id", ""))
         if not actions:
             return protocol.Action("skip", {}, meta), {"tool": "skip", "canonical_action": None}
-        tool_action = canonical_actions_to_gga(actions, runtime=self.runtime,
+        previous_execution = getattr(self, "_previous_execution", None)
+        if not isinstance(previous_execution, Mapping):
+            previous_execution = {}
+        previous_owner = str(previous_execution.get("controller_id") or "")
+        next_owner = str(getattr(proposal, "controller_id", None) or mode)
+        previous_family = "lumine2" if previous_owner == "lumine2" else (
+            "cpu" if previous_owner.startswith("lumine2-cpu") or previous_owner.startswith("cpu") else "")
+        next_family = "lumine2" if next_owner == "lumine2" else (
+            "cpu" if next_owner.startswith("lumine2-cpu") or next_owner.startswith("cpu") else "")
+        owner_transfer = bool(previous_family and next_family and previous_family != next_family)
+        deferred_wheel_action = False
+        dispatched_actions = list(actions)
+        if owner_transfer and actions:
+            deferred_wheel_action = any(
+                item.get("action") == "scroll" or
+                item.get("action") == "lumine_chunk" and any(
+                    int(step.get("wheel", 0)) for step in item.get("steps", ()))
+                for item in actions)
+            if deferred_wheel_action:
+                # Wheel is a standalone GGA tool, so release held input on this
+                # frame and request a fresh Lumine action from the next image.
+                dispatched_actions = [{"action": "wait", "duration_ms": 1,
+                                       "release_inputs": True}]
+            else:
+                # GGA sequence steps express the complete held-input set. A
+                # zero-frame neutral step releases the previous owner's inputs.
+                dispatched_actions.insert(0, {"action": "wait", "duration_ms": 0,
+                                               "release_inputs": True})
+        tool_action = canonical_actions_to_gga(dispatched_actions, runtime=self.runtime,
             width=width, height=height, meta=meta)
         allowed = {str(getattr(item, "name", "")) for item in tools or ()}
         if allowed and tool_action.tool not in allowed:
@@ -1546,6 +1587,9 @@ class GGAAgentAdapter:
         record = {"tool": tool_action.tool,
                   "canonical_action": actions[0] if len(actions) == 1 else None,
                   "canonical_actions": actions,
+                  "dispatched_canonical_actions": dispatched_actions,
+                  "handoff_release_inserted": owner_transfer,
+                  "wheel_action_deferred_for_handoff": deferred_wheel_action,
                   "execution_id": execution_id,
                   "controller_id": getattr(proposal, "controller_id", None) or
                       getattr(self.harness, "controller_id", mode),
@@ -1589,12 +1633,14 @@ class GGAAgentAdapter:
                             "action_selection_changed", False)),
                 }
             record["component_influence"] = influence
-        if mode == "lumine2" and actions and actions[0].get("action") == "lumine_chunk":
+        lumine_action = next((item for item in actions
+                              if item.get("action") == "lumine_chunk"), None)
+        if mode == "lumine2" and lumine_action is not None and not deferred_wheel_action:
             # The canonical action has passed protocol validation; retain its
             # final absolute key/button state for a bounded late-decision gap.
             self._last_lumine_action = {
                 "action": "lumine_chunk",
-                "steps": [dict(step) for step in actions[0].get("steps", ())],
+                "steps": [dict(step) for step in lumine_action.get("steps", ())],
                 "release_at_end": False,
             }
         return tool_action, record
@@ -1610,6 +1656,19 @@ class GGAAgentAdapter:
         last_execution = self._previous_execution
         self._confirm_previous(obs)
         self._previous_observation, self._previous_game_id = obs, game_id
+        screenshot_root = self.screenshot_root / "observations"
+        observation = observation_to_harness(obs, runtime=self.runtime,
+            episode_id=str(self.episode_id), screenshot_root=screenshot_root,
+            scene_id=f"{self.episode_id}:{self._scene_generation}",
+            last_execution=last_execution,
+            standalone_lumine=self._is_lumine2_controller(),
+            cpu_visual_monitoring=self._is_lumine2_cpu_controller())
+        self._scene_generation += bool((dict(getattr(obs, "last_action", {}) or {}).get("dropped") or ()))
+        paired_post = bool(last_execution and last_execution.get("pre_action_screenshot_ref") and
+            observation.action_outcome and observation.action_outcome.input_events)
+        screenshot_ref = self._selected_screenshot(observation, observation.t, force=paired_post)
+        self._trace_observation(observation, screenshot_ref,
+            paired_execution=last_execution if paired_post else None)
         # A completed late Lumine decision is still the next valid native
         # 200 ms action chunk.  Keep it and dispatch it against the current
         # observation instead of throwing the result away.
@@ -1617,94 +1676,107 @@ class GGAAgentAdapter:
         completed_pending_started = None
         if self._pending_future is not None:
             if not self._pending_future.done():
-                fallback = (self._pending_lumine_fallback(obs, tools)
-                    if self._pending_kind == "decision" and self._is_lumine2_controller()
-                    else self._pending_cpu_fallback(obs, tools))
-                if fallback is not None:
-                    if self._trace is not None:
-                        self._trace.emit("runtime.decision_fallback", {
-                            "observation_id": self._previous_execution.get("observation_id"),
-                            "reason": "slow_decision_pending",
-                            "action": self._previous_execution.get("canonical_action"),
-                            "owner": "cpu",
-                        }, correlations={"observation_id": self._previous_execution.get(
-                            "observation_id")}, critical=False)
-                    return fallback
-                return self._skip(f"{self._pending_kind}_pending")
-            pending_kind = self._pending_kind
-            pending_future = self._pending_future
-            pending_started = self._pending_started_monotonic_s
-            pending_completed = self._pending_completed_monotonic_s
-            pending_observation_id = self._pending_observation_id
-            try:
-                pending_result = pending_future.result()
-            except Exception as exc:
+                if (self._pending_kind == "decision" and
+                        self._is_lumine2_cpu_controller()):
+                    monitor_future = self.loop.submit(
+                        self.harness.decide_cpu_while_lumine_pending(observation))
+                    try:
+                        cpu_proposal = monitor_future.result(timeout=self.decision_timeout_s)
+                    except FutureTimeout:
+                        cpu_proposal = None
+                    if cpu_proposal is not None:
+                        completed_pending_proposal = cpu_proposal
+                        completed_pending_started = time.monotonic()
+                        if self._pending_lumine_state is not None:
+                            self._pending_lumine_state["cpu_intervened"] = True
+                    else:
+                        owner_cpu = bool(getattr(self.harness, "cpu_owner_active", False))
+                        fallback = (self._pending_cpu_fallback(obs, tools) if owner_cpu else
+                                    self._pending_lumine_fallback(obs, tools))
+                        if fallback is not None:
+                            if owner_cpu and self._pending_lumine_state is not None:
+                                self._pending_lumine_state["cpu_intervened"] = True
+                            return fallback
+                        return self._skip(f"{self._pending_kind}_pending")
+                else:
+                    fallback = (self._pending_lumine_fallback(obs, tools)
+                        if self._pending_kind == "decision" and self._is_lumine2_controller()
+                        else self._pending_cpu_fallback(obs, tools))
+                    if fallback is not None:
+                        if self._trace is not None:
+                            self._trace.emit("runtime.decision_fallback", {
+                                "observation_id": self._previous_execution.get("observation_id"),
+                                "reason": "slow_decision_pending",
+                                "action": self._previous_execution.get("canonical_action"),
+                                "owner": "cpu",
+                            }, correlations={"observation_id": self._previous_execution.get(
+                                "observation_id")}, critical=False)
+                        return fallback
+                    return self._skip(f"{self._pending_kind}_pending")
+            else:
+                pending_kind = self._pending_kind
+                pending_future = self._pending_future
+                pending_started = self._pending_started_monotonic_s
+                pending_completed = self._pending_completed_monotonic_s
+                pending_observation_id = self._pending_observation_id
+                try:
+                    pending_result = pending_future.result()
+                except Exception as exc:
+                    pending_latency = ((pending_completed or time.monotonic()) - pending_started
+                        if pending_started is not None else None)
+                    self._emit_decision_timing(observation_id=pending_observation_id,
+                        latency_s=pending_latency, status="failed_late",
+                        started_monotonic_s=pending_started)
+                    self._pending_future = None
+                    self._pending_kind = None
+                    self._pending_started_monotonic_s = None
+                    self._pending_completed_monotonic_s = None
+                    self._pending_observation_id = None
+                    if pending_kind == "activate":
+                        self._emit_decision_timing(observation_id=pending_observation_id,
+                            latency_s=pending_latency, status="initialization_failed",
+                            started_monotonic_s=pending_started)
+                        raise RuntimeError(f"GGA agent initialization failed before gameplay: {exc}") from exc
+                    self._emit_decision_timing(observation_id=pending_observation_id,
+                        latency_s=pending_latency, status="failed_late",
+                        started_monotonic_s=pending_started)
+                    return self._skip(f"GCA {type(exc).__name__}: {exc}")
                 pending_latency = ((pending_completed or time.monotonic()) - pending_started
                     if pending_started is not None else None)
                 self._emit_decision_timing(observation_id=pending_observation_id,
-                    latency_s=pending_latency, status="failed_late",
+                    latency_s=pending_latency, status="completed_late",
                     started_monotonic_s=pending_started)
+                if pending_kind == "activate":
+                    self._gca_activated = True
+                elif pending_kind == "decision":
+                    stale_after_cpu = bool((self._pending_lumine_state or {}).get("cpu_intervened"))
+                    if (stale_after_cpu or (self._is_lumine2_controller() and pending_latency is not None and
+                            (not self._lumine_late_result_allowed(pending_latency) or
+                             not self._lumine_late_state_unchanged(
+                                 self._pending_lumine_state,
+                                 game_id=game_id,
+                                 scene_generation=self._scene_generation,
+                                 last_action=getattr(obs, "last_action", None))))):
+                        if self._trace is not None:
+                            self._trace.emit("runtime.lumine_late_result_discarded", {
+                                "latency_s": pending_latency,
+                                "late_result_window_s": _LUMINE_LATE_RESULT_WINDOW_S,
+                                "reason": "cpu_intervention_requires_latest_observation" if stale_after_cpu
+                                    else "late_or_state_changed",
+                            }, correlations={"observation_id": pending_observation_id}, critical=False)
+                    else:
+                        completed_pending_proposal = pending_result
+                        completed_pending_started = pending_started
                 self._pending_future = None
                 self._pending_kind = None
-                self._pending_started_monotonic_s = None
                 self._pending_completed_monotonic_s = None
+                self._pending_started_monotonic_s = None
                 self._pending_observation_id = None
-                if pending_kind == "activate":
-                    self._emit_decision_timing(observation_id=pending_observation_id,
-                        latency_s=pending_latency, status="initialization_failed",
-                        started_monotonic_s=pending_started)
-                    raise RuntimeError(f"GGA agent initialization failed before gameplay: {exc}") from exc
-                self._emit_decision_timing(observation_id=pending_observation_id,
-                    latency_s=pending_latency, status="failed_late",
-                    started_monotonic_s=pending_started)
-                return self._skip(f"GCA {type(exc).__name__}: {exc}")
-            pending_latency = ((pending_completed or time.monotonic()) - pending_started
-                if pending_started is not None else None)
-            self._emit_decision_timing(observation_id=pending_observation_id,
-                latency_s=pending_latency, status="completed_late",
-                started_monotonic_s=pending_started)
-            if pending_kind == "activate":
-                self._gca_activated = True
-            elif pending_kind == "decision":
-                if (self._is_lumine2_controller() and pending_latency is not None and
-                        (not self._lumine_late_result_allowed(pending_latency) or
-                         not self._lumine_late_state_unchanged(
-                             self._pending_lumine_state,
-                             game_id=game_id,
-                             scene_generation=self._scene_generation,
-                             last_action=getattr(obs, "last_action", None)))):
-                    if self._trace is not None:
-                        self._trace.emit("runtime.lumine_late_result_discarded", {
-                            "latency_s": pending_latency,
-                            "late_result_window_s": _LUMINE_LATE_RESULT_WINDOW_S,
-                            "reason": "late_or_state_changed",
-                        }, correlations={"observation_id": pending_observation_id}, critical=False)
-                else:
-                    completed_pending_proposal = pending_result
-                    completed_pending_started = pending_started
-            self._pending_future = None
-            self._pending_kind = None
-            self._pending_completed_monotonic_s = None
-            self._pending_started_monotonic_s = None
-            self._pending_completed_monotonic_s = None
-            self._pending_observation_id = None
-            self._pending_lumine_state = None
+                self._pending_lumine_state = None
 
         if self._pending_kind == "activate" and self._pending_future is None:
             raise RuntimeError("GGA agent initialization did not complete")
 
-        screenshot_root = self.screenshot_root / "observations"
-        observation = observation_to_harness(obs, runtime=self.runtime,
-            episode_id=str(self.episode_id), screenshot_root=screenshot_root,
-            scene_id=f"{self.episode_id}:{self._scene_generation}",
-            last_execution=last_execution,
-            standalone_lumine=self._is_lumine2_controller())
-        self._scene_generation += bool((dict(getattr(obs, "last_action", {}) or {}).get("dropped") or ()))
-        paired_post = bool(last_execution and last_execution.get("pre_action_screenshot_ref") and
-            observation.action_outcome and observation.action_outcome.input_events)
-        screenshot_ref = self._selected_screenshot(observation, observation.t, force=paired_post)
-        self._trace_observation(observation, screenshot_ref,
-            paired_execution=last_execution if paired_post else None)
         if completed_pending_proposal is not None:
             proposal = completed_pending_proposal
             started = completed_pending_started or time.monotonic()
@@ -1730,8 +1802,15 @@ class GGAAgentAdapter:
                     }, elapsed_s=observation.t,
                         correlations={"observation_id": observation.observation_id})
                 if self._is_lumine2_controller():
-                    fallback = self._pending_lumine_fallback(observation, tools)
+                    fallback = (self._pending_cpu_fallback(observation, tools)
+                        if self._is_lumine2_cpu_controller() and
+                        bool(getattr(self.harness, "cpu_owner_active", False)) else
+                        self._pending_lumine_fallback(observation, tools))
                     if fallback is not None:
+                        if (self._is_lumine2_cpu_controller() and
+                                bool(getattr(self.harness, "cpu_owner_active", False)) and
+                                self._pending_lumine_state is not None):
+                            self._pending_lumine_state["cpu_intervened"] = True
                         return fallback
                 return self._skip("gca_decision_budget_exhausted")
             except Exception as exc:
@@ -1885,7 +1964,8 @@ class Agent:
     def __init__(self) -> None:
         config = _load_agent_config()
         runtime = discover_official_gga_runtime().activate()
-        default_decision_timeout = 0.2 if config.get("agent_kind") == "lumine2" else 0.15
+        default_decision_timeout = 0.2 if config.get("agent_kind") in {
+            "lumine2", "lumine2-cpu"} else 0.15
         self.adapter = GGAAgentAdapter(runtime=runtime,
             harness_factory=lambda: _default_harness_factory(config),
             decision_timeout_s=float(config.get("decision_timeout_s", default_decision_timeout)),

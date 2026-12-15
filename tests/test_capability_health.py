@@ -26,6 +26,8 @@ def test_catalogue_covers_runtime_and_forward_spatial_capabilities_independent_o
         "spatial_world_model_resource_navigation", "multi_frame_strategic_visual_context",
         "autonomous_cpu_object_discovery", "adaptive_spatial_motion_model",
         "visual_navigation_reconstruction", "short_horizon_spatial_control",
+        "lumine_dynamic_prompt_composition",
+        "lumine_cpu_visual_monitoring",
     } <= ids
     assert "generated_controller_replay_validation" not in ids
     assert "controller_effectiveness_monitoring" not in ids
@@ -50,6 +52,12 @@ def test_lumine_dynamic_prompt_health_requires_successful_composition_evidence()
     assert row["activations"] == 2
     assert row["successful_outputs"] == 1
     assert row["runtime_errors"] == 1
+
+    no_evidence = build_capability_health({}, config)["aggregate"]
+    row = next(item for item in no_evidence
+               if item["capability_id"] == "lumine_dynamic_prompt_composition")
+    assert row["status"] == "NOT_EXERCISED"
+    assert row["successful_outputs"] == 0
 
 
 def test_health_distinguishes_disabled_not_exercised_pass_and_failed_capabilities_per_game():
@@ -357,3 +365,32 @@ def test_lumine_visual_capture_health_uses_retained_screenshot_reference():
     rows = {row["capability_id"]: row for row in health["aggregate"]}
     assert rows["visual_capture_processing"]["successful_outputs"] == 1
     assert rows["cpu_exploration_action_execution"]["enabled"] is False
+
+
+def test_lumine_cpu_mode_enables_only_applicable_capabilities_and_requires_trace_success():
+    config = {"agent": "lumine2-cpu", "games": ["blarglike"]}
+    trace = {"episode": [
+        _event("lumine_cpu.assessment", "blarglike", {
+            "state": "assessed", "source_observation_id": "obs-1",
+            "new_evidence": True, "owner": "lumine2"}, 1),
+        _event("lifecycle.source_recognition", "blarglike", {
+            "state": "active", "source": "visual", "observation_id": "obs-1"}, 2),
+        _event("agent.decision", "blarglike", {"controller_id": "lumine2",
+            "action": {"tool": "press_key", "params": {}}}, 3),
+        _event("input.dispatched", "blarglike", {
+            "controller_id": "lumine2-cpu-lifecycle", "key": "Enter"}, 4),
+    ]}
+    rows = {row["capability_id"]: row for row in
+        build_capability_health(trace, config)["aggregate"]}
+    cpu_monitor = rows["lumine_cpu_visual_monitoring"]
+    assert cpu_monitor["enabled"] is True
+    assert cpu_monitor["successful_outputs"] == 1
+    assert rows["lifecycle_recognition_recovery"]["successful_outputs"] == 1
+    assert rows["cpu_exploration_action_execution"]["enabled"] is True
+    assert rows["cpu_exploration_action_execution"]["successful_outputs"] == 1
+    assert rows["lumine_cpu_visual_monitoring"]["status"] == "PASS"
+
+    no_trace = {row["capability_id"]: row for row in
+        build_capability_health({}, config)["aggregate"]}
+    assert no_trace["lumine_cpu_visual_monitoring"]["status"] == "NOT_EXERCISED"
+    assert no_trace["standalone_lumine_inference"]["enabled"] is True

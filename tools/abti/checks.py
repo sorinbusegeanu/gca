@@ -138,11 +138,13 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
     if tactical_enabled_expected:
         capability_names.append("tactical_vlm")
     experiment_profile = None
-    if version.startswith("V10.2.") and version.endswith("-lumine2"):
+    if (version.startswith("V10.2.") and
+            version.endswith(("-lumine2", "-lumine2-cpu"))):
         from gca.gga_benchmark import _version_execution_profile
         profile = _version_execution_profile(version)
         lumine_config = config.get("lumine2") if isinstance(config.get("lumine2"), dict) else {}
-        expected.update({"agent": "lumine2", "backend": "official Lumine 2 HTTP API",
+        expected.update({"agent": profile.get("agent", "lumine2"),
+            "backend": "official Lumine 2 HTTP API",
             "runtime": "official-kaggle-gga",
             "runs": 1, "duration_s_per_game": profile.get("duration_s_per_game", 60.0),
             "model": lumine_config.get("model", config.get("model")), "seed": 67})
@@ -292,7 +294,8 @@ def _profile_mismatches(config: dict[str, Any]) -> list[dict[str, Any]]:
                     "actual": tactical.get(name), "expected": expected_value})
     actual_duration = config.get("duration_s_per_game")
     lumine_profile_duration = None
-    if version.startswith("V10.2.") and version.endswith("-lumine2"):
+    if (version.startswith("V10.2.") and
+            version.endswith(("-lumine2", "-lumine2-cpu"))):
         from gca.gga_benchmark import _version_execution_profile
         lumine_profile_duration = _version_execution_profile(version).get("duration_s_per_game")
     duration_valid = (isinstance(actual_duration, (int, float)) and

@@ -12,10 +12,14 @@ import pytest
 from PIL import Image
 
 from tools.kaggle_bundle import (
+    build_lumine2_server_archive,
     build_source_archive,
     deployment_agent_config,
     kaggle_runtime_requirements,
+    pinned_lumine2_runtime_requirements,
+    prepare_lumine2_model_input,
     verify_source_archive,
+    verify_lumine2_server_archive,
     verify_bundle_directory,
     validate_served_model,
     write_shared_model_profile,
@@ -66,6 +70,94 @@ def test_source_archive_verification_rejects_tampered_payload(tmp_path):
             target.writestr(item, payload)
     with pytest.raises(ValueError, match="checksum"):
         verify_source_archive(tampered)
+
+
+def test_lumine2_archive_preserves_current_server_tree_and_provenance(tmp_path):
+    source = tmp_path / "lumine-server"
+    (source / "sash/assets").mkdir(parents=True)
+    (source / "sash/server.py").write_text("# current server source\n")
+    (source / "sash/assets/default_prompt.txt").write_text("prompt\n")
+    (source / "tests").mkdir()
+    (source / "tests/test_server.py").write_text("test\n")
+    (source / ".venv/lib/python3.13").mkdir(parents=True)
+    (source / ".venv/lib/python3.13/site.py").write_text("environment\n")
+    (source / "pyproject.toml").write_text("[project]\nname='sash'\n")
+    (source / "LICENSE").write_text("license\n")
+
+    archive = build_lumine2_server_archive(source, tmp_path / "lumine2-server.zip",
+                                            base_revision="base-commit")
+
+    with zipfile.ZipFile(archive) as bundle:
+        manifest = json.loads(bundle.read("lumine2_server/BUNDLE-MANIFEST.json"))
+        names = set(bundle.namelist())
+        assert manifest["base_revision"] == "base-commit"
+        assert manifest["source_tree_sha256"]
+        assert "lumine2_server/sash/server.py" in names
+        assert "lumine2_server/sash/assets/default_prompt.txt" in names
+        assert "lumine2_server/pyproject.toml" in names
+        assert "lumine2_server/LICENSE" in names
+        assert not any("tests/" in name or ".venv/" in name for name in names)
+    assert verify_lumine2_server_archive(archive)["source_tree_sha256"] == manifest["source_tree_sha256"]
+
+
+def test_lumine2_runtime_lock_keeps_cuda_pins_and_excludes_local_editables():
+    requirements = pinned_lumine2_runtime_requirements("""
+torch==2.12.0+cu130
+torchvision==0.27.0+cu130
+triton==3.7.0
+-e git+https://example.invalid/Lumine2.git@abc#egg=sash
+gca==0.1.0
+""")
+
+    assert "torch==2.12.0+cu130" in requirements
+    assert "torchvision==0.27.0+cu130" in requirements
+    assert "triton==3.7.0" in requirements
+    assert "nvidia-cuda-nvcc==13.0.88" in requirements
+    assert "nvidia-cuda-crt==13.0.88" in requirements
+    assert "nvidia-nvvm==13.0.88" in requirements
+    assert "nvidia-cuda-cccl==13.0.85" in requirements
+    assert not any(item.startswith("-e ") or item.lower().startswith("gca==")
+                   for item in requirements)
+
+
+def test_snapshotted_wheel_filename_uses_valid_tag_separators():
+    from packaging.utils import parse_wheel_filename
+
+    from tools.kaggle_bundle import _snapshot_wheel_filename, _validate_wheel_filename
+
+    filename = _snapshot_wheel_filename(
+        "causal-conv1d", "1.6.2.post1", ["cp313-cp313-linux_x86_64"])
+
+    assert filename == "causal_conv1d-1.6.2.post1-cp313-cp313-linux_x86_64.whl"
+    assert parse_wheel_filename(filename)[0] == "causal-conv1d"
+    with pytest.raises(ValueError, match="Invalid wheel filename"):
+        _validate_wheel_filename("causal_conv1d-1.6.2.post1-cp313_cp313_linux_x86_64.whl")
+
+
+def test_lumine2_runtime_lock_rejects_cpu_torch():
+    with pytest.raises(ValueError, match="CUDA 13.0"):
+        pinned_lumine2_runtime_requirements("torch==2.12.0\n")
+
+
+def test_lumine2_model_input_stages_weights_with_kaggle_model_metadata(tmp_path):
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text('{"model_type":"qwen3_5"}')
+    (checkpoint / "model.safetensors.index.json").write_text("{}")
+    (checkpoint / "model-00001-of-00001.safetensors").write_bytes(b"weights")
+
+    staged = prepare_lumine2_model_input(checkpoint, tmp_path / "model-input")
+
+    assert (staged / "config.json").read_text() == '{"model_type":"qwen3_5"}'
+    assert (staged / "model-00001-of-00001.safetensors").read_bytes() == b"weights"
+    model = json.loads((staged / "model-metadata.json").read_text())
+    instance = json.loads((staged / "model-instance-metadata.json").read_text())
+    manifest = json.loads((staged / "LUMINE2-INPUT-MANIFEST.json").read_text())
+    assert model["slug"] == "lumine2-en"
+    assert model["isPrivate"] is True
+    assert instance["framework"] == "transformers"
+    assert instance["instanceSlug"] == "default"
+    assert manifest["source"] == "LumineResearch/Lumine2-EN"
 
 
 def test_verified_source_bundle_imports_official_agent_entrypoint(tmp_path):
@@ -220,4 +312,24 @@ def test_notebook_uses_repository_agent_and_shared_server_without_source_duplica
     assert "class Agent" not in sources
     assert '"routing_mode"' not in Path(
         ROOT / "tools/kaggle_bundle.py").read_text(encoding="utf-8")
+
+
+def test_lumine2_notebook_uses_official_gga_agent_and_offline_sash_inputs():
+    notebook_path = ROOT / "docs/gca-v9-kaggle-submission-lumine2.ipynb"
+    notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
+    sources = "\n".join("".join(cell.get("source", [])) for cell in notebook["cells"])
+
+    assert "GGAInferenceServer" in sources
+    assert "'agent_kind': LUMINE2_MODE" in sources
+    assert "LUMINE2_MODE = os.environ.get('LUMINE2_MODE', 'lumine2')" in sources
+    assert "'lumine2-cpu'" in sources
+    assert "Lumine2-EN" in sources
+    assert "nvidia-cuda-nvcc" in sources or "nvcc" in sources
+    assert "--no-index" in sources
+    assert "agents.gga_adapter import Agent" in sources
+    assert "agents.lumine2_prompt" in sources or "build_lumine_prompt" in sources
+    assert "force-thinking-steps" in sources or "FORCE_THINKING_STEPS" in sources
+    assert "python_runtime_sha256" in sources
+    assert "python313" in sources
+    assert "LUMINE_BASE_PYTHON" in sources
 

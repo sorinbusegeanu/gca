@@ -1,0 +1,57 @@
+{
+  "benchmark": "lumine2_asteroid_30_promptfix_smoke",
+  "issues": [
+    {
+      "issue_id": "LUMINE2-INV-01",
+      "title": "No effective actions in Asteroid Capitalist smoke",
+      "category": "INVESTIGATION",
+      "severity": "high",
+      "affected_games": "asteroid_capitalist",
+      "evidence": "The 30-second episode scored 0.0 and recorded 0 effective actions. The first five listed Lumine inference events returned valid all-zero action sequences (`<|action_start|>0 0 0...`) with state `completed_empty`; the aggregate reports 14 valid empty actions. No component decision windows, dispatch evidence, or screenshots were supplied, so the cause and gameplay appropriateness cannot be established.",
+      "source": "Evidence package summary; trace event IDs for these inference samples were not supplied. Relevant source location is not established by the evidence.",
+      "root_cause": "Unresolved: valid empty outputs are observed, but the evidence does not establish whether prompt interpretation, action translation, arbitration, or dispatch prevented progress.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "High: zero effective actions coincided with a zero score, but cause is unknown.",
+      "investigation_question": "Trace the empty model outputs through action translation, arbitration, and physical dispatch; determine why no effective actions were recorded and inspect the paired screenshots before judging action quality.",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "high_potential",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The 30-second episode scored 0.0 and recorded 0 effective actions. The first five listed Lumine inference events returned valid all-zero action sequences (`<|action_start|>0 0 0...`) with state `completed_empty`; the aggregate reports 14 valid empty actions. No component decision windows, dispatch evidence, or screenshots were supplied, so the cause and gameplay appropriateness cannot be established.",
+      "classification_source": "Evidence package summary; trace event IDs for these inference samples were not supplied. Relevant source location is not established by the evidence.",
+      "classification_root_cause": "Unresolved: valid empty outputs are observed, but the evidence does not establish whether prompt interpretation, action translation, arbitration, or dispatch prevented progress.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    },
+    {
+      "issue_id": "LUMINE2-INV-02",
+      "title": "Decision timeouts during the episode",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "asteroid_capitalist",
+      "evidence": "ABTI check R-05 reports nine decision timeouts. It cites trace events `9ffd39efd6754e858095f5470f41292d`, `f5388779597249a2b401f4388fbea849`, `b2e268993b384ac5bf8f056b9e2d39cf`, `b6a891b0b5694faa8cb1f9d99e3bdbd5`, `759f3a0f6e154cbaba7885ac6a0c43c8`, `f48b684fae8048c4acb1aaca943f66d8`, `5c1de61e15f444f0bc1f2033b2d349f1`, `af73a72b453f491ebeba5221c5a68555`, and `f3f383c7bb7d4a03b6d0ace4ad51a28d`. Mean decision latency was 0.157 s and p95 was 0.202 s; inference failures and parse failures were zero. The supplied evidence does not identify the timeout mechanism or show whether those events affected physical actions.",
+      "source": "ABTI R-05 evidence in the supplied benchmark report; repository function or line reference not established by the evidence.",
+      "root_cause": "Unresolved: timeout events are confirmed, but their execution stage and gameplay effect are not identified.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "Medium: nine timeouts occurred, but the report does not establish their effect on action delivery or score.",
+      "investigation_question": "Inspect each cited trace event and its correlated decision lifecycle to identify the timeout stage and whether it suppressed a physical action.",
+      "functions": [
+        "F7"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "ABTI check R-05 reports nine decision timeouts. It cites trace events `9ffd39efd6754e858095f5470f41292d`, `f5388779597249a2b401f4388fbea849`, `b2e268993b384ac5bf8f056b9e2d39cf`, `b6a891b0b5694faa8cb1f9d99e3bdbd5`, `759f3a0f6e154cbaba7885ac6a0c43c8`, `f48b684fae8048c4acb1aaca943f66d8`, `5c1de61e15f444f0bc1f2033b2d349f1`, `af73a72b453f491ebeba5221c5a68555`, and `f3f383c7bb7d4a03b6d0ace4ad51a28d`. Mean decision latency was 0.157 s and p95 was 0.202 s; inference failures and parse failures were zero. The supplied evidence does not identify the timeout mechanism or show whether those events affected physical actions.",
+      "classification_source": "ABTI R-05 evidence in the supplied benchmark report; repository function or line reference not established by the evidence.",
+      "classification_root_cause": "Unresolved: timeout events are confirmed, but their execution stage and gameplay effect are not identified.",
+      "registered_issue_evidence": "",
+      "investigation_status": "deferred"
+    }
+  ]
+}

@@ -46,7 +46,9 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("visual_navigation_reconstruction", "Screenshot-based navigation grid reconstruction", "visual_navigation_reconstruction"),
     CapabilityDefinition("short_horizon_spatial_control", "Short-horizon multi-threat spatial control", "spatial_control_primitives"),
     CapabilityDefinition("standalone_lumine_inference", "Standalone Lumine inference", "lumine2"),
+    CapabilityDefinition("lumine_dynamic_prompt_composition", "Lumine dynamic public-metadata prompt composition", "lumine2"),
     CapabilityDefinition("lumine_action_execution", "Lumine validated physical input execution", "lumine2"),
+    CapabilityDefinition("lumine_cpu_visual_monitoring", "CPU visual monitoring alongside Lumine gameplay", "lumine2-cpu"),
 )
 
 _CAPABILITY_BY_ID = {item.capability_id: item for item in CAPABILITY_CATALOGUE}
@@ -105,12 +107,23 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         enabled = config.get("enabled_capabilities")
         features = enabled.get("v51_features", {}) if isinstance(enabled, Mapping) else {}
     key = definition.config_key
-    if str(config.get("agent", "")).casefold() == "lumine2":
+    agent = str(config.get("agent", "")).casefold()
+    if agent == "lumine2":
         return definition.capability_id in {
             "runtime_initialization", "visual_capture_processing", "local_evaluator_scoring",
-            "standalone_lumine_inference", "lumine_action_execution"}
+            "standalone_lumine_inference", "lumine_dynamic_prompt_composition",
+            "lumine_action_execution"}
+    if agent == "lumine2-cpu":
+        return definition.capability_id in {
+            "runtime_initialization", "cpu_exploration_action_execution",
+            "visual_capture_processing", "lifecycle_recognition_recovery",
+            "local_evaluator_scoring", "standalone_lumine_inference",
+            "lumine_dynamic_prompt_composition", "lumine_action_execution",
+            "lumine_cpu_visual_monitoring"}
     if key == "lumine2":
-        return str(config.get("agent", "")).casefold() == "lumine2"
+        return agent in {"lumine2", "lumine2-cpu"}
+    if key == "lumine2-cpu":
+        return agent == "lumine2-cpu"
     if definition.always_enabled:
         return True
     if key == "objective_understanding":
@@ -149,6 +162,13 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     state = _state(event)
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt" and state in {"completed", "completed_empty"}
+    if capability_id == "lumine_dynamic_prompt_composition":
+        return (kind == "lumine.prompt_composition" and state == "completed" and
+                bool(payload.get("prompt_sha256")))
+    if capability_id == "lumine_cpu_visual_monitoring":
+        return (kind == "lumine_cpu.assessment" and state in {
+                    "assessed", "recovery_action_selected", "cpu_owns_lifecycle"} and
+                bool(payload.get("source_observation_id")))
     if capability_id == "visual_capture_processing":
         return ((kind == "observation.available" and bool(
                     payload.get("screenshot_available") or payload.get("screenshot"))) or
@@ -160,7 +180,11 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "runtime_initialization":
         return kind == "observation.available"
     if capability_id == "cpu_exploration_action_execution":
-        return kind == "input.dispatched" or (kind == "action.execution" and state == "completed")
+        controller = str(payload.get("controller_id") or "")
+        execution_completed = kind == "action.execution" and state == "completed"
+        cpu_owner = controller in {"", "cpu", "lumine2-cpu"} or controller.startswith(("cpu-", "lumine2-cpu"))
+        return ((kind == "input.dispatched" and controller != "lumine2") or
+                (execution_completed and cpu_owner))
     if capability_id == "visual_capture_processing":
         return (kind == "cpu.visual_assessment" and state == "assessed" and
                 bool(payload.get("new_evidence")) and
@@ -273,6 +297,10 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     state = str(payload.get("state") or payload.get("event") or "").casefold()
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt"
+    if capability_id == "lumine_dynamic_prompt_composition":
+        return kind == "lumine.prompt_composition"
+    if capability_id == "lumine_cpu_visual_monitoring":
+        return kind == "lumine_cpu.assessment"
     if capability_id == "visual_capture_processing":
         return kind in {"observation.available", "cpu.visual_assessment"}
     if capability_id == "lumine_action_execution":
@@ -284,7 +312,9 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind == "agent.decision" and payload.get("controller_id") == "lumine2" and
                 (has_keys or action.get("tool") == "scroll"))
     if capability_id == "cpu_exploration_action_execution":
-        return kind == "learning.action_trial" and state in {"started", "action_trial_started"}
+        return ((kind == "learning.action_trial" and state in {"started", "action_trial_started"}) or
+                (kind == "input.dispatched" and
+                 str(payload.get("controller_id") or "") not in {"", "lumine2"}))
     if capability_id == "runtime_initialization":
         return kind == "episode.started"
     if capability_id == "visual_capture_processing":
@@ -344,6 +374,10 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
     payload = _payload(event)
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt"
+    if capability_id == "lumine_dynamic_prompt_composition":
+        return kind == "lumine.prompt_composition"
+    if capability_id == "lumine_cpu_visual_monitoring":
+        return kind == "lumine_cpu.assessment"
     if capability_id == "lumine_action_execution":
         action = payload.get("action") if isinstance(payload.get("action"), Mapping) else {}
         params = action.get("params") if isinstance(action.get("params"), Mapping) else {}
@@ -360,7 +394,11 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
                     for word in ("entity", "target", "opportunity")))
     if capability_id == "objective_understanding":
         return kind == "capability.request_routed" and "objective" in _request_type(event)
-    if capability_id in {"cpu_exploration_action_execution", "strategic_llm_scheduling_guidance",
+    if capability_id == "cpu_exploration_action_execution":
+        return ((kind == "agent.decision" and
+                 str(payload.get("controller_id") or "") != "lumine2") or
+                kind == "learning.action_trial")
+    if capability_id in {"strategic_llm_scheduling_guidance",
                           "objective_understanding", "semantic_learning", "productive_persistence"}:
         return kind == "agent.decision" or (capability_id == "productive_persistence" and kind == "learning.action_trial")
     if capability_id == "visual_capture_processing":
@@ -410,9 +448,16 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "standalone_lumine_inference":
         return kind == "lumine.inference_attempt" and state in {
             "failed", "timeout", "timed_out", "connection_failed", "parsing_failed", "translation_failed"}
+    if capability_id == "lumine_dynamic_prompt_composition":
+        return (kind == "lumine.prompt_composition" and
+                (state in {"failed", "error"} or bool(payload.get("error_type"))))
     if capability_id == "lumine_action_execution":
         return (kind in {"action.execution", "action.execution_feedback", "runtime.execution_error"} and
                 payload.get("controller_id") == "lumine2" and state in {"error", "failed", "failure"})
+    if capability_id == "lumine_cpu_visual_monitoring":
+        return (kind == "lumine_cpu.assessment" and
+                (state in {"error", "failed", "failure"} or
+                 bool(payload.get("error") or payload.get("exception"))))
     explicit_error = bool(payload.get("error") or payload.get("exception")) or state in {"error", "failed", "failure"}
     target = str(payload.get("capability_id") or payload.get("capability") or "").casefold()
     identified_for_capability = (target == capability_id or
