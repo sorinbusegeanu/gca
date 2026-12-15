@@ -102,6 +102,19 @@ def _parser() -> argparse.ArgumentParser:
                            help="add chronological G1-G6 diagnostics and retain targeted transition screenshots")
     benchmark.add_argument("--runtime", choices=("official", "legacy"), default="official",
                            help="game execution runtime (official Kaggle runtime is the default)")
+    benchmark.add_argument("--agent", choices=("hybrid", "lumine2"), default="hybrid",
+                           help="gameplay agent used for the benchmark (default: hybrid)")
+    benchmark.add_argument("--lumine2-model", default="Lumine2",
+                           help="Lumine 2 model name")
+    benchmark.add_argument("--lumine2-api-url",
+                           help="Lumine 2 API base URL; defaults to the client endpoint")
+    benchmark.add_argument("--lumine2-max-tokens", type=int, default=512,
+                           help="Lumine 2 maximum output tokens")
+    benchmark.add_argument("--lumine2-timeout-s", type=float, default=60.0,
+                           help="Lumine 2 request timeout in seconds")
+    benchmark.add_argument("--lumine2-instruction",
+                           default="Start the game immediately, then maximize progress and score.",
+                           help="public objective inserted into the Lumine 2 prompt")
     benchmark.add_argument("--run-id", help="artifact directory name; defaults to UTC YYYYMMDD_HHMM")
     benchmark.add_argument("--output", type=Path, help="explicit artifact directory")
     benchmark.add_argument("--hybrid-config", help="execution profile override, if supported by the runner")
@@ -286,15 +299,28 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("--games cannot be combined with --extended")
         if args.runs <= 0:
             raise ValueError("--runs must be positive")
+        if args.agent == "lumine2" and args.extended:
+            raise SystemExit("--agent lumine2 supports only the official GGA practice games")
+        if args.agent == "lumine2" and args.runtime != "official":
+            raise SystemExit("--agent lumine2 requires the official GGA runtime")
+        if args.lumine2_max_tokens <= 0 or args.lumine2_timeout_s <= 0:
+            raise SystemExit("--lumine2-max-tokens and --lumine2-timeout-s must be positive")
         run_id = args.run_id or _default_run_id()
         output = (args.output or ROOT / "data" / "experiments" / args.version / run_id).resolve()
         official_output = output
         reasoning_effort = "low" if args.version == "V8.1e" else "medium"
-        command = [sys.executable, "-m", "gca.benchmark", "--suite", "gga-practice", "--agent", "hybrid",
+        command = [sys.executable, "-m", "gca.benchmark", "--suite", "gga-practice", "--agent", args.agent,
             "--model", "gpt-6-luna", "--reasoning-effort", reasoning_effort, "--seed", "67", "--runs", str(args.runs),
             "--duration-s", str(args.duration), "--benchmark-version", args.version, "--output", str(official_output),
             "--run-id", run_id, "--artifact-profile", args.artifact_profile,
             "--runtime", args.runtime]
+        if args.agent == "lumine2":
+            command.extend(["--lumine2-model", args.lumine2_model,
+                "--lumine2-max-tokens", str(args.lumine2_max_tokens),
+                "--lumine2-timeout-s", str(args.lumine2_timeout_s),
+                "--lumine2-instruction", args.lumine2_instruction])
+            if args.lumine2_api_url:
+                command.extend(["--model-endpoint", args.lumine2_api_url])
         if args.extended:
             selected_games = (*OFFICIAL_GAME_ORDER, *load_ds01_games().keys())
             command.extend(["--games", ",".join(selected_games)])

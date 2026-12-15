@@ -1737,6 +1737,41 @@ def test_abti_default_and_explicit_current_version_forward_same_single_run_profi
         assert command[command.index("--artifact-profile") + 1] == "lean"
 
 
+def test_abti_lumine2_benchmark_forwards_options_and_runs_abti_analysis(tmp_path, monkeypatch):
+    monkeypatch.setattr(abti_cli, "ROOT", tmp_path)
+    commands = []
+    class FakeProcess:
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            output = Path(command[command.index("--output") + 1])
+            output.mkdir(parents=True)
+            (output / "config.json").write_text("{}")
+            self.stdout = iter(("[1/1] blarglike: completed score=0.1\n",))
+        def wait(self):
+            return 0
+    analysed = []
+    def fake_analyse(artifacts, **kwargs):
+        analysed.append((artifacts, kwargs))
+        return {"artifact_directory": str(artifacts), "configuration_validity": "valid",
+                "checks": [], "investigation": {"status": "complete"}}
+    monkeypatch.setattr(abti_cli.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(abti_cli, "analyse_artifacts", fake_analyse)
+    assert abti_cli.main(["benchmark", "--agent", "lumine2", "--version", "V10.2.65-lumine2",
+        "--games", "blarglike", "--lumine2-model", "Lumine2-EN", "--lumine2-api-url", "https://lumine.test/v1",
+        "--lumine2-max-tokens", "700",
+        "--lumine2-timeout-s", "42", "--lumine2-instruction", "Play carefully.",
+        "--run-id", "lumine-smoke"]) == 0
+    command = commands[0]
+    assert command[command.index("--agent") + 1] == "lumine2"
+    assert command[command.index("--lumine2-model") + 1] == "Lumine2-EN"
+    assert command[command.index("--model-endpoint") + 1] == "https://lumine.test/v1"
+    assert command[command.index("--lumine2-max-tokens") + 1] == "700"
+    assert command[command.index("--lumine2-timeout-s") + 1] == "42.0"
+    assert command[command.index("--lumine2-instruction") + 1] == "Play carefully."
+    assert len(analysed) == 1
+    assert analysed[0][0] == tmp_path / "data/experiments/V10.2.65-lumine2/lumine-smoke"
+
+
 @pytest.mark.parametrize("artifact_profile", ["lean", "diagnostic"])
 def test_abti_artifact_access_accepts_profile_specific_files(tmp_path, monkeypatch, artifact_profile):
     source = tmp_path / "repo"
