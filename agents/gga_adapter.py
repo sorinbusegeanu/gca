@@ -787,6 +787,7 @@ class GGAAgentAdapter:
         self._pending_started_monotonic_s: float | None = None
         self._pending_completed_monotonic_s: float | None = None
         self._pending_observation_id: str | None = None
+        self._pending_lumine_state: dict[str, Any] | None = None
         self._screenshot_temp = tempfile.TemporaryDirectory(prefix="gca-official-gga-")
         self.screenshot_root = Path(self._screenshot_temp.name)
         self._previous_observation: Any | None = None
@@ -839,6 +840,7 @@ class GGAAgentAdapter:
         self._scene_generation = 0
         self._previous_execution = None
         self._last_lumine_action = None
+        self._pending_lumine_state = None
         context = _build_context(obs, episode_id=self.episode_id, runtime=self.runtime,
                                  tools=self.runtime.protocol.tools(
                                      int(obs.info.get("width") or _frame_image(bytes(obs.image))[0]),
@@ -1164,6 +1166,9 @@ class GGAAgentAdapter:
             "cpu_internal_stage_latency_s": dict(last_trace.get("cpu_internal_stage_latency_s") or {}),
             "decision_started_monotonic_s": started_monotonic_s,
             "unattributed_latency_s": unattributed_latency_s,
+            "lumine_mode": last_trace.get("lumine_mode"),
+            "lumine_http_latency_s": last_trace.get("lumine_http_latency_s"),
+            "lumine_total_latency_s": last_trace.get("lumine_total_latency_s"),
         }, correlations={"observation_id": observation_id} if observation_id else {},
            critical=False)
 
@@ -1216,6 +1221,18 @@ class GGAAgentAdapter:
     @staticmethod
     def _lumine_late_result_allowed(latency_s: float) -> bool:
         return 0.0 <= float(latency_s) < _LUMINE_LATE_RESULT_WINDOW_S
+
+    @staticmethod
+    def _lumine_late_state_unchanged(state: Mapping[str, Any] | None, *,
+                                     game_id: str, scene_generation: int,
+                                     last_action: Mapping[str, Any] | None) -> bool:
+        """Allow a late chunk only while the public scene/input state is stable."""
+        if not isinstance(state, Mapping):
+            return False
+        if state.get("game_id") != game_id or state.get("scene_generation") != scene_generation:
+            return False
+        last = dict(last_action or {})
+        return not bool(last.get("dropped") or last.get("notice") or last.get("error"))
 
     def _is_lumine2_controller(self) -> bool:
         return (getattr(getattr(self, "harness", None), "controller_id", None) == "lumine2" or
@@ -1331,6 +1348,9 @@ class GGAAgentAdapter:
         inference_latency = getattr(decision, "inference_latency_s", None)
         if isinstance(inference_latency, (int, float)):
             meta["inference_latency_s"] = float(inference_latency)
+        provider_metadata = getattr(decision, "provider_metadata", None)
+        if isinstance(provider_metadata, Mapping):
+            meta["provider_metadata"] = dict(provider_metadata)
         if macro_proposal is not None:
             meta["proposal_id"] = str(getattr(macro_proposal, "proposal_id", ""))
         if not actions:
@@ -1488,12 +1508,17 @@ class GGAAgentAdapter:
                 self._gca_activated = True
             elif pending_kind == "decision":
                 if (self._is_lumine2_controller() and pending_latency is not None and
-                        not self._lumine_late_result_allowed(pending_latency)):
+                        (not self._lumine_late_result_allowed(pending_latency) or
+                         not self._lumine_late_state_unchanged(
+                             self._pending_lumine_state,
+                             game_id=game_id,
+                             scene_generation=self._scene_generation,
+                             last_action=getattr(obs, "last_action", None)))):
                     if self._trace is not None:
                         self._trace.emit("runtime.lumine_late_result_discarded", {
                             "latency_s": pending_latency,
                             "late_result_window_s": _LUMINE_LATE_RESULT_WINDOW_S,
-                            "reason": "exceeded_two_native_chunks",
+                            "reason": "late_or_state_changed",
                         }, correlations={"observation_id": pending_observation_id}, critical=False)
                 else:
                     completed_pending_proposal = pending_result
@@ -1504,6 +1529,7 @@ class GGAAgentAdapter:
             self._pending_started_monotonic_s = None
             self._pending_completed_monotonic_s = None
             self._pending_observation_id = None
+            self._pending_lumine_state = None
 
         screenshot_root = self.screenshot_root / "observations"
         observation = observation_to_harness(obs, runtime=self.runtime,
@@ -1529,6 +1555,11 @@ class GGAAgentAdapter:
                 self._set_pending_future(future, "decision")
                 self._pending_started_monotonic_s = started
                 self._pending_observation_id = observation.observation_id
+                if self._is_lumine2_controller():
+                    self._pending_lumine_state = {
+                        "game_id": game_id,
+                        "scene_generation": self._scene_generation,
+                    }
                 if self._trace is not None:
                     self._trace.emit("runtime.decision_timeout", {
                         "observation_id": observation.observation_id,
@@ -1580,6 +1611,8 @@ class GGAAgentAdapter:
             self._trace.emit("agent.decision", {
                 "observation_id": observation.observation_id,
                 "decision_latency_s": latency,
+                "inference_latency_s": getattr(decision, "inference_latency_s", None),
+                "provider_metadata": dict(getattr(decision, "provider_metadata", {}) or {}),
                 "runtime_step_latency_s": time.perf_counter() - runtime_started,
                 "selected_execution_mode": mode,
                 "action": {"tool": action.tool, "params": action.params},

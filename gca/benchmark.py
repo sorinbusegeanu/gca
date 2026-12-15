@@ -504,7 +504,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--lumine2-timeout-s", type=float, default=60.0,
                         help="Lumine 2 request timeout in seconds")
     result.add_argument("--lumine2-instruction",
-                        default="Play the game and maximize progress and score.",
+                        default="Start the game immediately, then maximize progress and score.",
                         help="public objective inserted into the Lumine 2 prompt")
     result.add_argument("--hybrid-guidance-max-age-s", type=float, default=30.0,
                         help="maximum source-observation age for strategic guidance")

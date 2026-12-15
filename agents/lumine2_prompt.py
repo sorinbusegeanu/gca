@@ -88,7 +88,8 @@ def build_official_prompt(*, title: str, description: str, controls: str,
     if re.search(r"\barrow\s+keys?\b", visible_controls, re.IGNORECASE):
         control_hints.append(
             "Use Lumine key names Up, Down, Left, or Right for the arrow keys; "
-            "Do not substitute W/A/S/D."
+            "W = Up, A = Left, S = Down, and D = Right are accepted movement aliases "
+            "and GCA translates them to the documented arrow controls."
         )
     if re.search(r"press\s+any\s+key\s+to\s+(?:begin|start)", visible_controls, re.IGNORECASE):
         control_hints.append("To begin, press Space in the first key chunk.")

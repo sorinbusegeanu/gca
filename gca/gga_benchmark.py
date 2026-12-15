@@ -5201,7 +5201,7 @@ async def run_gga_benchmark(args) -> int:
             "lumine2_max_tokens": getattr(args, "lumine2_max_tokens", 512),
             "lumine2_timeout_s": getattr(args, "lumine2_timeout_s", 60.0),
             "lumine2_instruction": getattr(args, "lumine2_instruction",
-                "Play the game and maximize progress and score."),
+                "Start the game immediately, then maximize progress and score."),
             "tactical_config": {
                 "enabled": tactical_enabled,
                 "model": tactical_profile.model,

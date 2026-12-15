@@ -84,7 +84,19 @@ def test_lumine_prompt_expands_ambiguous_arrow_and_start_controls():
 
     assert "press Space" in prompt
     assert "Up, Down, Left, or Right" in prompt
-    assert "Do not substitute W/A/S/D" in prompt
+    assert "W = Up, A = Left, S = Down, and D = Right" in prompt
+
+
+def test_lumine_prompt_makes_startup_a_first_class_objective():
+    prompt = build_lumine_prompt(
+        title="Blarglike", description="Desc",
+        controls="Press any key to begin; use the arrow keys.",
+        instruction="Start the game immediately, then maximize progress and score.",
+        reasoning=False,
+    )
+
+    assert "Start the game immediately" in prompt
+    assert "press Space in the first key chunk" in prompt
 
 
 def test_lumine_prompt_uses_official_mode_templates():
@@ -234,6 +246,33 @@ def test_lumine_inference_sends_current_screenshot_as_data_url(tmp_path):
     assert proposal.decision.plan.actions[0]["action"] == "lumine_chunk"
 
 
+def test_lumine_policy_records_http_latency_separately(tmp_path):
+    image = tmp_path / "frame.jpg"
+    Image.new("RGB", (32, 24), "black").save(image)
+
+    class Client:
+        mode = "instant"
+        server_reasoning = False
+        last_request_metrics = {"http_request_latency_s": 0.321}
+
+        def complete(self, messages, **kwargs):
+            return "<|action_start|>0 0 0<|action_sep|>W<|action_end|>"
+
+    from agents.lumine2 import Lumine2Policy
+    policy = Lumine2Policy(client=Client())
+    observation = SimpleNamespace(
+        screenshot_path=image,
+        public_info={"title": "Test", "description": "Move.", "controls": "W.",
+                     "width": 32, "height": 24},
+        observation_id="ep:0", frame_number=0, held_state={},
+    )
+
+    proposal = __import__("asyncio").run(policy.decide(observation))
+
+    assert proposal.decision.provider_metadata["lumine_http_latency_s"] == 0.321
+    assert policy.last_trace["lumine_http_latency_s"] == 0.321
+
+
 def test_lumine_retries_one_empty_action_with_recovery_instruction(tmp_path):
     image = tmp_path / "frame.jpg"
     Image.new("RGB", (32, 24), "black").save(image)
@@ -333,4 +372,19 @@ def test_lumine_pending_fallback_repeats_last_validated_state_for_one_native_chu
 def test_lumine_late_result_is_accepted_only_within_two_native_chunks():
     assert GGAAgentAdapter._lumine_late_result_allowed(0.399)
     assert not GGAAgentAdapter._lumine_late_result_allowed(0.400)
+
+
+def test_lumine_late_result_requires_unchanged_game_state():
+    assert GGAAgentAdapter._lumine_late_state_unchanged(
+        {"game_id": "blarglike", "scene_generation": 2},
+        game_id="blarglike", scene_generation=2, last_action={"ok": True},
+    )
+    assert not GGAAgentAdapter._lumine_late_state_unchanged(
+        {"game_id": "blarglike", "scene_generation": 2},
+        game_id="blarglike", scene_generation=3, last_action={"ok": True},
+    )
+    assert not GGAAgentAdapter._lumine_late_state_unchanged(
+        {"game_id": "blarglike", "scene_generation": 2},
+        game_id="blarglike", scene_generation=2, last_action={"dropped": True},
+    )
 

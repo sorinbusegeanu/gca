@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -144,6 +145,7 @@ class Lumine2Client:
         self.session = requests.Session()
         self.server_reasoning: bool | None = None
         self.reasoning_history_rounds: int | None = None
+        self.last_request_metrics: dict[str, object] = {}
 
     @staticmethod
     def _normalize(value: str) -> str:
@@ -190,6 +192,7 @@ class Lumine2Client:
         response.raise_for_status()
 
     def complete(self, messages: list[dict], *, observation_index: int | None = None) -> str:
+        started = time.perf_counter()
         payload = {"model": self.model, "messages": messages, "max_tokens": self.max_tokens,
                    "stream": False}
         if self.server_reasoning:
@@ -202,6 +205,10 @@ class Lumine2Client:
         encoded_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         response = self.session.post(self.api_url, data=encoded_payload,
                                      headers=self._headers(), timeout=self.timeout)
+        self.last_request_metrics = {
+            "http_request_latency_s": time.perf_counter() - started,
+            "status_code": getattr(response, "status_code", None),
+        }
         response.raise_for_status()
         body = response.json()
         try:
@@ -216,32 +223,43 @@ class Lumine2Client:
 class Lumine2Policy:
     controller_id = "lumine2"
 
-    def __init__(self, *, client: Lumine2Client, instruction: str = "Play the game and maximize progress and score."):
+    def __init__(self, *, client: Lumine2Client, instruction: str =
+                 "Start the game immediately, then maximize progress and score."):
         self.client = client
         self.instruction = instruction
         self.last_trace = {}
         self.metrics = {"model_calls": 0, "tokens": None, "inference_events": []}
         self._empty_action_retry_used = False
+        self._startup_prompt_attempts = 0
 
     async def activate(self, context) -> None:
         self.client.check_server_config()
         self.client.reset()
         self._empty_action_retry_used = False
+        self._startup_prompt_attempts = 0
 
     async def finish_episode(self) -> None:
         self.client.reset()
         self._empty_action_retry_used = False
+        self._startup_prompt_attempts = 0
 
     async def close(self) -> None:
         self.client.close()
 
     async def decide(self, observation):
         public = observation.public_info or {}
+        instruction = self.instruction
+        if self._startup_prompt_attempts < 3:
+            instruction = (
+                "Start the game immediately using the documented start control, then "
+                + self.instruction
+            )
+        self._startup_prompt_attempts += 1
         prompt = build_lumine_prompt(
             title=str(public.get("title") or public.get("game_id") or "Current game"),
             description=str(public.get("description") or ""),
             controls=str(public.get("controls") or ""),
-            instruction=self.instruction,
+            instruction=instruction,
             reasoning=getattr(self.client, "server_reasoning", False) is True,
             history_rounds=getattr(self.client, "reasoning_history_rounds", None),
         )
@@ -269,19 +287,32 @@ class Lumine2Policy:
             raw = self.client.complete(retry_messages, observation_index=observation_index)
             model_calls += 1
             thought, actions = parse_lumine_output(raw)
+        if any(keys or mouse != (0, 0, 0) for mouse, keys in actions):
+            self._startup_prompt_attempts = 3
         pointer = (observation.held_state or {}).get("pointer")
         pointer = tuple(pointer) if isinstance(pointer, (list, tuple)) and len(pointer) == 2 else None
         chunk = translate_lumine_actions(actions, pointer=pointer,
                                          width=int(public["width"]), height=int(public["height"]),
                                          controls=str(public.get("controls") or ""))
         self.metrics["model_calls"] += model_calls
+        request_metrics = dict(getattr(self.client, "last_request_metrics", {}) or {})
+        http_latency = request_metrics.get("http_request_latency_s")
+        total_latency = time.perf_counter() - started
         self.metrics["inference_events"].append({"observation_id": observation.observation_id,
-            "state": "completed", "latency_s": __import__("time").perf_counter() - started,
+            "state": "completed", "latency_s": total_latency,
+            "http_request_latency_s": http_latency,
             "reasoning_emitted": bool(thought)})
         self.last_trace = {"lumine_thought": thought, "lumine_mode": self.client.mode,
-                           "lumine_raw_output": raw, "lumine_action": chunk}
+                           "lumine_raw_output": raw, "lumine_action": chunk,
+                           "lumine_http_latency_s": http_latency,
+                           "lumine_total_latency_s": total_latency}
         decision = SimpleNamespace(plan=SimpleNamespace(actions=[chunk]), note=thought,
-                                   inference_latency_s=__import__("time").perf_counter() - started)
+                                   inference_latency_s=total_latency,
+                                   provider_metadata={
+                                       "lumine_mode": self.client.mode,
+                                       "lumine_http_latency_s": http_latency,
+                                       "lumine_total_latency_s": total_latency,
+                                   })
         return SimpleNamespace(decision=decision, controller_id=self.controller_id)
 
 
@@ -296,7 +327,7 @@ def make_lumine2_policy(config: dict) -> Lumine2Policy:
         max_tokens=int(config.get("lumine2_max_tokens") or os.environ.get("MODEL_MAX_TOKENS", "512")),
         timeout=float(config.get("lumine2_timeout_s") or os.environ.get("MODEL_TIMEOUT", "60")),
     ), instruction=str(config.get("lumine2_instruction") or
-                       "Play the game and maximize progress and score."))
+                       "Start the game immediately, then maximize progress and score."))
 
 
 __all__ = ["Lumine2Client", "Lumine2Policy", "build_lumine_prompt", "make_lumine2_policy",
